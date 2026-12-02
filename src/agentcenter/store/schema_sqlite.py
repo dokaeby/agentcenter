@@ -223,6 +223,59 @@ CREATE TABLE IF NOT EXISTS idempotency_records (
 );
 CREATE INDEX IF NOT EXISTS idx_idempotency_exp ON idempotency_records(expires_at);
 
+-- artifact 참조 — 대용량 파일의 소유권·무결성·보존 메타데이터(07 §4).
+-- 파일 본문은 artifact 저장소 계층에 두고 공개 직접 URL은 두지 않는다.
+CREATE TABLE IF NOT EXISTS artifact_refs (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  storage_key TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL DEFAULT 0,
+  media_type TEXT NOT NULL DEFAULT '',
+  retention_until TEXT,
+  encryption_key_ref TEXT NOT NULL DEFAULT '',
+  deleted_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_artifact_refs_key ON artifact_refs(storage_key);
+CREATE INDEX IF NOT EXISTS idx_artifact_refs_org ON artifact_refs(organization_id);
+
+
+-- skillRadar: 플랫폼별 일일 수집 스냅샷 (내부 큐레이션 데이터 — 조직 스코프 없음)
+CREATE TABLE IF NOT EXISTS radar_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  platform TEXT NOT NULL,
+  collected_date TEXT NOT NULL,
+  metrics_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  UNIQUE(platform, collected_date)
+);
+
+CREATE TABLE IF NOT EXISTS radar_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  snapshot_id INTEGER NOT NULL REFERENCES radar_snapshots(id),
+  rank INTEGER NOT NULL,
+  repo_full_name TEXT NOT NULL,
+  repo_url TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  stars INTEGER NOT NULL DEFAULT 0,
+  language TEXT NOT NULL DEFAULT '',
+  topics_json TEXT NOT NULL DEFAULT '[]',
+  readme_excerpt TEXT NOT NULL DEFAULT '',
+  summary_en TEXT NOT NULL DEFAULT '',
+  summary_zh TEXT NOT NULL DEFAULT '',
+  summary_ko TEXT NOT NULL DEFAULT '',
+  content_hash TEXT NOT NULL DEFAULT '',
+  stars_today INTEGER,
+  license TEXT NOT NULL DEFAULT '',
+  taxonomy TEXT NOT NULL DEFAULT '',
+  taxonomy_confidence REAL NOT NULL DEFAULT 0.0,
+  rank_score REAL NOT NULL DEFAULT 0.0,
+  summary_status TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_radar_items_snapshot ON radar_items(snapshot_id);
+CREATE INDEX IF NOT EXISTS idx_radar_items_repo ON radar_items(repo_full_name, content_hash);
+
 -- 마이그레이션 bookkeeping — jobMate와 동일 패턴
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,

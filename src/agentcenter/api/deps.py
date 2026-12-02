@@ -1,0 +1,176 @@
+"""요청 스코프 해결 — request.state.principal → OrgScope.
+
+security_middleware(app.py)가 /api/* 요청에 심는
+request.state.principal({"kind","user","connector"})을 도메인 라우터가
+쓰는 OrgScope로 변환한다. 조직 컨텍스트를 해석할 수 없으면 None을 반환하고
+require_org가 403으로 매핑한다 — 미들웨어가 이미 인증을 보장하므로
+None은 "인증 실패"가 아니라 "조직 없음/부적합 principal"이다.
+
+역할 순위: viewer < approver < operator. api_key principal은 조직
+소유자가 없으므로 operator로 취급한다(06_API §1 권한 표).
+services/tenancy.py의 ROLE_RANK와 중복 — 순환 import 회피를 위해
+여기에도 정의한다(한쪽을 바꾸면 다른 쪽도 맞출 것).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from fastapi import Request
+from fastapi.responses import JSONResponse
+
+if TYPE_CHECKING:
+    from ..store.db import Store
+
+# services/tenancy.py의 ROLE_RANK와 동일 값 — 여기서 독립 정의(중복 허용).
+ROLE_RANK = {"viewer": 0, "approver": 1, "operator": 2}
+
+
+@dataclass
+class OrgScope:
+    """요청의 조직·역할 컨텍스트 — 라우터의 권한 검사 입력."""
+
+    org_id: str
+    kind: str  # "session" | "connector" | "api_key"
+    role: str  # session→membership role; api_key→"operator"; connector→""
+    user_id: str = ""
+    connector_id: str = ""
+    machine_id: str = ""
+
+
+def resolve_scope(request: Request, ctx: Any, store: Store) -> OrgScope | None:
+    """request.state.principal → OrgScope. 조직 컨텍스트 해석 불가 시 None.
+
+    - session: current_org_id의 활성 멤버십이 있으면 그 조직·역할,
+      없으면 첫 번째 활성 멤버십으로 복귀(appctx._request_org_id와 동일 규칙).
+      멤버십이 하나도 없으면 None.
+    - connector: credential에 결합된 조직 — 웹 조직 엔드포인트는
+      require_org가 거부한다(kind="connector", role="").
+    - api_key: 첫 번째 active 조직에 귀속, role="operator".
+      active 조직이 없으면 None."""
+    principal = getattr(request.state, "principal", None)
+    if not isinstance(principal, dict):
+        return None
+    kind = str(principal.get("kind") or "")
+
+    if kind == "session":
+        user = principal.get("user") or {}
+        uid = str(user.get("id") or "")
+        if not uid:
+            return None
+        memberships = store.list_user_memberships(uid)
+        org_id = ""
+        role = ""
+        current = str(user.get("current_org_id") or "")
+        if current:
+            m = store.get_membership(current, uid)
+            if m is not None and m.get("status") == "active":
+                org_id = current
+                role = str(m.get("role") or "viewer")
+        if not org_id and memberships:
+            org_id = str(memberships[0].get("organization_id") or "")
+            role = str(memberships[0].get("role") or "viewer")
+        if not org_id:
+            return None
+        return OrgScope(org_id=org_id, kind="session", role=role, user_id=uid)
+
+    if kind == "connector":
+        conn = principal.get("connector") or {}
+        org_id = str(conn.get("organization_id") or "")
+        if not org_id:
+            return None
+        return OrgScope(
+            org_id=org_id,
+            kind="connector",
+            role="",
+            connector_id=str(conn.get("id") or ""),
+            machine_id=str(conn.get("machine_id") or ""),
+        )
+
+    if kind == "api_key":
+        for org in store.list_organizations():
+            if str(org.get("status") or "active") == "active":
+                return OrgScope(org_id=str(org["id"]), kind="api_key", role="operator")
+        return None
+
+    return None
+
+
+def require_org(
+    request: Request,
+    ctx: Any,
+    store: Store,
+    *,
+    min_role: str = "viewer",
+) -> tuple[OrgScope | None, JSONResponse | None]:
+    """조직 스코프 + 최소 역할 검사.
+
+    반환: (scope, None) 성공 / (None, JSONResponse) 실패.
+    - 스코프 해석 실패 → 403 forbidden "no organization context"
+    - kind=="connector" → 403 (커넥터는 전용 API를 쓴다 — 웹 조직
+      엔드포인트에서 machine principal을 받지 않는다)
+    - role 순위 부족 → 403 forbidden. min_role=""이면 역할 검사 생략
+      (읽기 엔드포인트도 조직 컨텍스트는 필요)."""
+    scope = resolve_scope(request, ctx, store)
+    if scope is None:
+        return None, ctx.err(403, "forbidden", "no organization context", request)
+    if scope.kind == "connector":
+        return None, ctx.err(
+            403,
+            "forbidden",
+            "connector credentials cannot access organization endpoints",
+            request,
+        )
+    if min_role:
+        need = ROLE_RANK.get(min_role)
+        if need is None:
+            # 등록되지 않은 min_role — viewer 수준으로 강등하지 않고 거부
+            # (fail-closed: 역할 문자열 오타가 권한 검사를 무력화하지 못하게).
+            return None, ctx.err(
+                403,
+                "forbidden",
+                f"unknown required role: {min_role}",
+                request,
+            )
+        have = ROLE_RANK.get(scope.role, -1)
+        # 알 수 없는 역할은 viewer보다 낮게 취급하지 않고 명시적으로 거부 —
+        # fail-closed: ROLE_RANK에 없는 role 문자열은 have=-1로 막힌다.
+        if have < need:
+            return None, ctx.err(
+                403,
+                "forbidden",
+                f"requires {min_role} role or higher",
+                request,
+            )
+    return scope, None
+
+
+def org_resource(
+    store: Store, org_id: str, resource: str, resource_id: str
+) -> dict[str, Any] | None:
+    """조직 스코프 내 리소스 조회 — 다른 조직의 행은 None(라우터가 404 매핑).
+
+    resource: "project"→store.get_project, "machine"→store.get_machine.
+    미지원 resource는 ValueError."""
+    row: dict[str, Any] | None
+    if resource == "project":
+        row = store.get_project(resource_id)
+    elif resource == "machine":
+        row = store.get_machine(resource_id)
+    else:
+        raise ValueError(f"unsupported org resource: {resource}")
+    if row is None or str(row.get("organization_id") or "") != org_id:
+        return None
+    return row
+
+
+def principal_id(scope: OrgScope) -> str:
+    """멱등성·감사 로그용 안정적 principal 식별자.
+
+    session→"user:<id>", connector→"connector:<id>", api_key→"api_key"."""
+    if scope.kind == "session":
+        return f"user:{scope.user_id}"
+    if scope.kind == "connector":
+        return f"connector:{scope.connector_id}"
+    return "api_key"

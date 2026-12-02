@@ -296,12 +296,26 @@ def create_app(
         )
         return ctx.err(500, "internal_error", "internal server error", request)
 
+    from .routers import artifacts as _r_artifacts
     from .routers import auth as _r_auth
+    from .routers import connectors as _r_connectors
     from .routers import core as _r_core
+    from .routers import enrollments as _r_enrollments
+    from .routers import jobs as _r_jobs
+    from .routers import machines as _r_machines
+    from .routers import projects as _r_projects
+    from .routers import radar as _r_radar
 
     # core(헬스)는 원래 앱 내장 라우트 — 다른 라우터보다 먼저.
     _r_core.register(app, ctx)
     _r_auth.register(app, ctx)
+    _r_artifacts.register(app, ctx)
+    _r_projects.register(app, ctx)
+    _r_radar.register(app, ctx)
+    _r_machines.register(app, ctx)
+    _r_enrollments.register(app, ctx)
+    _r_connectors.register(app, ctx)
+    _r_jobs.register(app, ctx)
     return app
 
 

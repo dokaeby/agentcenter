@@ -20,11 +20,14 @@ from typing import Any
 
 import psycopg
 
+from .catalog import CatalogStoreMixin
 from .identity import IdentityStoreMixin
 from .migrations import MigrationStoreMixin
 from .pg_dialect import _is_pg_dsn, _PGConn
 from .pg_dialect import _pg_translate as _pg_translate
 from .platform import PlatformStoreMixin
+from .queue import QueueStoreMixin
+from .radar import RadarStoreMixin
 from .schema_pg import SCHEMA_PG
 from .schema_sqlite import SCHEMA
 
@@ -36,7 +39,14 @@ class StoreClosedError(RuntimeError):
     daemon worker thread가 조용히 종료할 수 있게 RuntimeError와 구분한다."""
 
 
-class Store(MigrationStoreMixin, IdentityStoreMixin, PlatformStoreMixin):
+class Store(
+    MigrationStoreMixin,
+    IdentityStoreMixin,
+    PlatformStoreMixin,
+    QueueStoreMixin,
+    CatalogStoreMixin,
+    RadarStoreMixin,
+):
     """동기 store. path가 postgres(ql):// DSN이면 PostgreSQL, 아니면 SQLite 파일."""
 
     def __init__(self, path: str | Path) -> None:

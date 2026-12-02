@@ -104,8 +104,10 @@ def build_app_context(store: Store, settings: Settings) -> SimpleNamespace:
         if user is not None:
             uid = str(user["id"])
             oid = str(user.get("current_org_id") or "")
-            if oid and store.get_membership(oid, uid) is not None:
-                return oid
+            if oid:
+                m = store.get_membership(oid, uid)
+                if m is not None and m.get("status") == "active":
+                    return oid
             memberships = store.list_user_memberships(uid)
             return str(memberships[0]["organization_id"]) if memberships else ""
         conn = _connector_credential(request)
@@ -215,14 +217,18 @@ def build_app_context(store: Store, settings: Settings) -> SimpleNamespace:
         details: dict[str, Any] | None = None,
         operation_id: str | None = None,
     ) -> None:
-        """감사 로그 기록 — 실패해도 요청 처리를 막지 않는다."""
+        """감사 로그 기록 — 실패해도 요청 처리를 막지 않는다.
+        details는 services.audit.sanitize_details를 거쳐 비밀 키 값을
+        마스킹한다 — 호출부가 실수로 토큰을 넘겨도 원문이 남지 않는다."""
         try:
+            from ..services.audit import sanitize_details
+
             store.audit(
                 organization_id,
                 actor_type,
                 actor_id,
                 action,
-                details,
+                sanitize_details(details),
                 decision=decision,
                 reason=reason,
                 operation_id=operation_id,

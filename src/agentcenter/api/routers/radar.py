@@ -1,0 +1,412 @@
+"""skillRadar 라우터 — trending/topics/ranking/repo 조회 + 수집 job 등록.
+
+jobMate api/routers/radar.py 포팅. 차이점:
+- 모든 엔드포인트가 require_org 조직 스코어를 요구한다(radar 데이터 자체는
+  전역 큐레이션 데이터 — 조직별로 나누지 않는다).
+- 수집 트리거는 run 생성이 아니라 jobs 큐 kind='radar_collect' 등록 —
+  202 + job_id 계약(06_API §1). 핸들러는 radar.service.handle_radar_job.
+- 알림(푸시/주간 digest) 엔드포인트는 agentcenter에 채널이 없어 생략.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from ...radar.service import RADAR_JOB_KIND, radar_platforms
+from ..deps import principal_id, require_org
+from ..idempotency import IdempotencyGuard
+
+_KST = ZoneInfo("Asia/Seoul")
+_RADAR_TOPIC_WINDOW_DAYS = 30
+_RADAR_TOPIC_MAX = 50
+_RADAR_RANKING_PERIODS = {"week": 7, "month": 30}
+_RADAR_LANGS = ("ko", "en", "zh")
+
+
+def _radar_since(days: int) -> str:
+    return (datetime.now(_KST).date() - timedelta(days=days)).isoformat()
+
+
+def _radar_item_json(row: dict[str, Any], lang: str) -> dict[str, Any]:
+    lang_key = {"ko": "summary_ko", "en": "summary_en", "zh": "summary_zh"}.get(lang, "summary_ko")
+    return {
+        "rank": row.get("rank"),
+        "repo": row.get("repo_full_name"),
+        "repo_full_name": row.get("repo_full_name"),
+        "url": row.get("repo_url"),
+        "repo_url": row.get("repo_url"),
+        "appearances": row.get("appearances") or 1,
+        "description": row.get("description"),
+        "stars": row.get("stars"),
+        "stars_today": row.get("stars_today"),
+        "language": row.get("language"),
+        "license": row.get("license"),
+        "topics": json.loads(row.get("topics_json") or "[]"),
+        "taxonomy": row.get("taxonomy"),
+        "rank_score": row.get("rank_score"),
+        "summary_status": row.get("summary_status"),
+        "platform": row.get("platform"),
+        "summary": (row.get(lang_key) or "").splitlines(),
+    }
+
+
+def _check_lang(lang: str, request: Request, ctx: Any) -> JSONResponse | None:
+    if lang not in _RADAR_LANGS:
+        return ctx.err(400, "validation", "lang은 ko|en|zh 중 하나여야 합니다", request)
+    return None
+
+
+def register(app: FastAPI, ctx: Any) -> None:
+    @app.get("/api/v1/radar/status")
+    def radar_status(request: Request) -> Any:
+        """radar 설정/수집 상태 요약 — 토큰 원문은 절대 반환하지 않는다."""
+        store = request.app.state.store
+        settings = request.app.state.settings
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        platforms = radar_platforms(settings)
+        return {
+            "llm_configured": bool(str(getattr(settings, "llm_model", "") or "").strip()),
+            "github_token_configured": bool(
+                str(getattr(settings, "github_token", "") or "").strip()
+            ),
+            "platforms": platforms,
+            "latest_dates": {p: store.radar_dates(p)[:3] for p in platforms},
+        }
+
+    @app.get("/api/v1/radar/trending")
+    def radar_trending(
+        request: Request, platform: str = "claude", date: str | None = None, lang: str = "ko"
+    ) -> JSONResponse:
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        bad = _check_lang(lang, request, ctx)
+        if bad is not None:
+            return bad
+        date_str = date or datetime.now(_KST).date().isoformat()
+        snap = store.radar_snapshot(platform, date_str)
+        if snap is None:
+            # 최신 스냅샷으로 폴백
+            dates = store.radar_dates(platform)
+            if not dates:
+                return JSONResponse(
+                    content={
+                        "platform": platform,
+                        "date": date_str,
+                        "lang": lang,
+                        "status": "no_snapshot",
+                        "items": [],
+                    }
+                )
+            date_str = dates[0]
+            snap = store.radar_snapshot(platform, date_str)
+        if snap is None:
+            return JSONResponse(content={"items": [], "date": date_str})
+        items = store.radar_items(int(snap["id"]))
+        lang_key = {"ko": "summary_ko", "en": "summary_en", "zh": "summary_zh"}.get(
+            lang, "summary_ko"
+        )
+        return JSONResponse(
+            content={
+                "platform": platform,
+                "date": date_str,
+                "lang": lang,
+                "items": [
+                    {
+                        "rank": i["rank"],
+                        "repo": i["repo_full_name"],
+                        "url": i["repo_url"],
+                        "description": i["description"],
+                        "stars": i["stars"],
+                        "stars_today": i["stars_today"],
+                        "language": i["language"],
+                        "license": i["license"],
+                        "taxonomy": i["taxonomy"],
+                        "summary": (i.get(lang_key) or i.get("summary_ko", "")).splitlines(),
+                    }
+                    for i in items
+                ],
+            }
+        )
+
+    @app.get("/api/v1/radar/dates")
+    def radar_dates(request: Request, platform: str = "claude") -> Any:
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        return {"platform": platform, "dates": store.radar_dates(platform)}
+
+    @app.get("/api/v1/radar/topics")
+    def radar_topics(request: Request) -> Any:
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        counts: dict[str, int] = {}
+        for row in store.radar_items_since(_radar_since(_RADAR_TOPIC_WINDOW_DAYS)):
+            for t in set(json.loads(row.get("topics_json") or "[]")):
+                counts[t] = counts.get(t, 0) + 1
+        top = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:_RADAR_TOPIC_MAX]
+        return {"topics": [{"topic": t, "count": c} for t, c in top]}
+
+    @app.get("/api/v1/radar/topic-repos")
+    def radar_topic_repos(
+        request: Request,
+        topic: str,
+        platform: str = "all",
+        lang: str = "ko",
+        limit: int = 10,
+    ) -> JSONResponse:
+        store = request.app.state.store
+        settings = request.app.state.settings
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        if not topic or len(topic) > 100:
+            return ctx.err(400, "validation", "topic 파라미터를 지정해야 합니다", request)
+        allowed = set(radar_platforms(settings))
+        if platform != "all" and platform not in allowed:
+            return ctx.err(
+                400,
+                "validation",
+                "platform은 all 또는 radar_platforms 중 하나여야 합니다",
+                request,
+            )
+        bad = _check_lang(lang, request, ctx)
+        if bad is not None:
+            return bad
+        limit = max(1, min(limit, 50))
+        best: dict[str, dict[str, Any]] = {}
+        for row in store.radar_items_since(_radar_since(_RADAR_TOPIC_WINDOW_DAYS)):
+            if topic not in json.loads(row.get("topics_json") or "[]"):
+                continue
+            if platform != "all" and row.get("platform") != platform:
+                continue
+            prev = best.get(row["repo_full_name"])
+            if prev is None or (row.get("stars") or 0) > (prev.get("stars") or 0):
+                best[row["repo_full_name"]] = row
+        ranked = sorted(
+            best.values(),
+            key=lambda r: (
+                r.get("rank_score") if r.get("rank_score") is not None else float("-inf"),
+                r.get("stars") or 0,
+            ),
+            reverse=True,
+        )[:limit]
+        return JSONResponse(
+            content={
+                "platform": platform,
+                "date": datetime.now(_KST).date().isoformat(),
+                "lang": lang,
+                "items": [_radar_item_json(r, lang) for r in ranked],
+            }
+        )
+
+    @app.get("/api/v1/radar/related-topics")
+    def radar_related_topics(request: Request, topic: str) -> JSONResponse:
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        if not topic or len(topic) > 100:
+            return ctx.err(400, "validation", "topic 파라미터를 지정해야 합니다", request)
+        co: dict[str, int] = {}
+        for row in store.radar_items_since(_radar_since(_RADAR_TOPIC_WINDOW_DAYS)):
+            topics = set(json.loads(row.get("topics_json") or "[]"))
+            if topic not in topics:
+                continue
+            for other in topics - {topic}:
+                co[other] = co.get(other, 0) + 1
+        top = sorted(co.items(), key=lambda kv: (-kv[1], kv[0]))[:10]
+        return JSONResponse(
+            content={"topic": topic, "related": [{"topic": t, "score": c} for t, c in top]}
+        )
+
+    @app.get("/api/v1/radar/ranking")
+    def radar_ranking(
+        request: Request, period: str = "week", platform: str = "all", lang: str = "ko"
+    ) -> JSONResponse:
+        store = request.app.state.store
+        settings = request.app.state.settings
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        days = _RADAR_RANKING_PERIODS.get(period)
+        if days is None:
+            return ctx.err(400, "validation", "period은 week|month 중 하나여야 합니다", request)
+        allowed = set(radar_platforms(settings))
+        if platform != "all" and platform not in allowed:
+            return ctx.err(
+                400,
+                "validation",
+                "platform은 all 또는 radar_platforms 중 하나여야 합니다",
+                request,
+            )
+        bad = _check_lang(lang, request, ctx)
+        if bad is not None:
+            return bad
+        agg: dict[str, dict[str, Any]] = {}
+        for row in store.radar_items_since(_radar_since(days)):
+            if platform != "all" and row.get("platform") != platform:
+                continue
+            key = row["repo_full_name"]
+            cur = agg.get(key)
+            if cur is None:
+                agg[key] = {
+                    "row": row,
+                    "appearances": 1,
+                    "gain": int(row.get("stars_today") or 0),
+                }
+                continue
+            cur["appearances"] += 1
+            cur["gain"] += int(row.get("stars_today") or 0)
+            if (row.get("collected_date") or "") > (cur["row"].get("collected_date") or ""):
+                cur["row"] = row
+        ranked = sorted(
+            agg.values(),
+            key=lambda a: (a["gain"], a["appearances"], a["row"].get("stars") or 0),
+            reverse=True,
+        )[:30]
+        items = []
+        for idx, a in enumerate(ranked, 1):
+            payload = _radar_item_json(a["row"], lang)
+            payload["rank"] = idx
+            payload["appearances"] = a["appearances"]
+            items.append(payload)
+        return JSONResponse(
+            content={
+                "platform": platform,
+                "date": datetime.now(_KST).date().isoformat(),
+                "lang": lang,
+                "items": items,
+            }
+        )
+
+    @app.get("/api/v1/radar/repo/{full_name:path}")
+    def radar_repo_detail(request: Request, full_name: str, lang: str = "ko") -> JSONResponse:
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        bad = _check_lang(lang, request, ctx)
+        if bad is not None:
+            return bad
+        row = store.radar_repo_latest(full_name)
+        if row is None:
+            return ctx.err(404, "not_found", "수집된 저장소가 없습니다", request)
+        topics = set(json.loads(row.get("topics_json") or "[]"))
+        co: dict[str, int] = {}
+        for other_row in store.radar_items_since(_radar_since(_RADAR_TOPIC_WINDOW_DAYS)):
+            other_topics = set(json.loads(other_row.get("topics_json") or "[]"))
+            if not (topics & other_topics):
+                continue
+            for t in other_topics - topics:
+                co[t] = co.get(t, 0) + 1
+        related = [t for t, _c in sorted(co.items(), key=lambda kv: (-kv[1], kv[0]))[:8]]
+        payload = _radar_item_json(row, lang)
+        payload.update(
+            {
+                "readme_excerpt": row.get("readme_excerpt") or "",
+                "summaries": {
+                    "en": (row.get("summary_en") or "").splitlines(),
+                    "zh": (row.get("summary_zh") or "").splitlines(),
+                    "ko": (row.get("summary_ko") or "").splitlines(),
+                },
+                "related_topics": related,
+                "collected_date": row.get("collected_date"),
+                "snapshot_platform": row.get("platform"),
+            }
+        )
+        return JSONResponse(content={"item": payload})
+
+    @app.post("/api/v1/radar/run", status_code=202)
+    async def radar_run(request: Request) -> JSONResponse:
+        """수집 job 등록 — operator+. GitHub/LLM 호출을 유발하므로 비동기 큐잉.
+
+        body.platforms는 선택 — 생략 시 설정 전체. 각 플랫폼마다
+        kind='radar_collect' job 1건을 만들고 {job_ids, platforms}를 반환한다.
+        Idempotency-Key 필수(06_API §1.2)."""
+        store = request.app.state.store
+        settings = request.app.state.settings
+        scope, denied = require_org(request, ctx, store, min_role="operator")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        body = await request.body()
+        guard = IdempotencyGuard.begin(
+            request,
+            store,
+            principal_id=principal_id(scope),
+            route=f"{request.method} {request.url.path}",
+            body=body,
+        )
+        if isinstance(guard, JSONResponse):
+            return guard
+        if guard.replay_response is not None:
+            return guard.replay_response
+        try:
+            payload = json.loads(body.decode("utf-8") or "{}")
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return ctx.err(422, "validation_failed", "request body must be a JSON object", request)
+        if not isinstance(payload, dict):
+            return ctx.err(422, "validation_failed", "request body must be a JSON object", request)
+        allowed = radar_platforms(settings)
+        raw_platforms = payload.get("platforms")
+        if raw_platforms is None:
+            platforms = list(allowed)
+        else:
+            if not isinstance(raw_platforms, list):
+                return ctx.err(422, "validation", "platforms must be a list", request)
+            if len(raw_platforms) > len(allowed):
+                return ctx.err(
+                    422,
+                    "validation",
+                    f"platforms must have at most {len(allowed)} items",
+                    request,
+                )
+            bad = [p for p in raw_platforms if p not in allowed]
+            if bad:
+                return ctx.err(
+                    422,
+                    "validation",
+                    f"unknown platforms: {bad} (allowed: {allowed})",
+                    request,
+                )
+            platforms = [str(p) for p in raw_platforms]
+        job_ids: list[str] = []
+        for p in platforms:
+            job = store.create_job(
+                RADAR_JOB_KIND,
+                organization_id=scope.org_id,
+                resource_id=p,
+            )
+            job_ids.append(str(job["id"]))
+        ctx._audit(
+            request,
+            "radar_collect_enqueued",
+            organization_id=scope.org_id,
+            actor_type=scope.kind,
+            actor_id=principal_id(scope),
+            details={"job_ids": job_ids, "platforms": platforms},
+        )
+        resp = {"job_ids": job_ids, "platforms": platforms}
+        guard.store_response(status=202, payload=resp)
+        return JSONResponse(status_code=202, content=resp)

@@ -216,8 +216,10 @@ def register(app: FastAPI, ctx: Any) -> None:
         token = request.cookies.get(SESSION_COOKIE, "")
         if token:
             store = _store(request)
-            store.revoke_session(hash_token(token))
+            # 감사 actor는 폐기 전에 해석해야 한다 — revoke 후에는 세션이
+            # 무효라 _session_user가 None을 반환한다.
             user = ctx._session_user(request)
+            store.revoke_session(hash_token(token))
             ctx._audit(
                 request,
                 "auth_logout",

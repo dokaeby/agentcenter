@@ -224,3 +224,32 @@ __marimo__/
 
 # runtime data
 data/
+
+# ---- agentcenter 추가 보호 규칙 (workmateboard에서 이식) ----
+# 비밀값·자격증명 — 절대 커밋 금지
+.env*
+!.env.example
+*.pem
+*credential*
+auth.json
+service-account*.json
+
+# 로컬 데이터·DB·artifact
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+data/
+
+# OS/에디터/도구 산출물
+.DS_Store
+.idea/
+node_modules/
+.serena/
+graphify-out/
+.vercel
+.playwright-mcp/
+
+# 로그
+*.log
+logs/

@@ -197,13 +197,63 @@ class IdentityStoreMixin:
         assert row is not None
         return dict(row)
 
-    def list_projects(self, organization_id: str) -> list[dict[str, Any]]:
-        rows = self._conn.execute(
-            "SELECT * FROM projects WHERE organization_id=? AND status='active'"
-            " ORDER BY created_at ASC",
-            (organization_id,),
-        ).fetchall()
-        return [dict(r) for r in rows]
+    def get_project(self, project_id: str) -> dict[str, Any] | None:
+        r = self._conn.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
+        return dict(r) if r else None
+
+    def list_projects(
+        self,
+        organization_id: str,
+        *,
+        limit: int = 50,
+        cursor: tuple[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """프로젝트 목록 — created_at,id ASC keyset 페이지(06 §응답 규약).
+
+        cursor는 라우터가 pagination.cursor_decode로 푼 (created_at,id) 튜플.
+        라우터는 has_more 판정용 +1 피크를 위해 limit+1을 넘긴다 — 클램프
+        상한은 페이지 크기(200)가 아니라 피크 포함 최대치여야 한다."""
+        from .util import _clamp_limit
+
+        n = _clamp_limit(limit, default=50, maximum=1000)
+        sql = "SELECT * FROM projects WHERE organization_id=? AND status='active'"
+        params: list[Any] = [organization_id]
+        if cursor is not None:
+            ts, pid = cursor
+            sql += " AND (created_at > ? OR (created_at = ? AND id > ?))"
+            params += [ts, ts, pid]
+        sql += " ORDER BY created_at ASC, id ASC LIMIT ?"
+        params.append(n + 1)
+        rows = self._conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows[:n]]
+
+    def update_project(
+        self,
+        project_id: str,
+        *,
+        expected_version: int,
+        name: str | None = None,
+        status: str | None = None,
+    ) -> dict[str, Any] | None:
+        """프로젝트 갱신 — version CAS. 충돌 시 None."""
+        now = _iso(_now())
+        sets = ["version=version+1", "updated_at=?"]
+        params: list[Any] = [now]
+        if name is not None:
+            sets.append("name=?")
+            params.append(name)
+        if status is not None:
+            sets.append("status=?")
+            params.append(status)
+        params += [project_id, expected_version]
+        with self.tx() as c:
+            cur = c.execute(
+                f"UPDATE projects SET {', '.join(sets)} WHERE id=? AND version=?",  # noqa: S608 — sets는 고정 컬럼명만 포함, 값은 전부 바인딩
+                params,
+            )
+            if int(getattr(cur, "rowcount", 0) or 0) == 0:
+                return None
+        return self.get_project(project_id)
 
     def create_machine(
         self,
@@ -248,6 +298,72 @@ class IdentityStoreMixin:
         out = dict(r)
         out["project_scope"] = _loads_list(out.get("project_scope") or "[]")
         return out
+
+    def list_machines(
+        self,
+        organization_id: str,
+        *,
+        limit: int = 50,
+        cursor: tuple[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """머신 목록 — created_at,id ASC keyset 페이지."""
+        from .util import _clamp_limit
+
+        n = _clamp_limit(limit, default=50, maximum=1000)
+        sql = "SELECT * FROM machines WHERE organization_id=?"
+        params: list[Any] = [organization_id]
+        if cursor is not None:
+            ts, mid = cursor
+            sql += " AND (created_at > ? OR (created_at = ? AND id > ?))"
+            params += [ts, ts, mid]
+        sql += " ORDER BY created_at ASC, id ASC LIMIT ?"
+        params.append(n + 1)
+        rows = self._conn.execute(sql, params).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows[:n]:
+            d = dict(r)
+            d["project_scope"] = _loads_list(d.get("project_scope") or "[]")
+            out.append(d)
+        return out
+
+    def update_machine(
+        self,
+        machine_id: str,
+        *,
+        expected_version: int,
+        name: str | None = None,
+        os: str | None = None,
+        os_version: str | None = None,
+        device_type: str | None = None,
+        project_scope: list[str] | None = None,
+    ) -> dict[str, Any] | None:
+        """머신 갱신 — version CAS. 충돌·미존재 시 None(호출부가 구분)."""
+        import json
+
+        now = _iso(_now())
+        sets = ["version=version+1", "updated_at=?"]
+        params: list[Any] = [now]
+        for col, val in (
+            ("name", name),
+            ("os", os),
+            ("os_version", os_version),
+            ("device_type", device_type),
+        ):
+            if val is not None:
+                sets.append(f"{col}=?")
+                params.append(val)
+        if project_scope is not None:
+            sets.append("project_scope=?")
+            params.append(json.dumps(project_scope))
+        params += [machine_id, expected_version]
+        with self.tx() as c:
+            cur = c.execute(
+                f"UPDATE machines SET {', '.join(sets)} WHERE id=? AND version=?",  # noqa: S608 — sets는 고정 컬럼명만 포함, 값은 전부 바인딩
+                params,
+            )
+            if int(getattr(cur, "rowcount", 0) or 0) == 0:
+                return None
+        return self.get_machine(machine_id)
 
     # ---- connectors / connector_enrollments ----
 

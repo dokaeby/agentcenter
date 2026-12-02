@@ -1,0 +1,148 @@
+"""enrollments 라우터 — 커넥터 등록 토큰 발급·소비 (06_API §1.2·§2).
+
+- POST /api/v1/connector-enrollments: operator+(session/api_key).
+  대상 머신을 조직 스코프에서 확인한 뒤 10분 일회용 등록 토큰을 발급한다.
+  토큰 원문은 이 응답 1회에만 포함 — DB에는 SHA-256 해시만 저장된다.
+- POST /api/v1/connectors/enroll: 등록 토큰 자체가 인증 수단 —
+  security_middleware와 csrf가 이 경로를 면제한다(app.py·csrf.py).
+  토큰은 원자적으로 1회만 소비되고 커넥터 credential 원문도 1회만 반환.
+
+멱등성 예외(06_API §1.2): 두 엔드포인트 모두 비밀(등록 토큰·자격증명)
+원문을 발급한다. "비밀 발급은 일반 멱등 응답 재생의 예외"이므로
+Idempotency-Key를 요구하지 않고, 응답 원문을 idempotency_records에
+저장하지 않는다 — 재시도는 새 등록+이전 credential 철회로 복구한다.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from ...services.connectors import enroll_with_token, issue_enrollment
+from ..deps import org_resource, principal_id, require_org
+
+
+def _parse_json_object(
+    request: Request, body: bytes, ctx: Any
+) -> tuple[dict[str, Any] | None, JSONResponse | None]:
+    try:
+        payload = json.loads(body.decode("utf-8") or "{}")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None, ctx.err(
+            422, "validation_failed", "request body must be a JSON object", request
+        )
+    if not isinstance(payload, dict):
+        return None, ctx.err(
+            422, "validation_failed", "request body must be a JSON object", request
+        )
+    return payload, None
+
+
+def register(app: FastAPI, ctx: Any) -> None:
+    @app.post("/api/v1/connector-enrollments")
+    async def create_connector_enrollment(request: Request) -> Any:
+        """운영자가 대상 머신에 묶인 일회용 등록 토큰 발급 (10분 만료)."""
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="operator")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        body = await request.body()
+        payload, err = _parse_json_object(request, body, ctx)
+        if err is not None:
+            return err
+        assert payload is not None
+        machine_id = str(payload.get("machine_id") or "").strip()
+        if not machine_id:
+            return ctx.err(
+                422,
+                "validation_failed",
+                "machine_id is required",
+                request,
+                details={"field": "machine_id"},
+            )
+        # 대상 머신은 같은 조직 스코프 — 다른 조직 머신은 404.
+        machine = org_resource(store, scope.org_id, "machine", machine_id)
+        if machine is None:
+            return ctx.err(404, "not_found", "machine not found", request)
+        token, row = issue_enrollment(
+            store,
+            scope.org_id,
+            machine_id,
+            created_by=principal_id(scope),
+        )
+        # 감사 로그에 토큰 원문을 남기지 않는다 — enrollment_id만 기록.
+        ctx._audit(
+            request,
+            "connector_enrollment_created",
+            organization_id=scope.org_id,
+            actor_type=scope.kind,
+            actor_id=principal_id(scope),
+            details={
+                "enrollment_id": row.get("id"),
+                "machine_id": machine_id,
+                "expires_at": row.get("expires_at"),
+            },
+        )
+        return JSONResponse(
+            status_code=201,
+            content={
+                "enrollment_id": row.get("id"),
+                "machine_id": machine_id,
+                "token": token,
+                "expires_at": row.get("expires_at"),
+            },
+        )
+
+    @app.post("/api/v1/connectors/enroll")
+    async def enroll_connector(request: Request) -> Any:
+        """등록 토큰 소비 → 머신 결합 connector 자격증명 발급 (1회용)."""
+        store = request.app.state.store
+        body = await request.body()
+        payload, err = _parse_json_object(request, body, ctx)
+        if err is not None:
+            return err
+        assert payload is not None
+        token = str(payload.get("token") or "").strip()
+        if not token:
+            return ctx.err(
+                422,
+                "validation_failed",
+                "token is required",
+                request,
+                details={"field": "token"},
+            )
+        result = enroll_with_token(store, token)
+        if result is None:
+            # 미존재·만료·이미 소비를 구분하지 않는다 — 토큰 오라클 방지.
+            return ctx.err(
+                401,
+                "invalid_enrollment",
+                "enrollment token is invalid, expired, or already used",
+                request,
+            )
+        connector, credential = result
+        ctx._audit(
+            request,
+            "connector_enrolled",
+            organization_id=str(connector.get("organization_id") or ""),
+            actor_type="connector",
+            actor_id=str(connector.get("id") or ""),
+            details={
+                "connector_id": connector.get("id"),
+                "machine_id": connector.get("machine_id"),
+            },
+        )
+        return JSONResponse(
+            status_code=201,
+            content={
+                "connector_id": connector.get("id"),
+                "machine_id": connector.get("machine_id"),
+                "organization_id": connector.get("organization_id"),
+                "credential": credential,
+                "recovery_epoch": connector.get("recovery_epoch") or "",
+            },
+        )

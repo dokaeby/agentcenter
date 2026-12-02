@@ -62,13 +62,20 @@ def is_loopback_request(request: Any) -> bool:
     # 리버스 프록시 뒤에서도 client.host가 127.0.0.1로 보이므로 함께 검사한다.
     headers = getattr(request, "headers", None)
     if headers is not None and any(
-        headers.get(h)
+        # 헤더 "존재"로 판정 — 값이 비어 있어도 프록시가 붙인 흔적으로 본다
+        # (fail-closed 방향: 직접 연결한 공격자가 헤더를 넣어도 비-loopback).
+        h in headers
         for h in (
             "x-forwarded-for",
             "forwarded",
             "x-real-ip",
             "cf-connecting-ip",
             "true-client-ip",
+            "via",
+            "x-original-forwarded-for",
+            "fastly-client-ip",
+            "x-cluster-client-ip",
+            "x-forwarded-host",
         )
     ):
         return False
@@ -205,6 +212,12 @@ def authorized(request: Any) -> bool:
     if not key:
         # 인증 비활성 모드 — loopback 요청만 허용한다. 무키 배포가 외부에
         # 노출되면 모든 API가 공개되던 문제를 막는다.
+        # release 모드에서 API 키·허용 이메일 모두 없으면 무키 open 모드를
+        # 아예 열지 않는다 — 같은 호스트 프록시가 forwarding 헤더 없이
+        # client.host=127.0.0.1로 보이게 하는 배포에서 전체 머신 API가
+        # 무방비로 노출되는 것을 막는다(fail-closed).
+        if production_mode() and not allowed_emails():
+            return False
         return not allowed_emails() and is_loopback_request(request)
     auth = request.headers.get("authorization", "")
     provided = request.headers.get("x-api-key", "")

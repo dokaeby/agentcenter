@@ -68,10 +68,11 @@ class PlatformStoreMixin:
         limit: int = 50,
         cursor: str | None = None,
     ) -> list[dict[str, Any]]:
-        """조직 감사 로그 조회 — recorded_at,id 내림차순 keyset 페이지."""
+        """조직 감사 로그 조회 — recorded_at,id 내림차순 keyset 페이지.
+        라우터 +1 피크를 수용하도록 상한은 페이지 크기보다 크게 둔다."""
         from .util import _clamp_limit
 
-        n = _clamp_limit(limit, default=50, maximum=200)
+        n = _clamp_limit(limit, default=50, maximum=1000)
         sql = "SELECT * FROM audit_logs WHERE organization_id=?"
         params: list[Any] = [organization_id]
         if cursor:
@@ -131,10 +132,79 @@ class PlatformStoreMixin:
 
     # ---- idempotency_records ----
 
+    # 선점(pending) 후 응답 기록까지 걸릴 수 있는 최대 시간 — 이 시간을 넘긴
+    # pending 행은 핸들러 크래시로 보고 다음 claim이 재선점한다.
+    _IDEMPOTENCY_PENDING_STALE_SECONDS = 600
+
     @staticmethod
     def hash_request_body(body: str) -> str:
         """멱등성 body hash — 정규화된 요청 본문의 SHA-256."""
         return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+    def idempotency_claim(
+        self,
+        principal_id: str,
+        route: str,
+        key_hash: str,
+        body_hash: str,
+        *,
+        ttl_hours: int = 24,
+    ) -> dict[str, Any]:
+        """멱등 키 원자 선점 — 동시 동일 요청의 이중 실행을 막는다(06 §1.2).
+
+        반환 {"state": "claimed", "row": pending 행} — 호출부는 핸들러
+        실행 후 idempotency_store로 응답을 채운다.
+        반환 {"state": "existing", "row": 기존 행} — body_hash 비교와
+        response_status(없으면 처리 중) 판정은 호출부 책임.
+
+        같은 tx에서 만료 행과 stale pending 행을 제거하므로 TTL 경과 후
+        동일 키 재사용이 영구 실패로 굳는 일도 없다."""
+        now = _now()
+        now_iso = _iso(now)
+        stale_iso = _iso(now - timedelta(seconds=self._IDEMPOTENCY_PENDING_STALE_SECONDS))
+        iid = _new_id()
+        exp = now + timedelta(hours=ttl_hours)
+        with self.tx(immediate=True) as c:
+            c.execute(
+                "DELETE FROM idempotency_records WHERE principal_id=? AND route=?"
+                " AND key_hash=? AND (expires_at<=?"
+                " OR (response_status IS NULL AND created_at<=?))",
+                (principal_id, route, key_hash, now_iso, stale_iso),
+            )
+            existing = c.execute(
+                "SELECT * FROM idempotency_records WHERE principal_id=? AND route=? AND key_hash=?",
+                (principal_id, route, key_hash),
+            ).fetchone()
+            if existing is not None:
+                return {"state": "existing", "row": dict(existing)}
+            # INSERT OR IGNORE — PG는 ON CONFLICT DO NOTHING으로 번역된다.
+            # 경합으로 상대가 먼저 넣었으면 rowcount=0이고 아래 재조회가
+            # 상대의 pending 행을 existing으로 돌려준다.
+            cur = c.execute(
+                "INSERT OR IGNORE INTO idempotency_records(id,principal_id,route,"
+                "key_hash,body_hash,resource_id,response_status,"
+                "redacted_response,expires_at,created_at)"
+                " VALUES(?,?,?,?,?,? ,NULL,'',?,?)",
+                (
+                    iid,
+                    principal_id,
+                    route,
+                    key_hash,
+                    body_hash,
+                    "",
+                    _iso(exp),
+                    now_iso,
+                ),
+            )
+            row = c.execute(
+                "SELECT * FROM idempotency_records WHERE principal_id=? AND route=? AND key_hash=?",
+                (principal_id, route, key_hash),
+            ).fetchone()
+            assert row is not None
+            d = dict(row)
+            if int(getattr(cur, "rowcount", 0) or 0) == 0 or d.get("id") != iid:
+                return {"state": "existing", "row": d}
+            return {"state": "claimed", "row": d}
 
     def idempotency_lookup(
         self, principal_id: str, route: str, key_hash: str
@@ -164,29 +234,49 @@ class PlatformStoreMixin:
         iid = _new_id()
         now = _now()
         exp = now + timedelta(hours=ttl_hours)
-        try:
-            with self.tx() as c:
-                c.execute(
-                    "INSERT INTO idempotency_records(id,principal_id,route,key_hash,"
-                    "body_hash,resource_id,response_status,redacted_response,"
-                    "expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                    (
-                        iid,
-                        principal_id,
-                        route,
-                        key_hash,
-                        body_hash,
-                        resource_id,
-                        response_status,
-                        redacted_response,
-                        _iso(exp),
-                        _iso(now),
-                    ),
-                )
-        except self._integrity_errors:
-            # UNIQUE(principal,route,key_hash) 충돌 — 호출부가 lookup으로
-            # 기존 레코드를 확인하고 body_hash를 비교해 409/재생을 결정한다.
-            pass
+        exp_iso = _iso(exp)
+        now_iso = _iso(now)
+        with self.tx() as c:
+            # idempotency_claim이 만든 pending 행을 완성 — 응답이 아직 없는
+            # 행만 갱신해, 선점 후 다른 요청이 재생/충돌 판정한 행을 덮지 않는다.
+            cur = c.execute(
+                "UPDATE idempotency_records SET body_hash=?, resource_id=?,"
+                " response_status=?, redacted_response=?, expires_at=?"
+                " WHERE principal_id=? AND route=? AND key_hash=?"
+                " AND response_status IS NULL",
+                (
+                    body_hash,
+                    resource_id,
+                    response_status,
+                    redacted_response,
+                    exp_iso,
+                    principal_id,
+                    route,
+                    key_hash,
+                ),
+            )
+            if int(getattr(cur, "rowcount", 0) or 0) > 0:
+                return iid
+            # pending 행이 없으면(claim 없이 직접 호출·만료 정리 경합)
+            # 새 레코드로 기록 — UNIQUE 충돌은 OR IGNORE가 흡수한다.
+            c.execute(
+                "INSERT OR IGNORE INTO idempotency_records(id,principal_id,route,"
+                "key_hash,body_hash,resource_id,response_status,"
+                "redacted_response,expires_at,created_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (
+                    iid,
+                    principal_id,
+                    route,
+                    key_hash,
+                    body_hash,
+                    resource_id,
+                    response_status,
+                    redacted_response,
+                    exp_iso,
+                    now_iso,
+                ),
+            )
         return iid
 
     def purge_expired_idempotency(self) -> int:

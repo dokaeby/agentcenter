@@ -40,6 +40,21 @@ class Settings(BaseSettings):
     session_idle_days: int = 7  # 0=유휴 만료 비활성
     max_sessions: int = 10  # 사용자당 동시 세션 상한, <=0=무제한
 
+    # artifact blob 저장 루트 — artifact_refs.storage_key의 실제 파일 위치
+    artifact_root: Path = Path("data/artifacts")
+
+    # skillRadar — GitHub 수집 + LLM 요약 파이프라인 (radar/service.py)
+    llm_base_url: str = ""  # AGENTCENTER_LLM_BASE_URL — OpenAI 호환 엔드포인트
+    llm_api_key: str = ""  # AGENTCENTER_LLM_API_KEY — 로그 출력 금지
+    llm_model: str = ""  # AGENTCENTER_LLM_MODEL — 요약(summarize)용 모델
+    llm_judge_model: str = ""  # AGENTCENTER_LLM_JUDGE_MODEL — 분류/검증용 (비우면 llm_model)
+    github_token: str = ""  # AGENTCENTER_GITHUB_TOKEN — GitHub API 인증 (로그 출력 금지)
+    radar_platforms: str = "claude,chatgpt,gemini"  # 쉼표 구분 수집 플랫폼
+    radar_per_query: int = 10  # GitHub search 쿼리당 결과 수
+    radar_max_repos: int = 30  # dedupe 후 LLM 처리 상한(TOP_K와 min)
+    radar_max_llm_calls: int = 60  # 파이프라인 1회 실행의 LLM 호출 상한(예산 가드)
+    mymemory_translate: bool = True  # ko 요약 번역 폴백(MyMemory 외부 API) — 0이면 비활성
+
     # OIDC SSO 로그인 — issuer/client_id가 비어 있으면 /api/v1/auth/oidc/* 비활성.
     # 실제 인증 경로는 services.oidc가 os.environ을 직접 읽는다
     # (테스트 monkeypatch 호환 — jobMate와 동일 컨벤션).
