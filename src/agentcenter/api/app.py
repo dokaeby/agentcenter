@@ -346,7 +346,7 @@ def create_app(
 
     _web_dist = Path(__file__).resolve().parents[3] / "web" / "dist"
     if _web_dist.is_dir():
-        app.mount("/agentcenter", StaticFiles(directory=_web_dist, html=True), name="web_app")
+        app.mount("/app", StaticFiles(directory=_web_dist, html=True), name="web_app")
     return app
 
 
