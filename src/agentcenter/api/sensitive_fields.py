@@ -11,9 +11,15 @@ import re
 from typing import Any
 
 # token/secret/password/api_key/credential/authorization을 포함하는
-# 필드명을 비밀로 취급한다.
+# 필드명을 비밀로 취급한다. grant 계열은 write_grant·grant_token 등
+# grant '원문'만 마스킹한다 — grant_id·grant_state·grant_expires_at 같은
+# 비밀이 아닌 연결·상태 필드는 FR-017(grant_id·수행 시각의 결과·감사
+# 연결 요구) 때문에 마스킹하면 안 되므로 식별자 접미사를 제외한다.
 _SECRET_FIELD_RE = re.compile(
-    r"(?i)(token|secret|password|api[_-]?key|private[_-]?key|credential|authorization)"
+    r"(?i)(token|secret|password|api[_-]?key|private[_-]?key|credential|authorization"
+    r"|write[_-]?grant"
+    r"|grant[_-]?(?:token|secret|key|value|jwt|bearer|code)"
+    r"|(?<![a-z])grants?$)"
 )
 
 

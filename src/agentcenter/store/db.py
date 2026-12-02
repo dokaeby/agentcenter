@@ -24,6 +24,7 @@ from .catalog import CatalogStoreMixin
 from .catalog_domain import CatalogDomainStoreMixin
 from .identity import IdentityStoreMixin
 from .migrations import MigrationStoreMixin
+from .operations_domain import OperationsDomainStoreMixin
 from .pg_dialect import _is_pg_dsn, _PGConn
 from .pg_dialect import _pg_translate as _pg_translate
 from .platform import PlatformStoreMixin
@@ -47,6 +48,7 @@ class Store(
     QueueStoreMixin,
     CatalogStoreMixin,
     CatalogDomainStoreMixin,
+    OperationsDomainStoreMixin,
     RadarStoreMixin,
 ):
     """동기 store. path가 postgres(ql):// DSN이면 PostgreSQL, 아니면 SQLite 파일."""

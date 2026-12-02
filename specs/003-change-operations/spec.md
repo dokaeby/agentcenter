@@ -85,7 +85,7 @@
 
 ### Functional Requirements
 
-- **FR-001**: 시스템은 `POST /operations`로 `action:install|remove|enable|disable|disconnect|merge_apply`의 ChangeOperation을 생성하고 `plan_hash`·`expected_version`·대상별 `expected_configuration_hash`를 고정해야 한다.
+- **FR-001**: 시스템은 `POST /operations`로 `action:install|remove|enable|disable|disconnect|merge_apply`의 ChangeOperation을 생성하고 `plan_hash`·`expected_version`·대상별 `expected_configuration_hash`를 고정해야 한다. **`merge_apply`는 M4로 연기**한다 — M3 구현의 action enum(`services/operations.py` ACTIONS)은 `install|remove|enable|disable|disconnect` 5종만 수용하고 `merge_apply` 요청은 422 `validation_failed`를 반환한다(아래 [DEFER] 참조).
 - **FR-002**: 변경 상태 기계는 `planned → scanning → awaiting_approval → applying → verifying → completed`와 `blocked/failed/cancelled/partial/rollback_pending/rolled_back`을 지원하고 허용되지 않은 전이를 거부해야 한다(04 §1.1, 07 §6).
 - **FR-003**: 승인은 `pending/approved/rejected/expired/invalidated` 상태를 가지며 plan_hash·대상·권한·scope·asset hash·예상 구성·만료(기본 24시간안)를 결합해야 한다. 계획 수정 시 기존 승인은 `invalidated`가 되고 새 planned 작업이 된다.
 - **FR-004**: 스캔 실패·`timed_out`·위험 `unknown`·완전성 `partial/unknown`은 자동 적용을 차단해야 한다.
@@ -142,3 +142,13 @@
 - **[NEEDS CLARIFICATION: 팀 환경 요청/승인 분리 정책]** 개인 자기 승인 허용 여부가 조직 정책으로 명시돼야 하며 기본값 미정(05 §2, 03 §6).
 - **[NEEDS CLARIFICATION: capability 실측 레코드]** Windows Skill install/remove의 `verified_auto` 조합은 IT-022 실험 후에만 확정 가능. 현재 capability 테이블은 비어 있다고 가정.
 - **[NEEDS CLARIFICATION: authorize-write grant TTL 수치]** "짧은 만료"의 구체 TTL과 단계 저널 보존 기간은 구현 시 운영 설정으로 확정(17 §4).
+
+## [DEFER] 후속 이관·미해결 발견 (구현 리뷰 반영)
+
+- **[DEFER: merge_apply action]** FR-001의 action enum에 `merge_apply`가 포함되나 M3 구현 범위는 `install|remove|enable|disable|disconnect` 5종이다 — `merge_apply`는 다중 대상·머지 계획이 필요한 M4 범위로 연기하며 요청 시 422를 반환한다.
+- **[DEFER: nullable 필드 직렬화]** `GET /operations`·`GET /operations/{id}` 응답의 nullable 계약 필드(`merge_proposal_id`·`parent_operation_id`·`client_id`·`project_id`·`before_ref`·`after_ref` 등)는 NULL 대신 `""`로 직렬화한다 — NULL과 빈 문자열의 구분이 필요한 클라이언트 요구가 생기면 후속 스펙에서 조정한다(`api/routers/operations.py` `_operation_json`의 DEFER 주석과 동일 편차).
+- **[DEFER: `GET /operations`의 client_id 필터 부재]** 목록 필터는 organization·`machine_id`·`project_id`·`status`·`action`이다 — FR-014의 "조직·프로젝트·머신 scope" 해석상 client_id 단독 필터는 대상 범위가 아니므로 제공하지 않는다. client 단위 필터링 요구가 확인되면 후속 스펙에서 추가한다.
+- **[DEFER: apply 202 응답에 job_id 없음]** apply는 요청 트랜잭션 안에서 상태 CAS·commands 원장·outbox를 원자 커밋하는 동기 디스패치라 job 행이 존재하지 않는다 — 202 응답은 `{operation, approval, commands}`를 반환하고 진행 관측은 `GET /operations/{id}`·커넥터의 `GET /connectors/{id}/commands` 폴링으로 한다. scan의 202 `{job_id}`와 응답 형태가 다른 것은 의도된 차이다.
+- **[DEFER: `GET /connectors/{id}/commands` 폴링 rate limit 부재]** 커넥터 명령 폴링에 전용 rate limit이 없다 — 인증·조직 스코프·limit 상한(200)·keyset cursor로 완화되나 대량 폴링 어뷰징은 ops hardening(인증 레이트 리밋·커넥터별 쿼터) 후속 항목으로 남긴다(17_운영_보안_가이드 체크리스트).
+- **[미해결: `expire_stale_approvals` 경계·범위]** `store.expire_stale_approvals`는 `decision='pending'`이고 `expires_at < now`(strict)인 행만 스윕한다 — `expires_at == now` 경계와 `approved` 행의 만료는 스윕 대상이 아니다. 경계 오차는 apply/execute 사용 시점 판정(`approval_is_expired`, `<=`)이 커버하므로 실해는 없으나, 스윕 기준(`<` vs `<=`)과 approved 만료 스윕 여부는 후속 검토 사항이다.
+- **[미해결: `find_apply_approval`의 만료 미필터]** `services/approvals.find_apply_approval`은 `decision='approved'`·purpose=apply·plan_hash 일치 후보 중 만료 여부를 걸러내지 않고 최신 행을 반환한다 — 만료된 최신 승인과 더 오래된 유효 승인이 공존하면 dispatch가 최신(만료) 승인을 선택해 `approval_expired`+`blocked`로 수렴한다(US1 AC-4의 보수적 동작). "만료 승인 건너뛰고 유효 승인 사용"으로 바꿀지는 정책 결정 사항으로 남긴다.

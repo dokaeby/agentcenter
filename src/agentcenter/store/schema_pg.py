@@ -397,12 +397,91 @@ CREATE TABLE IF NOT EXISTS operation_targets (
   before_ref TEXT NOT NULL DEFAULT '',
   after_ref TEXT NOT NULL DEFAULT '',
   result TEXT NOT NULL DEFAULT '{}',
+  -- spec 003 fix-diff R1 — 복원 대상 행(kind='rollback_target')의 원본
+  -- apply target 결합. 빈 문자열이 아닌 행에만 부분 UNIQUE를 적용해
+  -- PG 다중 인스턴스의 동시 rollback execute가 같은 원본 target에
+  -- 복원 target을 중복 생성하는 것을 DB 차원에서 차단한다.
+  rollback_source_target_id TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_operation_targets_op
   ON operation_targets(organization_id, operation_id);
 CREATE INDEX IF NOT EXISTS idx_operation_targets_machine
   ON operation_targets(organization_id, machine_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_operation_targets_rollback_source
+  ON operation_targets(operation_id, rollback_source_target_id)
+  WHERE rollback_source_target_id <> '';
+
+-- ---- 승인·명령·쓰기 권한 원장 (07_DB_설계서 §6, spec 003) ----
+-- approvals — purpose=apply/rollback, decision=pending/approved/rejected/
+-- expired/invalidated. 승인 CAS는 decision='pending' 조건 UPDATE로 수행.
+CREATE TABLE IF NOT EXISTS approvals (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  operation_id TEXT NOT NULL,
+  purpose TEXT NOT NULL DEFAULT 'apply',
+  plan_hash TEXT NOT NULL DEFAULT '',
+  expected_version INTEGER NOT NULL DEFAULT 0,
+  decision TEXT NOT NULL DEFAULT 'pending',
+  requested_by TEXT NOT NULL DEFAULT '',
+  decided_by TEXT NOT NULL DEFAULT '',
+  expires_at TEXT NOT NULL DEFAULT '',
+  decided_at TEXT,
+  scope_snapshot TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_approvals_op
+  ON approvals(organization_id, operation_id, decision, expires_at);
+
+-- commands — 대상별 명령. (connector_id,operation_target_id) UNIQUE로
+-- 이중 발행을 막는다(07 §8 — 도메인 중복 키는 멱등 캐시와 무관하게 유지).
+-- fencing_token은 claim마다 +1, 종료/결과 반영은 현재 token 조건.
+CREATE TABLE IF NOT EXISTS commands (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  operation_target_id TEXT NOT NULL DEFAULT '',
+  connector_id TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL DEFAULT '',
+  payload_hash TEXT NOT NULL DEFAULT '',
+  authorization_ref TEXT NOT NULL DEFAULT '',
+  recovery_epoch INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'queued',
+  lease_owner TEXT,
+  lease_until TEXT,
+  fencing_token INTEGER NOT NULL DEFAULT 0,
+  result_ref TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(connector_id, operation_target_id)
+);
+CREATE INDEX IF NOT EXISTS idx_commands_connector
+  ON commands(connector_id, status, lease_until);
+CREATE INDEX IF NOT EXISTS idx_commands_target
+  ON commands(organization_id, operation_target_id);
+
+-- command_write_authorizations — authorize-write가 발급하는 단일 단계
+-- write_grant 원장. (command_id,step_key) UNIQUE로 완료 단계 재발급 차단.
+-- grant 원문 대신 검증 참조(plan_hash·configuration_hash·fence·epoch)만 저장.
+CREATE TABLE IF NOT EXISTS command_write_authorizations (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  command_id TEXT NOT NULL,
+  step_key TEXT NOT NULL DEFAULT '',
+  purpose TEXT NOT NULL DEFAULT '',
+  plan_hash TEXT NOT NULL DEFAULT '',
+  configuration_hash TEXT NOT NULL DEFAULT '',
+  fencing_token INTEGER NOT NULL DEFAULT 0,
+  recovery_epoch INTEGER NOT NULL DEFAULT 1,
+  expires_at TEXT NOT NULL DEFAULT '',
+  result_ref TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'issued',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(command_id, step_key)
+);
+CREATE INDEX IF NOT EXISTS idx_cwa_command
+  ON command_write_authorizations(organization_id, command_id);
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,

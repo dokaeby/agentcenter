@@ -8,6 +8,7 @@ domain 마이그레이션은 기능 구현 단계에서 추가한다.
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -74,7 +75,71 @@ class MigrationStoreMixin:
         전체 컬럼을 만든다. foundation 스키마는 인덱스 의존 지연 컬럼이
         없으므로 현재는 no-op이지만, 향후 도메인 테이블 추가 시 같은
         패턴을 사용한다."""
-        return
+        tables = self._existing_tables()
+        if "operation_targets" not in tables:
+            # 신규 DB — SCHEMA/SCHEMA_PG가 컬럼과 부분 UNIQUE 인덱스를
+            # 함께 만든다.
+            return
+        # spec 003 fix-diff R1 — 기존 DB의 operation_targets에
+        # rollback_source_target_id 컬럼을 보강한다. SCHEMA의 부분 UNIQUE
+        # 인덱스(idx_operation_targets_rollback_source)가 이 컬럼을
+        # 참조하므로, 컬럼 추가는 반드시 스키마 스크립트보다 먼저다 —
+        # 아니면 인덱스 생성이 'no such column'으로 실패해 부팅이 멈춘다.
+        self._ensure_columns(
+            "operation_targets",
+            {"rollback_source_target_id": "TEXT NOT NULL DEFAULT ''"},
+        )
+        self._backfill_rollback_source_targets()
+
+    def _backfill_rollback_source_targets(self) -> None:
+        """기존 복원 target 행의 result JSON에서 source_target_id를 새 컬럼으로
+        백필한다 — 부분 UNIQUE 인덱스가 과거 execute가 만든 행도 포착하게
+        한다.
+
+        같은 (operation_id, source_target_id)에 복수의 kind='rollback_target'
+        행이 이미 존재하면(과거 동시 execute 경합의 산물) UNIQUE 인덱스 생성이
+        실패하므로, list_operation_targets와 같은 created_at,id ASC 순서의
+        마지막 행만 canonical로 삼고 나머지는 컬럼을 비워 둔다(인덱스 대상
+        제외 — 재사용 판독은 result JSON 마커가 계속 담당한다). JSON 파싱은
+        Python에서 수행해 비JSON result 행이 마이그레이션을 깨지 않게 한다."""
+        try:
+            rows = self._conn.execute(
+                "SELECT id, operation_id, result FROM operation_targets"
+                " ORDER BY created_at ASC, id ASC"
+            ).fetchall()
+        except Exception as e:
+            logger.warning("rollback_source_target_id backfill scan failed: %s", e)
+            return
+        best: dict[tuple[str, str], tuple[str, str]] = {}
+        for row in rows:
+            raw = row["result"]
+            try:
+                res = json.loads(str(raw or "") or "{}")
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(res, dict) or res.get("kind") != "rollback_target":
+                continue
+            source = str(res.get("source_target_id") or "")
+            if not source:
+                continue
+            key = (str(row["operation_id"] or ""), source)
+            # 뒤에 오는 행이 덮어쓴다 — dict 대입으로 마지막 행이 남는다.
+            best[key] = (str(row["id"]), source)
+        if not best:
+            return
+        try:
+            with self.tx() as c:
+                for target_id, source in best.values():
+                    c.execute(
+                        "UPDATE operation_targets SET rollback_source_target_id=?"
+                        " WHERE id=? AND rollback_source_target_id=''",
+                        (source, target_id),
+                    )
+            logger.info(
+                "rollback_source_target_id backfilled rows=%d", len(best)
+            )
+        except Exception as e:
+            logger.warning("rollback_source_target_id backfill failed: %s", e)
 
     # ---- schema_migrations 버전 bookkeeping ----
     # 실제 업그레이드 메커니즘은 여전히 각 _migrate_*의 멱등 ALTER이다.

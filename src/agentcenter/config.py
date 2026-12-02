@@ -87,6 +87,14 @@ class Settings(BaseSettings):
     # (services.oidc가 아니라 security.email_allowed가 os.environ을 읽는다)
     allowed_emails: str = ""  # AGENTCENTER_ALLOWED_EMAILS
 
+    # 변경·복구 원장 (spec 003) — 승인 TTL·명령 lease·복구 세대.
+    # recovery_epoch는 DB 백업과 독립된 운영 설정 — DB 복원으로 과거
+    # 세대의 승인·명령·write_grant가 부활하지 않게 한다(FR-013).
+    recovery_epoch: int = 1  # AGENTCENTER_RECOVERY_EPOCH
+    write_grant_ttl_seconds: int = 300  # authorize-write grant 유효 시간
+    approval_ttl_hours: int = 24  # 승인 pending 만료 (07 §6 기본안)
+    command_lease_seconds: int = 120  # commands claim lease
+
 
 def configure_logging(settings: Settings) -> None:
     """mode별 로깅 레벨. debug=DEBUG, release=INFO (DEBUG 출력 숨김).

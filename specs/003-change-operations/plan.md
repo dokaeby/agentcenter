@@ -128,8 +128,9 @@ tests/
 ### 5. 멱등·오류·로그
 
 - 모든 상태 변경 POST에 `Idempotency-Key` 필수: `idempotency_records` UNIQUE(principal,route,key_hash)+body_hash, 동일 본문 재생·상이 본문 409. credential 원문은 캐시에 저장 금지.
-- 오류 envelope `{error:{code,message,request_id,details}}`, 코드: `plan_hash_mismatch, approval_expired, configuration_drift, stale_fence, shared_dependency, idempotency_conflict, connector_revoked, unsupported_capability, incomplete_scan, cursor_expired` 등.
-- 감사: `audit_logs` append-only, actor_type(요청자/결정자/수행자 분리), 승인·거절·만료·무효화·claim·grant 발급·결과·복구 전부 기록. 토큰·이메일 원문·개인 경로 마스킹(IT-021, UT-030).
+- 오류 envelope `{error:{code,message,request_id,details}}`, 코드: `plan_hash_mismatch, approval_expired, configuration_drift, stale_fence, shared_dependency, idempotency_conflict, connector_revoked, unsupported_capability, incomplete_scan, cursor_expired` 등. `connector_revoked`·`unsupported_capability`는 입력 검증이 아닌 apply/authorize-write 시점의 정책·상태 충돌로 **409**를 반환한다(spec.md [DEFER] 절의 오류 표와 `api/errors.py` 주석 참조).
+- 감사: `audit_logs` append-only, actor_type(요청자/결정자/수행자 분리), 승인·거절·만료·무효화·claim·grant 발급·결과·복구 전부 기록. 토큰·이메일 원문·개인 경로 마스킹(IT-021, UT-030). `write_grant` 등 grant 원문 필드도 `api/sensitive_fields.py`의 비밀 필드 패턴으로 마스킹한다(grant_id 등 비밀이 아닌 연결 필드는 제외).
+- action enum은 M3에서 `install|remove|enable|disable|disconnect` 5종 — `merge_apply`는 M4로 연기(spec.md FR-001·[DEFER] 참조).
 
 ## Complexity Tracking
 

@@ -907,6 +907,25 @@ class CatalogDomainStoreMixin:
         ).fetchone()
         return dict(r) if r else None
 
+    def get_change_operation_for_update(
+        self, operation_id: str
+    ) -> dict[str, Any] | None:
+        """tx 내 operation 행 잠금 조회 — 반드시 store.tx() 안에서 호출.
+
+        PG는 SELECT ... FOR UPDATE로 행 락을 잡아 같은 operation의
+        check-then-act(rollback prepare/execute의 승인·복원 target
+        재사용 판독)를 다중 인스턴스에서 직렬화한다 — 잠금을 기다리는
+        후행 트랜잭션은 커밋된 최신 행을 다시 읽는다(read committed의
+        문장 단위 스냅샷). UPDATE/DELETE도 같은 행 락에 걸리므로 다른
+        쓰기 경로와도 직렬화된다. SQLite는 FOR UPDATE를 지원하지 않으므로
+        tx(immediate=True)의 쓰기 잠금이 같은 역할을 한다 — 일반 SELECT로
+        충분하다(같은 커넥션·같은 트랜잭션이라 자기 쓰기도 보인다)."""
+        sql = "SELECT * FROM change_operations WHERE id=?"
+        if getattr(self, "_pg", False):
+            sql += " FOR UPDATE"
+        r = self._conn.execute(sql, (operation_id,)).fetchone()
+        return dict(r) if r else None
+
     def list_change_operations(
         self,
         organization_id: str,
@@ -981,7 +1000,8 @@ class CatalogDomainStoreMixin:
                     "INSERT INTO operation_targets(id,organization_id,operation_id,"
                     "machine_id,client_id,project_id,scope,expected_snapshot_id,"
                     "expected_configuration_hash,status,before_ref,after_ref,"
-                    "result,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "result,rollback_source_target_id,created_at)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         tid,
                         org_id,
@@ -996,6 +1016,10 @@ class CatalogDomainStoreMixin:
                         str(entry.get("before_ref") or ""),
                         str(entry.get("after_ref") or ""),
                         _json_obj(entry.get("result")),
+                        # spec 003 fix-diff R1 — 복원 target의 원본 target
+                        # 결합. 비어 있지 않으면 부분 UNIQUE가 같은
+                        # (operation_id, source)의 중복 생성을 차단한다.
+                        str(entry.get("rollback_source_target_id") or ""),
                         now,
                     ),
                 )
