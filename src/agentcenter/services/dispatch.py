@@ -46,6 +46,7 @@ from typing import Any, NoReturn
 
 from ..adapters.capability import capability_allows_write
 from ..config import Settings
+from ..ops import recovery_epoch as epoch_ctl
 from ..store.db import Store
 from . import approvals as approval_svc
 from .operations import (
@@ -148,7 +149,9 @@ def _recheck_scope_full(
     # FR-013 — connector에 기록된 복구 세대가 현재 운영 epoch와 다르면
     # 과거 세대의 연결로 간주해 차단한다(빈 값은 미기록 — 호환을 위해 허용).
     conn_epoch = str(connector.get("recovery_epoch") or "").strip()
-    current_epoch = str(getattr(settings, "recovery_epoch", 1))
+    # 체크 시점에 제어 저장소를 다시 읽는다 — settings.recovery_epoch은
+    # 프로세스 시작 스냅샷이라 복원 후 bump를 놓친다(15 §7).
+    current_epoch = str(epoch_ctl.current_epoch(settings))
     if conn_epoch and conn_epoch != current_epoch:
         raise DispatchError(
             "recovery_epoch_mismatch",
@@ -437,9 +440,7 @@ def apply_operation(
                             action=str(op.get("action") or ""),
                             payload_hash=op_plan_hash,
                             authorization_ref=str(approval.get("id") or ""),
-                            recovery_epoch=int(
-                                getattr(settings, "recovery_epoch", 1) or 1
-                            ),
+                            recovery_epoch=int(epoch_ctl.current_epoch(settings) or 1),
                             status="queued",
                         )
                 except store._integrity_errors:
@@ -478,9 +479,7 @@ def apply_operation(
                     "approval_id": approval.get("id"),
                     "plan_hash": op_plan_hash,
                     "command_ids": command_ids,
-                    "recovery_epoch": int(
-                        getattr(settings, "recovery_epoch", 1) or 1
-                    ),
+                    "recovery_epoch": int(epoch_ctl.current_epoch(settings) or 1),
                     "request_id": request_id,
                 },
                 decision="applying",

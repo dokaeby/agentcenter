@@ -42,6 +42,7 @@ import secrets
 from datetime import timedelta
 from typing import Any
 
+from ..ops import recovery_epoch as epoch_ctl
 from ..security import hash_token
 from ..store.db import Store
 from ..store.util import _dt, _iso, _now
@@ -219,7 +220,8 @@ def _check_fence_and_lease(command: dict[str, Any], fencing_token: int) -> None:
 
 def _check_epoch(command: dict[str, Any], settings: Any, body_epoch: int) -> None:
     """command·요청·운영 설정의 recovery_epoch 삼중 일치 (FR-013)."""
-    current = _parse_epoch(getattr(settings, "recovery_epoch", 1))
+    # 체크 시점에 제어 저장소 재조회 — settings 스냅샷은 복원 후 bump를 놓친다.
+    current = _parse_epoch(epoch_ctl.current_epoch(settings))
     command_epoch = _parse_epoch(command.get("recovery_epoch"))
     if current is None or command_epoch != current or body_epoch != current:
         raise WriteGrantError(

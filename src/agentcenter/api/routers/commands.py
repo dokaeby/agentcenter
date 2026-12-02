@@ -39,6 +39,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from ...ops import recovery_epoch as epoch_ctl
 from ...services import results as results_svc
 from ...services import writegrants as writegrants_svc
 from ..deps import principal_id, require_org
@@ -284,7 +285,8 @@ def register(app: FastAPI, ctx: Any) -> None:
             command_epoch = int(command.get("recovery_epoch") or 0)
         except (TypeError, ValueError):
             command_epoch = -1
-        if command_epoch != int(getattr(settings, "recovery_epoch", 1) or 1):
+        # 체크 시점에 제어 저장소 재조회 — settings 스냅샷은 복원 후 bump를 놓친다.
+        if command_epoch != int(epoch_ctl.current_epoch(settings) or 1):
             return ctx.err(
                 409,
                 "recovery_epoch_mismatch",

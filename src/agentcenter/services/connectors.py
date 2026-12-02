@@ -17,6 +17,7 @@ from __future__ import annotations
 import secrets
 from typing import Any
 
+from ..ops import recovery_epoch as epoch_ctl
 from ..security import hash_token, new_api_key
 from ..store.db import Store
 
@@ -47,7 +48,12 @@ def issue_enrollment(
     return token, row
 
 
-def enroll_with_token(store: Store, plain_token: str) -> tuple[dict[str, Any], str] | None:
+def enroll_with_token(
+    store: Store,
+    plain_token: str,
+    *,
+    settings: Any = None,
+) -> tuple[dict[str, Any], str] | None:
     """등록 토큰 소비 → 커넥터 자격증명 발급.
 
     반환: (connector 행, credential 평문) — 평문은 이 응답에 1회만
@@ -66,10 +72,15 @@ def enroll_with_token(store: Store, plain_token: str) -> tuple[dict[str, Any], s
         if enrollment is None:
             return None
         credential_plain, _prefix, credential_hash = new_api_key()
+        # 등록 시점의 recovery_epoch를 credential에 결합한다 — 복원으로
+        # epoch가 상승하면 이 credential은 dispatch의 epoch 검사에서
+        # 차단된다(빈 값='미기록'으로 두면 과거 세대 credential이 새
+        # epoch의 command를 claim할 수 있다 — 15 §7).
         connector = store.create_connector(
             str(enrollment["organization_id"]),
             str(enrollment["machine_id"]),
             credential_hash,
+            recovery_epoch=str(epoch_ctl.current_epoch(settings) or 1),
         )
     return connector, credential_plain
 

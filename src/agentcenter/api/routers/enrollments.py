@@ -115,7 +115,9 @@ def register(app: FastAPI, ctx: Any) -> None:
                 request,
                 details={"field": "token"},
             )
-        result = enroll_with_token(store, token)
+        result = enroll_with_token(
+            store, token, settings=request.app.state.settings
+        )
         if result is None:
             # 미존재·만료·이미 소비를 구분하지 않는다 — 토큰 오라클 방지.
             return ctx.err(

@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     allow_ephemeral_db: bool = False
     # debug: 개발(SQLite 허용·docs 노출) / release: 운영(fail-fast·docs 차단)
     mode: Literal["debug", "release"] = "debug"
+    # 환경 구분 계약 변수(16 §4 AGENTCENTER_ENV) — production|prod|ops 값은
+    # release 모드를 강제한다(개발 인증 경로 차단과 동일 효과).
+    env: str = "dev"
 
     # API 서버
     port: int = 8000
@@ -91,6 +94,10 @@ class Settings(BaseSettings):
     # recovery_epoch는 DB 백업과 독립된 운영 설정 — DB 복원으로 과거
     # 세대의 승인·명령·write_grant가 부활하지 않게 한다(FR-013).
     recovery_epoch: int = 1  # AGENTCENTER_RECOVERY_EPOCH
+    # 복구 세대 외부 제어 저장소 경로(15 §7, FR-OPS-009) — 설정 시
+    # recovery_epoch 정수 대신 이 파일이 epoch의 원천이 된다
+    # (ops/recovery_epoch.py). DB와 다른 볼륨/시크릿 경로여야 한다.
+    recovery_epoch_file: str = ""  # AGENTCENTER_RECOVERY_EPOCH_FILE
     write_grant_ttl_seconds: int = 300  # authorize-write grant 유효 시간
     approval_ttl_hours: int = 24  # 승인 pending 만료 (07 §6 기본안)
     command_lease_seconds: int = 120  # commands claim lease
@@ -110,9 +117,13 @@ def configure_logging(settings: Settings) -> None:
 
 
 def database_dsn(settings: Settings) -> str:
-    """Store에 넘길 DSN/경로. Postgres 호스팅의 POSTGRES_URL도 인식."""
+    """Store에 넘길 DSN/경로. Postgres 호스팅의 POSTGRES_URL도 인식.
+
+    DATABASE_URL은 16 §4 계약의 앱 DB 비밀 참조(DATABASE_URL_FILE →
+    DATABASE_URL)가 해석된 값 — ops/secrets.py 별칭표 경유."""
     dsn = (
         settings.database_url
+        or os.environ.get("DATABASE_URL", "")
         or os.environ.get("POSTGRES_URL", "")
         or os.environ.get("POSTGRES_PRISMA_URL", "")
     )
@@ -122,9 +133,10 @@ def database_dsn(settings: Settings) -> str:
 
 
 def has_pg_dsn(settings: Settings) -> bool:
-    """Store가 PostgreSQL을 쓰는지 — DSN 3종 우선순위와 동일."""
+    """Store가 PostgreSQL을 쓰는지 — DSN 4종 우선순위와 동일."""
     return bool(
         settings.database_url
+        or os.environ.get("DATABASE_URL", "")
         or os.environ.get("POSTGRES_URL", "")
         or os.environ.get("POSTGRES_PRISMA_URL", "")
     )
@@ -151,13 +163,33 @@ def _enforce_production_db(settings: Settings) -> None:
     )
 
 
+def _enforce_production_env(settings: Settings) -> None:
+    """AGENTCENTER_ENV=production|prod|ops 인데 mode!=release면 기동 중단.
+
+    16 §4: 운영 환경에서 개발 인증 경로(무키 loopback 오픈·docs 노출)를
+    차단한다 — release 모드 강제와 같은 판정의 다른 이름이다."""
+    if settings.env.strip().lower() in {"production", "prod", "ops"}:
+        if settings.mode != "release":
+            raise RuntimeError(
+                "AGENTCENTER_ENV가 운영 값인데 AGENTCENTER_MODE가 release가 "
+                "아닙니다. 운영 배포는 AGENTCENTER_MODE=release가 필수입니다."
+            )
+
+
 @lru_cache
 def get_settings() -> Settings:
     # .env를 os.environ에 로드 — OIDC/암호화 키 등 비밀값은 Settings 필드가
     # 아니라 os.environ에서 직접 읽으므로 반드시 필요.
     load_dotenv()
+    # 16 §4 계약 env 이름(OIDC_ISSUER_URL·*_FILE 비밀 참조 등)을 앱 env
+    # 이름으로 매핑 — ops/secrets.py. 파일 누락·빈 비밀은 여기서
+    # SecretFileError로 fail-closed 된다.
+    from .ops.secrets import apply_contract_env
+
+    apply_contract_env()
     settings = Settings()
     _enforce_production_db(settings)
+    _enforce_production_env(settings)
     # 프로덕션에서 암호화 키 없이 평문 시크릿이 저장되는 것을 기동 시점에 차단
     from .security import enforce_production_secrets
 

@@ -45,6 +45,7 @@ import logging
 import re
 from typing import Any
 
+from ..ops import recovery_epoch as epoch_ctl
 from ..security import hash_token
 from ..store.db import Store
 from ..store.util import _iso, _now
@@ -589,7 +590,8 @@ def submit_results(
         organization_id=organization_id,
         caller_connector_id=caller_connector_id,
     )
-    current_epoch = int(getattr(settings, "recovery_epoch", 1) or 1)
+    # 체크 시점에 제어 저장소 재조회 — settings 스냅샷은 복원 후 bump를 놓친다.
+    current_epoch = int(epoch_ctl.current_epoch(settings) or 1)
     if int(command.get("recovery_epoch") or 0) != current_epoch:
         raise ResultsError(
             "recovery_epoch_mismatch",

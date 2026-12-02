@@ -45,6 +45,7 @@ from typing import Any
 from ..adapters.capability import capability_allows_write
 from ..artifacts.base import ArtifactNotFound, create_ref
 from ..artifacts.local import LocalArtifactStore
+from ..ops import recovery_epoch as epoch_ctl
 from ..store.db import Store
 from ..store.util import _iso, _now
 from . import approvals as approval_svc
@@ -222,7 +223,7 @@ def _build_restore_plan(
         "operation_id": str(operation.get("id") or ""),
         "source_plan_hash": str(operation.get("plan_hash") or ""),
         "action": str(operation.get("action") or ""),
-        "recovery_epoch": _parse_epoch(getattr(settings, "recovery_epoch", 1)),
+        "recovery_epoch": _parse_epoch(epoch_ctl.current_epoch(settings)),
         "targets": entries,
     }
     return plan, _sha256_hex(_canonical(plan))
@@ -796,7 +797,8 @@ def execute_rollback(
     plan = _load_rollback_plan(store, settings, approval, plan_hash)
     # 계획이 현재 운영 복구 세대와 다르면(복원 후 epoch 상승) 재prepare 요구.
     plan_epoch = _parse_epoch(plan.get("recovery_epoch"))
-    current_epoch = _parse_epoch(getattr(settings, "recovery_epoch", 1))
+    # 체크 시점에 제어 저장소 재조회 — settings 스냅샷은 복원 후 bump를 놓친다.
+    current_epoch = _parse_epoch(epoch_ctl.current_epoch(settings))
     if plan_epoch != current_epoch:
         raise RecoveryError(
             "recovery_epoch_mismatch",

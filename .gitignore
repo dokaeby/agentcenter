@@ -253,3 +253,10 @@ graphify-out/
 # 로그
 *.log
 logs/
+
+# deploy 로컬 비밀·제어·백업 산출물 — 절대 커밋 금지
+deploy/.env
+!deploy/.env.example
+deploy/secrets/
+deploy/control/
+deploy/backups/
