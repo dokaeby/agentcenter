@@ -350,7 +350,9 @@ def create_app(
 
         @app.get("/", include_in_schema=False)
         def _root_to_app() -> RedirectResponse:
-            return RedirectResponse("/app/", status_code=307)
+            # 상대경로 — Traefik이 /agentcenter 프리픽스를 strip하므로
+            # 절대경로 /app/으로 보내면 프리픽스가 유실된다.
+            return RedirectResponse("app/", status_code=307)
 
     return app
 
