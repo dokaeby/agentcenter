@@ -102,6 +102,20 @@ class Settings(BaseSettings):
     approval_ttl_hours: int = 24  # 승인 pending 만료 (07 §6 기본안)
     command_lease_seconds: int = 120  # commands claim lease
 
+    # 관제·이력 (spec 005, 16 §8) — heartbeat 주기·stale/offline 판정은
+    # 서버 수신 시각 기준. 30초는 커넥터가 따라야 할 권장 heartbeat 주기이며
+    # 연결 상태 판정 경계는 stale/offline 두 값이다(online < stale < offline).
+    # UT-025 경계(89→online, 90→stale, 299→stale, 300→offline)와 정합.
+    observed_heartbeat_seconds: int = 30  # 권장 heartbeat 주기(정보용)
+    conn_stale_after_seconds: int = 90  # 이 시간 이상 미수신 → stale
+    conn_offline_after_seconds: int = 300  # 이 시간 이상 미수신 → offline
+    observability_batch_max_events: int = 200  # /events/batch 단일 요청 상한
+    observability_batch_per_minute: int = 600  # 커넥터당 batch 요청/분 상한
+    observability_event_payload_max_bytes: int = 32768  # 이벤트 payload 상한
+    observability_event_retention_days: int = 30  # 정규화 이벤트 보존(07 §10)
+    sse_poll_seconds: float = 1.0  # /events/stream 폴링 간격
+    sse_keepalive_seconds: float = 15.0  # SSE keep-alive 주석 간격
+
 
 def configure_logging(settings: Settings) -> None:
     """mode별 로깅 레벨. debug=DEBUG, release=INFO (DEBUG 출력 숨김).

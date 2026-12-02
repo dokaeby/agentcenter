@@ -304,6 +304,7 @@ def create_app(
     from .routers import auth as _r_auth
     from .routers import capabilities as _r_capabilities
     from .routers import commands as _r_commands
+    from .routers import conflicts as _r_conflicts
     from .routers import connectors as _r_connectors
     from .routers import core as _r_core
     from .routers import enrollments as _r_enrollments
@@ -333,10 +334,17 @@ def create_app(
     _r_analyses.register(app, ctx)
     _r_scans.register(app, ctx)
     _r_operations.register(app, ctx)
+    _r_conflicts.register(app, ctx)
     # spec 003 US1 — 승인 결정·감사 조회·커넥터 명령 프로토콜.
     _r_approvals.register(app, ctx)
     _r_audit.register(app, ctx)
     _r_commands.register(app, ctx)
+    # spec 005 — 관제·이력: 커넥터 수집(heartbeat/events) + 조회·수동 등록·SSE.
+    from .routers import observability as _r_observability
+    from .routers import observability_ingest as _r_observability_ingest
+
+    _r_observability_ingest.register(app, ctx)
+    _r_observability.register(app, ctx)
 
     # 관제센터 프론트엔드(web/dist, Vite React SPA) — 빌드 산출물이 있을
     # 때만 마운트한다. jobMate의 v2/dist 마운트와 같은 패턴.

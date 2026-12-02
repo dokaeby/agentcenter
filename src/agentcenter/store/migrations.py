@@ -76,20 +76,28 @@ class MigrationStoreMixin:
         없으므로 현재는 no-op이지만, 향후 도메인 테이블 추가 시 같은
         패턴을 사용한다."""
         tables = self._existing_tables()
-        if "operation_targets" not in tables:
-            # 신규 DB — SCHEMA/SCHEMA_PG가 컬럼과 부분 UNIQUE 인덱스를
-            # 함께 만든다.
-            return
-        # spec 003 fix-diff R1 — 기존 DB의 operation_targets에
-        # rollback_source_target_id 컬럼을 보강한다. SCHEMA의 부분 UNIQUE
-        # 인덱스(idx_operation_targets_rollback_source)가 이 컬럼을
-        # 참조하므로, 컬럼 추가는 반드시 스키마 스크립트보다 먼저다 —
-        # 아니면 인덱스 생성이 'no such column'으로 실패해 부팅이 멈춘다.
-        self._ensure_columns(
-            "operation_targets",
-            {"rollback_source_target_id": "TEXT NOT NULL DEFAULT ''"},
-        )
-        self._backfill_rollback_source_targets()
+        if "operation_targets" in tables:
+            # spec 003 fix-diff R1 — 기존 DB의 operation_targets에
+            # rollback_source_target_id 컬럼을 보강한다. SCHEMA의 부분 UNIQUE
+            # 인덱스(idx_operation_targets_rollback_source)가 이 컬럼을
+            # 참조하므로, 컬럼 추가는 반드시 스키마 스크립트보다 먼저다 —
+            # 아니면 인덱스 생성이 'no such column'으로 실패해 부팅이 멈춘다.
+            self._ensure_columns(
+                "operation_targets",
+                {"rollback_source_target_id": "TEXT NOT NULL DEFAULT ''"},
+            )
+            self._backfill_rollback_source_targets()
+        if "change_operations" in tables:
+            # spec 004 — 기존 DB의 change_operations에 merge_proposal_id
+            # 컬럼을 보강한다. action='merge_apply'의 proposal 결합 참조로
+            # create_change_operation INSERT가 이 컬럼을 항상 쓰므로,
+            # spec 002/003 시절 DB에는 ALTER 없이는 모든 생성이 실패한다.
+            # 신규 DB는 대상 테이블이 아직 없어 건너뛰고 SCHEMA가 전체
+            # 컬럼을 만든다.
+            self._ensure_columns(
+                "change_operations",
+                {"merge_proposal_id": "TEXT NOT NULL DEFAULT ''"},
+            )
 
     def _backfill_rollback_source_targets(self) -> None:
         """기존 복원 target 행의 result JSON에서 source_target_id를 새 컬럼으로
@@ -140,6 +148,40 @@ class MigrationStoreMixin:
             )
         except Exception as e:
             logger.warning("rollback_source_target_id backfill failed: %s", e)
+
+    def _migrate_observability_sequence_bigint(self) -> bool:
+        """events.source_sequence·runs.last_source_sequence를 PG int8로 넓힌다.
+
+        초기 스키마는 INTEGER(int4)였으나 epoch-ms/snowflake류 시퀀스가
+        현실적이라 int4 오버플로(DataError)가 배치 전체를 깨뜨렸다.
+        SQLite INTEGER는 이미 64비트라 PG에서만 ALTER한다. 이미 bigint면
+        건너뛴다 — information_schema 조회가 실패하면 다음 기동에 재시도."""
+        if not self._pg:
+            return True
+        tables = self._existing_tables()
+        try:
+            for table, col in (
+                ("events", "source_sequence"),
+                ("runs", "last_source_sequence"),
+            ):
+                if table not in tables:
+                    continue
+                row = self._conn.execute(
+                    "SELECT data_type FROM information_schema.columns"
+                    " WHERE table_name=? AND column_name=?"
+                    " AND table_schema = current_schema()",
+                    (table, col),
+                ).fetchone()
+                if row is None or str(row["data_type"]).lower() == "bigint":
+                    continue
+                self._conn.execute(
+                    f"ALTER TABLE {table} ALTER COLUMN {col} TYPE BIGINT"  # noqa: S608 — 고정 식별자
+                )
+                logger.info("%s.%s widened to BIGINT", table, col)
+        except Exception as e:
+            logger.warning("observability bigint migration failed: %s", e)
+            return False
+        return True
 
     # ---- schema_migrations 버전 bookkeeping ----
     # 실제 업그레이드 메커니즘은 여전히 각 _migrate_*의 멱등 ALTER이다.

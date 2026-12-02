@@ -1,0 +1,248 @@
+/**
+ * useEventStream — GET /api/v1/events/stream SSE 구독 훅 (spec 005 US5, T044).
+ *
+ * EventSource 대신 fetch+ReadableStream을 쓰는 이유: EventSource는 HTTP
+ * 상태 코드를 노출하지 않아 410 cursor_expired를 구분할 수 없다. 이 훅은
+ * 상태를 직접 읽어 아래 재동기화 플로우를 구현한다:
+ *
+ * - 정상: `id:` 필드(=receive_cursor)를 Last-Event-ID로 기억하고,
+ *   재연결 시 `?cursor=<last>`로 이어 받는다(서버는 Last-Event-ID 헤더도
+ *   받지만 쿼리로 통일).
+ * - 410 cursor_expired: 보존 기간이 지난 커서 — GET /api/v1/events로 최신
+ *   페이지를 다시 받아 gap을 메운 뒤(resync), 마지막 receive_cursor부터
+ *   스트림을 재구독한다. 재동기화 중 `resyncing` 상태를 노출한다.
+ * - 기타 네트워크 오류: 지수 백오프(최대 30s)로 재연결.
+ *
+ * 빈 이벤트 ≠ 완료 — 스트림은 연결이 끊길 때까지 계속 폴링한다.
+ */
+import { useCallback, useEffect, useRef, useState } from "react";
+
+export interface ObservabilityEvent {
+  id: string;
+  event_id: string;
+  type: string;
+  occurred_at: string;
+  received_at: string;
+  receive_cursor: number;
+  session_id: string;
+  run_id: string;
+  resolved_session_id: string;
+  resolved_run_id: string;
+  payload: Record<string, unknown>;
+}
+
+export interface EventStreamState {
+  events: ObservabilityEvent[];
+  /** 마지막으로 처리한 receive_cursor — 재개 기준. */
+  lastCursor: number;
+  connected: boolean;
+  /** 410 후 GET /events 스냅샷 재조회 중. */
+  resyncing: boolean;
+  /** 마지막 오류 메시지(없으면 null). */
+  error: string | null;
+}
+
+const MAX_EVENTS = 500;
+const BASE_BACKOFF_MS = 1000;
+const MAX_BACKOFF_MS = 30000;
+
+function parseSseBlock(block: string): { id: string; event: string; data: string } | null {
+  let id = "";
+  let event = "message";
+  const dataLines: string[] = [];
+  for (const line of block.split("\n")) {
+    if (line.startsWith(":")) continue; // keep-alive 주석
+    if (line.startsWith("id:")) id = line.slice(3).trim();
+    else if (line.startsWith("event:")) event = line.slice(6).trim();
+    else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+  }
+  if (dataLines.length === 0) return null;
+  return { id, event, data: dataLines.join("\n") };
+}
+
+export function useEventStream(
+  path = "/api/v1/events/stream",
+  opts: { maxEvents?: number; enabled?: boolean } = {},
+): EventStreamState {
+  const maxEvents = opts.maxEvents ?? MAX_EVENTS;
+  const enabled = opts.enabled ?? true;
+  const [state, setState] = useState<EventStreamState>({
+    events: [],
+    lastCursor: 0,
+    connected: false,
+    resyncing: false,
+    error: null,
+  });
+  const lastCursorRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
+  const pushEvent = useCallback(
+    (ev: ObservabilityEvent) => {
+      setState((prev) => {
+        // receive_cursor 중복·역순 방지 — 서버 커서보다 오래된 이벤트는 버림.
+        // 커서 전진은 여기서(중복 판정을 통과한 이벤트에만) 수행한다 —
+        // 호출부에서 미리 전진시키면 이 검사에 걸려 모든 이벤트가 폐기된다.
+        if (!Number.isFinite(ev.receive_cursor)) return prev;
+        if (ev.receive_cursor <= lastCursorRef.current && lastCursorRef.current !== 0) {
+          return prev;
+        }
+        lastCursorRef.current = ev.receive_cursor;
+        const next = [...prev.events, ev];
+        return {
+          ...prev,
+          events: next.length > maxEvents ? next.slice(next.length - maxEvents) : next,
+          lastCursor: ev.receive_cursor,
+        };
+      });
+    },
+    [maxEvents],
+  );
+
+  /** 410 복구 — GET /events를 보존 최소 커서까지 거슬러 페이지네이션해
+   *  gap을 메운 뒤 스트림을 재구독한다. 단일 페이지(200건)만 받으면
+   *  만료 구간의 갭이 영구히 남을 수 있다. 스트림과 동일한 필터
+   *  (type/machine_id/run_id/session_id)를 쿼리로 전달한다. */
+  const resync = useCallback(async (): Promise<void> => {
+    setState((prev) => ({ ...prev, resyncing: true }));
+    try {
+      // path의 쿼리에서 커서 파라미터만 제거하고 나머지 필터를 유지한다.
+      const qs = new URLSearchParams(path.includes("?") ? path.slice(path.indexOf("?") + 1) : "");
+      qs.delete("cursor");
+      const filterQs = qs.toString();
+      const collected: ObservabilityEvent[] = [];
+      let before: string | null = null;
+      // 페이지 상한 10 × 200건 — 보존 기간 내 전체를 커버하지 못해도
+      // 최신 구간부터 메우고 나머지는 다음 410/재연결에서 이어 받는다.
+      for (let page = 0; page < 10; page++) {
+        const params = new URLSearchParams({ limit: "200" });
+        if (before) params.set("cursor", before);
+        if (filterQs) {
+          const extra = new URLSearchParams(filterQs);
+          extra.forEach((v, k) => params.set(k, v));
+        }
+        const res = await fetch(`/api/v1/events?${params.toString()}`, {
+          credentials: "same-origin",
+          headers: { Accept: "application/json" },
+        });
+        if (!res.ok) throw new Error(`resync HTTP ${res.status}`);
+        const body = (await res.json()) as {
+          items?: Array<Record<string, unknown>>;
+          next_cursor?: string | null;
+        };
+        for (const r of body.items ?? []) {
+          const ev: ObservabilityEvent = {
+            id: String(r.id ?? ""),
+            event_id: String(r.event_id ?? ""),
+            type: String(r.type ?? ""),
+            occurred_at: String(r.occurred_at ?? ""),
+            received_at: String(r.received_at ?? ""),
+            receive_cursor: Number(r.receive_cursor ?? 0),
+            session_id: String(r.session_id ?? ""),
+            run_id: String(r.run_id ?? ""),
+            resolved_session_id: String(r.resolved_session_id ?? ""),
+            resolved_run_id: String(r.resolved_run_id ?? ""),
+            payload: (r.payload ?? {}) as Record<string, unknown>,
+          };
+          if (ev.receive_cursor > 0) collected.push(ev);
+        }
+        before =
+          typeof body.next_cursor === "string" && body.next_cursor
+            ? body.next_cursor
+            : null;
+        if (!before) break;
+      }
+      // 페이지는 각각 DESC — 수집분을 receive_cursor ASC로 정렬해 순서대로 반영.
+      collected.sort((a, b) => a.receive_cursor - b.receive_cursor);
+      for (const ev of collected) pushEvent(ev);
+    } finally {
+      if (mountedRef.current) {
+        setState((prev) => ({ ...prev, resyncing: false }));
+      }
+    }
+  }, [pushEvent, path]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    mountedRef.current = true;
+    let backoff = BASE_BACKOFF_MS;
+    let stopped = false;
+
+    const connect = async (): Promise<void> => {
+      while (!stopped && mountedRef.current) {
+        const ctrl = new AbortController();
+        abortRef.current = ctrl;
+        try {
+          const cursor = lastCursorRef.current;
+          // path가 이미 쿼리를 포함할 수 있다 — ?/ & 구분을 정확히.
+          const sep = path.includes("?") ? "&" : "?";
+          const url = cursor > 0 ? `${path}${sep}cursor=${cursor}` : path;
+          const res = await fetch(url, {
+            credentials: "same-origin",
+            headers: { Accept: "text/event-stream" },
+            signal: ctrl.signal,
+          });
+          if (res.status === 410) {
+            // 커서 만료 — 스냅샷 재동기화 후 커서부터 재구독.
+            await resync();
+            backoff = BASE_BACKOFF_MS;
+            continue;
+          }
+          if (!res.ok || !res.body) {
+            throw new Error(`stream HTTP ${res.status}`);
+          }
+          setState((prev) => ({ ...prev, connected: true, error: null }));
+          backoff = BASE_BACKOFF_MS;
+
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = "";
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            let idx = buf.indexOf("\n\n");
+            while (idx >= 0) {
+              const block = buf.slice(0, idx);
+              buf = buf.slice(idx + 2);
+              const parsed = parseSseBlock(block);
+              if (parsed && parsed.data) {
+                try {
+                  const ev = JSON.parse(parsed.data) as ObservabilityEvent;
+                  // 커서 전진은 pushEvent 내부에서 중복 판정 통과 후에만 —
+                  // 여기서 미리 전진시키면 ev.receive_cursor <= cursor가
+                  // 되어 모든 이벤트가 폐기된다.
+                  pushEvent(ev);
+                } catch {
+                  /* 손상 프레임은 무시 — 다음 프레임으로 진행 */
+                }
+              }
+              idx = buf.indexOf("\n\n");
+            }
+          }
+          // 서버가 정상 종료 — 재연결.
+          setState((prev) => ({ ...prev, connected: false }));
+        } catch (err) {
+          if (stopped || (err instanceof Error && err.name === "AbortError")) break;
+          setState((prev) => ({
+            ...prev,
+            connected: false,
+            error: err instanceof Error ? err.message : "stream error",
+          }));
+        }
+        if (stopped) break;
+        await new Promise((r) => setTimeout(r, backoff));
+        backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
+      }
+    };
+
+    void connect();
+    return () => {
+      stopped = true;
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, [path, enabled, pushEvent, resync]);
+
+  return state;
+}

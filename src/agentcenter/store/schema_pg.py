@@ -365,6 +365,70 @@ CREATE INDEX IF NOT EXISTS idx_scan_reports_version
   ON scan_reports(organization_id, asset_version_id);
 CREATE INDEX IF NOT EXISTS idx_scan_reports_job ON scan_reports(job_id);
 
+-- ---- 중복·상충·통합 (07_DB_설계서 §5, spec 004) ----
+-- conflict_checks — 분석 대상 고정(snapshot·asset_version·rule_version).
+-- status는 queued/running/completed/failed. limitations는 판정 한계
+-- (list_incomplete·auth_scope_unknown·stale_snapshot) JSON 목록 —
+-- 무충돌 확정을 금지하는 근거로 결과에 함께 노출한다.
+CREATE TABLE IF NOT EXISTS conflict_checks (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  snapshot_id TEXT NOT NULL,
+  asset_version_id TEXT NOT NULL,
+  rule_version TEXT NOT NULL DEFAULT '',
+  job_id TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'queued',
+  limitations TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_conflict_checks_org
+  ON conflict_checks(organization_id, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_conflict_checks_job ON conflict_checks(job_id);
+
+-- conflicts — kind: exact_duplicate/semantic_similar/config/policy/
+-- dependency. left_ref/right_ref는 자산·설치·스냅샷 참조 문자열.
+-- semantic_similar은 권고 전용 — review_status='advisory'로 구분한다.
+CREATE TABLE IF NOT EXISTS conflicts (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  check_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  left_ref TEXT NOT NULL DEFAULT '',
+  right_ref TEXT NOT NULL DEFAULT '',
+  evidence TEXT NOT NULL DEFAULT '{}',
+  severity TEXT NOT NULL DEFAULT 'info',
+  review_status TEXT NOT NULL DEFAULT 'open',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_conflicts_check
+  ON conflicts(organization_id, check_id, kind);
+
+-- merge_proposals — 원본 보존 파생 후보 원장(07 §5).
+-- PATCH는 revision+1·새 후보 hash를 만들고 기존 검사·승인을 재사용하지
+-- 않는다(UT-031). status: draft(후보 생성 중)/ready(검사 가능)/
+-- blocked(품질 게이트 차단)/applied(merge_apply operation 연결).
+CREATE TABLE IF NOT EXISTS merge_proposals (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  source_version_ids TEXT NOT NULL DEFAULT '[]',
+  snapshot_id TEXT NOT NULL DEFAULT '',
+  revision INTEGER NOT NULL DEFAULT 1,
+  candidate_version_id TEXT NOT NULL DEFAULT '',
+  diff_ref TEXT NOT NULL DEFAULT '',
+  rationale TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'draft',
+  version INTEGER NOT NULL DEFAULT 1,
+  job_id TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '',
+  limitations TEXT NOT NULL DEFAULT '[]',
+  options TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_merge_proposals_org
+  ON merge_proposals(organization_id, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_merge_proposals_job ON merge_proposals(job_id);
+
 -- ---- 변경 계획 원장 (07_DB_설계서 §6, spec 002) ----
 CREATE TABLE IF NOT EXISTS change_operations (
   id TEXT PRIMARY KEY,
@@ -482,6 +546,138 @@ CREATE TABLE IF NOT EXISTS command_write_authorizations (
 );
 CREATE INDEX IF NOT EXISTS idx_cwa_command
   ON command_write_authorizations(organization_id, command_id);
+
+-- ---- 관제·이력 (07_DB_설계서 §7, spec 005) ----
+-- agents — 수동 등록(manual)과 커넥터 실측(connector)을 registration_mode로
+-- 구분한다. 같은 머신·클라이언트에 공존해도 병합하지 않는다.
+CREATE TABLE IF NOT EXISTS agents (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  machine_id TEXT NOT NULL DEFAULT '',
+  client_id TEXT NOT NULL DEFAULT '',
+  client_name TEXT NOT NULL DEFAULT '',
+  provider_family TEXT NOT NULL DEFAULT '',
+  surface TEXT NOT NULL DEFAULT '',
+  display_name TEXT NOT NULL DEFAULT '',
+  registration_mode TEXT NOT NULL DEFAULT 'connector',
+  model_label TEXT,
+  reported_work_status TEXT,
+  evidence TEXT NOT NULL DEFAULT 'unknown',
+  confirmed_by TEXT,
+  last_confirmed_at TEXT,
+  response_model TEXT,
+  connection_state TEXT,
+  last_seen_at TEXT,
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agents_org ON agents(organization_id, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_agents_machine ON agents(organization_id, machine_id);
+-- 커넥터 실측 agent의 결정적 dedupe 키 — 같은 (org,machine,client_name)의
+-- connector-mode agent는 최대 1개. manual 행은 이 인덱스 대상이 아니다.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agents_connector_dedupe
+  ON agents(organization_id, machine_id, client_name)
+  WHERE registration_mode='connector';
+
+-- agent_sessions — external_session_id는 agent 범위 UNIQUE.
+CREATE TABLE IF NOT EXISTS agent_sessions (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  project_id TEXT NOT NULL DEFAULT '',
+  external_session_id TEXT NOT NULL,
+  started_at TEXT,
+  ended_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(agent_id, external_session_id)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_sessions_agent
+  ON agent_sessions(organization_id, agent_id);
+
+-- runs — 세션 하위 실행 단위. status는 9종 enum, terminal 상태 불변.
+CREATE TABLE IF NOT EXISTS runs (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  external_run_id TEXT NOT NULL DEFAULT '',
+  snapshot_id TEXT NOT NULL DEFAULT '',
+  requested_model TEXT,
+  response_model TEXT,
+  model_evidence TEXT NOT NULL DEFAULT 'unknown',
+  status TEXT NOT NULL DEFAULT 'unknown'
+    CHECK (status IN ('unknown','idle','queued','running',
+                      'waiting_input','waiting_approval',
+                      'completed','failed','cancelled')),
+  last_source_epoch TEXT NOT NULL DEFAULT '',
+  last_source_sequence BIGINT,
+  last_observed_at TEXT NOT NULL DEFAULT '',
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(organization_id, session_id, external_run_id)
+);
+CREATE INDEX IF NOT EXISTS idx_runs_status
+  ON runs(organization_id, status, last_observed_at);
+CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(organization_id, session_id);
+
+-- events — 정규화 이벤트. UNIQUE(connector_id,event_id)로 중복 제거하고
+-- receive_cursor는 서버 수신 순서의 전역 단조 카운터(SSE Last-Event-ID 기준).
+CREATE TABLE IF NOT EXISTS events (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  connector_id TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  session_id TEXT NOT NULL DEFAULT '',
+  run_id TEXT NOT NULL DEFAULT '',
+  resolved_session_id TEXT NOT NULL DEFAULT '',
+  resolved_run_id TEXT NOT NULL DEFAULT '',
+  type TEXT NOT NULL,
+  occurred_at TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  source_epoch TEXT NOT NULL DEFAULT '',
+  source_sequence BIGINT,
+  payload TEXT NOT NULL DEFAULT '{}',
+  payload_hash TEXT NOT NULL DEFAULT '',
+  receive_cursor INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(connector_id, event_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_events_receive_cursor ON events(receive_cursor);
+CREATE INDEX IF NOT EXISTS idx_events_org_cursor
+  ON events(organization_id, receive_cursor);
+CREATE INDEX IF NOT EXISTS idx_events_run
+  ON events(organization_id, run_id, received_at);
+CREATE INDEX IF NOT EXISTS idx_events_resolved_run
+  ON events(organization_id, resolved_run_id, receive_cursor);
+CREATE INDEX IF NOT EXISTS idx_events_connector
+  ON events(connector_id, receive_cursor);
+
+-- usage_records — Run별 사용량. null≠0: 미수집 토큰은 NULL.
+CREATE TABLE IF NOT EXISTS usage_records (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  run_id TEXT NOT NULL DEFAULT '',
+  event_id TEXT NOT NULL DEFAULT '',
+  input_tokens INTEGER,
+  output_tokens INTEGER,
+  cached_tokens INTEGER,
+  estimated_cost TEXT,
+  currency TEXT NOT NULL DEFAULT '',
+  pricing_version TEXT NOT NULL DEFAULT '',
+  evidence TEXT NOT NULL DEFAULT 'unknown',
+  created_at TEXT NOT NULL,
+  UNIQUE(run_id, event_id)
+);
+CREATE INDEX IF NOT EXISTS idx_usage_run ON usage_records(organization_id, run_id);
+
+-- domain_counters — 관제 receive_cursor 같은 전역 단조 카운터.
+CREATE TABLE IF NOT EXISTS domain_counters (
+  name TEXT PRIMARY KEY,
+  value INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,

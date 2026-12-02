@@ -202,6 +202,30 @@ def _recheck_snapshot_and_plan(
         _invalidate_and_raise(
             store, operation, "configuration_drift", "asset version missing"
         )
+    # merge_apply — proposal이 여전히 ready이고 후보가 operation의
+    # asset_version과 같아야 한다. PATCH로 revision이 오르면 아래
+    # merge_plan_binding이 새 revision을 반환해 재계산 해시가 어긋나고
+    # plan_hash_mismatch로 승인 무효화된다(spec 004 UT-031).
+    merge_binding: dict[str, Any] | None = None
+    proposal_id = str(operation.get("merge_proposal_id") or "")
+    if proposal_id:
+        proposal = store.get_merge_proposal(proposal_id)
+        if (
+            proposal is None
+            or str(proposal.get("organization_id") or "") != organization_id
+            or str(proposal.get("status") or "") != "ready"
+            or str(proposal.get("candidate_version_id") or "")
+            != str(operation.get("asset_version_id") or "")
+        ):
+            _invalidate_and_raise(
+                store,
+                operation,
+                "configuration_drift",
+                "merge proposal is no longer applicable",
+            )
+        from . import merge_apply as merge_apply_svc  # 지연 import — 순환 방지
+
+        merge_binding = merge_apply_svc.merge_plan_binding(store, proposal)
     recomputed = compute_plan_hash(
         organization_id=organization_id,
         action=str(operation.get("action") or ""),
@@ -221,6 +245,7 @@ def _recheck_snapshot_and_plan(
             }
             for t in targets
         ],
+        merge=merge_binding,
     )
     if recomputed != str(operation.get("plan_hash") or ""):
         _invalidate_and_raise(
@@ -408,6 +433,31 @@ def apply_operation(
                 "asset version is still installed on machines outside this operation",
                 details={"survivor_machine_ids": survivors},
             )
+
+    # merge_apply — 계획 생성 이후의 드리프트(제거 대상의 신규 설치·
+    # proposal 상태 변화)를 apply 직전에 재검증한다. proposal 상태·
+    # revision drift는 _recheck_snapshot_and_plan이 이미 처리했고,
+    # 여기서는 제거 대상 공유 의존성만 다시 본다(spec 004 FR-011).
+    if str(op.get("action") or "") == "merge_apply":
+        from . import merge_apply as merge_apply_svc  # 지연 import — 순환 방지
+
+        try:
+            merge_apply_svc.validate_merge_apply(
+                store,
+                organization_id=organization_id,
+                merge_proposal_id=str(op.get("merge_proposal_id") or ""),
+                asset_version_id=str(op.get("asset_version_id") or ""),
+                expected_snapshot_id=str(
+                    (targets[0].get("expected_snapshot_id") or "") if targets else ""
+                ),
+                covered_machine_ids={
+                    str(t.get("machine_id") or "")
+                    for t in targets
+                    if t.get("machine_id")
+                },
+            )
+        except OperationError as e:
+            raise DispatchError(e.reason, str(e)) from e
 
     # ---- 원자 커밋: 상태 CAS + 명령 원장 + outbox + 감사 ----
     # PG deadlock(40P01)·SQLite busy는 tx 롤백 후 409로 변환한다 —
