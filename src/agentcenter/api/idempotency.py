@@ -137,6 +137,29 @@ class IdempotencyGuard:
             body_hash=body_hash,
         )
 
+    def release(self) -> None:
+        """선점만 된 pending 행을 해제한다.
+
+        핸들러가 store_response() 없이 오류로 종료할 때 호출 — 고아
+        pending 행이 같은 키의 재시도를 stale 기간(600s) 동안 409
+        in_progress로 막는 것을 방지한다. 완료된 행은 지우지 않는다."""
+        self._store.idempotency_release(
+            self.principal_id, self.route, self.key_hash
+        )
+
+    def error(
+        self,
+        request: Request,
+        ctx: Any,
+        status: int,
+        code: str,
+        message: str,
+    ) -> JSONResponse:
+        """claim 이후 오류 응답 — pending 행을 해제하고 ctx.err와 동일한
+        오류 봉투를 반환한다(동일 키 재시도가 재실행 가능)."""
+        self.release()
+        return ctx.err(status, code, message, request)
+
     def store_response(
         self,
         *,

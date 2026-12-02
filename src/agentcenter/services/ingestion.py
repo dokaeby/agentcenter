@@ -1,0 +1,536 @@
+"""이벤트 수집 파이프라인 — POST /events/batch 처리 (spec 005 US1).
+
+처리 순서 (이벤트별 독립 — 부분 수용 정책, spec Edge Cases 결정):
+1. 항목 검증 — 스키마 위반 항목만 rejected로 돌려주고 유효분은 처리한다.
+   봉투 자체(events 배열 부재·배치 크기 초과)는 라우터에서 400으로 거부.
+2. 중복 제거 — (connector_id, event_id) UNIQUE. 같은 event_id+같은
+   payload_hash면 멱등 재전송(duplicate), 다른 payload면 conflict로
+   audit_logs에 기록하고 rejected 처리한다.
+3. 수신 순서 — receive_cursor는 domain_counters 전역 단조 카운터로 부여.
+   원본 source_epoch/source_sequence와 무관하게 독립 증가한다.
+4. 해석(resolution) — connector 인증으로 도출된 org/machine에 고정하고,
+   payload의 조직·머신 주장은 신뢰하지 않는다(FR-OBS-001).
+   agent 해석 우선순위: 명시 agent_id(조직 내 검증) → payload.client_name
+   (connector-mode agent 조회, 없으면 실측 생성) → 해석 불가 시 이벤트는
+   저장하되 resolved_*를 비워 투영하지 않는다( fabricated binding 금지).
+5. 투영 — session_started/ended는 agent_session 수명주기,
+   run_* 이벤트는 runs upsert + run_projection, usage_*는 usage_records.
+   heartbeat는 이 경로를 타지 않으며 Run 상태를 만들지 않는다.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from datetime import datetime
+from typing import Any
+
+from ..store.util import _now
+from . import run_projection
+
+logger = logging.getLogger("agentcenter.services.ingestion")
+
+# 이벤트 스키마 — 06_API §5 예시 + FR-OBS-002.
+_REQUIRED_FIELDS = ("id", "occurred_at", "type")
+# 식별자류 문자열 상한 — SSE `event:` 라인·DB 컬럼·로그 위조를 막는
+# 방어적 캡. type은 SSE 프레임 타입으로 쓰이므로 더 타이트하게 제한한다.
+_FIELD_MAX = 256
+_TYPE_MAX = 128
+# 배치 항목에 선택적으로 허용되는 최상위 필드. 그 외 키는 거부하지 않고
+# 무시한다(payload 안에 자유롭게 둘 수 있음 — 계약은 최소 필드만 강제).
+_KNOWN_FIELDS = {
+    "id",
+    "occurred_at",
+    "session_id",
+    "run_id",
+    "type",
+    "source_sequence",
+    "source_epoch",
+    "payload",
+    "agent_id",
+    "project_id",
+}
+
+
+def _canonical_payload_hash(payload: Any) -> str:
+    """멱등 충돌 판정용 정규화 해시 — 키 정렬 직렬화.
+
+    payload가 JSON 문자열로 와도 동등한 객체와 같은 해시가 나오도록
+    먼저 파싱을 시도한다 — dict {"a":1}과 문자열 '{"a":1}'의 오탐 충돌
+    방지."""
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (ValueError, TypeError):
+            pass  # JSON이 아닌 문자열은 원문 그대로 정규화한다.
+    try:
+        raw = json.dumps(payload if payload is not None else {}, sort_keys=True,
+                         ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError):
+        raw = repr(payload)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def validate_event_item(item: Any, *, max_payload_bytes: int) -> str | None:
+    """단일 이벤트 항목 검증 — 오류 메시지 또는 None."""
+    if not isinstance(item, dict):
+        return "event must be an object"
+    for f in _REQUIRED_FIELDS:
+        if f not in item or item[f] in (None, ""):
+            return f"missing required field: {f}"
+    etype = item.get("type")
+    if not isinstance(etype, str) or not etype.strip():
+        return "type must be a non-empty string"
+    # SSE `event:` 라인에 그대로 들어가는 값 — CR/LF 주입과 무제한 길이를
+    # 수집 단계에서 차단한다(방어적 emit 측 sanitize와 이중 방어).
+    if len(etype) > _TYPE_MAX or "\r" in etype or "\n" in etype:
+        return f"type must be <= {_TYPE_MAX} chars without CR/LF"
+    occurred = item.get("occurred_at")
+    if not isinstance(occurred, str) or not occurred.strip():
+        return "occurred_at must be an ISO8601 string"
+    # 길이 캡 — fromisoformat이 임의 길이 소수초를 받아들이므로
+    # 수 MB짜리 문자열이 그대로 저장되는 것을 막는다.
+    if len(occurred) > 64:
+        return "occurred_at exceeds 64 chars"
+    try:
+        datetime.fromisoformat(occurred.strip())
+    except ValueError:
+        return "occurred_at must be an ISO8601 string"
+    # 식별자류 길이 캡 — session_id/run_id/source_epoch/agent_id/project_id/id.
+    for f in ("id", "session_id", "run_id", "source_epoch", "agent_id", "project_id"):
+        v = item.get(f)
+        if v is not None and len(str(v)) > _FIELD_MAX:
+            return f"{f} exceeds {_FIELD_MAX} chars"
+    payload = item.get("payload")
+    if payload is not None and not isinstance(payload, (dict, list, str, int, float, bool)):
+        return "payload must be JSON-serializable"
+    try:
+        blob = json.dumps(payload if payload is not None else {},
+                          ensure_ascii=False).encode("utf-8")
+    except (TypeError, ValueError):
+        return "payload is not JSON-serializable"
+    if len(blob) > max_payload_bytes:
+        return f"payload exceeds {max_payload_bytes} bytes"
+    seq = item.get("source_sequence")
+    # bool은 int의 서브클래스라 명시 배제. BIGINT 범위를 넘는 값은
+    # PG int8 오버플로(DataError)로 배치 전체를 깨므로 수집 단계에서 거부.
+    if seq is not None and (
+        isinstance(seq, bool)
+        or not isinstance(seq, int)
+        or seq < -(2**63)
+        or seq > 2**63 - 1
+    ):
+        return "source_sequence must be a 64-bit integer"
+    return None
+
+
+def _resolve_agent(
+    store: Any,
+    *,
+    organization_id: str,
+    machine_id: str,
+    connector_id: str,
+    event: dict[str, Any],
+) -> dict[str, Any] | None:
+    """이벤트 → agent 행. 해석 불가 시 None(미투영 이벤트로 보존)."""
+    explicit = str(event.get("agent_id") or "").strip()
+    if explicit:
+        agent = store.get_agent(explicit)
+        if agent and agent.get("organization_id") == organization_id:
+            return agent
+        return None  # 명시 id가 틀리면 추측 바인딩하지 않는다
+
+    payload = event.get("_payload_dict") or {}
+    client_name = str(
+        payload.get("client_name") or payload.get("agent_client") or ""
+    ).strip()
+    if not client_name:
+        return None
+
+    agent = store.get_connector_agent(organization_id, machine_id, client_name)
+    if agent is not None:
+        return agent
+    # 첫 실측 이벤트 — connector-mode agent를 관측 증거로 생성한다.
+    # check-then-act 경합: 동시 배치가 같은 (org,machine,client_name)을
+    # 만들면 UNIQUE 부분 인덱스가 진 쪽을 막는다 — 승자 행을 다시 읽어
+    # 중복 생성 없이 해석을 계속한다(부분 수용 계약 유지).
+    try:
+        return store.create_agent(
+            organization_id,
+            machine_id=machine_id,
+            client_name=client_name,
+            provider_family=str(payload.get("provider_family") or ""),
+            surface=str(payload.get("surface") or ""),
+            display_name=str(payload.get("display_name") or client_name),
+            registration_mode="connector",
+            model_label=(
+                str(payload.get("model_label")) if payload.get("model_label") else None
+            ),
+            evidence="observed",
+            last_seen_at=event.get("_received_at"),
+            connection_state="online",
+        )
+    except store._integrity_errors:
+        winner = store.get_connector_agent(organization_id, machine_id, client_name)
+        if winner is not None:
+            return winner
+        raise
+
+
+def _resolve_session(
+    store: Any,
+    *,
+    organization_id: str,
+    agent: dict[str, Any],
+    external_session_id: str,
+    project_id: str = "",
+    received_at: str,
+) -> dict[str, Any]:
+    """agent 범위에서 external_session_id로 세션을 찾거나 생성한다."""
+    existing = store.get_agent_session(agent["id"], external_session_id)
+    if existing is not None:
+        return existing
+    try:
+        return store.create_agent_session(
+            organization_id,
+            agent_id=agent["id"],
+            external_session_id=external_session_id,
+            project_id=project_id,
+            started_at=received_at,
+        )
+    except store._integrity_errors:
+        # UNIQUE(agent_id,external_session_id) 경합 — 승자 행을 재사용.
+        winner = store.get_agent_session(agent["id"], external_session_id)
+        if winner is not None:
+            return winner
+        raise
+
+
+def _resolve_project_id(
+    store: Any,
+    *,
+    organization_id: str,
+    item: dict[str, Any],
+    payload_dict: dict[str, Any],
+) -> str:
+    """이벤트의 project_id 주장 해석 — 조직 내 실제 프로젝트만 바인딩.
+
+    최상위 project_id 우선, payload.project_id 차선. 조직에 없는
+    프로젝트 주장은 바인딩하지 않는다(fabricated binding 금지 —
+    agent 해석과 같은 원칙)."""
+    raw = item.get("project_id") or payload_dict.get("project_id") or ""
+    pid = str(raw).strip()[:256]
+    if not pid:
+        return ""
+    proj = store.get_project(pid)
+    if proj is not None and str(proj.get("organization_id") or "") == organization_id:
+        return pid
+    return ""
+
+
+def _resolve_run(
+    store: Any,
+    *,
+    organization_id: str,
+    session: dict[str, Any],
+    external_run_id: str,
+    received_at: str,
+) -> dict[str, Any] | None:
+    """세션 범위에서 external_run_id로 run을 찾거나 생성한다.
+
+    run_id가 비어 있으면 run 단위 이벤트를 해석할 수 없으므로 None."""
+    if not external_run_id:
+        return None
+    existing = store.get_run_by_external(
+        organization_id, session["id"], external_run_id
+    )
+    if existing is not None:
+        return existing
+    try:
+        return store.create_run(
+            organization_id,
+            session_id=session["id"],
+            external_run_id=external_run_id,
+            status="unknown",
+            last_observed_at=received_at,
+        )
+    except store._integrity_errors:
+        # UNIQUE(organization_id,session_id,external_run_id) 경합 — 승자 재사용.
+        winner = store.get_run_by_external(
+            organization_id, session["id"], external_run_id
+        )
+        if winner is not None:
+            return winner
+        raise
+
+
+def _prior_event_result(
+    store: Any,
+    *,
+    organization_id: str,
+    connector_id: str,
+    event_id: str,
+    payload_hash: str,
+    prior: dict[str, Any],
+) -> dict[str, Any]:
+    """기존 (connector_id,event_id) 행 기준 duplicate/conflict 판정.
+
+    사전 조회와 INSERT 경합으로 늦게 발견된 승자 행에도 동일하게 적용한다."""
+    if prior.get("payload_hash") == payload_hash:
+        return {
+            "event_id": event_id,
+            "status": "duplicate",
+            "receive_cursor": prior.get("receive_cursor"),
+        }
+    # 같은 id인데 payload가 다름 — 충돌 감사 후 거부.
+    store.audit(
+        organization_id,
+        "connector",
+        connector_id,
+        "observability.event_conflict",
+        {
+            "connector_id": connector_id,
+            "event_id": event_id,
+            "existing_hash": prior.get("payload_hash"),
+            "incoming_hash": payload_hash,
+        },
+        decision="deny",
+    )
+    return {"event_id": event_id, "status": "conflict",
+            "reason": "event_id reused with different payload"}
+
+
+def process_event(
+    store: Any,
+    *,
+    organization_id: str,
+    machine_id: str,
+    connector_id: str,
+    item: dict[str, Any],
+    max_payload_bytes: int,
+) -> dict[str, Any]:
+    """단일 이벤트 처리 — 반환: {event_id, status, receive_cursor?, reason?}.
+
+    status: accepted | duplicate | conflict | rejected | unresolved.
+    예외를 던지지 않고 항목 단위 결과로 돌려준다(부분 수용)."""
+    err = validate_event_item(item, max_payload_bytes=max_payload_bytes)
+    if err:
+        return {"event_id": str(item.get("id") or ""), "status": "rejected",
+                "reason": err}
+
+    event_id = str(item["id"])
+    payload = item.get("payload")
+    payload_raw = (
+        payload if isinstance(payload, str)
+        else json.dumps(payload if payload is not None else {},
+                        ensure_ascii=False)
+    )
+    payload_hash = _canonical_payload_hash(payload)
+
+    # 2. 중복·충돌 판정 — (connector_id,event_id) UNIQUE.
+    prior = store.get_event_by_connector_event(connector_id, event_id)
+    if prior is not None:
+        return _prior_event_result(
+            store,
+            organization_id=organization_id,
+            connector_id=connector_id,
+            event_id=event_id,
+            payload_hash=payload_hash,
+            prior=prior,
+        )
+
+    received_at = _now().isoformat()
+    cursor = store.next_domain_counter(store._EVENTS_CURSOR_COUNTER)
+
+    # 해석용 파생 필드 — 원본 dict를 오염시키지 않기 위해 내부 키 사용.
+    try:
+        payload_dict = json.loads(payload_raw) if payload_raw else {}
+        if not isinstance(payload_dict, dict):
+            payload_dict = {}
+    except (ValueError, TypeError):
+        payload_dict = {}
+    work = dict(item)
+    work["_payload_dict"] = payload_dict
+    work["_received_at"] = received_at
+
+    agent = _resolve_agent(
+        store,
+        organization_id=organization_id,
+        machine_id=machine_id,
+        connector_id=connector_id,
+        event=work,
+    )
+
+    resolved_session_id = ""
+    resolved_run_id = ""
+    session_row: dict[str, Any] | None = None
+    run_row: dict[str, Any] | None = None
+
+    external_session_id = str(item.get("session_id") or "").strip()
+    external_run_id = str(item.get("run_id") or "").strip()
+    etype = str(item.get("type") or "")
+    project_id = _resolve_project_id(
+        store,
+        organization_id=organization_id,
+        item=item,
+        payload_dict=payload_dict,
+    )
+
+    if agent is not None and external_session_id:
+        session_row = _resolve_session(
+            store,
+            organization_id=organization_id,
+            agent=agent,
+            external_session_id=external_session_id,
+            project_id=project_id,
+            received_at=received_at,
+        )
+        resolved_session_id = session_row["id"]
+        # 세션이 먼저 생성돼 project_id가 비어 있으면 이후 이벤트의
+        # 유효한 주장을 채운다 — 최초 바인딩만 유지(덮어쓰지 않음).
+        if project_id and not str(session_row.get("project_id") or ""):
+            session_row = (
+                store.touch_agent_session(
+                    session_row["id"], project_id=project_id
+                )
+                or session_row
+            )
+
+        # 세션 수명주기 이벤트는 run 해석 없이 세션 필드만 갱신한다.
+        if etype == "session_started":
+            store.touch_agent_session(
+                session_row["id"], started_at=str(item.get("occurred_at")))
+        elif etype == "session_ended":
+            store.touch_agent_session(
+                session_row["id"], ended_at=str(item.get("occurred_at")))
+
+        if external_run_id and etype not in run_projection.SESSION_EVENT_TYPES:
+            run_row = _resolve_run(
+                store,
+                organization_id=organization_id,
+                session=session_row,
+                external_run_id=external_run_id,
+                received_at=received_at,
+            )
+            if run_row is not None:
+                resolved_run_id = run_row["id"]
+
+    # 이벤트 행 저장 — resolved_*는 투영이 확정한 내부 id.
+    # check-then-act 경합: 사전 조회 이후 동시 배치가 같은
+    # (connector_id,event_id)를 먼저 INSERT하면 UNIQUE가 진 쪽을 막는다.
+    # 승자 행을 다시 읽어 duplicate/conflict로 판정 — 배치 중간 500 없이
+    # 부분 수용 계약을 유지한다.
+    try:
+        event_row = store.insert_event(
+            organization_id=organization_id,
+            connector_id=connector_id,
+            event_id=event_id,
+            session_id=external_session_id,
+            run_id=external_run_id,
+            resolved_session_id=resolved_session_id,
+            resolved_run_id=resolved_run_id,
+            type=etype,
+            occurred_at=str(item.get("occurred_at")),
+            received_at=received_at,
+            source_epoch=str(item.get("source_epoch") or ""),
+            source_sequence=item.get("source_sequence"),
+            payload=payload_raw,
+            payload_hash=payload_hash,
+            receive_cursor=cursor,
+        )
+    except store._integrity_errors:
+        # 경합 진 쪽 — 승자 행이 실제로 있는지 재확인한다. 다른 UNIQUE
+        # 위반(receive_cursor 등)이나 승자 부재면 원래 예외를 올린다.
+        winner = store.get_event_by_connector_event(connector_id, event_id)
+        if winner is None:
+            raise
+        return _prior_event_result(
+            store,
+            organization_id=organization_id,
+            connector_id=connector_id,
+            event_id=event_id,
+            payload_hash=payload_hash,
+            prior=winner,
+        )
+
+    # 투영 — 해석된 run이 있을 때만. 미해석 이벤트는 이력으로만 남는다.
+    if run_row is not None and etype in run_projection.USAGE_EVENT_TYPES:
+        run_projection.project_usage_event(
+            store,
+            organization_id=organization_id,
+            run_id=run_row["id"],
+            event_row=event_row,
+        )
+    elif run_row is not None and etype not in run_projection.SESSION_EVENT_TYPES:
+        run_projection.project_event_to_run(
+            store,
+            organization_id=organization_id,
+            run=run_row,
+            event=event_row,
+            received_at=received_at,
+        )
+
+    status = "accepted" if resolved_run_id or resolved_session_id or agent else "unresolved"
+    # 세션 없이 run도 해석 불가한 이벤트(식별자 부족)는 unresolved로 표시하되
+    # 저장 자체는 성공이다 — fabricated binding을 만들지 않기 위함.
+    return {
+        "event_id": event_id,
+        "status": status,
+        "receive_cursor": cursor,
+        "resolved_session_id": resolved_session_id,
+        "resolved_run_id": resolved_run_id,
+    }
+
+
+def process_batch(
+    store: Any,
+    *,
+    organization_id: str,
+    machine_id: str,
+    connector_id: str,
+    events: list[Any],
+    max_payload_bytes: int,
+) -> dict[str, Any]:
+    """배치 처리 — 항목별 독립 검증·처리(부분 수용).
+
+    반환: {accepted, duplicates, conflicts, rejected, unresolved, results}.
+    배치 수준 오류(크기 초과 등)는 라우터가 사전 검증한다."""
+    results: list[dict[str, Any]] = []
+    for item in events:
+        # 항목 단위 격리 — 검증을 통과했어도 store 계층 오류(DataError 등
+        # IntegrityError 외 예외)가 나면 그 항목만 rejected로 돌려주고
+        # 배치 전체를 500으로 만들지 않는다(부분 수용 계약).
+        try:
+            results.append(
+                process_event(
+                    store,
+                    organization_id=organization_id,
+                    machine_id=machine_id,
+                    connector_id=connector_id,
+                    item=item if isinstance(item, dict) else {"_invalid": item},
+                    max_payload_bytes=max_payload_bytes,
+                )
+            )
+        except Exception as e:  # noqa: BLE001 — 항목 격리가 계약
+            logger.warning(
+                "event ingest item failed connector=%s event_id=%s: %s",
+                connector_id,
+                str(item.get("id"))[:64] if isinstance(item, dict) else "",
+                e,
+            )
+            results.append(
+                {
+                    "event_id": str(item.get("id") or "")
+                    if isinstance(item, dict)
+                    else "",
+                    "status": "rejected",
+                    "reason": "internal_error",
+                }
+            )
+    summary = {"accepted": 0, "duplicate": 0, "conflict": 0,
+               "rejected": 0, "unresolved": 0}
+    for r in results:
+        key = r["status"] if r["status"] in summary else "rejected"
+        summary[key] += 1
+    return {"summary": summary, "results": results}

@@ -279,6 +279,19 @@ class PlatformStoreMixin:
             )
         return iid
 
+    def idempotency_release(
+        self, principal_id: str, route: str, key_hash: str
+    ) -> None:
+        """pending(응답 미기록) 멱등 행 해제 — claim 이후 핸들러가 검증
+        오류 등으로 store_response 없이 종료할 때 호출한다. 완료된
+        행(response_status 있음)은 절대 지우지 않는다."""
+        with self.tx() as c:
+            c.execute(
+                "DELETE FROM idempotency_records WHERE principal_id=? AND route=?"
+                " AND key_hash=? AND response_status IS NULL",
+                (principal_id, route, key_hash),
+            )
+
     def purge_expired_idempotency(self) -> int:
         """만료 멱등 레코드 정리 — 주기적 정리 잡에서 호출."""
         with self.tx() as c:

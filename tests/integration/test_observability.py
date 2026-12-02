@@ -1,0 +1,711 @@
+"""US1~US5 통합 테스트 — 관제·이력 API (spec 005).
+
+검증:
+- POST /heartbeats: connector 전용, last_seen_at만 갱신, Run 상태 불변,
+  Idempotency-Key 불요구(선택 적용 결정), revoked connector 차단.
+- POST /events/batch: Idempotency-Key 필수, 부분 수용, (connector,event_id)
+  중복 제거·충돌 감사, receive_cursor 독립, payload org/machine 주장 거부.
+- GET /agents·/runs·/runs/{id}·/events: 조직 격리(404/빈 목록), 커서 페이지.
+- POST/PATCH /manual-agents: 서버 provenance 강제, CAS 409, Run 미생성.
+- GET /events/stream: Last-Event-ID 재개, 410 cursor_expired.
+"""
+
+from __future__ import annotations
+
+import secrets
+from typing import Any
+
+import pytest  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from agentcenter.api.app import create_app  # noqa: E402
+from agentcenter.config import Settings  # noqa: E402
+from agentcenter.security import SESSION_COOKIE, hash_token  # noqa: E402
+from agentcenter.store.db import Store  # noqa: E402
+
+CONNECTOR_CREDENTIAL = "conn-cred-obs"
+
+
+@pytest.fixture()
+def env(tmp_path):
+    settings = Settings(
+        mode="debug",
+        db_path=tmp_path / "agentcenter.db",
+        artifact_root=tmp_path / "artifacts",
+        sse_poll_seconds=0.01,
+        sse_keepalive_seconds=0.02,
+    )
+    store = Store(tmp_path / "agentcenter.db")
+    app = create_app(settings=settings, store=store)
+    yield store, app, settings
+    store.close()
+
+
+def _org_user(store, *, org_name: str, role: str, sub: str):
+    user = store.upsert_oidc_user(
+        "https://idp.test", sub, display_name=sub, email=f"{sub}@example.com"
+    )
+    org = store.create_organization(org_name)
+    store.ensure_membership(str(org["id"]), str(user["id"]), role=role)
+    return org, user
+
+
+def _session_token(store, user_id: str, org_id: str) -> str:
+    token = "sess_" + secrets.token_urlsafe(24)
+    store.create_session(user_id, hash_token(token), org_id=org_id)
+    return token
+
+
+def _machine(store, org_id: str, name: str = "dev-box"):
+    return store.create_machine(org_id, name, os="linux")
+
+
+def _connector(store, org_id: str, machine_id: str,
+               credential: str = CONNECTOR_CREDENTIAL):
+    return store.create_connector(org_id, machine_id, hash_token(credential))
+
+
+def _auth(credential: str = CONNECTOR_CREDENTIAL) -> dict[str, str]:
+    return {"Authorization": f"Bearer {credential}"}
+
+
+def _event(eid: str, etype: str = "run_state_changed", **over: Any) -> dict[str, Any]:
+    ev: dict[str, Any] = {
+        "id": eid,
+        "occurred_at": "2026-12-02T01:00:00Z",
+        "session_id": "sess-ext-1",
+        "run_id": "run-ext-1",
+        "type": etype,
+        "source_epoch": "proc-1",
+        "source_sequence": 1,
+        "payload": {"status": "running", "client_name": "claude-code"},
+    }
+    ev.update(over)
+    return ev
+
+
+def _batch(events: list[dict[str, Any]]) -> dict[str, Any]:
+    return {"events": events}
+
+
+# ---------------- US1: heartbeat + events/batch ----------------
+
+
+def test_heartbeat_updates_seen_only(env) -> None:
+    store, app, _ = env
+    org, user = _org_user(store, org_name="OrgA", role="viewer", sub="u1")
+    machine = _machine(store, str(org["id"]))
+    conn = _connector(store, str(org["id"]), str(machine["id"]))
+
+    with TestClient(app) as c:
+        r = c.post("/api/v1/heartbeats", json={}, headers=_auth())
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["connection_state"] == "online"
+        assert body["machine_id"] == str(machine["id"])
+
+        # connector.last_seen_at 갱신, Run은 생성되지 않는다.
+        fresh = store.get_connector(str(conn["id"]))
+        assert fresh["last_seen_at"]
+        assert store._conn.execute("SELECT COUNT(*) c FROM runs").fetchone()["c"] == 0
+
+        # session credential은 거부 — 커넥터 전용.
+        token = _session_token(store, str(user["id"]), str(org["id"]))
+        r2 = c.post(
+            "/api/v1/heartbeats", json={},
+            headers={"Cookie": f"{SESSION_COOKIE}={token}"},
+        )
+        assert r2.status_code == 403
+
+
+def test_events_batch_dedupe_conflict_and_cursor(env) -> None:
+    store, app, _ = env
+    org, _ = _org_user(store, org_name="OrgB", role="viewer", sub="u2")
+    machine = _machine(store, str(org["id"]))
+    _connector(store, str(org["id"]), str(machine["id"]))
+
+    with TestClient(app) as c:
+        headers = {**_auth(), "Idempotency-Key": "batch-1"}
+        r = c.post("/api/v1/events/batch", json=_batch([_event("e1")]), headers=headers)
+        assert r.status_code == 200, r.text
+        res = r.json()["results"][0]
+        assert res["status"] == "accepted"
+        cursor1 = res["receive_cursor"]
+        assert cursor1 and cursor1 > 0
+
+        # 같은 event_id + 같은 payload → duplicate, 커서 재사용.
+        headers2 = {**_auth(), "Idempotency-Key": "batch-2"}
+        r2 = c.post("/api/v1/events/batch", json=_batch([_event("e1")]), headers=headers2)
+        res2 = r2.json()["results"][0]
+        assert res2["status"] == "duplicate"
+        assert res2["receive_cursor"] == cursor1
+
+        # 같은 event_id + 다른 payload → conflict + 감사 로그.
+        headers3 = {**_auth(), "Idempotency-Key": "batch-3"}
+        bad = _event("e1", payload={"status": "failed", "client_name": "claude-code"})
+        r3 = c.post("/api/v1/events/batch", json=_batch([bad]), headers=headers3)
+        res3 = r3.json()["results"][0]
+        assert res3["status"] == "conflict"
+        audits = store.list_audit_logs(str(org["id"]))
+        assert any(a["action"] == "observability.event_conflict" for a in audits)
+
+        # 멱등키 없으면 422.
+        r4 = c.post("/api/v1/events/batch", json=_batch([_event("e2")]), headers=_auth())
+        assert r4.status_code == 422
+        assert r4.json()["error"]["code"] == "idempotency_key_required"
+
+
+def test_events_batch_partial_accept_and_binding_claim(env) -> None:
+    store, app, _ = env
+    org, _ = _org_user(store, org_name="OrgC", role="viewer", sub="u3")
+    machine = _machine(store, str(org["id"]))
+    _connector(store, str(org["id"]), str(machine["id"]))
+
+    with TestClient(app) as c:
+        good = _event("ok-1")
+        bad = {"type": "run_state_changed"}  # id/occurred_at 누락
+        r = c.post(
+            "/api/v1/events/batch", json=_batch([good, bad]),
+            headers={**_auth(), "Idempotency-Key": "batch-partial"},
+        )
+        assert r.status_code == 200, r.text
+        results = r.json()["results"]
+        assert results[0]["status"] == "accepted"
+        assert results[1]["status"] == "rejected"
+
+        # 본문의 organization_id 주장이 바인딩과 다르면 403.
+        forged = _batch([_event("ok-2")]) | {"organization_id": "other-org"}
+        r2 = c.post(
+            "/api/v1/events/batch", json=forged,
+            headers={**_auth(), "Idempotency-Key": "batch-forged"},
+        )
+        assert r2.status_code == 403
+
+
+def test_events_batch_run_projection_end_to_end(env) -> None:
+    """events/batch → agent/session/run 생성 + 상태 투영 → GET /runs 조회."""
+    store, app, _ = env
+    org, user = _org_user(store, org_name="OrgD", role="operator", sub="u4")
+    machine = _machine(store, str(org["id"]))
+    _connector(store, str(org["id"]), str(machine["id"]))
+    token = _session_token(store, str(user["id"]), str(org["id"]))
+
+    with TestClient(app) as c:
+        # heartbeat로 connector.last_seen_at을 갱신 — 이후 agent의
+        # connection_state는 online으로 계산된다.
+        hb = c.post("/api/v1/heartbeats", json={}, headers=_auth())
+        assert hb.status_code == 200
+
+        ev1 = _event("p1", source_sequence=1,
+                     payload={"status": "running", "client_name": "claude-code",
+                              "requested_model": "alias-x", "response_model": None})
+        r = c.post("/api/v1/events/batch", json=_batch([ev1]),
+                   headers={**_auth(), "Idempotency-Key": "p-1"})
+        assert r.json()["results"][0]["status"] == "accepted"
+
+        ev2 = _event("p2", source_sequence=2,
+                     payload={"status": "completed", "client_name": "claude-code"})
+        c.post("/api/v1/events/batch", json=_batch([ev2]),
+               headers={**_auth(), "Idempotency-Key": "p-2"})
+
+        # GET /runs — 세션 사용자가 조회.
+        rr = c.get("/api/v1/runs", headers={"Cookie": f"{SESSION_COOKIE}={token}"})
+        assert rr.status_code == 200, rr.text
+        items = rr.json()["items"]
+        assert len(items) == 1
+        run = items[0]
+        assert run["status"] == "completed"
+        assert run["external_run_id"] == "run-ext-1"
+        assert run["requested_model"] == "alias-x"
+        assert run["response_model"] is None  # null≠0 보존
+
+        # GET /runs/{id} — history에 두 이벤트.
+        rd = c.get(f"/api/v1/runs/{run['id']}",
+                   headers={"Cookie": f"{SESSION_COOKIE}={token}"})
+        assert rd.status_code == 200
+        detail = rd.json()
+        assert detail["run"]["status"] == "completed"
+        assert len(detail["history"]) == 2
+        assert detail["agent"]["client_name"] == "claude-code"
+        assert detail["agent"]["registration_mode"] == "connector"
+        assert detail["agent"]["evidence"] == "observed"
+
+        # GET /agents — connector-mode agent 1건, connection_state online.
+        ra = c.get("/api/v1/agents", headers={"Cookie": f"{SESSION_COOKIE}={token}"})
+        agents = ra.json()["items"]
+        assert len(agents) == 1
+        assert agents[0]["connection_state"] == "online"
+        assert agents[0]["machine_id"] == str(machine["id"])
+
+        # GET /events — 최신 먼저.
+        re_ = c.get("/api/v1/events", headers={"Cookie": f"{SESSION_COOKIE}={token}"})
+        evs = re_.json()["items"]
+        assert len(evs) == 2
+        assert evs[0]["event_id"] == "p2"  # receive_cursor DESC
+
+
+# ---------------- US3/US4: 조회 스코프 + 수동 등록 ----------------
+
+
+def test_cross_org_isolation(env) -> None:
+    """타 조직 run/agent/events는 404 또는 빈 목록 — 존재 비공개."""
+    store, app, _ = env
+    org_a, user_a = _org_user(store, org_name="OrgA2", role="viewer", sub="a1")
+    org_b, user_b = _org_user(store, org_name="OrgB2", role="viewer", sub="b1")
+    m_a = _machine(store, str(org_a["id"]))
+    _connector(store, str(org_a["id"]), str(m_a["id"]))
+    _machine(store, str(org_b["id"]))
+    tok_a = _session_token(store, str(user_a["id"]), str(org_a["id"]))
+    tok_b = _session_token(store, str(user_b["id"]), str(org_b["id"]))
+
+    with TestClient(app) as c:
+        c.post("/api/v1/events/batch", json=_batch([_event("x1")]),
+               headers={**_auth(), "Idempotency-Key": "x-1"})
+        runs_a = c.get("/api/v1/runs", headers={"Cookie": f"{SESSION_COOKIE}={tok_a}"})
+        assert len(runs_a.json()["items"]) == 1
+        run_id = runs_a.json()["items"][0]["id"]
+
+        # 조직 B 사용자는 조직 A의 run 상세를 볼 수 없다(404).
+        rd = c.get(f"/api/v1/runs/{run_id}",
+                   headers={"Cookie": f"{SESSION_COOKIE}={tok_b}"})
+        assert rd.status_code == 404
+        # 목록도 비어 있다.
+        rb = c.get("/api/v1/runs", headers={"Cookie": f"{SESSION_COOKIE}={tok_b}"})
+        assert rb.json()["items"] == []
+        eb = c.get("/api/v1/events", headers={"Cookie": f"{SESSION_COOKIE}={tok_b}"})
+        assert eb.json()["items"] == []
+
+
+def test_manual_agents_lifecycle(env) -> None:
+    """US4 — POST 201 서버 provenance 강제 + PATCH CAS + Run 미생성."""
+    store, app, _ = env
+    org, user = _org_user(store, org_name="OrgM", role="operator", sub="m1")
+    machine = _machine(store, str(org["id"]))
+    tok = _session_token(store, str(user["id"]), str(org["id"]))
+    headers = {"Cookie": f"{SESSION_COOKIE}={tok}"}
+
+    with TestClient(app) as c:
+        # provenance 필드 주입 시도 → 422.
+        bad = {"machine_id": str(machine["id"]), "client_name": "claude",
+               "evidence": "observed"}
+        r = c.post("/api/v1/manual-agents", json=bad,
+                   headers={**headers, "Idempotency-Key": "man-bad"})
+        assert r.status_code == 422
+
+        body = {
+            "machine_id": str(machine["id"]),
+            "client_name": "claude",
+            "client_version": "1.0.0",
+            "provider_family": "anthropic",
+            "surface": "cli",
+            "model_label": "claude-x",
+            "reported_work_status": "idle",
+        }
+        r = c.post("/api/v1/manual-agents", json=body,
+                   headers={**headers, "Idempotency-Key": "man-1"})
+        assert r.status_code == 201, r.text
+        agent = r.json()
+        assert agent["registration_mode"] == "manual"
+        assert agent["evidence"] == "manual"
+        assert agent["response_model"] is None
+        assert agent["confirmed_by"]
+        assert agent["connection_state"] == "unregistered"
+        agent_id = agent["id"]
+
+        # 멱등 재생.
+        r2 = c.post("/api/v1/manual-agents", json=body,
+                    headers={**headers, "Idempotency-Key": "man-1"})
+        assert r2.json()["id"] == agent_id
+
+        # PATCH — 잘못된 version → 409.
+        p = c.patch(f"/api/v1/manual-agents/{agent_id}",
+                    json={"expected_version": 99, "model_label": "y"},
+                    headers={**headers, "Idempotency-Key": "man-p1"})
+        assert p.status_code == 409
+
+        # PATCH — 정상 CAS.
+        p2 = c.patch(f"/api/v1/manual-agents/{agent_id}",
+                     json={"expected_version": agent["version"],
+                           "model_label": "claude-y",
+                           "reported_work_status": "running"},
+                     headers={**headers, "Idempotency-Key": "man-p2"})
+        assert p2.status_code == 200, p2.text
+        assert p2.json()["model_label"] == "claude-y"
+        assert p2.json()["version"] == agent["version"] + 1
+        assert p2.json()["evidence"] == "manual"  # 서버 소유 필드 불변
+
+        # 수동 등록은 Run·이벤트를 만들지 않는다.
+        assert store._conn.execute("SELECT COUNT(*) c FROM runs").fetchone()["c"] == 0
+        assert store._conn.execute("SELECT COUNT(*) c FROM events").fetchone()["c"] == 0
+
+        # viewer는 등록 불가.
+        org2, viewer = _org_user(store, org_name="OrgV", role="viewer", sub="v1")
+        m2 = _machine(store, str(org2["id"]))
+        tok_v = _session_token(store, str(viewer["id"]), str(org2["id"]))
+        rv = c.post("/api/v1/manual-agents",
+                    json={"machine_id": str(m2["id"]), "client_name": "x"},
+                    headers={"Cookie": f"{SESSION_COOKIE}={tok_v}",
+                             "Idempotency-Key": "man-v"})
+        assert rv.status_code == 403
+
+
+# ---------------- US5: SSE ----------------
+
+
+def test_events_stream_resume_and_expiry(env) -> None:
+    """UT-029 — Last-Event-ID 이후만 스트리밍, 만료 커서는 410."""
+    store, app, _ = env
+    org, user = _org_user(store, org_name="OrgS", role="viewer", sub="s1")
+    machine = _machine(store, str(org["id"]))
+    _connector(store, str(org["id"]), str(machine["id"]))
+    tok = _session_token(store, str(user["id"]), str(org["id"]))
+    headers = {"Cookie": f"{SESSION_COOKIE}={tok}"}
+
+    with TestClient(app) as c:
+        c.post("/api/v1/events/batch", json=_batch([_event("s1", source_sequence=1)]),
+               headers={**_auth(), "Idempotency-Key": "s-1"})
+        c.post("/api/v1/events/batch", json=_batch([_event("s2", source_sequence=2)]),
+               headers={**_auth(), "Idempotency-Key": "s-2"})
+        min_cursor = store.min_receive_cursor(str(org["id"]))
+        max_cursor = store.max_receive_cursor(str(org["id"]))
+        assert min_cursor is not None and max_cursor is not None
+
+        # Last-Event-ID=min → 두 번째 이벤트만 스트림.
+        with c.stream(
+            "GET", "/api/v1/events/stream",
+            headers={**headers, "Last-Event-ID": str(min_cursor)},
+        ) as r:
+            assert r.status_code == 200
+            assert "text/event-stream" in r.headers["content-type"]
+            # 첫 데이터 이벤트를 읽고 연결 종료 — TestClient stream은
+            # generator가 계속 돌므로 첫 프레임만 검증한다.
+            body = b""
+            for chunk in r.iter_bytes():
+                body += chunk
+                if b"\n\n" in body:
+                    break
+            text = body.decode()
+            assert "id: " in text
+            assert '"event_id": "s2"' in text or '"event_id":"s2"' in text
+
+        # 만료 커서(min-1) → 410 cursor_expired.
+        r_exp = c.get("/api/v1/events/stream",
+                      headers={**headers, "Last-Event-ID": str(min_cursor - 1)})
+        assert r_exp.status_code == 410
+        assert r_exp.json()["error"]["code"] == "cursor_expired"
+
+
+def test_manual_and_connector_agents_coexist(env) -> None:
+    """T039 — 같은 머신·클라이언트에 manual+connector agent가 공존하고
+    connector 실측이 생겨도 manual 확인 기록이 보존된다."""
+    store, app, _ = env
+    org, user = _org_user(store, org_name="OrgCo", role="operator", sub="co1")
+    machine = _machine(store, str(org["id"]))
+    _connector(store, str(org["id"]), str(machine["id"]))
+    tok = _session_token(store, str(user["id"]), str(org["id"]))
+    headers = {"Cookie": f"{SESSION_COOKIE}={tok}"}
+
+    with TestClient(app) as c:
+        # manual 등록 (client_name 동일).
+        r = c.post("/api/v1/manual-agents",
+                   json={"machine_id": str(machine["id"]),
+                         "client_name": "claude-code",
+                         "reported_work_status": "idle"},
+                   headers={**headers, "Idempotency-Key": "co-man"})
+        assert r.status_code == 201
+        manual_id = r.json()["id"]
+
+        # connector 실측 이벤트 — 같은 client_name.
+        ev = _event("co-1", payload={"status": "running",
+                                     "client_name": "claude-code"})
+        c.post("/api/v1/events/batch", json=_batch([ev]),
+               headers={**_auth(), "Idempotency-Key": "co-ev"})
+
+        ra = c.get("/api/v1/agents", headers=headers)
+        agents = ra.json()["items"]
+        modes = {a["registration_mode"] for a in agents}
+        assert modes == {"manual", "connector"}
+        manual = next(a for a in agents if a["id"] == manual_id)
+        # manual 확인 기록 보존 — evidence/confirmed_at 그대로.
+        assert manual["evidence"] == "manual"
+        assert manual["confirmed_by"]
+
+
+def test_audit_masking_canary(env) -> None:
+    """T051 — 이벤트 payload의 비밀성 키가 audit_logs·에러 응답에 새지 않는다.
+
+    events.payload는 정규화된 관제 데이터로 원문 보존이 계약이다 —
+    마스킹 대상은 감사 로그 details와 에러 응답이다(17 §8, UT-030)."""
+    store, app, _ = env
+    org, _ = _org_user(store, org_name="OrgMask", role="viewer", sub="mk1")
+    machine = _machine(store, str(org["id"]))
+    _connector(store, str(org["id"]), str(machine["id"]))
+    canary = "sk-canary-9f8e7d6c5b"
+
+    with TestClient(app) as c:
+        ev = _event("mask-1", payload={
+            "status": "running", "client_name": "claude-code",
+            "api_key": canary, "headers": {"authorization": f"Bearer {canary}"},
+        })
+        r = c.post("/api/v1/events/batch", json=_batch([ev]),
+                   headers={**_auth(), "Idempotency-Key": "mask-1"})
+        assert r.status_code == 200
+        # 충돌 감사도 발생시킨다.
+        bad = _event("mask-1", payload={"status": "failed",
+                                        "client_name": "claude-code",
+                                        "api_key": canary})
+        c.post("/api/v1/events/batch", json=_batch([bad]),
+               headers={**_auth(), "Idempotency-Key": "mask-2"})
+
+        # audit_logs의 redacted_details에 카나리아가 없어야 한다.
+        for row in store.list_audit_logs(str(org["id"]), limit=200):
+            details = row.get("redacted_details") or ""
+            assert canary not in str(details), row["action"]
+
+
+# ---------------- adversarial-review 수정 검증 ----------------
+
+
+def test_agents_connection_state_filter_no_loss(env) -> None:
+    """connection_state 필터 + 페이지네이션 — 필터 계산값 때문에 잘린
+    매칭 행이 커서 뒤에 숨어 영구 누락되지 않는다."""
+    store, app, _ = env
+    org, user = _org_user(store, org_name="OrgF", role="viewer", sub="f1")
+    tok = _session_token(store, str(user["id"]), str(org["id"]))
+    headers = {"Cookie": f"{SESSION_COOKIE}={tok}"}
+    m1 = _machine(store, str(org["id"]), "box1")
+    m2 = _machine(store, str(org["id"]), "box2")
+    _connector(store, str(org["id"]), str(m2["id"]))  # heartbeat 없음 → offline
+
+    # 순서 제어: M1(manual) < X(connector/offline) < M2 < M3 — 필터
+    # 매칭이 페이지 경계에 걸리는 배치.
+    a_m1 = store.create_agent(str(org["id"]), machine_id=str(m1["id"]),
+                              client_name="m1", registration_mode="manual")
+    a_x = store.create_agent(str(org["id"]), machine_id=str(m2["id"]),
+                             client_name="x", registration_mode="connector")
+    a_m2 = store.create_agent(str(org["id"]), machine_id=str(m1["id"]),
+                              client_name="m2", registration_mode="manual")
+    a_m3 = store.create_agent(str(org["id"]), machine_id=str(m1["id"]),
+                              client_name="m3", registration_mode="manual")
+    # HTTP 요청 스레드는 별도 sqlite 연결을 쓰므로 커밋되는 tx로 갱신한다.
+    with store.tx() as c:
+        for i, aid in enumerate(
+            [a_m1["id"], a_x["id"], a_m2["id"], a_m3["id"]]
+        ):
+            c.execute(
+                "UPDATE agents SET created_at=? WHERE id=?",
+                (f"2026-01-0{i + 1}T00:00:00+00:00", aid),
+            )
+
+    with TestClient(app) as c:
+        seen: list[str] = []
+        cursor: str | None = None
+        for _ in range(10):
+            url = "/api/v1/agents?connection_state=unregistered&limit=2"
+            if cursor:
+                url += f"&cursor={cursor}"
+            r = c.get(url, headers=headers)
+            assert r.status_code == 200, r.text
+            body = r.json()
+            seen.extend(a["client_name"] for a in body["items"])
+            cursor = body.get("next_cursor")
+            if not cursor:
+                break
+        # manual 3개 전부 회수 — M3이 페이지 경계에서 유실되면 안 된다.
+        assert sorted(seen) == ["m1", "m2", "m3"]
+
+
+def test_patch_manual_agent_null_not_null_field(env) -> None:
+    """NOT NULL patchable 필드에 null → 422 (IntegrityError 500 방지)."""
+    store, app, _ = env
+    org, user = _org_user(store, org_name="OrgN", role="operator", sub="n1")
+    machine = _machine(store, str(org["id"]))
+    tok = _session_token(store, str(user["id"]), str(org["id"]))
+    headers = {"Cookie": f"{SESSION_COOKIE}={tok}"}
+
+    with TestClient(app) as c:
+        r = c.post("/api/v1/manual-agents",
+                   json={"machine_id": str(machine["id"]), "client_name": "claude"},
+                   headers={**headers, "Idempotency-Key": "nn-1"})
+        assert r.status_code == 201
+        agent = r.json()
+
+        p = c.patch(f"/api/v1/manual-agents/{agent['id']}",
+                    json={"expected_version": agent["version"],
+                          "client_name": None},
+                    headers={**headers, "Idempotency-Key": "nn-2"})
+        assert p.status_code == 422
+        assert p.json()["error"]["code"] == "validation_failed"
+
+        # nullable 필드(model_label)는 null 허용 — 명시 NULL로 지운다.
+        p2 = c.patch(f"/api/v1/manual-agents/{agent['id']}",
+                     json={"expected_version": agent["version"],
+                           "model_label": "x", "reported_work_status": "idle"},
+                     headers={**headers, "Idempotency-Key": "nn-3"})
+        assert p2.status_code == 200
+        ver = p2.json()["version"]
+        p3 = c.patch(f"/api/v1/manual-agents/{agent['id']}",
+                     json={"expected_version": ver, "model_label": None},
+                     headers={**headers, "Idempotency-Key": "nn-4"})
+        assert p3.status_code == 200
+        assert p3.json()["model_label"] is None
+
+
+def test_project_id_binding_and_runs_filter(env) -> None:
+    """이벤트의 project_id가 조직 내 실제 프로젝트면 session에 바인딩되고
+    GET /runs?project_id= 필터가 동작한다."""
+    store, app, _ = env
+    org, user = _org_user(store, org_name="OrgP", role="viewer", sub="p1")
+    machine = _machine(store, str(org["id"]))
+    _connector(store, str(org["id"]), str(machine["id"]))
+    tok = _session_token(store, str(user["id"]), str(org["id"]))
+    headers = {"Cookie": f"{SESSION_COOKIE}={tok}"}
+    proj = store.create_project(str(org["id"]), "Proj-A")
+    other_org, _ = _org_user(store, org_name="OrgP2", role="viewer", sub="p2")
+    foreign = store.create_project(str(other_org["id"]), "Foreign")
+
+    with TestClient(app) as c:
+        ev = _event("pj-1", project_id=str(proj["id"]),
+                    payload={"status": "running", "client_name": "claude-code"})
+        r = c.post("/api/v1/events/batch", json=_batch([ev]),
+                   headers={**_auth(), "Idempotency-Key": "pj-b1"})
+        assert r.json()["results"][0]["status"] == "accepted"
+
+        # 조직 외 프로젝트 주장은 바인딩하지 않는다.
+        ev2 = _event("pj-2", session_id="sess-ext-2", run_id="run-ext-2",
+                     project_id=str(foreign["id"]),
+                     payload={"status": "running", "client_name": "claude-code"})
+        c.post("/api/v1/events/batch", json=_batch([ev2]),
+               headers={**_auth(), "Idempotency-Key": "pj-b2"})
+
+        rr = c.get(f"/api/v1/runs?project_id={proj['id']}", headers=headers)
+        assert rr.status_code == 200
+        items = rr.json()["items"]
+        assert len(items) == 1
+        assert items[0]["external_run_id"] == "run-ext-1"
+        assert items[0]["project_id"] == str(proj["id"])
+
+        # foreign 프로젝트로는 아무것도 안 나온다.
+        rr2 = c.get(f"/api/v1/runs?project_id={foreign['id']}", headers=headers)
+        assert rr2.json()["items"] == []
+
+        # 세션 행에도 project_id가 기록됐는지 직접 확인.
+        sess = store._conn.execute(
+            "SELECT project_id FROM agent_sessions WHERE external_session_id='sess-ext-1'"
+        ).fetchone()
+        assert sess["project_id"] == str(proj["id"])
+        sess2 = store._conn.execute(
+            "SELECT project_id FROM agent_sessions WHERE external_session_id='sess-ext-2'"
+        ).fetchone()
+        assert sess2["project_id"] == ""
+
+
+def test_ingest_rate_limit_per_connector(env) -> None:
+    """observability_batch_per_minute — 커넥터당 분당 요청 상한, 초과 시 429."""
+    settings = Settings(
+        mode="debug",
+        db_path=env[0]._path,
+        artifact_root=env[2].artifact_root,
+        observability_batch_per_minute=2,
+    )
+    store = env[0]
+    app = create_app(settings=settings, store=store)
+    org, _ = _org_user(store, org_name="OrgR", role="viewer", sub="r1")
+    machine = _machine(store, str(org["id"]))
+    _connector(store, str(org["id"]), str(machine["id"]))
+
+    with TestClient(app) as c:
+        codes = [
+            c.post("/api/v1/heartbeats", json={}, headers=_auth()).status_code
+            for _ in range(3)
+        ]
+        assert codes == [200, 200, 429]
+        # 다른 엔드포인트도 같은 카운터를 공유한다.
+        r = c.post("/api/v1/events/batch", json=_batch([_event("rl-1")]),
+                   headers={**_auth(), "Idempotency-Key": "rl-b1"})
+        assert r.status_code == 429
+
+
+def test_events_batch_validation_caps(env) -> None:
+    """type CR/LF·occurred_at 비ISO·식별자 초과 → 해당 항목만 rejected."""
+    store, app, _ = env
+    org, _ = _org_user(store, org_name="OrgV2", role="viewer", sub="v2")
+    machine = _machine(store, str(org["id"]))
+    _connector(store, str(org["id"]), str(machine["id"]))
+
+    with TestClient(app) as c:
+        events = [
+            _event("ok-1"),
+            _event("bad-type", type="run_state_changed\ninject: x"),
+            _event("bad-time", occurred_at="yesterday"),
+            _event("bad-long", session_id="s" * 300),
+        ]
+        r = c.post("/api/v1/events/batch", json=_batch(events),
+                   headers={**_auth(), "Idempotency-Key": "cap-1"})
+        assert r.status_code == 200
+        results = r.json()["results"]
+        assert results[0]["status"] == "accepted"
+        assert all(x["status"] == "rejected" for x in results[1:])
+
+
+def test_sse_event_type_frame_injection_blocked(env) -> None:
+    """직접 삽입된 악성 type도 SSE emit 측에서 프레임 분할이 안 된다."""
+    store, app, _ = env
+    org, user = _org_user(store, org_name="OrgI", role="viewer", sub="i1")
+    tok = _session_token(store, str(user["id"]), str(org["id"]))
+    headers = {"Cookie": f"{SESSION_COOKIE}={tok}"}
+
+    # 정상 이벤트(커서 c0) → 악성 type 이벤트(c1) 순으로 삽입.
+    c0 = store.next_domain_counter(store._EVENTS_CURSOR_COUNTER)
+    c1 = store.next_domain_counter(store._EVENTS_CURSOR_COUNTER)
+    store.insert_event(
+        organization_id=str(org["id"]), connector_id="c-x", event_id="old",
+        type="session_started", occurred_at="2026-01-01T00:00:00+00:00",
+        received_at="2026-01-01T00:00:00+00:00", payload="{}",
+        payload_hash="h", receive_cursor=c0,
+    )
+    store.insert_event(
+        organization_id=str(org["id"]), connector_id="c-x", event_id="evil",
+        type="a\nb: injected", occurred_at="2026-01-01T00:00:01+00:00",
+        received_at="2026-01-01T00:00:01+00:00", payload="{}",
+        payload_hash="h", receive_cursor=c1,
+    )
+
+    with TestClient(app) as c:
+        with c.stream(
+            "GET", "/api/v1/events/stream",
+            headers={**headers, "Last-Event-ID": str(c0)},
+        ) as r:
+            assert r.status_code == 200
+            body = b""
+            for chunk in r.iter_bytes():
+                body += chunk
+                if b"\n\n" in body:
+                    break
+            text = body.decode()
+            first = text.split("\n\n")[0]
+            event_lines = [ln for ln in first.split("\n") if ln.startswith("event:")]
+            # 악성 \n이 살아있었다면 event: 라인이 2개 이상 생긴다.
+            assert len(event_lines) == 1
+            assert event_lines[0] == "event: ab: injected"
+            assert "\ninjected:" not in text
+
+
+def test_idempotency_release_on_validation_error(env) -> None:
+    """claim 이후 검증 오류는 pending 행을 해제 — 동일 키로 수정 본문
+    재시도가 409 in_progress가 아니라 정상 처리된다."""
+    store, app, _ = env
+    org, _ = _org_user(store, org_name="OrgI2", role="viewer", sub="i2")
+    machine = _machine(store, str(org["id"]))
+    _connector(store, str(org["id"]), str(machine["id"]))
+
+    with TestClient(app) as c:
+        # 봉투 오류(events가 list가 아님) → 422 + claim 해제.
+        r1 = c.post("/api/v1/events/batch", json={"events": "not-a-list"},
+                    headers={**_auth(), "Idempotency-Key": "rel-1"})
+        assert r1.status_code == 422
+        # 동일 키 + 유효 본문 → 409가 아니라 200.
+        r2 = c.post("/api/v1/events/batch", json=_batch([_event("rel-ok")]),
+                    headers={**_auth(), "Idempotency-Key": "rel-1"})
+        assert r2.status_code == 200, r2.text
+        assert r2.json()["results"][0]["status"] == "accepted"

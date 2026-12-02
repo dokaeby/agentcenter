@@ -141,6 +141,40 @@ class MigrationStoreMixin:
         except Exception as e:
             logger.warning("rollback_source_target_id backfill failed: %s", e)
 
+    def _migrate_observability_sequence_bigint(self) -> bool:
+        """events.source_sequence·runs.last_source_sequence를 PG int8로 넓힌다.
+
+        초기 스키마는 INTEGER(int4)였으나 epoch-ms/snowflake류 시퀀스가
+        현실적이라 int4 오버플로(DataError)가 배치 전체를 깨뜨렸다.
+        SQLite INTEGER는 이미 64비트라 PG에서만 ALTER한다. 이미 bigint면
+        건너뛴다 — information_schema 조회가 실패하면 다음 기동에 재시도."""
+        if not self._pg:
+            return True
+        tables = self._existing_tables()
+        try:
+            for table, col in (
+                ("events", "source_sequence"),
+                ("runs", "last_source_sequence"),
+            ):
+                if table not in tables:
+                    continue
+                row = self._conn.execute(
+                    "SELECT data_type FROM information_schema.columns"
+                    " WHERE table_name=? AND column_name=?"
+                    " AND table_schema = current_schema()",
+                    (table, col),
+                ).fetchone()
+                if row is None or str(row["data_type"]).lower() == "bigint":
+                    continue
+                self._conn.execute(
+                    f"ALTER TABLE {table} ALTER COLUMN {col} TYPE BIGINT"  # noqa: S608 — 고정 식별자
+                )
+                logger.info("%s.%s widened to BIGINT", table, col)
+        except Exception as e:
+            logger.warning("observability bigint migration failed: %s", e)
+            return False
+        return True
+
     # ---- schema_migrations 버전 bookkeeping ----
     # 실제 업그레이드 메커니즘은 여전히 각 _migrate_*의 멱등 ALTER이다.
     # schema_migrations 테이블은 "어느 스텝이 적용됐는지"를 ops 가시성

@@ -24,6 +24,7 @@ from .catalog import CatalogStoreMixin
 from .catalog_domain import CatalogDomainStoreMixin
 from .identity import IdentityStoreMixin
 from .migrations import MigrationStoreMixin
+from .observability import ObservabilityStoreMixin
 from .operations_domain import OperationsDomainStoreMixin
 from .pg_dialect import _is_pg_dsn, _PGConn
 from .pg_dialect import _pg_translate as _pg_translate
@@ -49,6 +50,7 @@ class Store(
     CatalogStoreMixin,
     CatalogDomainStoreMixin,
     OperationsDomainStoreMixin,
+    ObservabilityStoreMixin,
     RadarStoreMixin,
 ):
     """동기 store. path가 postgres(ql):// DSN이면 PostgreSQL, 아니면 SQLite 파일."""
@@ -130,7 +132,11 @@ class Store(
         호출된다(인스턴스 간 DDL 경합 방지). 각 스텝은 schema_migrations
         버전 테이블에 이름으로 기록된다. foundation에는 아직 도메인
         마이그레이션이 없다 — 테이블 추가 시 여기에 _run_migration을 등록한다."""
-        return
+        self._run_migration(
+            1,
+            "observability_sequence_bigint",
+            self._migrate_observability_sequence_bigint,
+        )
 
     @property
     def _conn(self) -> Any:

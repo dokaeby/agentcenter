@@ -337,6 +337,12 @@ def create_app(
     _r_approvals.register(app, ctx)
     _r_audit.register(app, ctx)
     _r_commands.register(app, ctx)
+    # spec 005 — 관제·이력: 커넥터 수집(heartbeat/events) + 조회·수동 등록·SSE.
+    from .routers import observability as _r_observability
+    from .routers import observability_ingest as _r_observability_ingest
+
+    _r_observability_ingest.register(app, ctx)
+    _r_observability.register(app, ctx)
 
     # 관제센터 프론트엔드(web/dist, Vite React SPA) — 빌드 산출물이 있을
     # 때만 마운트한다. jobMate의 v2/dist 마운트와 같은 패턴.
