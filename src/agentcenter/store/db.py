@@ -22,6 +22,7 @@ import psycopg
 
 from .catalog import CatalogStoreMixin
 from .catalog_domain import CatalogDomainStoreMixin
+from .conflict_domain import ConflictDomainStoreMixin
 from .identity import IdentityStoreMixin
 from .migrations import MigrationStoreMixin
 from .operations_domain import OperationsDomainStoreMixin
@@ -49,6 +50,7 @@ class Store(
     CatalogStoreMixin,
     CatalogDomainStoreMixin,
     OperationsDomainStoreMixin,
+    ConflictDomainStoreMixin,
     RadarStoreMixin,
 ):
     """동기 store. path가 postgres(ql):// DSN이면 PostgreSQL, 아니면 SQLite 파일."""
@@ -128,8 +130,14 @@ class Store(
     def _apply_schema_migrations(self) -> None:
         """스키마 보강 마이그레이션 순차 실행 — PG advisory lock 안에서만
         호출된다(인스턴스 간 DDL 경합 방지). 각 스텝은 schema_migrations
-        버전 테이블에 이름으로 기록된다. foundation에는 아직 도메인
-        마이그레이션이 없다 — 테이블 추가 시 여기에 _run_migration을 등록한다."""
+        버전 테이블에 이름으로 기록된다.
+
+        spec 002~004의 도메인 테이블(sources~command_write_authorizations,
+        conflict_checks~merge_proposals)은 SCHEMA/SCHEMA_PG의
+        CREATE TABLE IF NOT EXISTS로 기존 DB에도 매 기동 자동 생성된다 —
+        컬럼 ALTER 보강이 필요한 스키마 변경이 아니므로 별도
+        _run_migration 스텝은 등록하지 않는다(T002). 기존 행의 컬럼/
+        인덱스 보강이 필요해지면 여기에 _run_migration을 추가한다."""
         return
 
     @property

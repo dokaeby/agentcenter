@@ -73,8 +73,8 @@ CONTRACT_SCAN_COMPLETENESS = {"complete", "partial", "unknown"}
 
 # 06_API §4.1 — action 예시 install + capability action enum 공유,
 # scope는 "user, project, local, workspace 중 허용된 값".
-# merge_apply는 M4(merge-proposals) 범위라 제외 — operations.py 주석.
-CONTRACT_ACTIONS = {"install", "remove", "enable", "disable", "disconnect"}
+# merge_apply는 spec 004(merge-proposals)에서 구현 — merge_proposal_id 필수.
+CONTRACT_ACTIONS = {"install", "remove", "enable", "disable", "disconnect", "merge_apply"}
 CONTRACT_TARGET_SCOPES = {"user", "project", "local", "workspace"}
 
 # 07_DB §6 — "변경 상태는 planned/scanning/awaiting_approval/applying/

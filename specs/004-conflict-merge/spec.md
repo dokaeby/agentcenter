@@ -120,6 +120,8 @@
 
 ## [NEEDS CLARIFICATION]
 
-- **[NEEDS CLARIFICATION: semantic_similar 판정 기준]** 유사도 임계값·알고리즘(임베딩/규칙 혼합 여부)과 규칙 버전 관리 방식이 문서에 미정 — 구현 시 `rule_version`으로 추적 필요(07 §5 conflict_checks.rule_version).
-- **[NEEDS CLARIFICATION: merge_proposal 승인 연결 방식]** 후보 자체의 승인 엔티티와 operation 승인의 관계가 문서에 명시되지 않음 — 문서는 "PATCH 시 새 검사·승인 요구"까지만 정의. merge_proposal 상태 전이표는 구현 시 확정 필요.
-- **[NEEDS CLARIFICATION: 통합 후보의 라이선스 판정 기준]** "라이선스 불일치 시 적용 차단 또는 재검토"의 구체 호환 매트릭스 미정.
+아래 3건은 구현 중 다음과 같이 결정했다(T040 기록 — 변경 시 spec/plan 갱신).
+
+- **[NEEDS CLARIFICATION: semantic_similar 판정 기준]** → **결정(구현)**: 결정적 규칙 점수(`services/similarity.py::rule_similarity_score`, 동일 이름·asset_type·provider·license·upstream·토큰 Jaccard 가중합)를 1차로 쓰고 임계값 `SIMILARITY_THRESHOLD=0.60` 이상이면 `kind='semantic_similar'`·`review_status='advisory'`로만 기록한다. LLM 보조는 선택 provider 훅으로만 존재하며 점수를 대체하지 않는다(힌트는 reasons에 병기). 규칙 버전은 `conflict-rules/1.0`(`conflict_check.CONFLICT_RULE_VERSION`)으로 conflict_checks.rule_version에 고정 기록한다. 임계값·가중치는 후속 spec에서 조정 가능하도록 상수 분리했다.
+- **[NEEDS CLARIFICATION: merge_proposal 승인 연결 방식]** → **결정(구현)**: merge_proposal 자체에는 별도 승인 엔티티를 두지 않는다 — 승인은 항상 `action='merge_apply'` change_operation의 M3 approvals가 담당하고, plan_hash가 proposal의 `revision`·`candidate_version_id`·candidate `content_hash`를 결합한다(`services/merge_apply.merge_plan_binding`). PATCH는 `revision+1`·후보 재생성·연결된 planned/scanning/awaiting_approval operation을 blocked+승인 무효화로 처리해 "기존 검사·승인 재사용 금지"(UT-031)를 강제한다. proposal.status 전이표: `draft →(job)→ ready|blocked`, PATCH 성공 시 `→ draft`, merge_apply operation 생성은 상태를 바꾸지 않음(재적용 가능 — 후보 불변·plan 결합이 재사용을 차단). `applied` 상태는 예비 enum으로만 유지.
+- **[NEEDS CLARIFICATION: 통합 후보의 라이선스 판정 기준]** → **결정(구현)**: 호환 매트릭스는 두지 않고 보수적 규칙만 적용한다 — 원본 asset.license가 하나라도 비어 있으면 `license_missing`, 비어 있지 않은 라이선스가 2종 이상이면 `license_mismatch` limitation을 기록하고 proposal을 `blocked`로 내린다(`merge_proposals.BLOCKING_LIMITATIONS`). 제한 문구(`restrictions`/`license_note`/`notice`/`attribution`/`license_terms`)가 모든 원본 manifest에 없으면 `restriction_phrase_missing`을 advisory limitation으로 표시한다. 원본 최신 스캔이 completed+complete가 아니면 `source_scan_incomplete`를 advisory로 표시 — merge_apply 차단은 BLOCKING 집합에 한정하고 나머지는 재검토 사유로 노출한다.
