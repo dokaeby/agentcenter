@@ -1,0 +1,308 @@
+"""agentcenter API — FastAPI 앱 조합 루트.
+
+구조 (jobMate api/app.py 패턴 이식):
+- create_app: 설정/Store 조립, lifespan, 미들웨어, 예외 핸들러, 라우터 등록만
+  담당하는 composition root.
+- appctx.build_app_context: 라우터에 주입되는 ctx 헬퍼(인증 게이트,
+  세션, 레이트리밋, 감사) 생성.
+- routers/*: register(app, ctx)로 엔드포인트 정의. core.py가
+  헬스/헬스 상세를, auth.py가 OIDC 로그인·세션을 담당한다.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import time
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from ..config import Settings, configure_logging, database_dsn, get_settings
+from ..store.db import Store
+from .appctx import build_app_context
+from .csrf import csrf_candidate
+from .csrf import origin_allowed as csrf_origin_allowed
+
+logger = logging.getLogger("agentcenter.api")
+
+# ---- 요청 본문 크기 상한 (전역) ----
+# 인증 예외 경로(/api/v1/auth/* 등)에도 적용되는 전역 상한.
+# 06_API §6: 본문·목록·batch·페이지 크기 상한은 필수 설정 — 초기값 1MiB.
+_BODY_LIMIT_BYTES = 1024 * 1024
+
+
+class _BodyTooLarge(Exception):
+    """chunked 본문이 상한을 넘는 순간 receive에서 발생시키는 내부 신호."""
+
+
+class _RequestBodyLimitMiddleware:
+    """ASGI 본문 크기 제한 — Content-Length 선검사 + 스트림 계수.
+
+    Content-Length가 상한을 넘으면 라우팅 전에 413. chunked(길이 미상)는
+    receive를 감싸 누적 바이트가 상한을 넘는 순간 _BodyTooLarge를 던진다 —
+    엔드포인트가 request.body()/stream()을 읽는 시점에 예외가 전파돼
+    잘린 본문이 파싱되는 것을 막는다. 응답이 이미 시작된 뒤라면 재던진다
+    (413을 보낼 수 없으므로 상위 ServerError가 500으로 마감)."""
+
+    def __init__(self, app: Any, max_bytes: int = _BODY_LIMIT_BYTES) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = str(scope.get("path") or "")
+        # Content-Length는 모든 헤더를 검사한다 — 중복 헤더가 있을 때
+        # 첫 번째만 보면 우회(smolging)가 가능하다. 값이 서로 다르면
+        # 프록시/서버 간 해석 불일치 공격 신호이므로 함께 거부한다.
+        cl_values: list[int] = []
+        for k, v in scope.get("headers") or []:
+            if k.lower() != b"content-length":
+                continue
+            try:
+                cl_values.append(int(v))
+            except ValueError:
+                continue  # 잘못된 Content-Length는 서버가 처리 — 여기선 통과
+        if cl_values and (len(set(cl_values)) > 1 or max(cl_values) > self.max_bytes):
+            await self._reject(scope, send)
+            return
+        received = 0
+
+        async def limited_receive() -> Any:
+            nonlocal received
+            message = await receive()
+            if message.get("type") == "http.request":
+                received += len(message.get("body") or b"")
+                if received > self.max_bytes:
+                    raise _BodyTooLarge()
+            return message
+
+        response_started = False
+
+        async def tracked_send(message: Any) -> None:
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, tracked_send)
+        except _BodyTooLarge:
+            if response_started:
+                raise
+            logger.warning("request body too large path=%s", path)
+            await self._reject(scope, send)
+
+    async def _reject(self, scope: Any, send: Any) -> None:
+        """413 — err()와 동일한 {error:{code,message,request_id,details}} 봉투."""
+        state = scope.get("state")
+        if isinstance(state, dict):
+            rid = str(state.get("request_id") or "")
+        else:
+            rid = str(getattr(state, "request_id", "") or "")
+        body = json.dumps(
+            {
+                "error": {
+                    "code": "payload_too_large",
+                    "message": "request body too large",
+                    "request_id": rid,
+                    "details": {},
+                }
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 413,
+                # security_middleware를 거치지 않는 응답이므로 동일한
+                # 최소 보안 헤더를 여기서 직접 단다.
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode("ascii")),
+                    (b"x-content-type-options", b"nosniff"),
+                    (b"x-frame-options", b"DENY"),
+                    (b"referrer-policy", b"no-referrer"),
+                    (b"permissions-policy", b"camera=(), microphone=(), geolocation=()"),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
+
+
+def create_app(
+    settings: Settings | None = None,
+    store: Store | None = None,
+) -> FastAPI:
+    settings = settings or get_settings()
+    configure_logging(settings)
+    from ..security import allowed_emails, api_key
+
+    if not api_key() and not allowed_emails():
+        logger.warning(
+            "machine api key not configured (local dev mode): only loopback clients "
+            "and OIDC web sessions are authorized — "
+            "set AGENTCENTER_API_KEY or AGENTCENTER_ALLOWED_EMAILS before exposing "
+            "this instance"
+        )
+    if os.environ.get("VERCEL") and settings.mode != "release":
+        logger.warning(
+            "VERCEL env is set but AGENTCENTER_MODE is not 'release' — "
+            "production hardening (secret enforcement, fail-closed host checks, "
+            "docs disabled) requires AGENTCENTER_MODE=release"
+        )
+    if store is None:
+        try:
+            store = Store(database_dsn(settings))
+        except Exception:
+            logger.exception(
+                "database connect failed db=%s",
+                "postgres" if settings.database_url else settings.db_path,
+            )
+            raise
+    # 라우터에 주입할 요청 컨텍스트 — 인스턴스별 상태(레이트리밋)는
+    # 여기서 생성돼 create_app 호출마다 격리된다.
+    ctx = build_app_context(store=store, settings=settings)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        logger.info(
+            "agentcenter api starting mode=%s db=%s",
+            settings.mode,
+            "postgres"
+            if database_dsn(settings).startswith(("postgres://", "postgresql://"))
+            else "sqlite",
+        )
+        app.state.store = store
+        app.state.settings = settings
+        app.state.started_at = time.time()
+        yield
+        store.close()
+
+    # spec: 프로덕션(release)에서는 API 스키마·Swagger UI를 비활성화해
+    # 내부 엔드포인트 구조가 외부에 노출되지 않게 한다.
+    _prod_docs_off = settings.mode == "release"
+    app = FastAPI(
+        title="agentcenter API",
+        version="0.1.0",
+        lifespan=lifespan,
+        docs_url=None if _prod_docs_off else "/docs",
+        redoc_url=None if _prod_docs_off else "/redoc",
+        openapi_url=None if _prod_docs_off else "/openapi.json",
+    )
+
+    @app.middleware("http")
+    async def security_middleware(request: Request, call_next: Any) -> Any:
+        from ..security import authorized
+
+        path = request.url.path
+        # API 키/세션/커넥터 인증: /api/* 전체. health 체크와 계정 인증
+        # 엔드포인트, 커넥터 등록(자체 토큰 인증)은 제외.
+        # /api/v1/health만 공개 — /health/detail 류는 내부 정보가
+        # 포함되므로 인증이 필요하다(세션/API 키/커넥터).
+        if (
+            path.startswith("/api/")
+            and path != "/api/v1/health"
+            and not path.startswith(
+                (
+                    "/api/v1/auth/",
+                    # 커넥터 등록 — 일회용 등록 토큰이 곧 인증 수단
+                    "/api/v1/connectors/enroll",
+                )
+            )
+        ):
+            session_user = ctx._session_user(request)
+            connector = ctx._connector_credential(request)
+            if session_user is None and connector is None and not authorized(request):
+                logger.warning("api auth failed: %s %s", request.method, path)
+                return ctx.err(401, "unauthorized", "invalid or missing credentials", request)
+            request.state.principal = {
+                "kind": "session"
+                if session_user is not None
+                else ("connector" if connector is not None else "api_key"),
+                "user": session_user,
+                "connector": connector,
+            }
+        # CSRF/Origin 검증 — 세션 쿠키 인증 상태변경 요청은 Origin(없으면
+        # Referer)이 요청 Host·public_base_url·AGENTCENTER_PUBLIC_HOSTS와
+        # 일치해야 한다. 머신 인증(API 키/bearer)·enroll은
+        # csrf.csrf_candidate가 면제한다.
+        if csrf_candidate(request) and ctx._session_user(request) is not None:
+            if not csrf_origin_allowed(request, settings):
+                logger.warning("csrf origin rejected: %s %s", request.method, path)
+                return ctx.err(
+                    403,
+                    "origin_not_allowed",
+                    "request origin does not match this host",
+                    request,
+                )
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault(
+            "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
+        )
+        return response
+
+    # 요청 본문 크기 상한 — access_log 바깥·인증/레이트리밋 게이트 안쪽에 둔다:
+    # 413 응답도 접근 로그에 남고, 거대 본문은 인증·파싱 전에 차단된다.
+    # (user_middleware는 add 순서의 역순으로 중첩 — 이 위치가 두 @app.middleware
+    # 'http' 데코레이터 사이에 해당한다.)
+    app.add_middleware(_RequestBodyLimitMiddleware)
+
+    @app.middleware("http")
+    async def access_log_middleware(request: Request, call_next: Any) -> Any:
+        """접근 로그 — IP/메서드/경로/상태/크기/소요시간/UA/요청ID.
+        쿼리스트링(secret 파라미터 포함 가능)과 요청 본문은 기록하지 않는다."""
+        started = time.perf_counter()
+        request_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:12]
+        # err() 등 하위 계층이 같은 request_id를 재사용하도록 state에 심는다 —
+        # 접근 로그의 rid와 에러 응답의 request_id가 항상 일치해야 한다.
+        request.state.request_id = request_id
+        response = await call_next(request)
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        response.headers.setdefault("X-Request-ID", request_id)
+        path = request.url.path
+        client = request.client.host if request.client else "-"
+        ua = (request.headers.get("user-agent") or "-")[:80]
+        size = response.headers.get("content-length", "-")
+        msg = (
+            f"access {request.method} {path} -> {response.status_code} "
+            f'{size}B {elapsed_ms:.0f}ms ip={client} ua="{ua}" rid={request_id}'
+        )
+        if path.startswith("/api/") and path != "/api/v1/health":
+            logger.info(msg)
+        else:
+            logger.debug(msg)
+        return response
+
+    @app.exception_handler(Exception)
+    async def _unhandled_exception(request: Request, exc: Exception) -> JSONResponse:
+        """최상위 예외 → 500 JSON. 스택/내부 정보는 응답에 노출하지 않고
+        logger.exception에 request_id를 포함해 접근 로그와 상관시킨다."""
+        logger.exception(
+            "unhandled exception rid=%s method=%s path=%s",
+            getattr(request.state, "request_id", ""),
+            request.method,
+            request.url.path,
+        )
+        return ctx.err(500, "internal_error", "internal server error", request)
+
+    from .routers import auth as _r_auth
+    from .routers import core as _r_core
+
+    # core(헬스)는 원래 앱 내장 라우트 — 다른 라우터보다 먼저.
+    _r_core.register(app, ctx)
+    _r_auth.register(app, ctx)
+    return app
+
+
+app = create_app()

@@ -1,0 +1,270 @@
+"""auth 라우터 — OIDC 로그인·세션·/me.
+
+jobMate routers/auth.py의 OIDC 경로를 agentcenter 계약에 맞게 단순화:
+- 사용자는 (oidc_issuer, oidc_subject) UNIQUE 키로 JIT 프로비저닝한다
+  (별도 oidc_identities 테이블 없음 — 07_DB §3 users 정의).
+- 비밀번호·MFA·이메일 인증 토큰 경로는 없다(OIDC 전용 인증 모델).
+- 멤버십이 하나도 없는 신규 사용자는 개인 조직을 만들어 operator로 둔다
+  (FOUNDATION_NOTES 참조 — 온보딩 정책은 도메인 결정 전 임시 기본값).
+"""
+
+from __future__ import annotations
+
+import hmac
+import logging
+import re
+import secrets
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.responses import RedirectResponse
+
+from ...security import OAUTH_STATE_COOKIE, SESSION_COOKIE, email_allowed, hash_token
+from ...services import oidc as oidc_svc
+from ...store.db import Store
+
+logger = logging.getLogger("agentcenter.api.auth")
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def register(app: FastAPI, ctx: Any) -> None:
+    def _store(request: Request) -> Store:
+        return request.app.state.store
+
+    def _settings(request: Request) -> Any:
+        return request.app.state.settings
+
+    def _oidc_redirect(request: Request, cfg: Any) -> str:
+        """login/callback 공용 redirect_uri — public_base_url(설정값)을
+        Host 헤더보다 우선해 Host 인젝션으로 IdP 등록 도메인과 다른
+        redirect_uri가 만들어지는 것을 막는다. 양쪽이 반드시 이 함수를
+        통해 동일 값을 만들어야 redirect_uri가 일치한다."""
+        return oidc_svc.redirect_uri(
+            cfg,
+            str(request.base_url),
+            public_base_url=getattr(_settings(request), "public_base_url", "") or "",
+        )
+
+    def _back(request: Request, reason: str) -> RedirectResponse:
+        """로그인 실패 — 웹 앱으로 돌아가며 에러 코드를 query로 전달한다.
+        세부 사유·내부 정보는 URL에 넣지 않는다(사용자에게는 일반 코드만)."""
+        web_url = str(getattr(_settings(request), "web_url", "") or "/app/")
+        sep = "&" if "?" in web_url else "?"
+        return RedirectResponse(f"{web_url}{sep}auth_error={reason}", status_code=302)
+
+    @app.get("/api/v1/auth/oidc/login")
+    def auth_oidc_login(request: Request) -> Any:
+        cfg = oidc_svc.oidc_config()
+        if cfg is None:
+            return ctx.err(501, "not_configured", "OIDC 로그인이 설정되지 않았습니다", request)
+        try:
+            disco = oidc_svc.discover(cfg)
+        except Exception as e:
+            logger.warning("oidc discovery failed: %s", str(e)[:200])
+            return ctx.err(
+                502, "oidc_discovery_failed", "OIDC 제공자 설정을 불러오지 못했습니다", request
+            )
+        state = secrets.token_urlsafe(16)
+        verifier, challenge = oidc_svc.new_pkce()
+        redirect = _oidc_redirect(request, cfg)
+        url = oidc_svc.build_authorization_url(cfg, disco, redirect, state, challenge)
+        resp = RedirectResponse(url, status_code=302)
+        secure = ctx._cookie_secure(request)
+        resp.set_cookie(
+            OAUTH_STATE_COOKIE,
+            state,
+            max_age=600,
+            httponly=True,
+            samesite="lax",
+            secure=secure,
+            path="/",
+        )
+        resp.set_cookie(
+            oidc_svc.PKCE_COOKIE,
+            verifier,
+            max_age=600,
+            httponly=True,
+            samesite="lax",
+            secure=secure,
+            path="/",
+        )
+        return resp
+
+    @app.get("/api/v1/auth/oidc/callback")
+    def auth_oidc_callback(
+        request: Request,
+        code: str = "",
+        state: str = "",
+        error: str = "",
+    ) -> Any:
+        # 콜백 레이트리밋 — IdP 왕복·code 교환·JIT 생성을 무제한 유도할
+        # 수 없도록 IP당 분당 10회로 제한한다.
+        ip = request.client.host if request.client else "-"
+        if ctx._rate_hit("oidc_callback", f"ip:{ip}", 60.0, 10):
+            return ctx.err(429, "too_many_attempts", "요청이 너무 많습니다", request)
+        if error:
+            return _back(request, "oidc_denied")
+        expected = request.cookies.get(OAUTH_STATE_COOKIE, "")
+        if not state or not expected or not hmac.compare_digest(state, expected):
+            logger.warning("oidc oauth state mismatch")
+            return ctx.err(400, "bad_state", "OAuth state가 일치하지 않습니다", request)
+        cfg = oidc_svc.oidc_config()
+        if cfg is None:
+            return ctx.err(501, "not_configured", "OIDC 로그인이 설정되지 않았습니다", request)
+        verifier = request.cookies.get(oidc_svc.PKCE_COOKIE, "")
+        if not verifier:
+            logger.warning("oidc oauth missing pkce verifier")
+            return ctx.err(400, "bad_state", "PKCE 검증 값이 없습니다", request)
+        redirect = _oidc_redirect(request, cfg)
+        try:
+            disco = oidc_svc.discover(cfg)
+            key_set = oidc_svc.jwks(cfg, disco)
+            id_token = oidc_svc.exchange_code(cfg, disco, redirect, code, verifier)
+            claims = oidc_svc.validate_id_token(cfg, id_token, key_set)
+        except Exception as e:
+            logger.warning("oidc oauth exchange/validation failed: %s", str(e)[:200])
+            ctx._audit(request, "auth_oidc_failed", actor_type="system", actor_id="-")
+            return _back(request, "oidc_exchange_failed")
+
+        sub = str(claims.get("sub") or "").strip()
+        email = str(claims.get("email") or "").strip().lower()
+        name = str(
+            claims.get("name")
+            or claims.get("preferred_username")
+            or " ".join(
+                p
+                for p in (
+                    str(claims.get("given_name") or "").strip(),
+                    str(claims.get("family_name") or "").strip(),
+                )
+                if p
+            )
+            or email
+            or ""
+        ).strip()[:80]
+
+        store = _store(request)
+        issuer = cfg.issuer
+        user = store.get_user_by_oidc(issuer, sub)
+        if user is None:
+            # 신원 미등록 — JIT 프로비저닝.
+            # email_verified가 True로 명시되지 않으면 거부한다 — 미인증
+            # 이메일로 계정이 생성되는 것을 막는다(IdP가 email을 안 주는
+            # 경우는 email=''로 생성하고 이후 조직 배정을 관리자가 한다).
+            if email:
+                if not _EMAIL_RE.match(email):
+                    return _back(request, "oidc_no_email")
+                if claims.get("email_verified") is not True:
+                    logger.warning("oidc login rejected: unverified email")
+                    return _back(request, "oidc_unverified_email")
+                if not email_allowed(email):
+                    logger.warning("oidc login denied (not allowed): %s", email)
+                    return _back(request, "email_not_allowed")
+            user = store.upsert_oidc_user(issuer, sub, display_name=name, email=email)
+            # 멤버십이 하나도 없으면 개인 조직을 만들어 operator로 둔다 —
+            # 07_DB §3 memberships가 유일한 조직 진입 경로다.
+            if not store.list_user_memberships(str(user["id"])):
+                org_name = name or email or "Personal"
+                org = store.create_organization(org_name)
+                store.ensure_membership(str(org["id"]), str(user["id"]), role="operator")
+                ctx._audit(
+                    request,
+                    "org_personal_created",
+                    organization_id=str(org["id"]),
+                    actor_type="user",
+                    actor_id=str(user["id"]),
+                    details={"via": "oidc_jit"},
+                )
+            ctx._audit(
+                request,
+                "auth_signup_oidc",
+                actor_type="user",
+                actor_id=str(user["id"]),
+                details={"method": "oidc"},
+            )
+            logger.info("auth signup via oidc: user=%s", user["id"])
+        else:
+            # 기존 신원의 재로그인도 허용 목록은 적용한다 — 목록 변경 뒤에도
+            # 차단된 도메인의 기존 연결 계정이 로그인되는 것을 막는다.
+            check_email = email or str(user.get("email") or "")
+            if check_email and not email_allowed(check_email):
+                logger.warning("oidc login denied (not allowed): %s", check_email)
+                return _back(request, "email_not_allowed")
+            # IdP 측 표시 정보 갱신(이름/이메일) — 신원은 그대로.
+            if name != user.get("display_name") or (email and email != user.get("email")):
+                store.upsert_oidc_user(issuer, sub, display_name=name, email=email or "")
+
+        uid = str(user["id"])
+        ctx._audit(
+            request,
+            "auth_login_oidc",
+            actor_type="user",
+            actor_id=uid,
+            details={"method": "oidc"},
+        )
+        logger.info("auth login via oidc: user=%s", uid)
+        resp = RedirectResponse(str(getattr(_settings(request), "web_url", "") or "/app/"))
+        ctx._set_session(resp, request, uid)
+        resp.delete_cookie(OAUTH_STATE_COOKIE, path="/")
+        resp.delete_cookie(oidc_svc.PKCE_COOKIE, path="/")
+        return resp
+
+    @app.post("/api/v1/auth/logout")
+    def auth_logout(request: Request) -> Any:
+        """로그아웃 — 세션 폐기 + 쿠키 삭제."""
+        token = request.cookies.get(SESSION_COOKIE, "")
+        if token:
+            store = _store(request)
+            store.revoke_session(hash_token(token))
+            user = ctx._session_user(request)
+            ctx._audit(
+                request,
+                "auth_logout",
+                actor_type="user",
+                actor_id=str((user or {}).get("id") or ""),
+            )
+        resp = RedirectResponse("/", status_code=302)
+        ctx._clear_session_cookie(resp, request)
+        return resp
+
+    @app.get("/api/v1/me")
+    def me(request: Request) -> Any:
+        """현재 웹 사용자·조직·역할·허용 범위 — 06_API §2.
+
+        세션 사용자만 허용한다 — 커넥터 Bearer·env API 키는 /me의
+        대상이 아니다(사용자 컨텍스트가 없다)."""
+        user = ctx._session_user(request)
+        if user is None:
+            return ctx.err(401, "unauthorized", "session required", request)
+        store = _store(request)
+        uid = str(user["id"])
+        memberships = store.list_user_memberships(uid)
+        orgs = []
+        current_org = ""
+        for m in memberships:
+            org = store.get_organization(str(m["organization_id"]))
+            if org is None or org.get("status") != "active":
+                continue
+            oid = str(org["id"])
+            if oid == str(user.get("current_org_id") or ""):
+                current_org = oid
+            orgs.append(
+                {
+                    "id": oid,
+                    "name": org["name"],
+                    "role": m["role"],
+                    "status": org["status"],
+                }
+            )
+        if not current_org and orgs:
+            current_org = str(orgs[0]["id"])
+        return {
+            "user": {
+                "id": uid,
+                "display_name": user.get("display_name") or "",
+                "email": user.get("email") or "",
+            },
+            "current_org_id": current_org,
+            "organizations": orgs,
+        }

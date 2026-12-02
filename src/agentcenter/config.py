@@ -1,0 +1,128 @@
+"""환경 설정 — pydantic-settings. 비밀값은 env 이름만 참조한다.
+
+jobMate(config.py) 패턴 이식 — AGENTCENTER_ env 접두사.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from dotenv import load_dotenv
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="AGENTCENTER_", env_file=".env", extra="ignore")
+
+    db_path: Path = Path("data/agentcenter.db")
+    # postgres(ql):// DSN — 설정 시 db_path 대신 PostgreSQL 사용 (Neon, Coolify PG 등)
+    database_url: str = ""
+    # release에서 DSN 없이 휘발 DB를 허용하는 명시적 opt-out.
+    # 운영 실수 방지용 — 평소에는 설정하지 않는다.
+    allow_ephemeral_db: bool = False
+    # debug: 개발(SQLite 허용·docs 노출) / release: 운영(fail-fast·docs 차단)
+    mode: Literal["debug", "release"] = "debug"
+
+    # API 서버
+    port: int = 8000
+    public_base_url: str = ""  # AGENTCENTER_PUBLIC_BASE_URL — CSRF·OIDC redirect 기준
+    public_hosts: str = ""  # AGENTCENTER_PUBLIC_HOSTS — CSRF 추가 허용 호스트(쉼표 구분)
+
+    # 웹 프런트엔드(SPA) 루트 — OIDC 로그인 성공 후 리다이렉트 대상
+    web_url: str = "/app/"
+
+    # 세션 — OIDC 로그인으로 발급되는 HttpOnly 쿠키 세션
+    session_ttl_days: int = 30
+    session_idle_days: int = 7  # 0=유휴 만료 비활성
+    max_sessions: int = 10  # 사용자당 동시 세션 상한, <=0=무제한
+
+    # OIDC SSO 로그인 — issuer/client_id가 비어 있으면 /api/v1/auth/oidc/* 비활성.
+    # 실제 인증 경로는 services.oidc가 os.environ을 직접 읽는다
+    # (테스트 monkeypatch 호환 — jobMate와 동일 컨벤션).
+    oidc_issuer: str = ""  # AGENTCENTER_OIDC_ISSUER — discovery는 {issuer}/.well-known/...
+    oidc_client_id: str = ""  # AGENTCENTER_OIDC_CLIENT_ID
+    oidc_client_secret: str = ""  # AGENTCENTER_OIDC_CLIENT_SECRET (repr=False)
+    oidc_redirect_uri: str = ""  # AGENTCENTER_OIDC_REDIRECT_URI — 비우면 요청 base_url 파생
+
+    # 저장 데이터 암호화 키 교체 — security.py가 os.environ을 직접 읽는다
+    # (테스트 monkeypatch 호환). AGENTCENTER_ENCRYPTION_KEYS는 쉼표 구분 목록으로
+    # 첫 키=암호화(현재) 키, 나머지=복호화 전용 구 키. 미설정 시
+    # AGENTCENTER_ENCRYPTION_KEY → AGENTCENTER_API_KEY → CRON_SECRET 순 폴백.
+    encryption_keys: str = ""
+
+    # 가입/로그인 허용 이메일 allowlist — 비어 있으면 전체 허용
+    # (services.oidc가 아니라 security.email_allowed가 os.environ을 읽는다)
+    allowed_emails: str = ""  # AGENTCENTER_ALLOWED_EMAILS
+
+
+def configure_logging(settings: Settings) -> None:
+    """mode별 로깅 레벨. debug=DEBUG, release=INFO (DEBUG 출력 숨김).
+    토큰/비밀값은 어느 레벨에서도 로깅하지 않는다(호출부 책임)."""
+    level = logging.DEBUG if settings.mode == "debug" else logging.INFO
+    logger = logging.getLogger("agentcenter")
+    logger.setLevel(level)
+    if not logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        logger.addHandler(handler)
+    logger.propagate = False
+
+
+def database_dsn(settings: Settings) -> str:
+    """Store에 넘길 DSN/경로. Postgres 호스팅의 POSTGRES_URL도 인식."""
+    dsn = (
+        settings.database_url
+        or os.environ.get("POSTGRES_URL", "")
+        or os.environ.get("POSTGRES_PRISMA_URL", "")
+    )
+    if dsn:
+        return dsn
+    return str(settings.db_path)
+
+
+def has_pg_dsn(settings: Settings) -> bool:
+    """Store가 PostgreSQL을 쓰는지 — DSN 3종 우선순위와 동일."""
+    return bool(
+        settings.database_url
+        or os.environ.get("POSTGRES_URL", "")
+        or os.environ.get("POSTGRES_PRISMA_URL", "")
+    )
+
+
+def _enforce_production_db(settings: Settings) -> None:
+    """release에서 PG DSN 미설정 시 기동을 중단한다 (fail-fast).
+
+    이전에는 휘발 가능한 로컬 DB로 조용히 기동되어 세션/원장이
+    유실될 수 있었다. 로컬 debug 모드는 기존 동작(경고 후 SQLite)을 유지한다.
+    """
+    if settings.allow_ephemeral_db:
+        return
+    if settings.mode != "release":
+        return
+    if has_pg_dsn(settings):
+        return
+    raise RuntimeError(
+        "AGENTCENTER_MODE=release 환경에서는 PostgreSQL DSN이 필수입니다. "
+        "AGENTCENTER_DATABASE_URL, POSTGRES_URL, POSTGRES_PRISMA_URL 중 하나를 설정하세요. "
+        "DSN 없이 기동하면 로컬 SQLite에 데이터가 남아 배포 간 유실됩니다. "
+        "일회성 로컬 검증이 필요하면 AGENTCENTER_ALLOW_EPHEMERAL_DB=1로 명시적으로 "
+        "opt-out 할 수 있습니다."
+    )
+
+
+@lru_cache
+def get_settings() -> Settings:
+    # .env를 os.environ에 로드 — OIDC/암호화 키 등 비밀값은 Settings 필드가
+    # 아니라 os.environ에서 직접 읽으므로 반드시 필요.
+    load_dotenv()
+    settings = Settings()
+    _enforce_production_db(settings)
+    # 프로덕션에서 암호화 키 없이 평문 시크릿이 저장되는 것을 기동 시점에 차단
+    from .security import enforce_production_secrets
+
+    enforce_production_secrets()
+    return settings

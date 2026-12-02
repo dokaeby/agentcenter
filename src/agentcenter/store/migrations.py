@@ -1,0 +1,149 @@
+# mypy: disable-error-code="attr-defined"
+"""Store 스키마 마이그레이션 — jobMate migrations.py의 프레임워크만 이식.
+
+기존 DB에 나중에 추가된 컬럼/인덱스를 ALTER로 보강한다.
+신규 스키마 변경은 SCHEMA/SCHEMA_PG에 넣고, 기존 DB 호환 보강만 여기 둔다.
+domain 마이그레이션은 기능 구현 단계에서 추가한다.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from .util import _iso, _now
+
+logger = logging.getLogger("agentcenter.store.migrations")
+
+
+class MigrationStoreMixin:
+    def _ensure_columns(self, table: str, wanted: dict[str, str]) -> None:
+        """CREATE TABLE IF NOT EXISTS는 기존 테이블을 변경하지 않으므로
+        나중에 추가된 컬럼은 ALTER로 보강한다.
+        wanted: {컬럼명: 컬럼 DDL} — 테이블/컬럼명은 내부 상수만 사용."""
+        try:
+            if self._pg:
+                rows = self._conn.execute(
+                    "SELECT column_name FROM information_schema.columns"
+                    " WHERE table_name=? AND table_schema = current_schema()",
+                    (table,),
+                ).fetchall()
+                have = {r["column_name"] for r in rows}
+            else:
+                rows = self._conn.execute(f"PRAGMA table_info({table})").fetchall()
+                have = {r["name"] for r in rows}
+        except Exception as e:
+            logger.warning("%s column check failed: %s", table, e)
+            return
+        for col, ddl in sorted(wanted.items()):
+            if col in have:
+                continue
+            try:
+                if self._pg:
+                    self._conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {ddl}")
+                else:
+                    self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+                logger.info("%s column added: %s", table, col)
+            except Exception as e:
+                logger.warning("%s add column %s failed: %s", table, col, e)
+
+    def _existing_tables(self) -> set[str]:
+        """현재 스키마의 테이블 이름 집합 — 존재하지 않는 테이블을
+        ALTER하려다 경고를 남기지 않게 한 번에 조회한다."""
+        try:
+            if self._pg:
+                rows = self._conn.execute(
+                    "SELECT table_name FROM information_schema.tables"
+                    " WHERE table_schema = current_schema()"
+                ).fetchall()
+                return {str(r["table_name"]) for r in rows}
+            rows = self._conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+            return {str(r["name"]) for r in rows}
+        except Exception as e:
+            # 빈 집합을 반환하면 뒤의 ensure가 전부 스킵된 채 SCHEMA가
+            # "no such column"으로 실패해 원인 파악이 어렵다 — 즉시 전파.
+            logger.error("existing tables check failed: %s", e)
+            raise
+
+    def _ensure_pre_schema_columns(self) -> None:
+        """SCHEMA executescript 이전에 인덱스 의존 컬럼을 기존 테이블에 보강.
+
+        신규 DB는 대상 테이블이 아직 없어 건너뛴다 — SCHEMA의 CREATE TABLE이
+        전체 컬럼을 만든다. foundation 스키마는 인덱스 의존 지연 컬럼이
+        없으므로 현재는 no-op이지만, 향후 도메인 테이블 추가 시 같은
+        패턴을 사용한다."""
+        return
+
+    # ---- schema_migrations 버전 bookkeeping ----
+    # 실제 업그레이드 메커니즘은 여전히 각 _migrate_*의 멱등 ALTER이다.
+    # schema_migrations 테이블은 "어느 스텝이 적용됐는지"를 ops 가시성
+    # 목적으로 기록하는 장부다.
+    #
+    # 스킵 규칙: 순수 _ensure_columns 스텝(every_boot=False)은 기록된
+    # name이면 건너뛴다. 데이터 보정·dedupe·재시도 의미가 있는 스텝은
+    # every_boot=True로 매 기동 실행한다. jobMate와 동일 규칙.
+    def _ensure_migrations_table(self) -> None:
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS schema_migrations ("
+            "version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)"
+        )
+
+    def schema_migrations(self) -> list[dict[str, Any]]:
+        """적용된 마이그레이션 목록(version 순) — 운영 점검용."""
+        try:
+            rows = self._conn.execute(
+                "SELECT version, name, applied_at FROM schema_migrations ORDER BY version"
+            ).fetchall()
+        except Exception:
+            return []
+        return [dict(r) for r in rows]
+
+    def _migration_applied(self, name: str) -> bool:
+        row = self._conn.execute("SELECT 1 FROM schema_migrations WHERE name=?", (name,)).fetchone()
+        return row is not None
+
+    def _record_migration(self, version: int, name: str) -> None:
+        try:
+            # tx() 필수 — bare INSERT는 sqlite3 암시 트랜잭션을 열어둔 채
+            # 커밋되지 않아 다른 스레드의 쓰기를 database is locked로 막는다.
+            with self.tx() as c:
+                c.execute(
+                    "INSERT INTO schema_migrations(version, name, applied_at) VALUES(?,?,?)",
+                    (version, name, _iso(_now())),
+                )
+        except Exception as e:
+            # 중복 version/name은 bookkeeping 손상일 뿐 마이그레이션
+            # 자체는 이미 적용됐다 — 기동을 막지 않고 경고만 남긴다.
+            logger.warning("migration record failed (%s): %s", name, e)
+
+    def _run_migration(self, version: int, name: str, fn: Any, *, every_boot: bool = False) -> None:
+        """fn()을 실행하고 성공 시 schema_migrations에 기록한다.
+
+        name이 이미 기록돼 있고 every_boot=False면 fn을 건너뛴다 —
+        순수 _ensure_columns 스텝처럼 부작용 없는 멱등 검사만 해당한다.
+        every_boot=True인 스텝(데이터 보정·dedupe·재시도 의미가 있는
+        마이그레이션)은 기록 여부와 무관하게 매 기동 실행한다. bookkeeping
+        테이블/조회가 실패해도 fn은 실행한다 — 장부는 관측 수단이지
+        업그레이드 경로의 필수 조건이 아니다. fn이 예외를 던지면 기록하지
+        않고 그대로 전파한다(기존 동작 유지 — 다음 기동에 재시도).
+        fn이 False를 반환하면 "이번 기동에 적용 못 함"으로 보고 기록하지
+        않는다 — 다음 기동에 재시도된다(예: 백필 미완료)."""
+        applied = False
+        try:
+            self._ensure_migrations_table()
+            applied = self._migration_applied(name)
+        except Exception as e:
+            logger.warning("migration bookkeeping check failed, running %s: %s", name, e)
+        if applied and not every_boot:
+            return
+        if fn() is False:
+            return
+        if applied:
+            return
+        try:
+            self._ensure_migrations_table()
+            self._record_migration(version, name)
+        except Exception as e:
+            logger.warning("migration %s record failed: %s", name, e)

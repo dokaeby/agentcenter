@@ -1,0 +1,459 @@
+# mypy: disable-error-code="attr-defined"
+"""IdentityStoreMixin — 계정·조직·머신·커넥터 foundation CRUD.
+
+07_DB_설계서 §3 테이블(users/organizations/memberships/projects/machines/
+client_installations/connectors/connector_enrollments/capability_records)과
+웹 세션(auth_sessions)을 다룬다. 카탈로그·변경·관제 도메인 CRUD는
+기능 구현 단계에서 추가한다.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import timedelta
+from typing import Any
+
+from .util import _dt, _iso, _loads_list, _now
+
+# 멤버십 역할 — 06_API §1 "운영자·설치 승인자·조회자"
+MEMBER_ROLES = ("operator", "approver", "viewer")
+
+# 세션 last_seen_at 갱신 최소 간격 — 요청마다 쓰지 않도록 스로틀
+_SESSION_TOUCH_INTERVAL_SEC = 300
+
+
+def _new_id() -> str:
+    return uuid.uuid4().hex
+
+
+class IdentityStoreMixin:
+    # ---- organizations ----
+
+    @staticmethod
+    def _org_json(r: Any) -> dict[str, Any]:
+        return {
+            "id": r["id"],
+            "name": r["name"],
+            "status": r["status"],
+            "created_at": r["created_at"],
+            "updated_at": r["updated_at"],
+        }
+
+    def create_organization(self, name: str, status: str = "active") -> dict[str, Any]:
+        oid = _new_id()
+        now = _iso(_now())
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO organizations(id,name,status,created_at,updated_at) VALUES(?,?,?,?,?)",
+                (oid, name, status, now, now),
+            )
+        row = self.get_organization(oid)
+        assert row is not None
+        return row
+
+    def get_organization(self, oid: str) -> dict[str, Any] | None:
+        r = self._conn.execute("SELECT * FROM organizations WHERE id=?", (oid,)).fetchone()
+        return self._org_json(r) if r else None
+
+    def list_organizations(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute("SELECT * FROM organizations ORDER BY created_at ASC").fetchall()
+        return [self._org_json(r) for r in rows]
+
+    # ---- users (OIDC 신원) ----
+
+    @staticmethod
+    def _user_json(r: Any) -> dict[str, Any]:
+        return {
+            "id": r["id"],
+            "oidc_issuer": r["oidc_issuer"],
+            "oidc_subject": r["oidc_subject"],
+            "display_name": r["display_name"],
+            "email": r["email"],
+            "created_at": r["created_at"],
+        }
+
+    def get_user_by_oidc(self, issuer: str, subject: str) -> dict[str, Any] | None:
+        """(oidc_issuer, oidc_subject) → 사용자. UNIQUE 제약과 동일 키."""
+        r = self._conn.execute(
+            "SELECT * FROM users WHERE oidc_issuer=? AND oidc_subject=?",
+            (issuer, subject),
+        ).fetchone()
+        return self._user_json(r) if r else None
+
+    def get_user_by_id(self, uid: str) -> dict[str, Any] | None:
+        r = self._conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+        return self._user_json(r) if r else None
+
+    def create_user(
+        self,
+        issuer: str,
+        subject: str,
+        display_name: str = "",
+        email: str = "",
+    ) -> dict[str, Any] | None:
+        """OIDC 신원으로 신규 사용자 생성. (issuer,sub) 중복 시 None."""
+        uid = _new_id()
+        now = _iso(_now())
+        try:
+            with self.tx() as c:
+                c.execute(
+                    "INSERT INTO users(id,oidc_issuer,oidc_subject,display_name,email,"
+                    "created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+                    (uid, issuer, subject, display_name, email.lower(), now, now),
+                )
+        except self._integrity_errors:
+            return None
+        return self.get_user_by_oidc(issuer, subject)
+
+    def upsert_oidc_user(
+        self, issuer: str, subject: str, display_name: str = "", email: str = ""
+    ) -> dict[str, Any]:
+        """OIDC 로그인 JIT 프로비저닝 — 있으면 표시 정보만 갱신, 없으면 생성."""
+        user = self.get_user_by_oidc(issuer, subject)
+        if user is not None:
+            # IdP 측 이름/이메일 변경을 반영하되 빈 값으로 기존 값을 지우지 않는다.
+            name = display_name or user["display_name"]
+            mail = (email or user["email"]).lower()
+            if name != user["display_name"] or mail != user["email"]:
+                with self.tx() as c:
+                    c.execute(
+                        "UPDATE users SET display_name=?, email=?, updated_at=? WHERE id=?",
+                        (name, mail, _iso(_now()), user["id"]),
+                    )
+                refreshed = self.get_user_by_id(user["id"])
+                if refreshed is not None:
+                    return refreshed
+            return user
+        created = self.create_user(issuer, subject, display_name, email)
+        if created is None:
+            # 동시 생성 경합 — 상대가 먼저 넣었으면 재조회한다.
+            raced = self.get_user_by_oidc(issuer, subject)
+            if raced is not None:
+                return raced
+            raise RuntimeError("user upsert failed")
+        return created
+
+    # ---- memberships ----
+
+    @staticmethod
+    def _membership_json(r: Any) -> dict[str, Any]:
+        return {
+            "organization_id": r["organization_id"],
+            "user_id": r["user_id"],
+            "role": r["role"],
+            "status": r["status"],
+            "created_at": r["created_at"],
+        }
+
+    def get_membership(self, organization_id: str, user_id: str) -> dict[str, Any] | None:
+        r = self._conn.execute(
+            "SELECT * FROM memberships WHERE organization_id=? AND user_id=?",
+            (organization_id, user_id),
+        ).fetchone()
+        return self._membership_json(r) if r else None
+
+    def list_user_memberships(self, user_id: str) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM memberships WHERE user_id=? AND status='active' ORDER BY created_at ASC",
+            (user_id,),
+        ).fetchall()
+        return [self._membership_json(r) for r in rows]
+
+    def ensure_membership(
+        self, organization_id: str, user_id: str, role: str = "viewer"
+    ) -> dict[str, Any]:
+        """멤버십 보장 — 없으면 생성, 있으면 기존 행 반환(역할은 바꾸지 않음)."""
+        existing = self.get_membership(organization_id, user_id)
+        if existing is not None:
+            return existing
+        if role not in MEMBER_ROLES:
+            role = "viewer"
+        now = _iso(_now())
+        try:
+            with self.tx() as c:
+                c.execute(
+                    "INSERT INTO memberships(organization_id,user_id,role,status,"
+                    "created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                    (organization_id, user_id, role, "active", now, now),
+                )
+        except self._integrity_errors:
+            pass  # 동시 생성 경합 — 아래 재조회로 수렴
+        row = self.get_membership(organization_id, user_id)
+        assert row is not None
+        return row
+
+    # ---- projects / machines (스키마만 — CRUD는 기능 단계에서 확장) ----
+
+    def create_project(self, organization_id: str, name: str) -> dict[str, Any]:
+        pid = _new_id()
+        now = _iso(_now())
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO projects(id,organization_id,name,status,version,"
+                "created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+                (pid, organization_id, name, "active", 1, now, now),
+            )
+        row = self._conn.execute("SELECT * FROM projects WHERE id=?", (pid,)).fetchone()
+        assert row is not None
+        return dict(row)
+
+    def list_projects(self, organization_id: str) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM projects WHERE organization_id=? AND status='active'"
+            " ORDER BY created_at ASC",
+            (organization_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def create_machine(
+        self,
+        organization_id: str,
+        name: str,
+        os: str = "",
+        os_version: str = "",
+        device_type: str = "desktop",
+        project_scope: list[str] | None = None,
+    ) -> dict[str, Any]:
+        mid = _new_id()
+        now = _iso(_now())
+        import json
+
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO machines(id,organization_id,name,os,os_version,device_type,"
+                "project_scope,version,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (
+                    mid,
+                    organization_id,
+                    name,
+                    os,
+                    os_version,
+                    device_type,
+                    json.dumps(project_scope or []),
+                    1,
+                    now,
+                    now,
+                ),
+            )
+        row = self._conn.execute("SELECT * FROM machines WHERE id=?", (mid,)).fetchone()
+        assert row is not None
+        out = dict(row)
+        out["project_scope"] = _loads_list(out.get("project_scope") or "[]")
+        return out
+
+    def get_machine(self, machine_id: str) -> dict[str, Any] | None:
+        r = self._conn.execute("SELECT * FROM machines WHERE id=?", (machine_id,)).fetchone()
+        if not r:
+            return None
+        out = dict(r)
+        out["project_scope"] = _loads_list(out.get("project_scope") or "[]")
+        return out
+
+    # ---- connectors / connector_enrollments ----
+
+    def create_connector_enrollment(
+        self,
+        organization_id: str,
+        machine_id: str,
+        token_hash: str,
+        ttl_minutes: int = 10,
+        created_by: str = "",
+    ) -> dict[str, Any]:
+        """일회용 등록 토큰 행 생성 — token_hash만 저장(원문 미보관)."""
+        eid = _new_id()
+        now = _now()
+        exp = now + timedelta(minutes=ttl_minutes)
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO connector_enrollments(id,organization_id,machine_id,"
+                "token_hash,expires_at,created_by,created_at) VALUES(?,?,?,?,?,?,?)",
+                (eid, organization_id, machine_id, token_hash, _iso(exp), created_by, _iso(now)),
+            )
+        row = self._conn.execute(
+            "SELECT * FROM connector_enrollments WHERE id=?", (eid,)
+        ).fetchone()
+        assert row is not None
+        return dict(row)
+
+    def consume_connector_enrollment(self, token_hash: str) -> dict[str, Any] | None:
+        """등록 토큰 원자 소비 — CAS: 미소비·미만료 행만 consumed_at을 찍는다.
+
+        반환: 소비된 행 dict, 실패(없음/만료/이미 소비) 시 None.
+        consumed_at IS NULL 조건이 한 번만 소비를 보장한다."""
+        now_iso = _iso(_now())
+        with self.tx(immediate=True) as c:
+            row = c.execute(
+                "SELECT * FROM connector_enrollments WHERE token_hash=?",
+                (token_hash,),
+            ).fetchone()
+            if row is None:
+                return None
+            exp = _dt(row["expires_at"])
+            if exp is None or exp <= _now() or row["consumed_at"]:
+                return None
+            cur = c.execute(
+                "UPDATE connector_enrollments SET consumed_at=? WHERE id=? AND consumed_at IS NULL",
+                (now_iso, row["id"]),
+            )
+            if int(getattr(cur, "rowcount", 0) or 0) == 0:
+                return None
+            fresh = c.execute(
+                "SELECT * FROM connector_enrollments WHERE id=?", (row["id"],)
+            ).fetchone()
+            return dict(fresh) if fresh else None
+
+    def create_connector(
+        self,
+        organization_id: str,
+        machine_id: str,
+        credential_hash: str,
+        recovery_epoch: str = "",
+    ) -> dict[str, Any]:
+        """커넥터 생성 — credential_hash만 저장(자격증명 원문 금지)."""
+        cid = _new_id()
+        now = _iso(_now())
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO connectors(id,organization_id,machine_id,credential_hash,"
+                "recovery_epoch,version,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                (cid, organization_id, machine_id, credential_hash, recovery_epoch, 1, now, now),
+            )
+        row = self._conn.execute("SELECT * FROM connectors WHERE id=?", (cid,)).fetchone()
+        assert row is not None
+        return dict(row)
+
+    def get_connector_by_credential(self, credential_hash: str) -> dict[str, Any] | None:
+        """Bearer 자격증명 해시 → 유효 커넥터. revoked_at이 있으면 None."""
+        r = self._conn.execute(
+            "SELECT * FROM connectors WHERE credential_hash=? AND revoked_at IS NULL",
+            (credential_hash,),
+        ).fetchone()
+        return dict(r) if r else None
+
+    def get_connector(self, connector_id: str) -> dict[str, Any] | None:
+        r = self._conn.execute("SELECT * FROM connectors WHERE id=?", (connector_id,)).fetchone()
+        return dict(r) if r else None
+
+    def revoke_connector(self, connector_id: str) -> bool:
+        """커넥터 자격증명 철회 — 대기 명령 차단·감사는 호출부 책임."""
+        now = _iso(_now())
+        with self.tx() as c:
+            cur = c.execute(
+                "UPDATE connectors SET revoked_at=?, updated_at=?"
+                " WHERE id=? AND revoked_at IS NULL",
+                (now, now, connector_id),
+            )
+        return int(getattr(cur, "rowcount", 0) or 0) > 0
+
+    def touch_connector_seen(self, connector_id: str) -> None:
+        """heartbeat 수신 시각 갱신 — last_seen_at만 바꾼다."""
+        with self.tx() as c:
+            c.execute(
+                "UPDATE connectors SET last_seen_at=?, updated_at=? WHERE id=?",
+                (_iso(_now()), _iso(_now()), connector_id),
+            )
+
+    # ---- auth_sessions ----
+
+    def create_session(
+        self, user_id: str, token_hash: str, ttl_days: int = 30, org_id: str = ""
+    ) -> None:
+        """세션 생성 — id는 토큰의 SHA-256 해시(원문 토큰은 저장하지 않음).
+        org_id는 세션의 현재 조직 컨텍스트."""
+        now = _now()
+        exp = now + timedelta(days=ttl_days)
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO auth_sessions(id,user_id,created_at,expires_at,last_seen_at,"
+                "current_org_id) VALUES(?,?,?,?,?,?)",
+                (token_hash, user_id, _iso(now), _iso(exp), _iso(now), org_id),
+            )
+
+    def set_session_org(self, token_hash: str, org_id: str) -> bool:
+        """세션의 현재 조직 전환 — 반환: 갱신 성공 여부."""
+        with self.tx() as c:
+            cur = c.execute(
+                "UPDATE auth_sessions SET current_org_id=? WHERE id=? AND revoked_at IS NULL",
+                (org_id, token_hash),
+            )
+        return int(getattr(cur, "rowcount", 0) or 0) > 0
+
+    def get_session_user(self, token_hash: str, idle_days: int = 0) -> dict[str, Any] | None:
+        """유효 세션의 사용자 반환. 만료/폐기/유휴만료 세션은 None.
+
+        idle_days>0이면 마지막 활동(last_seen_at, 미기록 시 세션 생성 시각) 기준
+        유휴 시간을 검사한다. 통과한 세션은 5분 이상 지난 경우에만 last_seen_at을
+        갱신해 요청당 쓰기를 제한한다."""
+        r = self._conn.execute(
+            "SELECT u.id, u.oidc_issuer, u.oidc_subject, u.display_name, u.email,"
+            " u.created_at AS user_created_at,"
+            " s.expires_at, s.created_at AS sess_created_at, s.last_seen_at,"
+            " s.current_org_id"
+            " FROM auth_sessions s JOIN users u ON u.id = s.user_id"
+            " WHERE s.id=? AND s.revoked_at IS NULL",
+            (token_hash,),
+        ).fetchone()
+        if not r:
+            return None
+        now = _now()
+        exp = _dt(r["expires_at"])
+        if exp is None or exp <= now:
+            return None
+        if idle_days > 0:
+            last = _dt(r["last_seen_at"]) or _dt(r["sess_created_at"])
+            if last is not None and last + timedelta(days=idle_days) <= now:
+                return None
+            prev = _dt(r["last_seen_at"])
+            if prev is None or (now - prev).total_seconds() >= _SESSION_TOUCH_INTERVAL_SEC:
+                with self.tx() as c:
+                    c.execute(
+                        "UPDATE auth_sessions SET last_seen_at=? WHERE id=?",
+                        (_iso(now), token_hash),
+                    )
+        return {
+            "id": r["id"],
+            "oidc_issuer": r["oidc_issuer"],
+            "oidc_subject": r["oidc_subject"],
+            "display_name": r["display_name"],
+            "email": r["email"],
+            "created_at": r["user_created_at"],
+            "current_org_id": r["current_org_id"],
+        }
+
+    def revoke_session(self, token_hash: str) -> None:
+        """세션 폐기 — logout."""
+        with self.tx() as c:
+            c.execute(
+                "UPDATE auth_sessions SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
+                (_iso(_now()), token_hash),
+            )
+
+    def revoke_user_sessions(self, user_id: str) -> int:
+        """사용자의 모든 유효 세션 폐기 — 탈퇴/차단 시 사용."""
+        now_iso = _iso(_now())
+        with self.tx() as c:
+            cur = c.execute(
+                "UPDATE auth_sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL",
+                (now_iso, user_id),
+            )
+        return int(getattr(cur, "rowcount", 0) or 0)
+
+    def enforce_session_limit(self, user_id: str, max_sessions: int) -> int:
+        """동시 세션 상한 — 유효 세션이 max_sessions를 넘으면 가장 오래된
+        것부터 폐기한다. max_sessions<=0이면 무제한(0 반환)."""
+        if max_sessions <= 0:
+            return 0
+        now_iso = _iso(_now())
+        with self.tx() as c:
+            rows = c.execute(
+                "SELECT id FROM auth_sessions WHERE user_id=? AND revoked_at IS NULL"
+                " AND expires_at>? ORDER BY created_at ASC",
+                (user_id, now_iso),
+            ).fetchall()
+            excess = [r["id"] for r in rows[: max(0, len(rows) - max_sessions)]]
+            for sid in excess:
+                c.execute(
+                    "UPDATE auth_sessions SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
+                    (now_iso, sid),
+                )
+            return len(excess)
