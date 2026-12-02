@@ -130,7 +130,7 @@ FastAPI·PostgreSQL·DB 큐/outbox·격리 분석워커·모형 커넥터의 계
 ### IT-019 모델·사용량 근거
 - 요구: AC-OBS-01; 심각도: P1; 상태: 미실행.
 - 전제: requested/configured/observed·누락 토큰과 ChatGPT/Gemini 웹 수동 등록 대상, 테스트용 서버시계·조회자.
-- 입력·절차: 커넥터 events부터 runs/agents를 조회한다. 이어 `POST /api/v1/manual-agents`와 `PATCH /api/v1/manual-agents/{id}`로 `machine_id/client_name/provider_family/surface/model_label/reported_work_status`를 저장·수정하고 `GET /api/v1/agents`로 재조회한다.
+- 입력·절차: 커넥터 events부터 runs/agents를 조회한다. 이어 `POST /api/v1/manual-agents`와 `PATCH /api/v1/manual-agents/{agent_id}`로 `machine_id/client_name/provider_family/surface/model_label/reported_work_status/expected_version`을 저장·수정하고 `GET /api/v1/agents`로 재조회한다.
 - 기대결과·증거: 출처별 모델·unknown 보존, null≠0. 수동 항목은 evidence=manual, response_model=null이며 confirmed_by/last_confirmed_at는 인증 사용자·서버시각으로 기록한다. 클라이언트의 확인자·시각 위조를 신뢰하지 않고 수동 입력으로 실측 Run을 생성하지 않는다. 응답·DB 레코드·Run 수 비교를 IT-019에 연결한다.
 
 ### IT-020 공유 MCP 제거

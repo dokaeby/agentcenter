@@ -10,7 +10,7 @@
 
 ## 1. 범위와 판정
 
-프런트엔드 미정 상태의 행동·표시 계약. Playwright는 향후 후보 QA 도구이며 현재 앱·선택자·실행 파일은 없다. 모형 API/스트림을 사용하고 실제 설치를 수행하지 않는다.
+React+TypeScript SPA(Vite·TanStack·Tailwind·React Router) 기준의 행동·표시 계약. Playwright는 브라우저 QA 도구이며 현재 앱·선택자·실행 파일은 없다. 모형 API/스트림을 사용하고 실제 설치를 수행하지 않는다.
 
 모든 케이스 상태는 **미실행**이다. 아래 기대결과는 합격 기준이며 실제 관찰 결과가 아니다.
 심각도 P0는 권한·무결성·거짓 정상·복구 실패의 출시 차단 수준, P1은 주요 기능·표시 회귀다.
@@ -135,7 +135,7 @@
 ### UI-020 모바일 조회·수동 경계
 - 요구: AC-OBS-01; 심각도: P1; 상태: 미실행.
 - 전제: 좁은 화면·ChatGPT/Gemini 웹 수동 등록 화면과 모형 manual-agents/agents API, 수동 확인 사용자.
-- 입력·절차: UI 생성·수정으로 `POST /api/v1/manual-agents`, `PATCH /api/v1/manual-agents/{id}`의 `machine_id/client_name/provider_family/surface/model_label/reported_work_status` 전송을 검사하고 `GET /api/v1/agents` 재조회 뒤 상세·필터·확인 이력을 확인한다.
+- 입력·절차: UI 생성·수정으로 `POST /api/v1/manual-agents`, `PATCH /api/v1/manual-agents/{agent_id}`의 `machine_id/client_name/provider_family/surface/model_label/reported_work_status/expected_version` 전송을 검사하고 `GET /api/v1/agents` 재조회 뒤 상세·필터·확인 이력을 확인한다.
 - 기대결과·증거: evidence=manual과 서버 기록 confirmed_by/last_confirmed_at 표시, response_model=null을 미확인으로 표시하며 실측 Run을 생성하지 않는다. 서버 확인자·시각을 임의 편집하지 못하고 수동 상태를 실시간 관측으로 표현하지 않는다. 머신 OS와 조회기기 구분·모바일 타 앱 관측 미주장을 화면·요청·응답으로 대조한다. 상태: 미실행.
 
 ## 3. 실행 기록 계약

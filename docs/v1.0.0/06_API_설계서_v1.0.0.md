@@ -66,7 +66,7 @@ prefix는 `/api/v1`, 요청·응답은 UTF-8 JSON이다. UUID 식별자와 UTC R
 
 머신 payload는 `name`, `os`, `os_version`, `device_type`, `project_ids`를 사용한다. connector의 보고값과 수동 등록값은 provenance가 다르다. 클라이언트의 모델 제공자 클라우드 머신을 사용자 머신으로 표시하지 않는다.
 
-capability의 support_level은 `verified_auto`, `guided`, `manual`, `investigating`, `unsupported`다. `verified_auto` 외에는 자동 쓰기를 허용하지 않는다. 각 결과에 `client_version_range`, `asset_type`, `action`, `verified_at`, `evidence_ref`를 포함한다.
+capability의 support_level은 `verified_auto`, `guided`, `manual`, `investigating`, `unsupported`다. `verified_auto` 외에는 자동 쓰기를 허용하지 않는다. 각 결과에 `client_version_range`, `asset_type`, `action`, `verified_at`, `evidence_ref`를 포함한다. capability의 action은 조회(`list`, `search`, `telemetry`)와 변경(`install`, `remove`, `enable`, `disable`, `disconnect`, `merge_apply`)을 아우르며, 변경 action은 `POST /operations`의 action enum과 동일한 값을 사용한다.
 
 수동 등록 body는 `machine_id`, `client_name`, `client_version`, `provider_family`, `surface`, `model_label`, `reported_work_status`를 받는다. 해당 머신·프로젝트 scope를 확인하고 상태 기본값은 unknown이다. 서버는 `registration_mode=manual`, `evidence=manual`, `confirmed_by`, `last_confirmed_at`을 기록하며 클라이언트가 observed로 바꾸도록 허용하지 않는다. `GET /agents`에서 재조회하고 실제 응답 모델은 null로 둔다. 수동 보고는 Run·실측 이벤트를 자동 생성하지 않는다. 별도 connector 연결이 생겨도 이전 수동 확인 기록은 보존한다.
 

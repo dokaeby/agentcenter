@@ -100,7 +100,7 @@
 
 ### IT-019 — 모델·사용량 근거
 1. 커넥터 이벤트의 requested/configured/observed 모델과 null 사용량을 입력하고 runs/agents 응답에서 출처·unknown·null 보존을 대조한다. 초기 Run 수를 기록한다.
-2. `POST /api/v1/manual-agents`에 `machine_id/client_name/provider_family/surface/model_label/reported_work_status`를 넣어 생성하고 `PATCH /api/v1/manual-agents/{id}`로 수동 모델·보고 상태를 수정한다. 확인자·시각 위조 입력도 별도 요청해 서버가 신뢰하지 않는지 검사한다.
+2. `POST /api/v1/manual-agents`에 `machine_id/client_name/provider_family/surface/model_label/reported_work_status`를 넣어 생성하고 `PATCH /api/v1/manual-agents/{agent_id}`로 수동 모델·보고 상태와 `expected_version`을 수정한다. 확인자·시각 위조 입력도 별도 요청해 서버가 신뢰하지 않는지 검사한다.
 3. `GET /api/v1/agents` 재조회 및 DB 비교로 evidence=manual·response_model=null·인증 사용자 confirmed_by·서버시각 last_confirmed_at를 확인한다. 수동 입력 전후 실측 Run 수가 같고 manual 상태가 observed로 승격되지 않아야 한다. IT-019에 요청·응답·시각·Run 수 증거를 저장한다. 현재 상태: 미실행.
 
 ### IT-020 — 공유 MCP 제거

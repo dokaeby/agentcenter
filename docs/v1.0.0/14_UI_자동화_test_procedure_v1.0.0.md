@@ -10,7 +10,7 @@
 
 ## 1. 목적과 준비
 
-13 문서 UI-001~UI-020의 실행 절차다. 브라우저 QA 도구 선정은 제품 프런트엔드 프레임워크 선정과 독립이다. 현재 Playwright 코드·앱·selector는 없다.
+13 문서 UI-001~UI-020의 실행 절차다. 제품 프런트엔드는 React+TypeScript SPA로 확정됐고 Playwright는 브라우저 QA 도구로 사용한다. 현재 Playwright 코드·앱·selector는 없다.
 
 향후 테스트 전용 origin에서 API/스트림 응답을 모형화하고 조회자·승인자·다른 조직 세션을 분리한다. data-testid는 18 화면설계서 계약의 operation-state, operation-targets, capabilities-table, observation-delay, run-timeline, events-resync로 정렬한다. 실제 구현은 아직 없으며 텍스트·역할 기반 조회를 함께 사용한다.
 
@@ -102,7 +102,7 @@
 2. 기대결과 「텍스트 상태·접근가능 이름·초점 복원·읽기순서; 위험 색상만 의존 안 함」와 실제 관찰을 대조하고 UI-019 증거 묶음에 실제값과 판정근거를 저장한다. 현재 상태: 미실행.
 
 ### UI-020 — 모바일 조회·수동 경계
-1. 좁은 화면에서 ChatGPT/Gemini 웹 수동 등록을 열고 machine_id/client_name/provider_family/surface/model_label/reported_work_status를 입력한다. `POST /api/v1/manual-agents`와 수정 시 `PATCH /api/v1/manual-agents/{id}`의 요청 본문을 검사한다.
+1. 좁은 화면에서 ChatGPT/Gemini 웹 수동 등록을 열고 machine_id/client_name/provider_family/surface/model_label/reported_work_status를 입력한다. `POST /api/v1/manual-agents`와 수정 시 `PATCH /api/v1/manual-agents/{agent_id}`의 요청 본문(`expected_version` 포함)을 검사한다.
 2. 저장 후 `GET /api/v1/agents`를 재조회하도록 응답을 모형화하고 상세·필터에서 evidence=manual·response_model=null·서버 기록 confirmed_by/last_confirmed_at가 유지되는지 확인한다. 확인자·시각을 클라이언트가 임의 결정하지 않고 수동 변경으로 실측 Run을 만들지 않아야 한다.
 3. 머신 OS와 조회기기 구분, 모바일 타 앱 상태 수집 미주장, 수동 보고와 실측 상태 구분을 화면·요청·응답으로 대조한다. UI-020 증거 묶음에 저장한다. 현재 상태: 미실행.
 
