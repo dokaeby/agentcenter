@@ -1,5 +1,13 @@
-# agentcenter — FastAPI 단일 이미지
-# Coolify Dockerfile 빌드팩용 (jobMate Dockerfile 패턴 이식, 프론트엔드 스테이지 없음).
+# agentcenter — FastAPI + web(React) 단일 이미지
+# Coolify Dockerfile 빌드팩용 (jobMate Dockerfile 패턴 이식).
+
+# ---- Stage 0: web 프론트엔드 빌드 ----
+FROM node:22-alpine AS web
+WORKDIR /build
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web/ ./
+RUN npm run build
 
 # ---- Stage 1: Python 의존성 ----
 FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim AS py
@@ -18,6 +26,7 @@ FROM python:3.12-slim-bookworm
 WORKDIR /app
 COPY --from=py /opt/venv /opt/venv
 COPY src ./src
+COPY --from=web /build/dist ./web/dist
 ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONPATH="/app/src" \
     AGENTCENTER_DB_PATH="/data/agentcenter.db" \

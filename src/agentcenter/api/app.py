@@ -330,6 +330,16 @@ def create_app(
     _r_analyses.register(app, ctx)
     _r_scans.register(app, ctx)
     _r_operations.register(app, ctx)
+
+    # 관제센터 프론트엔드(web/dist, Vite React SPA) — 빌드 산출물이 있을
+    # 때만 마운트한다. jobMate의 v2/dist 마운트와 같은 패턴.
+    from pathlib import Path
+
+    from fastapi.staticfiles import StaticFiles
+
+    _web_dist = Path(__file__).resolve().parents[3] / "web" / "dist"
+    if _web_dist.is_dir():
+        app.mount("/app", StaticFiles(directory=_web_dist, html=True), name="web_app")
     return app
 
 
