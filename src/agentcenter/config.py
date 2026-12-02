@@ -69,6 +69,20 @@ class Settings(BaseSettings):
     # AGENTCENTER_ENCRYPTION_KEY → AGENTCENTER_API_KEY → CRON_SECRET 순 폴백.
     encryption_keys: str = ""
 
+    # 자산 import fetch — 허용 출처 외 fetch 금지(SSRF 방어는
+    # services/fetcher.py). 추가 허용 호스트는 쉼표 구분.
+    asset_fetch_max_bytes: int = 50 * 1024 * 1024  # AGENTCENTER_ASSET_FETCH_MAX_BYTES
+    asset_fetch_timeout_seconds: float = 30.0
+    asset_allowed_hosts: str = ""  # AGENTCENTER_ASSET_ALLOWED_HOSTS (쉼표 구분)
+
+    # 분석 예산 (M2.5) — 작업 접수(check_admission)와 모델 호출 직전
+    # (before_llm_call) 두 지점에서 강제. 수치는 파일럿 전 잠정 기본값.
+    analysis_max_doc_bytes: int = 4 * 1024 * 1024
+    analysis_max_files: int = 2000
+    analysis_max_seconds: float = 300.0
+    analysis_max_llm_calls: int = 20
+    analysis_max_cost_usd: float = 1.0
+
     # 가입/로그인 허용 이메일 allowlist — 비어 있으면 전체 허용
     # (services.oidc가 아니라 security.email_allowed가 os.environ을 읽는다)
     allowed_emails: str = ""  # AGENTCENTER_ALLOWED_EMAILS

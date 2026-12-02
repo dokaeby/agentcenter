@@ -78,6 +78,20 @@ def _ip_is_public(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     )
 
 
+# services/fetcher 등 sibling 모듈이 동일한 공인 IP 판정을 재사용하도록
+# 공개 별칭 — 판정 구현이 두 곳으로 갈라지는 drift를 막는다.
+ip_is_public = _ip_is_public
+
+
+def pinned_transport_for_ip(pinned_ip: str) -> httpx.HTTPTransport:
+    """검증된 공인 IP 하나로 connect를 고정하는 transport.
+
+    fetcher처럼 자체 resolver+allowlist로 IP를 먼저 검증한 호출부가
+    검증 결과 IP를 넘겨 쓰는 용도 — pinned_transport_for(url)과 달리
+    DNS를 다시 해석하지 않아 검증-접속 TOCTOU가 없다."""
+    return _PinnedTransport(pinned_ip)
+
+
 _DNS_CACHE_TTL = 60.0
 _DNS_CACHE_MAX = 512
 # host -> (만료 monotonic, 공인 IP 튜플). 빈 튜플 = 검증 실패/사설 해석.

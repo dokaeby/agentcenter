@@ -56,3 +56,25 @@ store.close()
 - `AGENTCENTER_API_KEY` — 머신/관리 API 키(미설정 시 loopback+OIDC 세션만)
 - `AGENTCENTER_OIDC_ISSUER`/`AGENTCENTER_OIDC_CLIENT_ID`/`AGENTCENTER_OIDC_CLIENT_SECRET`
 - `AGENTCENTER_ENCRYPTION_KEY` — 저장 데이터 암호화(Fernet)
+
+## 개발 fixture 시드 (spec 002 T058)
+
+`scripts/dev_fixtures.py`가 로컬 개발 DB에 데모 데이터를 넣는다 —
+조직·운영자·세션·프로젝트·머신·커넥터·허용 출처·샘플/악성 자산 버전.
+
+```bash
+uv run python scripts/dev_fixtures.py                          # data/dev_fixtures.db
+uv run python scripts/dev_fixtures.py --db data/dev.db \
+    --artifact-root data/artifacts
+uv run python scripts/dev_fixtures.py --db postgres://...      # PG DSN도 가능
+```
+
+- 멱등 — 재실행해도 이름·URL·content_hash·자격증명 해시로 기존 행을
+  재사용한다(`*_reused: True` 출력).
+- fixture 자격증명(로컬 개발 전용, 운영 재사용 금지):
+  - 세션 쿠키 `agentcenter_session=sess_devfixture-local-only`
+  - 커넥터 Bearer `dev-connector-credential-local-only`
+- `evil-skill` 버전 ID로 `POST /api/v1/scans` → dispatcher 실행하면
+  prompt injection·code_exec·network 규칙 finding을 확인할 수 있다.
+- 스크립트 실행 후 출력되는 ID들로 `GET /api/v1/assets` 등의 조회를
+  바로 검증할 수 있다.

@@ -276,6 +276,171 @@ CREATE TABLE IF NOT EXISTS radar_items (
 CREATE INDEX IF NOT EXISTS idx_radar_items_snapshot ON radar_items(snapshot_id);
 CREATE INDEX IF NOT EXISTS idx_radar_items_repo ON radar_items(repo_full_name, content_hash);
 
+-- ---- 자산 카탈로그·구성 (07_DB_설계서 §4, spec 002) ----
+-- sources.organization_id='' 는 공개 카탈로그(전 조직 공통 승인 출처).
+CREATE TABLE IF NOT EXISTS sources (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL DEFAULT '',
+  source_url TEXT NOT NULL,
+  allowed INTEGER NOT NULL DEFAULT 0,
+  source_type TEXT NOT NULL DEFAULT '',
+  policy_version TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sources_org ON sources(organization_id);
+CREATE INDEX IF NOT EXISTS idx_sources_allowed ON sources(allowed);
+
+-- assets — 동일 이름만으로 UNIQUE 처리하지 않는다(07 §4).
+CREATE TABLE IF NOT EXISTS assets (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL DEFAULT '',
+  source_id TEXT NOT NULL DEFAULT '',
+  asset_type TEXT NOT NULL DEFAULT '',
+  upstream_id TEXT NOT NULL DEFAULT '',
+  name TEXT NOT NULL,
+  provider TEXT NOT NULL DEFAULT '',
+  license TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_assets_org ON assets(organization_id, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_assets_name ON assets(name);
+CREATE INDEX IF NOT EXISTS idx_assets_source ON assets(source_id);
+
+-- asset_versions — 원본 불변 INSERT 전용. manifest/permissions/dependencies는 JSON TEXT.
+CREATE TABLE IF NOT EXISTS asset_versions (
+  id TEXT PRIMARY KEY,
+  asset_id TEXT NOT NULL,
+  source_ref TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  manifest TEXT NOT NULL DEFAULT '{}',
+  permissions TEXT NOT NULL DEFAULT '[]',
+  dependencies TEXT NOT NULL DEFAULT '[]',
+  artifact_ref_id TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  UNIQUE(asset_id, source_ref, content_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_asset_versions_asset ON asset_versions(asset_id);
+
+-- inventory_snapshots — 커넥터가 보고한 불변 구성 스냅샷(07 §4).
+-- entries는 설치 항목 JSON 배열 — installed_assets로도 투영한다.
+CREATE TABLE IF NOT EXISTS inventory_snapshots (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  machine_id TEXT NOT NULL DEFAULT '',
+  client_id TEXT NOT NULL DEFAULT '',
+  project_id TEXT NOT NULL DEFAULT '',
+  scope TEXT NOT NULL DEFAULT '',
+  configuration_hash TEXT NOT NULL DEFAULT '',
+  observed_at TEXT,
+  received_at TEXT NOT NULL,
+  entries TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS idx_inventory_snapshots_org
+  ON inventory_snapshots(organization_id, received_at, id);
+CREATE INDEX IF NOT EXISTS idx_inventory_snapshots_machine
+  ON inventory_snapshots(organization_id, machine_id);
+
+-- installed_assets — 스냅샷 한 시점의 설치 자산 목록(07 §4).
+CREATE TABLE IF NOT EXISTS installed_assets (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  snapshot_id TEXT NOT NULL,
+  asset_version_id TEXT NOT NULL DEFAULT '',
+  native_id TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  auth_binding_ref TEXT NOT NULL DEFAULT '',
+  scope TEXT NOT NULL DEFAULT '',
+  evidence TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_installed_assets_snapshot
+  ON installed_assets(organization_id, snapshot_id);
+CREATE INDEX IF NOT EXISTS idx_installed_assets_version
+  ON installed_assets(asset_version_id);
+
+-- readme_analyses — README 한국어 분석 결과(07 §5). covered_ranges는 JSON.
+CREATE TABLE IF NOT EXISTS readme_analyses (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  asset_version_id TEXT NOT NULL,
+  language TEXT NOT NULL DEFAULT '',
+  source_hash TEXT NOT NULL DEFAULT '',
+  source_link TEXT NOT NULL DEFAULT '',
+  covered_ranges TEXT NOT NULL DEFAULT '[]',
+  summary TEXT NOT NULL DEFAULT '',
+  translation TEXT NOT NULL DEFAULT '',
+  model_version TEXT NOT NULL DEFAULT '',
+  job_id TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'queued',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_readme_analyses_version
+  ON readme_analyses(organization_id, asset_version_id);
+CREATE INDEX IF NOT EXISTS idx_readme_analyses_job ON readme_analyses(job_id);
+
+-- scan_reports — 정적 규칙+LLM 보조 위험 검사(07 §5).
+-- risk와 completeness는 독립 — completed여도 partial/unknown이면 차단 대상.
+CREATE TABLE IF NOT EXISTS scan_reports (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  asset_version_id TEXT NOT NULL,
+  content_hash TEXT NOT NULL DEFAULT '',
+  rule_version TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'queued',
+  risk TEXT NOT NULL DEFAULT 'unknown',
+  completeness TEXT NOT NULL DEFAULT 'unknown',
+  findings TEXT NOT NULL DEFAULT '[]',
+  uninspected TEXT NOT NULL DEFAULT '[]',
+  job_id TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_scan_reports_version
+  ON scan_reports(organization_id, asset_version_id);
+CREATE INDEX IF NOT EXISTS idx_scan_reports_job ON scan_reports(job_id);
+
+-- change_operations — planned 계획 원장(07 §6). version CAS로 동시 갱신 방지.
+-- merge_proposal_id는 M4 범위 — 컬럼만 존재하고 본 스펙에서는 비워 둔다.
+CREATE TABLE IF NOT EXISTS change_operations (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  asset_version_id TEXT NOT NULL DEFAULT '',
+  merge_proposal_id TEXT NOT NULL DEFAULT '',
+  parent_operation_id TEXT NOT NULL DEFAULT '',
+  plan_hash TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'planned',
+  version INTEGER NOT NULL DEFAULT 1,
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_change_operations_org
+  ON change_operations(organization_id, created_at, id);
+
+-- operation_targets — 대상별 machine/client/project/scope·기대 구성 해시(07 §6).
+CREATE TABLE IF NOT EXISTS operation_targets (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  operation_id TEXT NOT NULL,
+  machine_id TEXT NOT NULL DEFAULT '',
+  client_id TEXT NOT NULL DEFAULT '',
+  project_id TEXT NOT NULL DEFAULT '',
+  scope TEXT NOT NULL DEFAULT '',
+  expected_snapshot_id TEXT NOT NULL DEFAULT '',
+  expected_configuration_hash TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',
+  before_ref TEXT NOT NULL DEFAULT '',
+  after_ref TEXT NOT NULL DEFAULT '',
+  result TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_operation_targets_op
+  ON operation_targets(organization_id, operation_id);
+CREATE INDEX IF NOT EXISTS idx_operation_targets_machine
+  ON operation_targets(organization_id, machine_id);
+
 -- 마이그레이션 bookkeeping — jobMate와 동일 패턴
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,

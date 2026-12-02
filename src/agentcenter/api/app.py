@@ -296,15 +296,21 @@ def create_app(
         )
         return ctx.err(500, "internal_error", "internal server error", request)
 
+    from .routers import analyses as _r_analyses
     from .routers import artifacts as _r_artifacts
+    from .routers import assets as _r_assets
     from .routers import auth as _r_auth
+    from .routers import capabilities as _r_capabilities
     from .routers import connectors as _r_connectors
     from .routers import core as _r_core
     from .routers import enrollments as _r_enrollments
+    from .routers import inventory as _r_inventory
     from .routers import jobs as _r_jobs
     from .routers import machines as _r_machines
+    from .routers import operations as _r_operations
     from .routers import projects as _r_projects
     from .routers import radar as _r_radar
+    from .routers import scans as _r_scans
 
     # core(헬스)는 원래 앱 내장 라우트 — 다른 라우터보다 먼저.
     _r_core.register(app, ctx)
@@ -316,6 +322,14 @@ def create_app(
     _r_enrollments.register(app, ctx)
     _r_connectors.register(app, ctx)
     _r_jobs.register(app, ctx)
+    # spec 002 도메인 라우터 — 현재 register()는 라우트를 추가하지 않는
+    # 골격이며, 스토리 단계(US1~US5)에서 순차적으로 채운다.
+    _r_assets.register(app, ctx)
+    _r_capabilities.register(app, ctx)
+    _r_inventory.register(app, ctx)
+    _r_analyses.register(app, ctx)
+    _r_scans.register(app, ctx)
+    _r_operations.register(app, ctx)
     return app
 
 

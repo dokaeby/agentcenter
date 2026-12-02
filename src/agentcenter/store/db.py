@@ -21,6 +21,7 @@ from typing import Any
 import psycopg
 
 from .catalog import CatalogStoreMixin
+from .catalog_domain import CatalogDomainStoreMixin
 from .identity import IdentityStoreMixin
 from .migrations import MigrationStoreMixin
 from .pg_dialect import _is_pg_dsn, _PGConn
@@ -45,6 +46,7 @@ class Store(
     PlatformStoreMixin,
     QueueStoreMixin,
     CatalogStoreMixin,
+    CatalogDomainStoreMixin,
     RadarStoreMixin,
 ):
     """동기 store. path가 postgres(ql):// DSN이면 PostgreSQL, 아니면 SQLite 파일."""

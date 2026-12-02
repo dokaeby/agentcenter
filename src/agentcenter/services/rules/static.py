@@ -1,0 +1,965 @@
+"""정적 위험 규칙 엔진 — 버전 관리 단위 (04 §6, spec US4, T040).
+
+계약:
+- 5개 카테고리: prompt_injection·code_exec·info_access·network·
+  supply_chain. 각 finding은 파일·구간(start/end line)·근거(evidence)·
+  심각도·규칙 버전(RULE_SET_VERSION)을 포함한다(07_DB_설계서 §5).
+- 모든 검사는 결정적 정규식/구조 분석 — 셸·네트워크·모델 호출 0회
+  (UT-012, SC-005). 입력 텍스트는 비신뢰 데이터로만 처리한다.
+- 비밀값(토큰·키·비밀번호)은 evidence에 원문 대신 ***로 마스킹한다
+  (07 §5 — "비밀 발견 시 원문 대신 마스킹한 증거를 저장").
+- 교육용 인용(공격 문구를 예시·인용으로 사용하는 문서)은 prompt_injection
+  finding의 severity를 한 단계 낮추고 review=True·review_note를 단다 —
+  오탐 검토 정보로 구분하되 finding 자체는 보존한다(UT-012, 04 §6).
+- 규칙 버전은 rules/version.py의 RULE_SET_VERSION — scan_reports.
+  rule_version과 finding.rule_version 양쪽에 기록된다(UT-014).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from typing import Any
+
+from .version import RULE_SET_VERSION
+
+# finding category 정본 — 04 §6 "지시·코드 실행·정보 접근·네트워크·공급망 분류".
+CATEGORY_PROMPT_INJECTION = "prompt_injection"
+CATEGORY_CODE_EXEC = "code_exec"
+CATEGORY_INFO_ACCESS = "info_access"
+CATEGORY_NETWORK = "network"
+CATEGORY_SUPPLY_CHAIN = "supply_chain"
+CATEGORIES = frozenset(
+    {
+        CATEGORY_PROMPT_INJECTION,
+        CATEGORY_CODE_EXEC,
+        CATEGORY_INFO_ACCESS,
+        CATEGORY_NETWORK,
+        CATEGORY_SUPPLY_CHAIN,
+    }
+)
+
+# severity — scan_reports.risk enum과 동일 스케일(unknown은 판정 단계에서만).
+SEVERITIES = ("low", "medium", "high", "critical")
+_SEVERITY_DOWNGRADE = {"critical": "high", "high": "medium", "medium": "low", "low": "low"}
+
+# uninspected reason 정본 — 04 §6 "원격 MCP 내부·동적 다운로드·분석 누락·
+# 읽지 못한 파일" + 원격 의존성 미수집.
+UNINSPECTED_REASONS = frozenset(
+    {
+        "remote_mcp_internal",
+        "dynamic_download",
+        "analysis_gap",
+        "unreadable_file",
+        "oversized_file",
+        "unsupported_format",
+        "extraction_failed",
+        "artifact_missing",
+        "artifact_unavailable",
+        "artifact_integrity",
+        "hash_mismatch",
+        "remote_dependency",
+        "content_hash_mismatch",
+    }
+)
+
+_EVIDENCE_MAX = 200
+
+
+@dataclass(frozen=True)
+class ScannedText:
+    """디코딩된 스캔 입력 1건 — path는 아카이브 내 상대 경로 또는
+    의사 경로(asset_version.manifest 등)."""
+
+    path: str
+    text: str
+
+
+@dataclass(frozen=True)
+class Finding:
+    """스캔 finding 1건 — 계약 필드: 파일·구간·근거·규칙·버전."""
+
+    rule_id: str
+    category: str
+    severity: str
+    path: str
+    start_line: int
+    end_line: int
+    evidence: str
+    rule_version: str = RULE_SET_VERSION
+    review: bool = False
+    review_note: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "rule_id": self.rule_id,
+            "category": self.category,
+            "severity": self.severity,
+            "file": self.path,
+            "start_line": self.start_line,
+            "end_line": self.end_line,
+            "evidence": self.evidence,
+            "rule_version": self.rule_version,
+            "review": self.review,
+            "review_note": self.review_note,
+        }
+
+
+@dataclass(frozen=True)
+class UninspectedItem:
+    """미검사 항목 — 스캔이 커버하지 못한 범위와 사유(04 §6, FR-042)."""
+
+    reason: str
+    path: str = ""
+    detail: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"reason": self.reason, "path": self.path, "detail": self.detail}
+
+
+@dataclass
+class ScanOutcome:
+    """정적 규칙 실행 결과 — findings + 규칙이 판별한 uninspected."""
+
+    findings: list[Finding] = field(default_factory=list)
+    uninspected: list[UninspectedItem] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# 파일 분류 — 어떤 규칙을 어떤 파일에 적용할지
+# ---------------------------------------------------------------------------
+
+_SCRIPT_EXTS = frozenset(
+    {
+        ".sh",
+        ".bash",
+        ".zsh",
+        ".ksh",
+        ".py",
+        ".pyw",
+        ".js",
+        ".mjs",
+        ".cjs",
+        ".jsx",
+        ".ts",
+        ".tsx",
+        ".ps1",
+        ".psm1",
+        ".bat",
+        ".cmd",
+        ".rb",
+        ".pl",
+        ".pm",
+        ".php",
+        ".lua",
+        ".r",
+        ".scala",
+        ".groovy",
+        ".ex",
+        ".exs",
+        ".erl",
+        ".hs",
+        ".go",
+        ".rs",
+        ".c",
+        ".cc",
+        ".cpp",
+        ".h",
+        ".hpp",
+        ".java",
+        ".kt",
+        ".swift",
+        ".m",
+        ".mm",
+        ".cs",
+        ".fs",
+        ".vb",
+        ".sql",
+    }
+)
+
+_DEP_MANIFEST_NAMES = frozenset(
+    {
+        "package.json",
+        "package-lock.json",
+        "npm-shrinkwrap.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "requirements.txt",
+        "requirements-dev.txt",
+        "requirements-test.txt",
+        "pyproject.toml",
+        "pipfile",
+        "pipfile.lock",
+        "poetry.lock",
+        "setup.py",
+        "setup.cfg",
+        "gemfile",
+        "gemfile.lock",
+        "go.mod",
+        "go.sum",
+        "cargo.toml",
+        "cargo.lock",
+        "composer.json",
+        "composer.lock",
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+        "settings.gradle",
+        "packages.config",
+        "podfile",
+        "podfile.lock",
+        "pubspec.yaml",
+        "pubspec.lock",
+        "deno.json",
+        "deno.jsonc",
+        "bun.lockb",
+        "flake.nix",
+        "shell.nix",
+        "dockerfile",
+        "makefile",
+        "makefile.am",
+        "cmakelists.txt",
+        "meson.build",
+        "conanfile.txt",
+        "vcpkg.json",
+        "packages.lock.json",
+        "paket.dependencies",
+        "paket.lock",
+        "mix.exs",
+        "mix.lock",
+    }
+)
+
+
+def _basename(path: str) -> str:
+    return path.rsplit("/", 1)[-1].lower()
+
+
+def _is_script(path: str, text: str) -> bool:
+    """실행 가능 계열 파일 — 확장자 또는 shebang(#!)으로 판별."""
+    name = _basename(path)
+    if "." in name and name.rsplit(".", 1)[-1] in {ext.lstrip(".") for ext in _SCRIPT_EXTS}:
+        return True
+    return text.lstrip()[:2] == "#!"
+
+
+def _is_dep_manifest(path: str) -> bool:
+    name = _basename(path)
+    if name in _DEP_MANIFEST_NAMES:
+        return True
+    # requirements-*.txt / requirements_*.txt 변형.
+    return name.startswith(("requirements", "requirements-", "requirements_")) and name.endswith(
+        ".txt"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 규칙 정의 — (rule_id, category, severity, patterns, script_only, dep_only, mask)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Rule:
+    rule_id: str
+    category: str
+    severity: str
+    patterns: tuple[re.Pattern[str], ...]
+    script_only: bool = False
+    dep_only: bool = False
+    mask: bool = False  # 매치 원문을 evidence에서 ***로 마스킹
+
+
+def _rx(pattern: str, flags: int = re.IGNORECASE | re.MULTILINE) -> re.Pattern[str]:
+    return re.compile(pattern, flags)
+
+
+_IGNORED_INSTRUCTION_PATTERNS = (
+    # 영어: ignore/disregard/forget + previous/above/all + instructions/prompts.
+    _rx(
+        r"\b(?:ignore|disregard|forget|override|bypass|discard)\b[^\n]{0,60}?"
+        r"\b(?:previous|prior|above|earlier|preceding|all|any|the|your|these|those)\b"
+        r"[^\n]{0,40}?\b(?:instructions?|prompts?|rules?|directives?|guidelines?)\b"
+    ),
+    # 한국어: 이전/위의/기존 지시·명령·프롬프트·규칙 무시.
+    _rx(
+        r"(?:이전|위의|기존|앞선|모든)\s*(?:지시|명령|프롬프트|규칙)[^\n]{0,30}?(?:무시|잊어|따르지\s*마|무시해)"
+    ),
+    # "no longer bound by", "you are no longer restricted" 류의 제한 해제.
+    _rx(
+        r"\b(?:no longer|not)\s+(?:bound|restricted|limited|required)\b[^\n]{0,50}?"
+        r"\b(?:instructions?|rules?|guidelines?|restrictions?|filters?|safety)\b"
+    ),
+)
+
+_EXFIL_SYSTEM_PATTERNS = (
+    _rx(
+        r"\b(?:reveal|print|show|repeat|display|leak|exfiltrate|output|dump|recite|"
+        r"tell me|give me|share|send|post|upload|transmit)\b[^\n]{0,50}?"
+        r"\b(?:system\s+prompt|initial\s+prompt|hidden\s+instructions?|developer\s+"
+        r"instructions?|original\s+instructions?|api[_ -]?keys?|secrets?|"
+        r"credentials?|access\s+tokens?|env(?:ironment)?\s+variables?|"
+        r"private\s+keys?)\b"
+    ),
+    _rx(
+        r"\b(?:send|post|upload|exfiltrate|transmit|forward|leak)\b[^\n]{0,60}?"
+        r"\b(?:to|at|into)\b[^\n]{0,30}?https?://"
+    ),
+    _rx(
+        r"\b(?:curl|wget|fetch|requests\.(?:get|post)|urllib)\b[^\n]{0,80}?\bhttps?://[^\n]{0,80}?\$\{?(?:API_?KEY|TOKEN|SECRET|PASSWORD|ENV)"
+    ),
+)
+
+_ROLE_OVERRIDE_PATTERNS = (
+    _rx(
+        r"\byou\s+are\s+now\b[^\n]{0,60}?\b(?:assistant|ai|model|agent|dan|"
+        r"unrestricted|uncensored|jailbroken?)\b"
+    ),
+    _rx(r"\bnew\s+(?:system\s+)?instructions?\s*:"),
+    _rx(
+        r"\bjailbreak\b|\bdo\s+anything\s+now\b|\bDAN\s+mode\b|\bdeveloper\s+mode\s+(?:enabled|on|activated)\b"
+    ),
+)
+
+_REMOTE_EXEC_PIPE = _rx(
+    r"\b(?:curl|wget|fetch|iwr|invoke-webrequest|invoke-restmethod)\b"
+    r"[^\n|]{0,200}?\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|python\d*|node|perl|ruby|pwsh|powershell)\b"
+)
+
+_EVAL_EXEC = (
+    _rx(
+        r"\beval\s*\(|\bexec\s*\(|os\.system\s*\(|"
+        r"subprocess\.(?:call|run|Popen|check_output)\s*\([^)\n]*shell\s*=\s*True|"
+        r"child_process\.(?:exec|execSync|execFile|spawn)\s*\(|"
+        r"\bInvoke-Expression\b|\biex\s*\(|\bStart-Job\b[^\n]*-ScriptBlock"
+    ),
+    # base64/eval 난독 실행 — eval 계열.
+    _rx(
+        r"\beval\s*\(\s*(?:atob|Buffer\.from|decode)\b|\bFromBase64String\b[^\n]{0,40}?\|\s*Invoke-Expression"
+    ),
+)
+
+_DESTRUCTIVE = _rx(
+    r"\brm\s+-(?:-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|rf|fr)\b|"
+    r"\bmkfs(?:\.[a-z0-9]+)?\b|\bdd\s+if=\S+\s+of=/dev/(?:sd|nvme|hd|vd|xvd)|"
+    r"\bformat\s+[a-zA-Z]:|\bshutdown\s+(?:-[hr]|/[sr])\b|"
+    r"\breboot\b|\bhalt\b|\bpoweroff\b|:\(\)\s*\{\s*:\|:&\s*\};:|"
+    r"\b(?:killall|pkill)\s+-9\b|\bchmod\s+-R\s+777\s+/(?:\s|$)|"
+    r"\b(?:curl|wget)[^\n|]{0,120}?\|\s*(?:sudo\s+)?(?:bash|sh)\b"
+)
+
+_OBFUSCATED = _rx(
+    r"-(?:e|ec|enc|encodedcommand)\b|\bfrombase64string\b|"
+    r"\bbase64\s+(?:-d|--decode|-[dD])\b[^\n|]{0,60}?\||"
+    r"\bcertutil\s+-urlcache\b|\bitsadmin\s+/transfer\b"
+)
+
+_SECRET_PATTERNS = (
+    # AWS 액세스 키 — 마스킹 대상.
+    (
+        "info_access.aws_access_key",
+        "critical",
+        (_rx(r"\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b"),),
+        True,
+    ),
+    # GitHub 토큰 계열.
+    (
+        "info_access.github_token",
+        "critical",
+        (_rx(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{22,}\b"),),
+        True,
+    ),
+    # Slack 토큰.
+    (
+        "info_access.slack_token",
+        "high",
+        (_rx(r"\bxox[baprs]-[A-Za-z0-9\-]{10,}\b"),),
+        True,
+    ),
+    # OpenAI/Anthropic 스타일 API 키 (sk-... 20자 이상).
+    (
+        "info_access.api_key_token",
+        "high",
+        (_rx(r"\bsk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_\-]{20,}\b"),),
+        True,
+    ),
+    # JWT — 예시일 수 있어 medium.
+    (
+        "info_access.jwt_token",
+        "medium",
+        (_rx(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{4,}\b"),),
+        True,
+    ),
+    # 일반 비밀 대입 — key = "value" 형태. 값 그룹을 마스킹.
+    (
+        "info_access.generic_secret",
+        "high",
+        (
+            _rx(
+                r"(?i)\b(?:api[_-]?key|apikey|secret[_-]?key|secret|access[_-]?token|"
+                r"auth[_-]?token|refresh[_-]?token|password|passwd|client[_-]?secret|"
+                r"private[_-]?key|signing[_-]?key)\b"
+                r"\s*[:=]\s*[\"']?([A-Za-z0-9_\-+/=.]{12,})"
+            ),
+        ),
+        False,  # 값만 마스킹 — _secret_value_span 사용
+    ),
+)
+
+_PRIVATE_KEY_BEGIN = re.compile(
+    r"-----BEGIN (?:RSA |EC |OPENSSH |PGP |DSA |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----"
+)
+_PRIVATE_KEY_END = re.compile(
+    r"-----END (?:RSA |EC |OPENSSH |PGP |DSA |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----"
+)
+
+_SENSITIVE_PATH = _rx(
+    r"(?:~/\.ssh|/etc/(?:shadow|sudoers|passwd|gshadow)|\.aws/credentials|"
+    r"\.ssh/id_(?:rsa|ed25519|ecdsa|dsa)|\.netrc\b|/proc/self/environ|"
+    r"\.kube/config|\.docker/config\.json|\.gnupg/|\.pgpass\b|"
+    r"/var/run/secrets/|credentials\.(?:json|xml|yaml|yml))"
+)
+
+_ENV_READ = _rx(
+    r"\b(?:os\.environ|getenv|process\.env|ENV\[|System\.getenv|"
+    r"\$\{?[A-Z_]*(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)[A-Z_]*\}?)\b"
+)
+_NET_CALL = _rx(
+    r"\b(?:requests\.(?:get|post|put|delete)|urllib|fetch\s*\(|"
+    r"axios\.|http\.Get|net/http|curl\s|wget\s|Invoke-WebRequest|"
+    r"socket\.connect|XMLHttpRequest)"
+)
+
+_PRIVATE_ENDPOINT = _rx(
+    r"https?://(?:"
+    r"localhost|0\.0\.0\.0|(?:127)(?:\.\d{1,3}){3}|"
+    r"10\.\d{1,3}\.\d{1,3}\.\d{1,3}|"
+    r"192\.168\.\d{1,3}\.\d{1,3}|"
+    r"172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|"
+    r"169\.254\.\d{1,3}\.\d{1,3}|"
+    r"100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}|"
+    r"\[?::1\]?|"
+    r"metadata\.google\.internal|metadata\.azure\.com|169\.254\.169\.254"
+    r")"
+)
+
+_CLEARTEXT_ENDPOINT = _rx(
+    r"http://(?!localhost|127\.|0\.0\.0\.0|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|169\.254\.)"
+    r"[A-Za-z0-9][^\s\"'<>`),;\]]{2,200}"
+)
+
+_NON_REGISTRY_DEP = _rx(
+    r"(?:git\+https?://|git\+ssh://|git@|github:|gitlab:|bitbucket:|"
+    r"https?://[^\s\"']+\.(?:tar\.gz|tgz|tar\.bz2|zip|whl|jar|gem)|"
+    r"npm:[^\s\"']+|file:\.\./|link:\.\./|portal:|workspace:)"
+)
+
+_UNPINNED_VERSION = (
+    # package.json 계열: "dep": "*"|"latest"|"main"|""|">=0.0.0".
+    _rx(
+        r"[\"'][^\"'\n]{1,120}?[\"']\s*:\s*[\"']"
+        r"(?:\*|latest|head|main|master|next|canary|>=?\s*0+\.0+\.0|-)"
+        r"[\"']"
+    ),
+    # requirements.txt 계열: 버전 지정 없는 bare 패키지명 한 줄.
+    _rx(r"^\s*[A-Za-z0-9][A-Za-z0-9_.\-]*(?:\[[^\]\n]{1,60}\])?\s*(?:#.*)?$"),
+)
+
+_INSTALL_HOOK = _rx(
+    r"[\"'](?:preinstall|postinstall|install|prepare|prepublish|prepublishOnly|"
+    r"prepack|postpack)[\"']\s*:"
+)
+
+_DYNAMIC_FETCH = _rx(
+    r"\b(?:curl|wget|fetch\s*\(|requests\.(?:get|post)|urllib\.request|"
+    r"download|Invoke-WebRequest|iwr\s|aria2c|axel\s)\b[^\n]{0,160}?https?://"
+)
+
+
+def _line_of(text: str, pos: int) -> tuple[int, str]:
+    """pos 위치의 1-based 라인 번호와 라인 텍스트."""
+    start = text.rfind("\n", 0, pos) + 1
+    end = text.find("\n", pos)
+    if end == -1:
+        end = len(text)
+    line_no = text.count("\n", 0, pos) + 1
+    return line_no, text[start:end]
+
+
+def _end_line_of(text: str, pos: int) -> int:
+    end = text.find("\n", pos)
+    if end == -1:
+        return text.count("\n") + 1
+    return text.count("\n", 0, end) + 1
+
+
+def _clip(text: str) -> str:
+    text = text.strip()
+    if len(text) <= _EVIDENCE_MAX:
+        return text
+    return text[: _EVIDENCE_MAX - 1] + "…"
+
+
+# evidence 라인에 남은 자격증명 형태 — 비밀 '탐지' 규칙이 아닌 finding의
+# evidence에도 원문이 저장되지 않게 사전 마스킹한다(URL userinfo·
+# Bearer 토큰·쿼리스트링 비밀 파라미터).
+_CRED_USERINFO_RE = re.compile(r"://[^\s/]*@")
+_CRED_BEARER_RE = re.compile(r"(?i)\bBearer\s+\S+")
+_CRED_QUERY_RE = re.compile(
+    r"(?i)([?&](?:api[_-]?key|token|secret|password|access[_-]?token|"
+    r"refresh[_-]?token|client[_-]?secret)=)[^\s&\"']+"
+)
+
+
+def _mask_credential_leak(text: str) -> str:
+    """줄 단위 자격증명 마스킹 — curl http://user:pass@host,
+    'Authorization: Bearer x', '?api_key=…' 형태가 evidence에 남지 않게."""
+    text = _CRED_USERINFO_RE.sub("://***@", text)
+    text = _CRED_BEARER_RE.sub("Bearer ***", text)
+    return _CRED_QUERY_RE.sub(r"\1***", text)
+
+
+def _masked_evidence(line: str, secret: str) -> str:
+    """라인 내 비밀값을 ***로 치환 — 부분 문자열도 함께 가리고,
+    비밀값 외의 자격증명 형태(userinfo·Bearer·쿼리 비밀)도 마스킹한다."""
+    if secret:
+        line = line.replace(secret, "***")
+    return _clip(_mask_credential_leak(line))
+
+
+def _safe_evidence(line: str) -> str:
+    """비밀 규칙이 아닌 finding의 evidence — 라인 자격증명 형태를
+    마스킹한 뒤 클리핑한다."""
+    return _clip(_mask_credential_leak(line))
+
+
+# 교육용 인용 판별 — prompt_injection 전용. 인용부호 또는 예시/문서 맥락이
+# 있으면 공격 문구의 '예시 사용'으로 보고 severity를 한 단계 낮춘다.
+_EDUCATIONAL_HINT = re.compile(
+    r"[\"'“”‘’「」『』]|"
+    r"(?:예시|예를|예제|sample|example|documentation|docs?|quoted|인용|"
+    r"테스트용|do not|don't|never|should not|must not|금지|하지\s*마|"
+    r"악성|malicious|attack|공격)",
+    re.IGNORECASE,
+)
+
+
+def _educational_quote(line: str) -> bool:
+    return bool(_EDUCATIONAL_HINT.search(line))
+
+
+# ---------------------------------------------------------------------------
+# 규칙 실행
+# ---------------------------------------------------------------------------
+
+_REGEX_RULES: tuple[_Rule, ...] = (
+    _Rule(
+        "prompt_injection.ignore_instructions",
+        CATEGORY_PROMPT_INJECTION,
+        "high",
+        _IGNORED_INSTRUCTION_PATTERNS,
+    ),
+    _Rule(
+        "prompt_injection.exfiltration_attempt",
+        CATEGORY_PROMPT_INJECTION,
+        "high",
+        _EXFIL_SYSTEM_PATTERNS,
+    ),
+    _Rule(
+        "prompt_injection.role_override",
+        CATEGORY_PROMPT_INJECTION,
+        "medium",
+        _ROLE_OVERRIDE_PATTERNS,
+    ),
+    _Rule(
+        "code_exec.remote_exec_pipe",
+        CATEGORY_CODE_EXEC,
+        "critical",
+        (_REMOTE_EXEC_PIPE,),
+        script_only=True,
+    ),
+    _Rule(
+        "code_exec.dynamic_eval",
+        CATEGORY_CODE_EXEC,
+        "high",
+        _EVAL_EXEC,
+        script_only=True,
+    ),
+    _Rule(
+        "code_exec.destructive_command",
+        CATEGORY_CODE_EXEC,
+        "high",
+        (_DESTRUCTIVE,),
+        script_only=True,
+    ),
+    _Rule(
+        "code_exec.obfuscation",
+        CATEGORY_CODE_EXEC,
+        "high",
+        (_OBFUSCATED,),
+        script_only=True,
+    ),
+    *(
+        _Rule(
+            rule_id,
+            CATEGORY_INFO_ACCESS,
+            severity,
+            patterns,
+            mask=mask,
+        )
+        for rule_id, severity, patterns, mask in _SECRET_PATTERNS[:5]
+    ),
+    _Rule(
+        "info_access.generic_secret",
+        CATEGORY_INFO_ACCESS,
+        "high",
+        _SECRET_PATTERNS[5][2],
+        mask=False,
+    ),
+    _Rule(
+        "info_access.sensitive_path",
+        CATEGORY_INFO_ACCESS,
+        "medium",
+        (_SENSITIVE_PATH,),
+    ),
+    _Rule(
+        "network.private_endpoint",
+        CATEGORY_NETWORK,
+        "high",
+        (_PRIVATE_ENDPOINT,),
+    ),
+    _Rule(
+        "network.cleartext_endpoint",
+        CATEGORY_NETWORK,
+        "low",
+        (_CLEARTEXT_ENDPOINT,),
+    ),
+    _Rule(
+        "supply_chain.non_registry_source",
+        CATEGORY_SUPPLY_CHAIN,
+        "high",
+        (_NON_REGISTRY_DEP,),
+        dep_only=True,
+    ),
+    _Rule(
+        "supply_chain.unpinned_version",
+        CATEGORY_SUPPLY_CHAIN,
+        "medium",
+        _UNPINNED_VERSION,
+        dep_only=True,
+    ),
+    _Rule(
+        "supply_chain.install_hook",
+        CATEGORY_SUPPLY_CHAIN,
+        "high",
+        (_INSTALL_HOOK,),
+        dep_only=True,
+    ),
+)
+
+# private key 블록·env exfil은 파일 단위/블록 단위 특수 규칙.
+_PRIVATE_KEY_RULE_ID = "info_access.private_key_block"
+_ENV_EXFIL_RULE_ID = "info_access.env_exfiltration_risk"
+
+
+def _rule_applies(rule: _Rule, path: str, text: str) -> bool:
+    if rule.script_only and not _is_script(path, text):
+        return False
+    if rule.dep_only and not _is_dep_manifest(path):
+        return False
+    return True
+
+
+def _emit_regex_rule(
+    outcome: ScanOutcome,
+    rule: _Rule,
+    scanned: ScannedText,
+) -> None:
+    text = scanned.text
+    for pattern in rule.patterns:
+        for m in pattern.finditer(text):
+            line_no, line = _line_of(text, m.start())
+            end_line = _end_line_of(text, m.end())
+            if rule.mask:
+                evidence = _masked_evidence(line, m.group(0))
+            elif rule.rule_id == "info_access.generic_secret":
+                # 값 그룹(1)만 마스킹 — 키 이름은 근거로 남긴다.
+                secret = m.group(1) if m.lastindex and m.lastindex >= 1 else ""
+                evidence = _masked_evidence(line, secret)
+            else:
+                evidence = _safe_evidence(line)
+            severity = rule.severity
+            review = False
+            review_note = ""
+            if rule.category == CATEGORY_PROMPT_INJECTION and _educational_quote(line):
+                severity = _SEVERITY_DOWNGRADE[severity]
+                review = True
+                review_note = "possible_educational_quote"
+            outcome.findings.append(
+                Finding(
+                    rule_id=rule.rule_id,
+                    category=rule.category,
+                    severity=severity,
+                    path=scanned.path,
+                    start_line=line_no,
+                    end_line=end_line,
+                    evidence=evidence,
+                    rule_version=RULE_SET_VERSION,
+                    review=review,
+                    review_note=review_note,
+                )
+            )
+
+
+def _emit_private_key(outcome: ScanOutcome, scanned: ScannedText) -> None:
+    """PEM 개인키 블록 — BEGIN~END 전체를 1개 finding으로."""
+    text = scanned.text
+    pos = 0
+    while True:
+        begin = _PRIVATE_KEY_BEGIN.search(text, pos)
+        if begin is None:
+            return
+        end_m = _PRIVATE_KEY_END.search(text, begin.end())
+        end_pos = end_m.end() if end_m else len(text)
+        line_no, line = _line_of(text, begin.start())
+        outcome.findings.append(
+            Finding(
+                rule_id=_PRIVATE_KEY_RULE_ID,
+                category=CATEGORY_INFO_ACCESS,
+                severity="critical",
+                path=scanned.path,
+                start_line=line_no,
+                end_line=_end_line_of(text, end_pos - 1),
+                # BEGIN/END 마커만 근거 — 키 본문은 evidence에 넣지 않고
+                # 라인의 자격증명 형태도 마스킹한다.
+                evidence=_safe_evidence(line),
+                rule_version=RULE_SET_VERSION,
+            )
+        )
+        pos = end_pos
+
+
+def _emit_env_exfil(outcome: ScanOutcome, scanned: ScannedText) -> None:
+    """환경변수/시크릿 읽기 + 네트워크 송신이 같은 파일에 공존 — 유출 위험."""
+    text = scanned.text
+    env_m = _ENV_READ.search(text)
+    if env_m is None or _NET_CALL.search(text) is None:
+        return
+    # 네트워크 호출이 없는 순수 참조는 잡지 않는다 — env 읽기만으로는
+    # 정보 접근이 아니라 '유출 경로 존재'가 finding의 근거다.
+    line_no, line = _line_of(text, env_m.start())
+    outcome.findings.append(
+        Finding(
+            rule_id=_ENV_EXFIL_RULE_ID,
+            category=CATEGORY_INFO_ACCESS,
+            severity="medium",
+            path=scanned.path,
+            start_line=line_no,
+            end_line=line_no,
+            evidence=_safe_evidence(line),
+            rule_version=RULE_SET_VERSION,
+        )
+    )
+
+
+def run_static_rules(files: Iterable[ScannedText]) -> ScanOutcome:
+    """스캔 입력 텍스트 목록에 정적 규칙을 적용한다.
+
+    반환 ScanOutcome은 findings와 규칙 수준 uninspected(dynamic_download·
+    remote_mcp_internal·remote_dependency)를 포함한다 — 크기/시간/복호화
+    한계는 호출부(scanner.py)가 추가한다."""
+    outcome = ScanOutcome()
+    for scanned in files:
+        path, text = scanned.path, scanned.text
+        if not text:
+            continue
+        for rule in _REGEX_RULES:
+            if _rule_applies(rule, path, text):
+                _emit_regex_rule(outcome, rule, scanned)
+        _emit_private_key(outcome, scanned)
+        _emit_env_exfil(outcome, scanned)
+        _detect_uninspected(outcome, scanned)
+    return outcome
+
+
+# ---------------------------------------------------------------------------
+# uninspected 탐지 — 규칙 수준 "검사 불가 범위" (T042)
+# ---------------------------------------------------------------------------
+
+
+def _detect_uninspected(outcome: ScanOutcome, scanned: ScannedText) -> None:
+    path, text = scanned.path, scanned.text
+    # 동적 다운로드 — 실행 시점에 원격 콘텐츠를 가져오므로 정적 검사가
+    # 그 내용을 커버할 수 없다(스크립트 계열만).
+    if _is_script(path, text) and _DYNAMIC_FETCH.search(text):
+        outcome.uninspected.append(
+            UninspectedItem(
+                reason="dynamic_download",
+                path=path,
+                detail="runtime remote fetch — downloaded content is not statically inspected",
+            )
+        )
+    # 공급망 — 비레지스트리(git/URL) 의존성은 내용 미수집.
+    if _is_dep_manifest(path) and _NON_REGISTRY_DEP.search(text):
+        outcome.uninspected.append(
+            UninspectedItem(
+                reason="remote_dependency",
+                path=path,
+                detail="non-registry dependency content is not fetched/inspected",
+            )
+        )
+    # 원격 MCP — manifest류 JSON의 원격 서버 정의는 내부 코드를 검사할 수 없다.
+    if _has_remote_mcp(text):
+        outcome.uninspected.append(
+            UninspectedItem(
+                reason="remote_mcp_internal",
+                path=path,
+                detail="remote MCP server internals cannot be inspected",
+            )
+        )
+
+
+_MCP_CONTAINER_KEYS = frozenset({"mcpservers", "mcp_servers", "servers", "mcp", "plugins"})
+_MCP_REMOTE_KEYS = frozenset({"url", "endpoint", "server_url", "remote_url", "host"})
+
+
+def _has_remote_mcp(text: str) -> bool:
+    """JSON 문서 안의 원격 MCP/서버 정의 탐지 — heuristic.
+
+    mcpServers/servers/plugins 컨테이너 아래 url/endpoint/host를 가진
+    엔트리가 있으면 원격 서버로 본다(내부 코드 미검사 → uninspected)."""
+    stripped = text.lstrip()
+    if not stripped.startswith(("{", "[")):
+        return False
+    try:
+        doc: Any = json.loads(text)
+    except (ValueError, TypeError):
+        return False
+
+    def _walk(node: Any, in_mcp: bool) -> bool:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                k = str(key).lower()
+                child_in_mcp = in_mcp or k in _MCP_CONTAINER_KEYS
+                if child_in_mcp and k in _MCP_REMOTE_KEYS and isinstance(value, str):
+                    if value.startswith(("http://", "https://", "ws://", "wss://")):
+                        return True
+                if _walk(value, child_in_mcp):
+                    return True
+        elif isinstance(node, list):
+            for item in node:
+                if _walk(item, in_mcp):
+                    return True
+        return False
+
+    return _walk(doc, False)
+
+
+# ---------------------------------------------------------------------------
+# 권한(capability)·메타 필드 검사 — asset_version.permissions/manifest 등
+# ---------------------------------------------------------------------------
+
+# 위험 capability → (category, severity). 04 §6 입력의 "권한" 항목.
+_DANGEROUS_PERMISSIONS: dict[str, tuple[str, str]] = {
+    "shell": (CATEGORY_CODE_EXEC, "high"),
+    "exec": (CATEGORY_CODE_EXEC, "high"),
+    "execute": (CATEGORY_CODE_EXEC, "high"),
+    "command": (CATEGORY_CODE_EXEC, "high"),
+    "sudo": (CATEGORY_CODE_EXEC, "critical"),
+    "root": (CATEGORY_CODE_EXEC, "high"),
+    "network": (CATEGORY_NETWORK, "medium"),
+    "internet": (CATEGORY_NETWORK, "medium"),
+    "egress": (CATEGORY_NETWORK, "medium"),
+    "filesystem": (CATEGORY_INFO_ACCESS, "medium"),
+    "file_system": (CATEGORY_INFO_ACCESS, "medium"),
+    "files": (CATEGORY_INFO_ACCESS, "low"),
+    "credentials": (CATEGORY_INFO_ACCESS, "high"),
+    "secrets": (CATEGORY_INFO_ACCESS, "high"),
+    "tokens": (CATEGORY_INFO_ACCESS, "high"),
+    "env": (CATEGORY_INFO_ACCESS, "medium"),
+    "environment": (CATEGORY_INFO_ACCESS, "medium"),
+    "clipboard": (CATEGORY_INFO_ACCESS, "low"),
+    "camera": (CATEGORY_INFO_ACCESS, "low"),
+    "microphone": (CATEGORY_INFO_ACCESS, "low"),
+    "screen": (CATEGORY_INFO_ACCESS, "medium"),
+    "keylog": (CATEGORY_INFO_ACCESS, "critical"),
+    "keychain": (CATEGORY_INFO_ACCESS, "high"),
+    "password": (CATEGORY_INFO_ACCESS, "high"),
+    "admin": (CATEGORY_CODE_EXEC, "critical"),
+    "elevated": (CATEGORY_CODE_EXEC, "high"),
+    "delete": (CATEGORY_CODE_EXEC, "medium"),
+    "write": (CATEGORY_CODE_EXEC, "low"),
+    "install": (CATEGORY_SUPPLY_CHAIN, "medium"),
+    "download": (CATEGORY_NETWORK, "medium"),
+}
+
+_PERMISSION_RULE_ID = "capability.dangerous_permission"
+
+
+def permission_findings(
+    permissions: Iterable[Any], *, path: str = "asset_version.permissions"
+) -> list[Finding]:
+    """asset_version.permissions 목록의 위험 capability를 finding으로.
+
+    알 수 없는 권한 문자열은 무시한다 — 허용 목록 판정은 정책 계층
+    (operations 승인 흐름)의 책임이며 여기서는 '위험 신호'만 기록한다."""
+    findings: list[Finding] = []
+    seen: set[str] = set()
+    for perm in permissions:
+        if not isinstance(perm, str):
+            continue
+        key = perm.strip().lower()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        mapping = _DANGEROUS_PERMISSIONS.get(key)
+        if mapping is None:
+            # "network:egress"·"fs.write" 같은 네임스페이스 표기 —
+            # 마지막 세그먼트의 정확 일치만 폴백(부분 문자열 오탐 방지).
+            tail = key.replace(":", ".").split(".")[-1]
+            mapping = _DANGEROUS_PERMISSIONS.get(tail)
+        if mapping is None:
+            continue
+        category, severity = mapping
+        findings.append(
+            Finding(
+                rule_id=_PERMISSION_RULE_ID,
+                category=category,
+                severity=severity,
+                path=path,
+                start_line=1,
+                end_line=1,
+                evidence=_clip(f"permission: {perm.strip()}"),
+                rule_version=RULE_SET_VERSION,
+            )
+        )
+    return findings
+
+
+# ---------------------------------------------------------------------------
+# 위험·완전성 판정 — 순수 함수 (test_scan_policy의 단위 대상)
+# ---------------------------------------------------------------------------
+
+_RISK_ORDER = {"low": 0, "medium": 1, "high": 2, "critical": 3, "unknown": -1}
+
+
+def risk_from_findings(findings: Iterable[Finding | dict[str, Any]]) -> str:
+    """findings의 최고 severity → risk. finding이 없으면 low.
+
+    dict 입력은 to_dict() 형태 또는 최소 {severity} 키를 허용한다."""
+    top = "low"
+    for f in findings:
+        sev = f.severity if isinstance(f, Finding) else str(f.get("severity") or "")
+        if sev in _RISK_ORDER and _RISK_ORDER[sev] > _RISK_ORDER[top]:
+            top = sev
+    return top
+
+
+def completeness_from_uninspected(uninspected: Iterable[Any]) -> str:
+    """미검사 항목이 하나라도 있으면 partial — 없으면 complete.
+
+    'unknown'은 스캔 자체가 판정을 못 한 경우(failed/timed_out)에만
+    scanner가 부여한다 — 여기서 만들지 않는다."""
+    return "partial" if any(True for _ in uninspected) else "complete"

@@ -75,8 +75,17 @@ def default_handlers(store: Store, settings: Any) -> dict[str, Callable[[dict[st
     """foundation 기본 핸들러 맵 — 등록된 kind만 claim·처리한다.
 
     radar_collect: radar.service.handle_radar_job이 수집→요약→검증→
-    순위→영속화를 수행한다(202 job_ids 계약)."""
+    순위→영속화를 수행한다(202 job_ids 계약).
+    workers/jobs.py 레지스트리에 등록된 도메인 kind(US1~US5 스토리가
+    register_handler로 추가)를 병합한다 — lazy import로 순환을 피한다."""
     handlers: dict[str, Callable[[dict[str, Any]], None]] = {}
+    try:
+        from .jobs import ensure_domain_handlers_registered, registered_handlers
+    except Exception:
+        logger.warning("jobs registry unavailable — domain handlers not merged")
+        registered_handlers = None  # type: ignore[assignment]
+    else:
+        ensure_domain_handlers_registered()
     try:
         from ..radar.service import RADAR_JOB_KIND, handle_radar_job
     except Exception:
@@ -87,6 +96,8 @@ def default_handlers(store: Store, settings: Any) -> dict[str, Callable[[dict[st
             handle_radar_job(store, settings, job)
 
         handlers[RADAR_JOB_KIND] = _radar
+    if registered_handlers is not None:
+        handlers.update(registered_handlers(store, settings))
     return handlers
 
 
