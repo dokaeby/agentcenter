@@ -21,7 +21,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from ..config import Settings, configure_logging, database_dsn, get_settings
 from ..store.db import Store
@@ -347,6 +347,11 @@ def create_app(
     _web_dist = Path(__file__).resolve().parents[3] / "web" / "dist"
     if _web_dist.is_dir():
         app.mount("/app", StaticFiles(directory=_web_dist, html=True), name="web_app")
+
+        @app.get("/", include_in_schema=False)
+        def _root_to_app() -> RedirectResponse:
+            return RedirectResponse("/app/", status_code=307)
+
     return app
 
 
