@@ -139,7 +139,13 @@ def _scan_brief(store: Any, organization_id: str, asset_version_id: str) -> dict
 def _op_error(request: Request, ctx: Any, exc: OperationError) -> JSONResponse:
     if exc.reason == "not_found":
         return ctx.err(404, "not_found", str(exc), request)
-    if exc.reason in ("invalid_state", "version_conflict"):
+    if exc.reason in (
+        "invalid_state",
+        "version_conflict",
+        "proposal_not_ready",
+        "proposal_blocked",
+        "shared_dependency",
+    ):
         return ctx.err(409, exc.reason, str(exc), request)
     return ctx.err(422, "validation_failed", str(exc), request)
 

@@ -65,9 +65,10 @@ payload는 jobs 컬럼(resource_id=operation_id, organization_id)에 담긴다
 — jobs 테이블에 payload 컬럼이 없으므로 scan_reports.job_id와 달리
 operation→job 역참조는 두지 않는다(응답의 job_id가 링크)."""
 
-# 06_API §4.1 — POST /operations action enum. merge_apply는 M4
-# (merge-proposals) 범위라 본 스펙에서는 받지 않는다.
-ACTIONS = frozenset({"install", "remove", "enable", "disable", "disconnect"})
+# 06_API §4.1 — POST /operations action enum. merge_apply는 spec 004
+# (merge-proposals) 범위 — merge_proposal_id 필수이며 services.merge_apply가
+# proposal 상태·diff kind·차단 limitation을 검증한다.
+ACTIONS = frozenset({"install", "remove", "enable", "disable", "disconnect", "merge_apply"})
 
 # 06_API §4.1 — "scope는 어댑터가 검증한 user, project, local, workspace
 # 중 허용된 값". 빈 문자열은 미지정(어댑터가 후속 검증)으로 허용한다.
@@ -179,13 +180,17 @@ def compute_plan_hash(
     configuration_hash: str,
     created_by: str,
     targets: list[dict[str, Any]],
+    merge: dict[str, Any] | None = None,
 ) -> str:
     """plan_hash — 대상·권한·해시·scope 결합의 결정적 해시.
 
     승인 원장(M3)이 plan_hash로 계획을 결합하므로 동일 입력은 항상 같은
     해시여야 하고, 대상·구성 해시·행위자 중 하나라도 바뀌면 달라져야
     한다(07 §6 "승인은 계획 해시뿐 아니라 대상·권한·적용 범위·asset
-    hash·예상 구성을 포함")."""
+    hash·예상 구성을 포함"). merge_apply는 merge 인자(services.merge_apply.
+    merge_plan_binding 결과 — proposal_id·revision·candidate hash)를 함께
+    결합해 PATCH로 revision이 오른 계획이 옛 승인에 재사용되지 않게 한다
+    (spec 004 UT-031)."""
     canonical_targets = sorted(
         (
             {
@@ -200,7 +205,7 @@ def compute_plan_hash(
         ),
         key=_canonical,
     )
-    payload = {
+    payload: dict[str, Any] = {
         "action": action,
         "asset_version_id": asset_version_id,
         "configuration_hash": configuration_hash,
@@ -210,6 +215,8 @@ def compute_plan_hash(
         "organization_id": organization_id,
         "targets": canonical_targets,
     }
+    if merge:
+        payload["merge_proposal"] = dict(merge)
     return _sha256_hex(_canonical(payload))
 
 
@@ -363,6 +370,35 @@ def create_operation(
         seen.add(key)
         materialized.append(entry)
 
+    # merge_apply — proposal 검증(ready·candidate 일치·diff kind·차단
+    # limitation·원본 드리프트·공유 의존성) 후 plan_hash에 proposal
+    # revision·후보 해시를 결합한다(spec 004 US3). 다른 action에
+    # merge_proposal_id가 붙으면 거부 — 결합 필드가 해시에 반영되지 않는
+    # 채 원장만 연결되는 것을 막는다.
+    merge_binding: dict[str, Any] | None = None
+    if action == "merge_apply":
+        from . import merge_apply as merge_apply_svc  # 지연 import — 순환 방지
+
+        if not str(merge_proposal_id or "").strip():
+            raise OperationError(
+                "validation_failed", "merge_apply requires merge_proposal_id"
+            )
+        covered = {str(t.get("machine_id") or "") for t in materialized}
+        proposal = merge_apply_svc.validate_merge_apply(
+            store,
+            organization_id=organization_id,
+            merge_proposal_id=str(merge_proposal_id),
+            asset_version_id=str(version.get("id") or ""),
+            expected_snapshot_id=str(snapshot.get("id") or ""),
+            covered_machine_ids=covered,
+        )
+        merge_binding = merge_apply_svc.merge_plan_binding(store, proposal)
+    elif str(merge_proposal_id or "").strip():
+        raise OperationError(
+            "validation_failed",
+            "merge_proposal_id is only valid with action=merge_apply",
+        )
+
     plan_hash = compute_plan_hash(
         organization_id=organization_id,
         action=action,
@@ -372,6 +408,7 @@ def create_operation(
         configuration_hash=str(snapshot.get("configuration_hash") or ""),
         created_by=created_by,
         targets=materialized,
+        merge=merge_binding,
     )
     # operation 행과 targets는 하나의 tx — targets 삽입이 중간에 실패하면
     # target 없는 planned operation이 남아 scan·승인까지 도달할 수 있다.
@@ -1145,6 +1182,7 @@ def retry_operation(
         expected_snapshot_id=snapshot_id,
         targets=target_specs,
         created_by=created_by or str(op.get("created_by") or ""),
+        merge_proposal_id=str(op.get("merge_proposal_id") or ""),
         parent_operation_id=str(op.get("id") or ""),
     )
     store.audit(

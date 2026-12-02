@@ -76,20 +76,28 @@ class MigrationStoreMixin:
         없으므로 현재는 no-op이지만, 향후 도메인 테이블 추가 시 같은
         패턴을 사용한다."""
         tables = self._existing_tables()
-        if "operation_targets" not in tables:
-            # 신규 DB — SCHEMA/SCHEMA_PG가 컬럼과 부분 UNIQUE 인덱스를
-            # 함께 만든다.
-            return
-        # spec 003 fix-diff R1 — 기존 DB의 operation_targets에
-        # rollback_source_target_id 컬럼을 보강한다. SCHEMA의 부분 UNIQUE
-        # 인덱스(idx_operation_targets_rollback_source)가 이 컬럼을
-        # 참조하므로, 컬럼 추가는 반드시 스키마 스크립트보다 먼저다 —
-        # 아니면 인덱스 생성이 'no such column'으로 실패해 부팅이 멈춘다.
-        self._ensure_columns(
-            "operation_targets",
-            {"rollback_source_target_id": "TEXT NOT NULL DEFAULT ''"},
-        )
-        self._backfill_rollback_source_targets()
+        if "operation_targets" in tables:
+            # spec 003 fix-diff R1 — 기존 DB의 operation_targets에
+            # rollback_source_target_id 컬럼을 보강한다. SCHEMA의 부분 UNIQUE
+            # 인덱스(idx_operation_targets_rollback_source)가 이 컬럼을
+            # 참조하므로, 컬럼 추가는 반드시 스키마 스크립트보다 먼저다 —
+            # 아니면 인덱스 생성이 'no such column'으로 실패해 부팅이 멈춘다.
+            self._ensure_columns(
+                "operation_targets",
+                {"rollback_source_target_id": "TEXT NOT NULL DEFAULT ''"},
+            )
+            self._backfill_rollback_source_targets()
+        if "change_operations" in tables:
+            # spec 004 — 기존 DB의 change_operations에 merge_proposal_id
+            # 컬럼을 보강한다. action='merge_apply'의 proposal 결합 참조로
+            # create_change_operation INSERT가 이 컬럼을 항상 쓰므로,
+            # spec 002/003 시절 DB에는 ALTER 없이는 모든 생성이 실패한다.
+            # 신규 DB는 대상 테이블이 아직 없어 건너뛰고 SCHEMA가 전체
+            # 컬럼을 만든다.
+            self._ensure_columns(
+                "change_operations",
+                {"merge_proposal_id": "TEXT NOT NULL DEFAULT ''"},
+            )
 
     def _backfill_rollback_source_targets(self) -> None:
         """기존 복원 target 행의 result JSON에서 source_target_id를 새 컬럼으로

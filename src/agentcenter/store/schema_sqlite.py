@@ -400,8 +400,72 @@ CREATE INDEX IF NOT EXISTS idx_scan_reports_version
   ON scan_reports(organization_id, asset_version_id);
 CREATE INDEX IF NOT EXISTS idx_scan_reports_job ON scan_reports(job_id);
 
+-- ---- 중복·상충·통합 (07_DB_설계서 §5, spec 004) ----
+-- conflict_checks — 분석 대상 고정(snapshot·asset_version·rule_version).
+-- status는 queued/running/completed/failed. limitations는 판정 한계
+-- (list_incomplete·auth_scope_unknown·stale_snapshot) JSON 목록 —
+-- 무충돌 확정을 금지하는 근거로 결과에 함께 노출한다.
+CREATE TABLE IF NOT EXISTS conflict_checks (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  snapshot_id TEXT NOT NULL,
+  asset_version_id TEXT NOT NULL,
+  rule_version TEXT NOT NULL DEFAULT '',
+  job_id TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'queued',
+  limitations TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_conflict_checks_org
+  ON conflict_checks(organization_id, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_conflict_checks_job ON conflict_checks(job_id);
+
+-- conflicts — kind: exact_duplicate/semantic_similar/config/policy/
+-- dependency. left_ref/right_ref는 자산·설치·스냅샷 참조 문자열.
+-- semantic_similar은 권고 전용 — review_status='advisory'로 구분한다.
+CREATE TABLE IF NOT EXISTS conflicts (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  check_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  left_ref TEXT NOT NULL DEFAULT '',
+  right_ref TEXT NOT NULL DEFAULT '',
+  evidence TEXT NOT NULL DEFAULT '{}',
+  severity TEXT NOT NULL DEFAULT 'info',
+  review_status TEXT NOT NULL DEFAULT 'open',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_conflicts_check
+  ON conflicts(organization_id, check_id, kind);
+
+-- merge_proposals — 원본 보존 파생 후보 원장(07 §5).
+-- PATCH는 revision+1·새 후보 hash를 만들고 기존 검사·승인을 재사용하지
+-- 않는다(UT-031). status: draft(후보 생성 중)/ready(검사 가능)/
+-- blocked(품질 게이트 차단)/applied(merge_apply operation 연결).
+CREATE TABLE IF NOT EXISTS merge_proposals (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  source_version_ids TEXT NOT NULL DEFAULT '[]',
+  snapshot_id TEXT NOT NULL DEFAULT '',
+  revision INTEGER NOT NULL DEFAULT 1,
+  candidate_version_id TEXT NOT NULL DEFAULT '',
+  diff_ref TEXT NOT NULL DEFAULT '',
+  rationale TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'draft',
+  version INTEGER NOT NULL DEFAULT 1,
+  job_id TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '',
+  limitations TEXT NOT NULL DEFAULT '[]',
+  options TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_merge_proposals_org
+  ON merge_proposals(organization_id, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_merge_proposals_job ON merge_proposals(job_id);
+
 -- change_operations — planned 계획 원장(07 §6). version CAS로 동시 갱신 방지.
--- merge_proposal_id는 M4 범위 — 컬럼만 존재하고 본 스펙에서는 비워 둔다.
+-- merge_proposal_id는 spec 004의 action:merge_apply가 결합하는 후보 참조.
 CREATE TABLE IF NOT EXISTS change_operations (
   id TEXT PRIMARY KEY,
   organization_id TEXT NOT NULL,

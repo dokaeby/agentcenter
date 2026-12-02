@@ -55,6 +55,8 @@ _DOMAIN_MODULES = (
     "agentcenter.services.readme_analysis",
     "agentcenter.services.scanner",
     "agentcenter.services.operations",
+    "agentcenter.services.conflict_check",
+    "agentcenter.services.merge_proposals",
 )
 
 _ensured = False
