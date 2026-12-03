@@ -1,6 +1,6 @@
 """민감 필드 처리 — config/기타 dict의 비밀값 암호화·복호화.
 
-jobMate(api/sensitive_fields.py)의 connector config 암호화 부분을
+jobMate의 connector config 암호화 부분의 connector config 암호화 부분을
 범용으로 이식. API 응답/audit에 원문을 남기지 않기 위한 필드 단위
 보호 로직을 한 곳에 모은다.
 """
@@ -38,7 +38,7 @@ def config_has_secret(config: dict[str, Any]) -> bool:
 
 def encrypt_config_secrets(config: dict[str, Any]) -> dict[str, Any]:
     """비밀 필드(token/secret/password/api_key 등) 값만 Fernet 암호화한 config 사본."""
-    from ..security import encrypt_str
+    from .security import encrypt_str
 
     def walk(v: Any, key_hint: str = "") -> Any:
         if isinstance(v, dict):
@@ -59,7 +59,7 @@ def encrypt_config_secrets(config: dict[str, Any]) -> dict[str, Any]:
 
 def decrypt_config_secrets(config: dict[str, Any]) -> dict[str, Any]:
     """저장된 config의 enc:v1: 값을 복호화한 사본 — 사용 직전 호출."""
-    from ..security import decrypt_str
+    from .security import decrypt_str
 
     def walk(v: Any) -> Any:
         if isinstance(v, dict):

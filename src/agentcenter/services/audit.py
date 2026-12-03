@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..api.sensitive_fields import _SECRET_FIELD_RE
+from ..sensitive_fields import _SECRET_FIELD_RE
 from ..store.db import Store
 
 _MASK = "***"

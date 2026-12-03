@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 from agentcenter.adapters.capability import capability_allows_write
-from agentcenter.api.sensitive_fields import config_has_secret
+from agentcenter.sensitive_fields import config_has_secret
 from agentcenter.services.approvals import ApprovalError, request_approval
 from agentcenter.services.audit import sanitize_details
 from agentcenter.services.operations import _capability_verified
