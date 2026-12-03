@@ -18,15 +18,20 @@ import os
 import signal
 import sys
 import time
+from datetime import UTC, datetime
+from datetime import time as dtime
 
 from ..config import Settings, configure_logging, database_dsn, get_settings
 from ..ops.secrets import apply_contract_env
 from ..store.db import Store
+from ..store.util import _iso
 from .dispatcher import default_handlers, run_dispatch_cycle
 
 logger = logging.getLogger("agentcenter.workers.daemon")
 
 DEFAULT_POLL_SECONDS = 5.0
+# workmateboard의 radar 일일 수집(KST 06:00)과 동일 시각.
+DAILY_RADAR_HOUR_KST = 6
 
 
 def _poll_seconds() -> float:
@@ -39,6 +44,30 @@ def _poll_seconds() -> float:
         logger.warning("invalid AGENTCENTER_WORKER_POLL_SECONDS=%r — using default", raw)
         return DEFAULT_POLL_SECONDS
     return max(0.5, value)
+
+
+def _maybe_enqueue_daily_radar(store: Store, settings: Settings, state: dict) -> None:
+    """KST 06:00 이후 첫 사이클에 플랫폼별 radar_collect job을 큐잉한다.
+
+    수동 /radar/run과 동일한 job 경로를 타므로 운영자 승인 없이도
+    매일 1회 자동 수집된다(workmateboard 일일 radar와 동형)."""
+    try:
+        from ..radar.service import _KST, RADAR_JOB_KIND, radar_platforms
+    except Exception:
+        return
+    now = datetime.now(_KST)
+    today = now.date()
+    if now.hour < DAILY_RADAR_HOUR_KST:
+        return
+    # 오늘(KST) 00:00을 UTC ISO로 — created_at은 UTC 저장이라 문자열 비교가 성립한다.
+    cutoff = _iso(datetime.combine(today, dtime.min, tzinfo=_KST).astimezone(UTC))
+    done = store.job_resource_ids_since(RADAR_JOB_KIND, cutoff or "")
+    todo = [p for p in radar_platforms(settings) if p not in done]
+    if todo:
+        for p in todo:
+            store.create_job(RADAR_JOB_KIND, resource_id=p)
+        logger.info("daily radar_collect enqueued platforms=%s", todo)
+    state["radar_date"] = today
 
 
 def run_forever(
@@ -54,6 +83,7 @@ def run_forever(
     (테스트·시그널 핸들러 주입용)."""
     interval = poll_seconds if poll_seconds is not None else _poll_seconds()
     handlers = default_handlers(store, settings)
+    state: dict = {}
     logger.info(
         "worker daemon starting poll=%.1fs kinds=%s",
         interval,
@@ -62,6 +92,7 @@ def run_forever(
     stop = should_stop if should_stop is not None else (lambda: False)
     while not stop():
         try:
+            _maybe_enqueue_daily_radar(store, settings, state)
             stats = run_dispatch_cycle(store, handlers)
             if any(stats.values()):
                 logger.info("dispatch cycle stats=%s", stats)

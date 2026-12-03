@@ -59,6 +59,17 @@ class QueueStoreMixin:
         rows = self._conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows[:n]]
 
+    def job_resource_ids_since(self, kind: str, since_iso: str) -> set[str]:
+        """since_iso 이후 생성된 해당 kind job의 resource_id 집합.
+
+        스케줄러류 중복 enqueue 방지용 — 호출부가 이미 큐잉된 대상을
+        건너뛸 수 있게 한다."""
+        rows = self._conn.execute(
+            "SELECT DISTINCT resource_id FROM jobs WHERE kind=? AND created_at>=?",
+            (kind, since_iso),
+        ).fetchall()
+        return {str(r["resource_id"] or "") for r in rows}
+
     def claim_job(
         self, kind: str | None = None, *, lease_seconds: int = 300, owner: str = ""
     ) -> dict[str, Any] | None:

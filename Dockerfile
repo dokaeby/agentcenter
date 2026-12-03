@@ -40,5 +40,8 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=40s \
 # --proxy-headers: Coolify(Traefik) 뒤에서는 모든 요청의 client.host가
 # 프록시 IP로 찍힌다. forwarded-allow-ips='*'로 XFF를 신뢰해 접근/감사
 # 로그와 IP 기반 판정이 실제 클라이언트 IP를 보게 한다.
-CMD ["uvicorn", "agentcenter.api.app:app", "--host", "0.0.0.0", "--port", "8080", \
-     "--proxy-headers", "--forwarded-allow-ips", "*"]
+# 단일 컨테이너 배포(Coolify) — job 디스패처 worker를 같은 컨테이너에서
+# 함께 띄운다. deploy/compose.yml의 분리 worker와 동일 역할.
+# bash supervisor: 둘 중 하나라도 죽으면 컨테이너를 종료해 Coolify가
+# 재기동하게 하고, SIGTERM은 trap으로 두 프로세스 모두에 전달한다.
+CMD ["bash", "-c", "python -m agentcenter.workers.daemon & WPID=$!; uvicorn agentcenter.api.app:app --host 0.0.0.0 --port 8080 --proxy-headers --forwarded-allow-ips '*' & UPID=$!; trap 'kill $WPID $UPID 2>/dev/null' TERM INT; wait -n $WPID $UPID; kill $WPID $UPID 2>/dev/null; wait"]
