@@ -244,6 +244,66 @@ def test_events_batch_run_projection_end_to_end(env) -> None:
         assert evs[0]["event_id"] == "p2"  # receive_cursor DESC
 
 
+def test_sessions_list_viewer_scoped(env) -> None:
+    """GET /api/v1/sessions — 조직 스코프 목록, agents 조인, run_count,
+    status/client_name 필터, 커서 검증."""
+    store, app, _ = env
+    org, user = _org_user(store, org_name="OrgSess", role="viewer", sub="u-sess")
+    org_b, _ = _org_user(store, org_name="OrgSessB", role="viewer", sub="u-sess-b")
+    machine = _machine(store, str(org["id"]))
+    agent = store.create_agent(
+        str(org["id"]), machine_id=str(machine["id"]),
+        client_name="claude-code", display_name="Claude",
+    )
+    sess = store.create_agent_session(
+        str(org["id"]), agent_id=str(agent["id"]),
+        external_session_id="sess-ext-1", project_id="proj-1",
+    )
+    store.create_run(
+        str(org["id"]), session_id=str(sess["id"]),
+        external_run_id="run-1", status="running",
+    )
+    store.create_run(
+        str(org["id"]), session_id=str(sess["id"]),
+        external_run_id="run-2", status="completed",
+    )
+    # 다른 조직 세션 — 목록에 섞이지 않아야 한다.
+    machine_b = _machine(store, str(org_b["id"]))
+    agent_b = store.create_agent(str(org_b["id"]), machine_id=str(machine_b["id"]))
+    store.create_agent_session(
+        str(org_b["id"]), agent_id=str(agent_b["id"]),
+        external_session_id="sess-ext-b",
+    )
+    token = _session_token(store, str(user["id"]), str(org["id"]))
+
+    with TestClient(app) as c:
+        headers = {"Cookie": f"{SESSION_COOKIE}={token}"}
+        r = c.get("/api/v1/sessions", headers=headers)
+        assert r.status_code == 200, r.text
+        items = r.json()["items"]
+        assert len(items) == 1
+        item = items[0]
+        assert item["external_session_id"] == "sess-ext-1"
+        assert item["client_name"] == "claude-code"
+        assert item["display_name"] == "Claude"
+        assert item["project_id"] == "proj-1"
+        assert item["status"] == "active"
+        assert item["run_count"] == 2
+
+        # status=ended → 빈 목록(세션은 아직 활성).
+        r2 = c.get("/api/v1/sessions?status=ended", headers=headers)
+        assert r2.json()["items"] == []
+        # 잘못된 status → 422.
+        r3 = c.get("/api/v1/sessions?status=bogus", headers=headers)
+        assert r3.status_code == 422
+        # client_name 필터.
+        r4 = c.get("/api/v1/sessions?client_name=nope", headers=headers)
+        assert r4.json()["items"] == []
+        # 커서 형식 오류 → 422.
+        r5 = c.get("/api/v1/sessions?cursor=!!!", headers=headers)
+        assert r5.status_code == 422
+
+
 # ---------------- US3/US4: 조회 스코프 + 수동 등록 ----------------
 
 

@@ -8,6 +8,9 @@
   (last_observed_at,id) DESC 커서 페이지.
 - GET  /api/v1/runs/{run_id} — run + session + agent + usage + 이벤트 이력.
   다른 조직 리소스는 404(존재 비공개).
+- GET  /api/v1/sessions — viewer+, agent/project/client_name/status
+  (active|ended — ended_at 파생) 필터, (updated_at,id) DESC 커서 페이지.
+  agents 조인 + run_count 포함.
 - GET  /api/v1/events — viewer+, run/machine/type/session 필터,
   receive_cursor DESC 커서 페이지.
 - GET  /api/v1/events/stream — 권한 필터된 SSE. Last-Event-ID(또는 ?cursor=)
@@ -146,6 +149,29 @@ def _run_view(run: dict[str, Any]) -> dict[str, Any]:
         "version": run.get("version"),
         "created_at": run.get("created_at"),
         "updated_at": run.get("updated_at"),
+    }
+
+
+def _session_view(row: dict[str, Any]) -> dict[str, Any]:
+    """agent_sessions 행(+agents 조인·run_count) → API 표현.
+
+    status는 저장 컬럼이 아니라 ended_at 유무로 파생한다 —
+    ended_at이 있으면 "ended", 없으면 "active"."""
+    ended_at = row.get("ended_at")
+    return {
+        "id": row.get("id"),
+        "agent_id": row.get("agent_id"),
+        "external_session_id": row.get("external_session_id"),
+        "project_id": row.get("project_id"),
+        "client_name": row.get("agent_client_name"),
+        "display_name": row.get("agent_display_name"),
+        "machine_id": row.get("agent_machine_id"),
+        "status": "ended" if ended_at else "active",
+        "run_count": row.get("run_count"),
+        "started_at": row.get("started_at"),
+        "ended_at": ended_at,
+        "created_at": row.get("created_at"),
+        "updated_at": row.get("updated_at"),
     }
 
 
@@ -353,6 +379,54 @@ def register(app: FastAPI, ctx: Any) -> None:
             ),
         )
         return {"items": [_run_view(r) for r in rows[:limit]], "next_cursor": nc}
+
+    # ---------------- GET /sessions ----------------
+
+    @app.get("/api/v1/sessions")
+    def list_sessions(request: Request) -> Any:
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        limit, err = _parse_limit(request, ctx)
+        if err is not None:
+            return err
+
+        agent_id = _q(request, "agent_id", 128)
+        project_id = _q(request, "project_id", 128)
+        client_name = _q(request, "client_name")
+        status = _q(request, "status", 32)
+        if status and status not in ("active", "ended"):
+            return ctx.err(
+                422, "validation_failed",
+                "status must be active or ended", request,
+            )
+
+        raw_cursor = _q(request, "cursor", 4096)
+        cursor: tuple[str, str] | None = None
+        if raw_cursor:
+            dec = cursor_decode(raw_cursor, parts=2)
+            if dec is None:
+                return ctx.err(422, "invalid_cursor", "cursor is malformed", request)
+            cursor = (dec[0], dec[1])
+
+        rows = store.list_agent_sessions(
+            scope.org_id,
+            agent_id=agent_id,
+            project_id=project_id,
+            client_name=client_name,
+            status=status,
+            limit=limit + 1,
+            cursor=cursor,
+        )
+        nc = next_cursor(
+            rows, limit,
+            key=lambda r: (
+                str(r.get("updated_at") or ""), str(r.get("id") or "")
+            ),
+        )
+        return {"items": [_session_view(r) for r in rows[:limit]], "next_cursor": nc}
 
     # ---------------- GET /runs/{run_id} ----------------
 

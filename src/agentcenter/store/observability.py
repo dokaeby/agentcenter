@@ -425,6 +425,57 @@ class ObservabilityStoreMixin:
         ).fetchone()
         return dict(r) if r else None
 
+    def list_agent_sessions(
+        self,
+        organization_id: str,
+        *,
+        agent_id: str = "",
+        project_id: str = "",
+        client_name: str = "",
+        status: str = "",
+        limit: int = 50,
+        cursor: tuple[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """세션 목록 — updated_at,id DESC keyset 페이지(최근 활동 순).
+
+        agents를 조인해 client_name/display_name/machine_id를 붙이고
+        runs 개수를 서브쿼리로 계산한다 — run_count는 페이지·필터와
+        무관하게 해당 세션의 전체 실행 수다. status는 저장 컬럼이
+        아니라 ended_at 유무로 필터한다("active"/"ended")."""
+        n = _clamp_limit(limit, default=50, maximum=1000)
+        sql = (
+            "SELECT s.*, a.client_name AS agent_client_name,"
+            " a.display_name AS agent_display_name,"
+            " a.machine_id AS agent_machine_id,"
+            " (SELECT COUNT(*) FROM runs r WHERE r.organization_id=s.organization_id"
+            " AND r.session_id=s.id) AS run_count"
+            " FROM agent_sessions s"
+            " JOIN agents a ON a.id=s.agent_id"
+            " WHERE s.organization_id=?"
+        )
+        params: list[Any] = [organization_id]
+        if agent_id:
+            sql += " AND s.agent_id=?"
+            params.append(agent_id)
+        if project_id:
+            sql += " AND s.project_id=?"
+            params.append(project_id)
+        if client_name:
+            sql += " AND a.client_name=?"
+            params.append(client_name)
+        if status == "active":
+            sql += " AND s.ended_at IS NULL"
+        elif status == "ended":
+            sql += " AND s.ended_at IS NOT NULL"
+        if cursor is not None:
+            ts, sid = cursor
+            sql += " AND (s.updated_at < ? OR (s.updated_at = ? AND s.id < ?))"
+            params += [ts, ts, sid]
+        sql += " ORDER BY s.updated_at DESC, s.id DESC LIMIT ?"
+        params.append(n + 1)
+        rows = self._conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows[:n]]
+
     # ---- runs ----
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:

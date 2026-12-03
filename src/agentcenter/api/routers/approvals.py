@@ -104,6 +104,16 @@ def register(app: FastAPI, ctx: Any) -> None:
                 request,
                 details={"field": "expected_version"},
             )
+        reason = payload.get("reason")
+        if reason is not None and not isinstance(reason, str):
+            return ctx.err(
+                422,
+                "validation_failed",
+                "reason must be a string",
+                request,
+                details={"field": "reason"},
+            )
+        reason = (reason or "").strip()[:500] or None
         try:
             updated = record_decision(
                 store,
@@ -135,6 +145,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 "expected_version": updated.get("expected_version"),
                 "requested_by": updated.get("requested_by"),
                 "decided_by": updated.get("decided_by"),
+                "decision_reason": reason,
             },
             operation_id=str(updated.get("operation_id") or "") or None,
         )
