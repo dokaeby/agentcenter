@@ -73,6 +73,8 @@ svg { flex-shrink: 0; }
 .sidebar nav { display: grid; gap: 6px; }
 .sidebar a { display: flex; align-items: center; gap: 14px; padding: 9px 19px; min-height: 40px; color: #d6e0e6; text-decoration: none; border: 1px solid transparent; border-radius: 9px; }
 .sidebar a.selected, .sidebar a:hover { color: var(--cyan); border-color: #00aecd; background: linear-gradient(90deg, #022938, #04212e); box-shadow: inset 0 0 12px #00c5ff32, 0 0 12px #00c5ff32; }
+.sidebar .nav-sub { padding-left: 38px; font-size: 12.5px; color: #9fb4c4; }
+.sidebar .nav-sub.selected { color: var(--cyan); }
 
 .page { min-width: 0; padding: 10px 10px 44px 16px; position: relative; }
 .page::before {

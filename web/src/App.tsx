@@ -8,6 +8,7 @@ import Pipeline from "./components/Pipeline";
 import EventStream, { toEventRow } from "./components/EventStream";
 import WorkTable, { toWorkRow } from "./components/WorkTable";
 import SkillManager from "./components/SkillManager";
+import SkillRadar from "./components/SkillRadar";
 import { Icon } from "./components/icons";
 import { active, terminal, useDashboardMetrics, type Agent, type Page } from "./api/metrics";
 import { useApi } from "./api/hooks";
@@ -15,10 +16,13 @@ import type { ObservabilityEvent } from "./hooks/useEventStream";
 import type { EventRow } from "./components/EventStream";
 import { MOCK_AGENTS, MOCK_EVENTS, MOCK_WORK } from "./api/mock";
 
-const isSkills = () => location.hash === "#skills";
+type View = "dashboard" | "skills" | "radar";
+
+const viewFromHash = (): View =>
+  location.hash === "#radar" ? "radar" : location.hash === "#skills" ? "skills" : "dashboard";
 
 export default function App() {
-  const [skills, setSkills] = useState(isSkills);
+  const [view, setView] = useState<View>(viewFromHash);
   const [mode, setMode] = useState(() => new URLSearchParams(location.search).get("demo"));
   const [live, setLive] = useState(true);
   const [hours, setHours] = useState(24);
@@ -44,7 +48,7 @@ export default function App() {
   const title = dialog === "agents" ? "전체 에이전트" : dialog === "alerts" ? "알림" : "전체 로그";
 
   useEffect(() => {
-    const update = () => setSkills(isSkills());
+    const update = () => setView(viewFromHash());
     window.addEventListener("hashchange", update);
     return () => window.removeEventListener("hashchange", update);
   }, []);
@@ -59,16 +63,19 @@ export default function App() {
 
   return (
     <>
-      <Header {...{ demo, live, hours, skills }} setLive={setLive} setHours={setHours} onMode={changeMode}
+      <Header {...{ demo, live, hours }}
+        section={view === "radar" ? "Skill Radar" : view === "skills" ? "스킬 매니저" : "관제센터"}
+        setLive={setLive} setHours={setHours} onMode={changeMode}
         alertCount={alerts.length} onAlerts={() => setDialog("alerts")} />
       <aside className="sidebar">
         <nav aria-label="주요 메뉴">
-          <a href="#" className={!skills ? "selected" : ""} aria-current={!skills ? "page" : undefined}><Icon name="layers" />관제센터</a>
-          <a href="#skills" className={skills ? "selected" : ""} aria-current={skills ? "page" : undefined}><Icon name="box" />스킬 매니저</a>
+          <a href="#" className={view === "dashboard" ? "selected" : ""} aria-current={view === "dashboard" ? "page" : undefined}><Icon name="layers" />관제센터</a>
+          <a href="#skills" className={view === "skills" ? "selected" : ""} aria-current={view === "skills" ? "page" : undefined}><Icon name="box" />스킬 매니저</a>
+          <a href="#radar" className={`nav-sub${view === "radar" ? " selected" : ""}`} aria-current={view === "radar" ? "page" : undefined}><Icon name="search" size={18} />Skill Radar</a>
         </nav>
       </aside>
       <main className="page">
-        {skills ? <SkillManager /> : <>
+        {view === "skills" ? <SkillManager /> : view === "radar" ? <SkillRadar /> : <>
           <div className="page-head">
             <h1>AI 에이전트 실행 현황을 <em>실시간으로 모니터링</em>하고, <em>안전하게 제어</em>합니다.</h1>
             <p>LLM과 여러 에이전트의 실행 흐름, 성능, 비용, 보안을 한눈에.</p>

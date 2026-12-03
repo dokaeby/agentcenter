@@ -5,7 +5,7 @@ interface HeaderProps {
   demo: boolean;
   live: boolean;
   hours: number;
-  skills: boolean;
+  section: string;
   alertCount: number;
   setLive: (value: boolean) => void;
   setHours: (value: number) => void;
@@ -13,7 +13,7 @@ interface HeaderProps {
   onAlerts: () => void;
 }
 
-export default function Header({ demo, live, hours, skills, alertCount, setLive, setHours, onMode, onAlerts }: HeaderProps) {
+export default function Header({ demo, live, hours, section, alertCount, setLive, setHours, onMode, onAlerts }: HeaderProps) {
   const health = useApi<{ status: string }>(demo ? null : "/api/v1/health", live ? 10000 : false);
   const account = useApi<{ user: { display_name: string; email: string } }>(demo ? null : "/api/v1/me", false);
   const online = demo || (!health.error && health.data?.status === "ok");
@@ -21,7 +21,7 @@ export default function Header({ demo, live, hours, skills, alertCount, setLive,
 
   return <header className="topbar">
     <a className="brand" href="#"><LogoMark /><span>AgentCenter</span></a>
-    <div className="office">Agent Office | {skills ? "스킬 매니저" : "관제센터"}<small>AI AGENT OPERATION CENTER</small></div>
+    <div className="office">Agent Office | {section}<small>AI AGENT OPERATION CENTER</small></div>
     <div className="topbar-right">
       <span className={`online-badge ${online ? "" : "offline"}`} role="status"><i />{healthLabel}</span>
       <span className="header-chip"><Icon name="latency" size={15} />지연 {demo ? "48ms" : health.error || health.latency == null ? "–" : `${health.latency}ms`}</span>
