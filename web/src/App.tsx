@@ -71,7 +71,7 @@ export default function App() {
         {skills ? <SkillManager /> : <>
           <div className="page-head">
             <h1>AI 에이전트 실행 현황을 <em>실시간으로 모니터링</em>하고, <em>안전하게 제어</em>합니다.</h1>
-            <p>AgentCenter Agent Office – LLM과 여러 에이전트의 실행 흐름, 성능, 비용, 보안을 한눈에.</p>
+            <p>LLM과 여러 에이전트의 실행 흐름, 성능, 비용, 보안을 한눈에.</p>
           </div>
           {accessError && !demo && <div className="notice" role="status">관제 데이터를 보려면 <a href="/api/v1/auth/oidc/login">로그인</a>하세요. <button onClick={changeMode}>목업 데이터 보기</button></div>}
           {dataError && !accessError && !demo && <p className="notice" role="status">관제 데이터를 불러오지 못했습니다. 마지막으로 불러온 데이터가 표시될 수 있습니다.</p>}
