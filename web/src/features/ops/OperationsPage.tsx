@@ -1,12 +1,28 @@
 import { useEffect, useState } from "react";
-import { apiErrorInfo, apiPost } from "../api/client";
-import { useApi, useIdempotencyKeys } from "../api/hooks";
-import type { Page } from "../api/metrics";
+import { apiPost } from "../../api/client";
+import { useApi, useIdempotencyKeys } from "../../api/hooks";
+import type { Page } from "../../api/metrics";
 import type {
   OperationDetail,
   OperationListItem,
-} from "../api/types";
-import { DECISION_LABELS, dash, fmtTime, shortHash } from "./common";
+} from "../../api/types";
+import { DECISION_LABELS, dash, fmtTime, shortHash } from "../../components/common";
+import { opsApi, OPS_POLL_MS } from "./api";
+import {
+  ACTION_LABELS,
+  ACTIONS,
+  actionErrorMessage,
+  canApplyOperation,
+  CANCELLABLE,
+  decisionPillClass,
+  findApprovedApply,
+  OPERATION_STATUSES,
+  pendingApprovals,
+  RETRYABLE,
+  STATUS_LABELS,
+  statusPillClass,
+  TERMINAL,
+} from "./model";
 
 /** 변경 운영(Operations) — spec 003/004/006 변경 관리 백엔드의 운영 뷰.
  *
@@ -21,117 +37,14 @@ import { DECISION_LABELS, dash, fmtTime, shortHash } from "./common";
  * - 변경 계획 생성(POST /operations) — asset_version·targets 스키마가
  *   복잡해 별도 폼 설계가 필요(후속 작업).
  */
-
-const POLL_MS = 15000;
-const LIST_LIMIT = 100;
-
-const OPERATION_STATUSES = [
-  "planned",
-  "scanning",
-  "awaiting_approval",
-  "applying",
-  "verifying",
-  "completed",
-  "blocked",
-  "failed",
-  "rollback_pending",
-  "rolled_back",
-  "partial",
-  "cancelled",
-] as const;
-
-const STATUS_LABELS: Record<string, string> = {
-  planned: "계획됨",
-  scanning: "검사 중",
-  awaiting_approval: "승인 대기",
-  applying: "적용 중",
-  verifying: "검증 중",
-  completed: "완료",
-  blocked: "차단됨",
-  failed: "실패",
-  rollback_pending: "롤백 대기",
-  rolled_back: "롤백됨",
-  partial: "부분 적용",
-  cancelled: "취소됨",
-};
-
-const ACTION_LABELS: Record<string, string> = {
-  install: "설치",
-  remove: "제거",
-  enable: "활성화",
-  disable: "비활성화",
-  disconnect: "연결 해제",
-  merge_apply: "병합 적용",
-};
-
-const ACTIONS = Object.keys(ACTION_LABELS);
-
-/** 상태 → 기존 pill 톤 (RunsPage 규칙 준용: terminal=보라 end, 실패=planning). */
-function statusPillClass(status: string): string {
-  switch (status) {
-    case "scanning":
-    case "applying":
-    case "verifying":
-      return "running";
-    case "awaiting_approval":
-    case "rollback_pending":
-      return "waiting";
-    case "planned":
-      return "start";
-    case "blocked":
-    case "partial":
-      return "stale";
-    case "failed":
-      return "planning";
-    case "completed":
-    case "rolled_back":
-    case "cancelled":
-      return "end";
-    default:
-      return "";
-  }
-}
-
-function decisionPillClass(decision: string): string {
-  if (decision === "approved") return "online";
-  if (decision === "pending") return "waiting";
-  return "stale";
-}
-
-// OPERATION_TRANSITIONS(services/operations.py)에서 파생한 클라이언트 측
-// 게이트 — 서버가 최종 판정하므로 여기서는 '분명히 불가'한 버튼만 숨긴다.
-const CANCELLABLE = new Set([
-  "planned",
-  "scanning",
-  "awaiting_approval",
-  "applying",
-  "verifying",
-]);
-const RETRYABLE = new Set(["failed", "partial", "cancelled", "blocked"]);
-const TERMINAL = new Set(["completed", "rolled_back"]);
-
-function actionErrorMessage(err: unknown) {
-  return apiErrorInfo(err, {
-    conflict: "작업 상태가 변경되었거나 전제 조건이 충족되지 않습니다. 최신 상태를 다시 불러옵니다.",
-    forbidden: "이 작업을 수행할 권한이 없습니다. operator 역할이 필요합니다.",
-    auth: "세션이 만료되었습니다. 다시 로그인하세요.",
-    invalid: "요청 형식이 올바르지 않습니다(422).",
-    notFound: "작업을 찾을 수 없습니다(404).",
-    fallback: "요청을 처리하지 못했습니다. 잠시 후 다시 시도하세요.",
-  });
-}
-
 export default function OperationsPage() {
   const [status, setStatus] = useState("");
   const [action, setAction] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [listTick, setListTick] = useState(0);
-  const params = new URLSearchParams({ limit: String(LIST_LIMIT), _r: String(listTick) });
-  if (status) params.set("status", status);
-  if (action) params.set("action", action);
   const list = useApi<Page<OperationListItem>>(
-    `/api/v1/operations?${params.toString()}`,
-    POLL_MS,
+    opsApi.list({ status, action, tick: listTick }),
+    OPS_POLL_MS,
   );
 
   const items = list.data?.items ?? [];
@@ -284,8 +197,8 @@ function OperationDetailPanel({
 }) {
   const [tick, setTick] = useState(0);
   const detail = useApi<OperationDetail>(
-    `/api/v1/operations/${encodeURIComponent(opId)}?_r=${tick}`,
-    POLL_MS,
+    opsApi.detail(opId, tick),
+    OPS_POLL_MS,
   );
   const [busy, setBusy] = useState<string | null>(null);
   const [armed, setArmed] = useState<string | null>(null);
@@ -340,14 +253,9 @@ function OperationDetailPanel({
     setArmed(null);
   }, [status]);
   const approvals = d?.approvals ?? [];
-  const pendingApprovals = approvals.filter((a) => a.decision === "pending");
-  const approvedApply = approvals.find(
-    (a) => a.purpose === "apply" && a.decision === "approved",
-  );
-  const canApply =
-    status === "awaiting_approval" &&
-    approvedApply != null &&
-    d?.version != null;
+  const pending = pendingApprovals(approvals);
+  const approvedApply = findApprovedApply(approvals);
+  const canApply = canApplyOperation(status, approvals, d?.version);
   const authBlocked = detail.status === 401 || detail.status === 403;
 
   const actionDefs: {
@@ -360,7 +268,6 @@ function OperationDetailPanel({
   }[] = [];
 
   if (d) {
-    const base = `/api/v1/operations/${encodeURIComponent(d.id)}`;
     if (status === "planned") {
       actionDefs.push({
         key: "scan",
@@ -368,7 +275,7 @@ function OperationDetailPanel({
         run: () =>
           void runAction(
             "scan",
-            `${base}/scan`,
+            opsApi.scan(d.id),
             {},
             "스캔 작업을 큐에 넣었습니다. 완료되면 상태가 자동 갱신됩니다.",
           ),
@@ -381,7 +288,7 @@ function OperationDetailPanel({
         run: () =>
           void runAction(
             "approval-request",
-            `${base}/approval-requests`,
+            opsApi.approvalRequests(d.id),
             { purpose: "apply" },
             "승인 요청을 생성했습니다(동일 조건의 기존 요청은 재사용됩니다).",
           ),
@@ -397,7 +304,7 @@ function OperationDetailPanel({
           if (!canApply || !approvedApply || d.version == null) return;
           void runAction(
             "apply",
-            `${base}/apply`,
+            opsApi.apply(d.id),
             {
               approval_id: approvedApply.id,
               plan_hash: approvedApply.plan_hash,
@@ -416,7 +323,7 @@ function OperationDetailPanel({
         run: () =>
           void runAction(
             "cancel",
-            `${base}/cancel`,
+            opsApi.cancel(d.id),
             {},
             "취소를 요청했습니다. 쓰기 여부에 따라 상태가 분류됩니다.",
             true,
@@ -431,7 +338,7 @@ function OperationDetailPanel({
         run: () =>
           void runAction(
             "rollback-prepare",
-            `${base}/rollback`,
+            opsApi.rollback(d.id),
             { mode: "prepare" },
             "롤백 계획을 준비했습니다. 승인 후 실행할 수 있습니다.",
             true,
@@ -445,7 +352,7 @@ function OperationDetailPanel({
         run: () =>
           void runAction(
             "retry",
-            `${base}/retry`,
+            opsApi.retry(d.id),
             {},
             "재시도용 새 작업(planned)을 생성했습니다.",
           ),
@@ -633,9 +540,9 @@ function OperationDetailPanel({
                 </tbody>
               </table>
             )}
-            {pendingApprovals.length > 0 ? (
+            {pending.length > 0 ? (
               <p className="empty" style={{ paddingTop: 4 }}>
-                대기 중인 승인 {pendingApprovals.length}건 — 결정은{" "}
+                대기 중인 승인 {pending.length}건 — 결정은{" "}
                 <a href="#approvals">승인 센터</a>에서 수행합니다.
               </p>
             ) : null}

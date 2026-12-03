@@ -1,14 +1,26 @@
 import { useState } from "react";
-import { apiErrorInfo, apiPost } from "../api/client";
-import { useApi, useIdempotencyKeys } from "../api/hooks";
-import type { Page } from "../api/metrics";
+import { apiPost } from "../../api/client";
+import { useApi, useIdempotencyKeys } from "../../api/hooks";
+import type { Page } from "../../api/metrics";
 import type {
   Approval,
   OperationDetail,
   OperationListItem,
   RunView,
-} from "../api/types";
-import { DECISION_LABELS, fmtTime, shortHash } from "./common";
+} from "../../api/types";
+import { DECISION_LABELS, fmtTime, shortHash } from "../../components/common";
+import {
+  approvalsApi,
+  APPROVALS_POLL_MS,
+  OPERATION_DETAIL_POLL_MS,
+} from "./api";
+import {
+  ACTION_LABEL,
+  decisionErrorMessage,
+  mergeOperations,
+  partitionApprovals,
+  scopeTargetCount,
+} from "./model";
 
 /** 승인 센터 — 변경 작업(operation) 승인 결정 + 커넥터 관측 승인 대기.
  *
@@ -19,60 +31,24 @@ import { DECISION_LABELS, fmtTime, shortHash } from "./common";
  * 2) runs?status=waiting_approval — 외부 커넥터가 보고한 상태로
  *    로컬 결정 API가 없으므로 읽기 전용으로만 표시한다.
  */
-
-const POLL_MS = 15000;
-const OPS_LIMIT = 25;
-const RUNS_LIMIT = 50;
-
-const ACTION_LABEL: Record<string, string> = {
-  apply: "적용",
-  rollback: "롤백",
-};
-
-function approvalExpired(a: Approval): boolean {
-  if (!a.expires_at) return false;
-  const ts = Date.parse(a.expires_at);
-  return !Number.isNaN(ts) && ts <= Date.now();
-}
-
-function scopeTargetCount(a: Approval): number | null {
-  const targets = a.scope_snapshot?.targets;
-  return Array.isArray(targets) ? targets.length : null;
-}
-
-function decisionErrorMessage(err: unknown) {
-  return apiErrorInfo(err, {
-    conflict: "계획이 변경되었거나 이미 결정된 승인입니다. 최신 상태를 다시 불러옵니다.",
-    forbidden: "승인 권한이 없습니다. approver 역할이 필요합니다.",
-    auth: "세션이 만료되었습니다. 다시 로그인하세요.",
-    invalid: "요청 형식이 올바르지 않습니다(422).",
-    fallback: "결정 요청을 처리하지 못했습니다. 잠시 후 다시 시도하세요.",
-  });
-}
-
 export default function ApprovalsPage() {
   // 목록 경로에 _r을 붙여 결정 후 즉시 재조회할 수 있게 한다 — 서버는
   // 알 수 없는 쿼리 파라미터를 무시한다.
   const [listTick, setListTick] = useState(0);
   const ops = useApi<Page<OperationListItem>>(
-    `/api/v1/operations?status=awaiting_approval&limit=${OPS_LIMIT}&_r=${listTick}`,
-    POLL_MS,
+    approvalsApi.opsAwaitingApproval(listTick),
+    APPROVALS_POLL_MS,
   );
-  // 롤백 준비(prepare)가 만든 purpose=rollback pending 승인도 같은
-  // 결정 엔드포인트로 처리한다 — rollback_pending 작업을 함께 조회하지
-  // 않으면 롤백 승인이 어느 화면에서도 결정될 수 없다.
   const rollbackOps = useApi<Page<OperationListItem>>(
-    `/api/v1/operations?status=rollback_pending&limit=${OPS_LIMIT}&_r=${listTick}`,
-    POLL_MS,
+    approvalsApi.opsRollbackPending(listTick),
+    APPROVALS_POLL_MS,
   );
   const runs = useApi<Page<RunView>>(
-    `/api/v1/runs?status=waiting_approval&limit=${RUNS_LIMIT}`,
-    POLL_MS,
+    approvalsApi.waitingApprovalRuns(),
+    APPROVALS_POLL_MS,
   );
 
-  const seen = new Set<string>();
-  const opItems = [...(ops.data?.items ?? []), ...(rollbackOps.data?.items ?? [])]
-    .filter((op) => (seen.has(op.id) ? false : (seen.add(op.id), true)));
+  const opItems = mergeOperations(ops.data?.items ?? [], rollbackOps.data?.items ?? []);
   const runItems = runs.data?.items ?? [];
   const authStatus = ops.status === 401 || ops.status === 403 ? ops.status : runs.status;
 
@@ -188,8 +164,8 @@ function OperationCard({
   // 상세를 자체 폴링한다 — 결정 후 _r을 바꿔 즉시 재조회.
   const [tick, setTick] = useState(0);
   const detail = useApi<OperationDetail>(
-    `/api/v1/operations/${encodeURIComponent(op.id)}?_r=${tick}`,
-    POLL_MS * 4,
+    approvalsApi.operationDetail(op.id, tick),
+    OPERATION_DETAIL_POLL_MS,
   );
   const [busyId, setBusyId] = useState<string | null>(null);
   const [rejectFor, setRejectFor] = useState<string | null>(null);
@@ -222,7 +198,7 @@ function OperationCard({
         ...(decision === "reject" ? { reason: rejectReason } : {}),
       };
       await apiPost<Approval>(
-        `/api/v1/approvals/${encodeURIComponent(approval.id)}/decisions`,
+        approvalsApi.decision(approval.id),
         decideBody,
         { idempotencyKey: idemKeyFor(`decide-${approval.id}-${decision}`, decideBody) },
       );
@@ -250,7 +226,7 @@ function OperationCard({
     try {
       const reqBody = { purpose: "apply" };
       await apiPost<Approval>(
-        `/api/v1/operations/${encodeURIComponent(op.id)}/approval-requests`,
+        approvalsApi.approvalRequest(op.id),
         reqBody,
         { idempotencyKey: idemKeyFor(`req-${op.id}`, reqBody) },
       );
@@ -273,10 +249,7 @@ function OperationCard({
 
   const d = detail.data;
   const approvals = d?.approvals ?? [];
-  const pending = approvals.filter((a) => a.decision === "pending");
-  const actionable = pending.filter((a) => !approvalExpired(a));
-  const expiredPending = pending.filter((a) => approvalExpired(a));
-  const decided = approvals.filter((a) => a.decision !== "pending");
+  const { actionable, expiredPending, decided } = partitionApprovals(approvals);
   const authBlocked =
     detail.status === 401 || detail.status === 403;
 

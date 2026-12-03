@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { useApi, useCursorStack } from "../api/hooks";
-import type { Page, RunView } from "../api/types";
+import { useApi, useCursorStack } from "../../api/hooks";
+import type { Page, RunView } from "../../api/types";
 import {
   dash,
   FieldTable,
@@ -8,51 +8,22 @@ import {
   modelOf,
   RUN_STATUS_LABELS,
   runPillClass,
-} from "./common";
-import { Pager } from "./Pager";
-
-interface SessionView {
-  id: string;
-  agent_id: string | null;
-  external_session_id: string | null;
-  project_id: string | null;
-  client_name: string | null;
-  display_name: string | null;
-  machine_id: string | null;
-  status: string;
-  run_count: number | null;
-  started_at: string | null;
-  ended_at: string | null;
-  created_at: string;
-  updated_at: string;
-}
+} from "../../components/common";
+import { Pager } from "../../components/Pager";
+import { sessionsApi, SESSIONS_LIMIT, SESSIONS_POLL_MS, type SessionView } from "./api";
+import {
+  agentLabel,
+  currentSession,
+  SESSION_STATUS_LABELS,
+  sessionLabel,
+  sessionPillClass,
+} from "./model";
 
 const SESSION_STATUSES = [
   { value: "", label: "전체" },
   { value: "active", label: "활성" },
   { value: "ended", label: "종료" },
 ] as const;
-
-const SESSION_STATUS_LABELS: Record<string, string> = {
-  active: "활성", ended: "종료",
-};
-
-const LIMIT = 50;
-const POLL_MS = 15000;
-
-/** 세션 상태 → pill 톤. 'ended'는 run 상태에 없는 세션 전용 값이라
- *  runPillClass에 위임하되 여기서만 end로 매핑한다. */
-function sessionPillClass(status: string): string {
-  return status === "ended" ? "end" : runPillClass(status);
-}
-
-function sessionLabel(session: SessionView): string {
-  return session.external_session_id || session.id;
-}
-
-function agentLabel(session: SessionView): string {
-  return session.display_name || session.client_name || "–";
-}
 
 export default function SessionsPage() {
   const [status, setStatus] = useState("");
@@ -61,19 +32,16 @@ export default function SessionsPage() {
   const { cursor, canPrev, push, pop, reset } = useCursorStack();
   const [selected, setSelected] = useState<SessionView | null>(null);
 
-  const query = new URLSearchParams({ limit: String(LIMIT) });
-  if (status) query.set("status", status);
-  if (clientName) query.set("client_name", clientName);
-  if (cursor) query.set("cursor", cursor);
-  const list = useApi<Page<SessionView>>(`/api/v1/sessions?${query.toString()}`, POLL_MS);
+  const list = useApi<Page<SessionView>>(
+    sessionsApi.list({ status, clientName, cursor }),
+    SESSIONS_POLL_MS,
+  );
 
   // runs의 session_id 필터는 외부/내부 id 모두 허용 — 외부 id 우선.
   const sessionKey = selected ? selected.external_session_id || selected.id : "";
-  const runsQuery = new URLSearchParams({ limit: String(LIMIT) });
-  if (sessionKey) runsQuery.set("session_id", sessionKey);
   const runs = useApi<Page<RunView>>(
-    selected ? `/api/v1/runs?${runsQuery.toString()}` : null,
-    POLL_MS,
+    selected ? sessionsApi.runsForSession(sessionKey) : null,
+    SESSIONS_POLL_MS,
   );
 
   const denied = list.status === 401 || list.status === 403 || runs.status === 401 || runs.status === 403;
@@ -91,9 +59,7 @@ export default function SessionsPage() {
   const items = list.data?.items ?? [];
   const next = list.data?.next_cursor ?? null;
   const runItems = runs.data?.items ?? [];
-  // 선택 시점의 스냅샷은 오래될 수 있다 — 최신 목록의 행으로 갱신하되
-  // 목록에서 사라진 경우(다른 페이지/필터)는 마지막 스냅샷을 유지한다.
-  const current = items.find((s) => s.id === selected?.id) ?? selected;
+  const current = currentSession(items, selected);
 
   return (
     <>
@@ -231,7 +197,7 @@ export default function SessionsPage() {
             ]} />
 
             <h3 style={{ fontSize: 14, margin: "12px 0 4px" }}>
-              실행 기록 <small>– 최대 {LIMIT}건</small>
+              실행 기록 <small>– 최대 {SESSIONS_LIMIT}건</small>
             </h3>
             {runs.loading && !runs.data ? (
               <p className="empty" role="status">실행 기록을 불러오는 중입니다.</p>

@@ -1,12 +1,36 @@
 import { useEffect, useMemo, useState } from "react";
-import { apiPost, ApiError, newIdempotencyKey } from "../api/client";
-import { useApi } from "../api/hooks";
+import { apiPost, ApiError, newIdempotencyKey } from "../../api/client";
+import { useApi } from "../../api/hooks";
+import {
+  radarApi,
+  type DatesResponse,
+  type ItemList,
+  type Period,
+  type RadarRepoDetail,
+  type RelatedResponse,
+  type RepoResponse,
+  type RunResponse,
+  type StatusResponse,
+  type TopicsResponse,
+} from "./api";
+import {
+  FALLBACK_PLATFORMS,
+  filterItems,
+  fmtStars,
+  licenseShort,
+  link,
+  name,
+  pickListQuery,
+  rawItems,
+  relatedTopics,
+  safeHttp,
+  topicCount,
+} from "./model";
 
 /** Skill Radar — workmateboard v2/features/radar 포팅.
  *  agentcenter 백엔드(/api/v1/radar/*) 계약 기준: 플랫폼/기간/날짜/언어/분류/최소스타
  *  필터 + 주제 탐색 + 저장소 상세. dev_review 실행은 agentcenter에 해당 API가 없어 제외. */
 
-const FALLBACK_PLATFORMS = ["claude", "chatgpt", "gemini"];
 const TAXONOMIES = ["all", "agents", "mcp", "skills", "plugins", "devtools", "automation", "data", "other"];
 const LANGS = [
   { value: "ko", label: "한국어" },
@@ -14,64 +38,6 @@ const LANGS = [
   { value: "zh", label: "中文" },
 ] as const;
 type Lang = (typeof LANGS)[number]["value"];
-type Period = "daily" | "week" | "month";
-
-interface RadarItem {
-  rank?: number;
-  repo?: string;
-  repo_full_name?: string;
-  url?: string;
-  repo_url?: string;
-  appearances?: number;
-  description?: string;
-  stars?: number;
-  stars_today?: number | null;
-  language?: string;
-  license?: string;
-  topics?: string[];
-  taxonomy?: string;
-  platform?: string;
-  summary?: string[];
-}
-interface RadarRepoDetail extends RadarItem {
-  readme_excerpt?: string;
-  summaries?: Record<string, string[]>;
-  related_topics?: string[];
-  collected_date?: string;
-  snapshot_platform?: string;
-}
-interface Topic { topic: string; count: number }
-interface Related { topic: string; score: number }
-interface ItemList { items?: RadarItem[]; status?: string; date?: string }
-interface TopicsResponse { topics?: Topic[] }
-interface DatesResponse { dates?: string[] }
-interface RelatedResponse { related?: Related[] }
-interface RepoResponse { item?: RadarRepoDetail }
-interface StatusResponse { platforms?: string[] }
-interface RunResponse { job_ids?: string[]; platforms?: string[] }
-
-const name = (it: RadarItem) => it.repo_full_name || it.repo || "";
-const link = (it: RadarItem) => it.repo_url || it.url || "";
-const safeHttp = (u: string) => (/^https?:\/\//.test(u) ? u : "");
-const fmtStars = (n?: number | null) => {
-  const v = n || 0;
-  return v >= 1000 ? `${(v / 1000).toFixed(1).replace(/\.0$/, "")}k` : String(v);
-};
-const LICENSE_SHORT: Record<string, string> = {
-  "Apache-2.0": "Apache-2.0", MIT: "MIT", "BSD-2-Clause": "BSD-2", "BSD-3-Clause": "BSD-3",
-  "GPL-3.0": "GPL-3", "GPL-2.0": "GPL-2", "AGPL-3.0": "AGPL-3", "MPL-2.0": "MPL-2.0",
-  ISC: "ISC", Unlicense: "Unlicense", "CC0-1.0": "CC0", "0BSD": "0BSD",
-};
-const licenseShort = (l?: string) => {
-  if (!l) return "";
-  if (LICENSE_SHORT[l]) return LICENSE_SHORT[l];
-  const g = l.match(/^GPL-(\d+\.0)/);
-  if (g) return `GPL-${g[1]}`;
-  const b = l.match(/^BSD-(\d)-Clause/);
-  if (b) return `BSD-${b[1]}`;
-  return l.length > 12 ? l.slice(0, 12) : l;
-};
-const qs = (p: Record<string, string>) => new URLSearchParams(p).toString();
 
 export default function SkillRadar() {
   const [platform, setPlatform] = useState("claude");
@@ -87,66 +53,68 @@ export default function SkillRadar() {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
 
-  const statusQ = useApi<StatusResponse>("/api/v1/radar/status", false);
+  const statusQ = useApi<StatusResponse>(radarApi.status(), false);
   const platforms = statusQ.data?.platforms?.length ? statusQ.data.platforms : FALLBACK_PLATFORMS;
   useEffect(() => {
     if (platforms.length && !platforms.includes(platform)) setPlatform(platforms[0]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [statusQ.data]);
 
-  const datesQ = useApi<DatesResponse>(`/api/v1/radar/dates?platform=${platform}&_r=${refreshTick}`, false);
+  const datesQ = useApi<DatesResponse>(radarApi.dates(platform, refreshTick), false);
   const dates = datesQ.data?.dates ?? [];
   useEffect(() => {
     if (dates.length && (!date || !dates.includes(date))) setDate(dates[0]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [datesQ.data]);
 
-  const topicsQ = useApi<TopicsResponse>("/api/v1/radar/topics", false);
+  const topicsQ = useApi<TopicsResponse>(radarApi.topics(), false);
   const allTopics = topicsQ.data?.topics ?? [];
 
   const inList = !topic && !repoName;
   const trendingQ = useApi<ItemList>(
     inList && period === "daily"
-      ? `/api/v1/radar/trending?${qs({ platform, lang, ...(date ? { date } : {}), _r: String(refreshTick) })}`
+      ? radarApi.trending({ platform, lang, date, refreshTick })
       : null,
     false,
   );
   const rankingQ = useApi<ItemList>(
     inList && period !== "daily"
-      ? `/api/v1/radar/ranking?${qs({ period: period === "week" ? "week" : "month", platform, lang, _r: String(refreshTick) })}`
+      ? radarApi.ranking({ period: period === "week" ? "week" : "month", platform, lang, refreshTick })
       : null,
     false,
   );
   const topicReposQ = useApi<ItemList>(
     topic && !repoName
-      ? `/api/v1/radar/topic-repos?${qs({ topic, platform: topicPlatform, lang, limit: "20", _r: String(refreshTick) })}`
+      ? radarApi.topicRepos({ topic, platform: topicPlatform, lang, refreshTick })
       : null,
     false,
   );
   const relatedQ = useApi<RelatedResponse>(
-    topic ? `/api/v1/radar/related-topics?${qs({ topic })}` : null,
+    topic ? radarApi.relatedTopics(topic) : null,
     false,
   );
   const repoQ = useApi<RepoResponse>(
-    repoName ? `/api/v1/radar/repo/${encodeURIComponent(repoName)}?${qs({ lang })}` : null,
+    repoName ? radarApi.repo(repoName, lang) : null,
     false,
   );
 
-  const rawItems = useMemo(() => {
-    if (repoName) return [];
-    if (topic) return topicReposQ.data?.items ?? [];
-    return period === "daily" ? (trendingQ.data?.items ?? []) : (rankingQ.data?.items ?? []);
-  }, [repoName, topic, period, topicReposQ.data, trendingQ.data, rankingQ.data]);
-
-  const items = useMemo(
-    () => rawItems.filter((it) => (taxFilter === "all" || it.taxonomy === taxFilter) && (it.stars || 0) >= minStars),
-    [rawItems, taxFilter, minStars],
+  const queries = { topicReposQ, trendingQ, rankingQ };
+  const listQuery = pickListQuery(topic, period, queries);
+  const raw = useMemo(
+    () => rawItems(repoName, topic, period, queries),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 쿼리 data만 의미 있게 변한다
+    [repoName, topic, period, topicReposQ.data, trendingQ.data, rankingQ.data],
   );
 
-  const listLoading = topic ? topicReposQ.loading : period === "daily" ? trendingQ.loading : rankingQ.loading;
-  const listError = topic ? topicReposQ.error : period === "daily" ? trendingQ.error : rankingQ.error;
-  const topicCount = topic ? (allTopics.find((x) => x.topic === topic)?.count ?? 0) : 0;
-  const related = (relatedQ.data?.related ?? []).filter((r) => r.topic !== topic).slice(0, 8);
+  const items = useMemo(
+    () => filterItems(raw, taxFilter, minStars),
+    [raw, taxFilter, minStars],
+  );
+
+  const listLoading = listQuery.loading;
+  const listError = listQuery.error;
+  const topicTotal = topicCount(allTopics, topic);
+  const related = relatedTopics(relatedQ.data?.related ?? [], topic);
 
   const selectTopic = (tp: string) => { setTopic(tp); setTopicPlatform("all"); setRepoName(null); };
   const clearTopic = () => { setTopic(null); setRepoName(null); };
@@ -156,7 +124,7 @@ export default function SkillRadar() {
     setRefreshMsg("수집 run 등록 중…");
     try {
       const r = await apiPost<RunResponse>(
-        "/api/v1/radar/run",
+        radarApi.run(),
         { platforms },
         { idempotencyKey: newIdempotencyKey() },
       );
@@ -252,7 +220,7 @@ export default function SkillRadar() {
                 <div className="work-controls">
                   <button onClick={clearTopic}>← 트렌딩으로</button>
                   <strong>#{topic}</strong>
-                  <span className="panel-sub">최근 30일 {topicCount}개 저장소</span>
+                  <span className="panel-sub">최근 30일 {topicTotal}개 저장소</span>
                   <div className="work-controls">
                     {["all", ...platforms].map((p) => (
                       <button key={p} aria-pressed={topicPlatform === p} onClick={() => setTopicPlatform(p)}>{p}</button>
@@ -284,10 +252,10 @@ export default function SkillRadar() {
                 <section className="panel"><div className="panel-body"><p className="empty">불러오는 중…</p></div></section>
               ) : listError ? (
                 <section className="panel"><div className="panel-body"><p className="empty">데이터를 불러오지 못했습니다.</p></div></section>
-              ) : rawItems.length === 0 || items.length === 0 ? (
+              ) : raw.length === 0 || items.length === 0 ? (
                 <section className="panel"><div className="panel-body">
                   <p className="empty">
-                    {rawItems.length > 0
+                    {raw.length > 0
                       ? "현재 필터(분류/최소 스타) 조건에 맞는 저장소가 없습니다."
                       : topic
                         ? "이 주제의 저장소가 없습니다."

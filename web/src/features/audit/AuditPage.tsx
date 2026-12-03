@@ -1,25 +1,10 @@
 import { Fragment, useMemo, useState } from "react";
-import { useApi, useCursorStack } from "../api/hooks";
-import type { Page } from "../api/metrics";
-import { dash, fmtTime } from "./common";
-import { Pager } from "./Pager";
-
-interface AuditItem {
-  id: string;
-  organization_id: string;
-  actor_type: string;
-  actor_id: string;
-  operation_id: string | null;
-  action: string;
-  decision: string;
-  reason: string;
-  request_id: string;
-  redacted_details: Record<string, unknown> | null;
-  recorded_at: string | null;
-}
-
-const LIMIT = 50;
-const POLL_MS = 30000;
+import { useApi, useCursorStack } from "../../api/hooks";
+import type { Page } from "../../api/metrics";
+import { dash, fmtTime } from "../../components/common";
+import { Pager } from "../../components/Pager";
+import { auditApi, AUDIT_POLL_MS, type AuditItem } from "./api";
+import { detailsJson, filterAuditItems, pillClass, truncate } from "./model";
 
 /** 서버측 actor_type 값 — deps.py scope.kind(session/api_key/connector)와
  *  services의 수동 기록(user/system)에서 확인한 값들. */
@@ -49,30 +34,6 @@ const DECISION_SUGGESTIONS = [
   "voided", "applied", "planned", "rollback_pending",
 ] as const;
 
-const ALLOW_DECISIONS = new Set(["approved", "allowed", "applied", "permit", "accepted"]);
-const DENY_DECISIONS = new Set(["denied", "rejected", "deny", "invalidated", "voided"]);
-
-function pillClass(decision: string): string {
-  const d = decision.toLowerCase();
-  if (ALLOW_DECISIONS.has(d)) return "running";
-  if (DENY_DECISIONS.has(d)) return "waiting";
-  return "start";
-}
-
-function detailsJson(item: AuditItem): string {
-  if (item.redacted_details == null) return "";
-  try {
-    return JSON.stringify(item.redacted_details, null, 2);
-  } catch {
-    return String(item.redacted_details);
-  }
-}
-
-function truncate(value: string | null | undefined, max = 24): string {
-  const text = dash(value);
-  return text.length > max ? `${text.slice(0, max)}…` : text;
-}
-
 export default function AuditPage() {
   const [actorType, setActorType] = useState("");
   const [action, setAction] = useState("");
@@ -82,29 +43,21 @@ export default function AuditPage() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
 
-  const query = new URLSearchParams({ limit: String(LIMIT) });
-  if (actorType) query.set("actor_type", actorType);
-  if (action.trim()) query.set("action", action.trim());
-  if (decision.trim()) query.set("decision", decision.trim());
-  if (cursor) query.set("cursor", cursor);
-  // 수동 갱신용 더미 파라미터 — 백엔드는 알 수 없는 쿼리 파라미터를 무시한다.
-  if (refreshTick) query.set("refresh", String(refreshTick));
-  const list = useApi<Page<AuditItem>>(`/api/v1/audit-logs?${query.toString()}`, POLL_MS);
+  const list = useApi<Page<AuditItem>>(
+    auditApi.list({ actorType, action, decision, cursor, refreshTick }),
+    AUDIT_POLL_MS,
+  );
 
   const items = list.data?.items ?? [];
   const next = list.data?.next_cursor ?? null;
 
   /** 클라이언트측 필터 — 현재 페이지에 로드된 항목만 대상으로 한다.
    *  서버 equality 필터가 아니므로 "로드된 페이지 내 검색"으로 표기한다. */
-  const filtered = useMemo(() => {
-    const needle = search.trim().toLowerCase();
-    if (!needle) return items;
-    return items.filter((item) =>
-      [item.action, item.actor_id, item.request_id, item.operation_id, item.reason, item.id]
-        .some((field) => (field ?? "").toLowerCase().includes(needle)),
-    );
+  const filtered = useMemo(
+    () => filterAuditItems(items, search),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- items는 data?.items ?? [] 파생
-  }, [list.data, search]);
+    [list.data, search],
+  );
 
   const denied = list.status === 401 || list.status === 403;
   if (denied) {

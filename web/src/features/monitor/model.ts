@@ -1,0 +1,170 @@
+import { active, terminal, type Agent } from "../../api/metrics";
+import type { EventView, RunView } from "../../api/types";
+import { modelOf, RUN_STATUSES } from "../../components/common";
+
+/** MonitorPage 순수 로직 — 기간 필터와 상태/모델/클라이언트/이벤트 집계.
+ *  React·fetch 없음. 시간 기준값은 인자로 받아 결정적으로 테스트 가능하다. */
+
+export const PERIODS = {
+  "24h": { hours: 24, label: "24시간" },
+  "7d": { hours: 24 * 7, label: "7일" },
+  "30d": { hours: 24 * 30, label: "30일" },
+} as const;
+export type Period = keyof typeof PERIODS;
+
+export const PALETTE = ["#099fff", "#ce7ff3", "#00dd9c", "#e2a354", "#f26d7d", "#7cc4ff", "#b78cff", "#5ee0b0"];
+
+const HOUR_MS = 3600_000;
+
+export function pct(part: number, total: number): string {
+  return total > 0 ? `${((part / total) * 100).toFixed(1)}%` : "–";
+}
+
+/** ISO 문자열의 파싱 가능 시각(ms). 파싱 불가/누락은 null — 0으로 위장하지 않는다. */
+export function timeMs(iso: string | null | undefined): number | null {
+  if (!iso) return null;
+  const t = Date.parse(iso);
+  return Number.isFinite(t) ? t : null;
+}
+
+/** 클라이언트 측 기간 필터 — /runs·/events 엔드포인트에 from/to가 없어
+ *  최근 수집 페이지(각 최대 200건) 안에서만 집계한다. */
+export function filterRunsByCutoff(runItems: RunView[], cutoff: number): RunView[] {
+  return runItems.filter((r) => {
+    const t = timeMs(r.last_observed_at || r.updated_at || r.created_at);
+    return t != null && t >= cutoff;
+  });
+}
+
+export function filterEventsByCutoff(eventItems: EventView[], cutoff: number): EventView[] {
+  return eventItems.filter((e) => {
+    const t = timeMs(e.occurred_at || e.received_at);
+    return t != null && t >= cutoff;
+  });
+}
+
+export interface RunSummary {
+  totalRuns: number;
+  statusCounts: Map<string, number>;
+  terminalCount: number;
+  failedCount: number;
+  cancelledCount: number;
+  activeCount: number;
+  failureRate: number | null;
+  orderedStatuses: string[];
+  recentFailed: RunView[];
+}
+
+export function summarizeRuns(runItems: RunView[]): RunSummary {
+  const totalRuns = runItems.length;
+  const statusCounts = new Map<string, number>();
+  for (const r of runItems) statusCounts.set(r.status, (statusCounts.get(r.status) ?? 0) + 1);
+  const terminalCount = runItems.filter((r) => terminal.has(r.status)).length;
+  const failedCount = statusCounts.get("failed") ?? 0;
+  const cancelledCount = statusCounts.get("cancelled") ?? 0;
+  const activeCount = runItems.filter((r) => active.has(r.status)).length;
+  const failureRate = terminalCount > 0 ? failedCount / terminalCount : null;
+
+  const orderedStatuses = [
+    ...RUN_STATUSES.filter((s) => statusCounts.has(s)),
+    ...[...statusCounts.keys()].filter((s) => !(RUN_STATUSES as readonly string[]).includes(s)),
+  ];
+
+  const recentFailed = runItems
+    .filter((r) => r.status === "failed" || r.status === "cancelled")
+    .sort((a, b) => (timeMs(b.last_observed_at || b.updated_at) ?? 0) - (timeMs(a.last_observed_at || a.updated_at) ?? 0))
+    .slice(0, 5);
+
+  return {
+    totalRuns, statusCounts, terminalCount, failedCount, cancelledCount,
+    activeCount, failureRate, orderedStatuses, recentFailed,
+  };
+}
+
+export interface ModelAgg {
+  total: number;
+  completed: number;
+  terminal: number;
+  failed: number;
+  lastSeen: string | null;
+}
+
+export interface ClientAgg {
+  total: number;
+  active: number;
+  failed: number;
+}
+
+export function aggregateByModel(runItems: RunView[]): [string, ModelAgg][] {
+  const modelMap = new Map<string, ModelAgg>();
+  for (const r of runItems) {
+    const key = modelOf(r, "미확인");
+    const agg = modelMap.get(key) ?? { total: 0, completed: 0, terminal: 0, failed: 0, lastSeen: null };
+    agg.total += 1;
+    if (r.status === "completed") agg.completed += 1;
+    if (terminal.has(r.status)) agg.terminal += 1;
+    if (r.status === "failed") agg.failed += 1;
+    const seen = r.last_observed_at || r.updated_at;
+    if (seen && (agg.lastSeen == null || (timeMs(seen) ?? 0) > (timeMs(agg.lastSeen) ?? 0))) agg.lastSeen = seen;
+    modelMap.set(key, agg);
+  }
+  return [...modelMap.entries()].sort((a, b) => b[1].total - a[1].total);
+}
+
+export function aggregateByClient(runItems: RunView[]): [string, ClientAgg][] {
+  const clientMap = new Map<string, ClientAgg>();
+  for (const r of runItems) {
+    const key = r.client_name || "미확인";
+    const agg = clientMap.get(key) ?? { total: 0, active: 0, failed: 0 };
+    agg.total += 1;
+    if (active.has(r.status)) agg.active += 1;
+    if (r.status === "failed") agg.failed += 1;
+    clientMap.set(key, agg);
+  }
+  return [...clientMap.entries()].sort((a, b) => b[1].total - a[1].total);
+}
+
+/** 이벤트 유형 상위 N개 + 전체 건수. */
+export function aggregateEventTypes(
+  eventItems: EventView[],
+  limit = 8,
+): { rows: [string, number][]; total: number } {
+  const typeCounts = new Map<string, number>();
+  for (const e of eventItems) typeCounts.set(e.type || "(유형 없음)", (typeCounts.get(e.type || "(유형 없음)") ?? 0) + 1);
+  const rows = [...typeCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit);
+  return { rows, total: eventItems.length };
+}
+
+export interface HourlyEvents {
+  counts: number[];
+  labels: string[];
+}
+
+/** 시간대 히스토그램은 선택 기간과 무관하게 "최근 24시간" 고정 —
+ *  occurred_at 우선, 없으면 received_at으로 버킷팅한다.
+ *  nowMs 생략 시 호출 시점의 Date.now()를 사용한다. */
+export function hourlyEventCounts(eventItems: EventView[], nowMs = Date.now()): HourlyEvents {
+  const windowStart = Math.floor(nowMs / HOUR_MS) * HOUR_MS - 23 * HOUR_MS;
+  const counts = new Array<number>(24).fill(0);
+  for (const e of eventItems) {
+    const t = timeMs(e.occurred_at || e.received_at);
+    if (t == null || t < windowStart || t > nowMs) continue;
+    counts[Math.min(23, Math.floor((t - windowStart) / HOUR_MS))] += 1;
+  }
+  const labels = counts.map((_, i) => {
+    const d = new Date(windowStart + i * HOUR_MS);
+    return i % 3 === 0
+      ? d.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false })
+      : "";
+  });
+  return { counts, labels };
+}
+
+export function aggregateAgentStates(agentItems: Agent[]): [string, number][] {
+  const agentStateCounts = new Map<string, number>();
+  for (const a of agentItems) {
+    const key = a.connection_state || "미확인";
+    agentStateCounts.set(key, (agentStateCounts.get(key) ?? 0) + 1);
+  }
+  return [...agentStateCounts.entries()].sort((a, b) => b[1] - a[1]);
+}

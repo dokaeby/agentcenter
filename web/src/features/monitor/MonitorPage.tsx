@@ -1,58 +1,37 @@
 import { useState } from "react";
-import { useApi } from "../api/hooks";
-import { active, terminal, type Agent, type Page } from "../api/metrics";
-import type { EventView, RunView } from "../api/types";
+import { useApi } from "../../api/hooks";
+import type { Agent, Page } from "../../api/metrics";
+import type { EventView, RunView } from "../../api/types";
 import {
   dash,
   fmtTime,
   modelOf,
-  RUN_STATUSES,
   RUN_STATUS_LABELS,
   runPillClass,
-} from "./common";
-import { StackedBars } from "./charts";
-import { Icon } from "./icons";
-
-const POLL_MS = 30000;
-const PERIODS = {
-  "24h": { hours: 24, label: "24시간" },
-  "7d": { hours: 24 * 7, label: "7일" },
-  "30d": { hours: 24 * 30, label: "30일" },
-} as const;
-type Period = keyof typeof PERIODS;
-
-const PALETTE = ["#099fff", "#ce7ff3", "#00dd9c", "#e2a354", "#f26d7d", "#7cc4ff", "#b78cff", "#5ee0b0"];
-
-function pct(part: number, total: number): string {
-  return total > 0 ? `${((part / total) * 100).toFixed(1)}%` : "–";
-}
-
-/** ISO 문자열의 파싱 가능 시각(ms). 파싱 불가/누락은 null — 0으로 위장하지 않는다. */
-function timeMs(iso: string | null | undefined): number | null {
-  if (!iso) return null;
-  const t = Date.parse(iso);
-  return Number.isFinite(t) ? t : null;
-}
-
-interface ModelAgg {
-  total: number;
-  completed: number;
-  terminal: number;
-  failed: number;
-  lastSeen: string | null;
-}
-
-interface ClientAgg {
-  total: number;
-  active: number;
-  failed: number;
-}
+} from "../../components/common";
+import { StackedBars } from "../../components/charts";
+import { Icon } from "../../components/icons";
+import { monitorApi, MONITOR_POLL_MS } from "./api";
+import {
+  aggregateAgentStates,
+  aggregateByClient,
+  aggregateByModel,
+  aggregateEventTypes,
+  filterEventsByCutoff,
+  filterRunsByCutoff,
+  hourlyEventCounts,
+  PALETTE,
+  PERIODS,
+  pct,
+  summarizeRuns,
+  type Period,
+} from "./model";
 
 export default function MonitorPage() {
   const [period, setPeriod] = useState<Period>("7d");
-  const runs = useApi<Page<RunView>>("/api/v1/runs?limit=200", POLL_MS);
-  const agents = useApi<Page<Agent>>("/api/v1/agents?limit=200", POLL_MS);
-  const events = useApi<Page<EventView>>("/api/v1/events?limit=200", POLL_MS);
+  const runs = useApi<Page<RunView>>(monitorApi.runs(), MONITOR_POLL_MS);
+  const agents = useApi<Page<Agent>>(monitorApi.agents(), MONITOR_POLL_MS);
+  const events = useApi<Page<EventView>>(monitorApi.events(), MONITOR_POLL_MS);
 
   const denied = [runs, agents, events].some((r) => r.status === 401 || r.status === 403);
   if (denied) {
@@ -69,88 +48,24 @@ export default function MonitorPage() {
   // 클라이언트 측 기간 필터 — /runs·/events 엔드포인트에 from/to가 없어
   // 최근 수집 페이지(각 최대 200건) 안에서만 집계한다.
   const cutoff = Date.now() - PERIODS[period].hours * 3600_000;
-  const runItems = (runs.data?.items ?? []).filter((r) => {
-    const t = timeMs(r.last_observed_at || r.updated_at || r.created_at);
-    return t != null && t >= cutoff;
-  });
-  const eventItems = (events.data?.items ?? []).filter((e) => {
-    const t = timeMs(e.occurred_at || e.received_at);
-    return t != null && t >= cutoff;
-  });
+  const runItems = filterRunsByCutoff(runs.data?.items ?? [], cutoff);
+  const eventItems = filterEventsByCutoff(events.data?.items ?? [], cutoff);
 
-  const totalRuns = runItems.length;
-  const statusCounts = new Map<string, number>();
-  for (const r of runItems) statusCounts.set(r.status, (statusCounts.get(r.status) ?? 0) + 1);
-  const terminalCount = runItems.filter((r) => terminal.has(r.status)).length;
-  const failedCount = statusCounts.get("failed") ?? 0;
-  const cancelledCount = statusCounts.get("cancelled") ?? 0;
-  const activeCount = runItems.filter((r) => active.has(r.status)).length;
-  const failureRate = terminalCount > 0 ? failedCount / terminalCount : null;
+  const {
+    totalRuns, statusCounts, terminalCount, failedCount, cancelledCount,
+    activeCount, failureRate, orderedStatuses, recentFailed,
+  } = summarizeRuns(runItems);
 
-  const orderedStatuses = [
-    ...RUN_STATUSES.filter((s) => statusCounts.has(s)),
-    ...[...statusCounts.keys()].filter((s) => !(RUN_STATUSES as readonly string[]).includes(s)),
-  ];
+  const modelRows = aggregateByModel(runItems);
+  const clientRows = aggregateByClient(runItems);
 
-  const recentFailed = runItems
-    .filter((r) => r.status === "failed" || r.status === "cancelled")
-    .sort((a, b) => (timeMs(b.last_observed_at || b.updated_at) ?? 0) - (timeMs(a.last_observed_at || a.updated_at) ?? 0))
-    .slice(0, 5);
-
-  const modelMap = new Map<string, ModelAgg>();
-  for (const r of runItems) {
-    const key = modelOf(r, "미확인");
-    const agg = modelMap.get(key) ?? { total: 0, completed: 0, terminal: 0, failed: 0, lastSeen: null };
-    agg.total += 1;
-    if (r.status === "completed") agg.completed += 1;
-    if (terminal.has(r.status)) agg.terminal += 1;
-    if (r.status === "failed") agg.failed += 1;
-    const seen = r.last_observed_at || r.updated_at;
-    if (seen && (agg.lastSeen == null || (timeMs(seen) ?? 0) > (timeMs(agg.lastSeen) ?? 0))) agg.lastSeen = seen;
-    modelMap.set(key, agg);
-  }
-  const modelRows = [...modelMap.entries()].sort((a, b) => b[1].total - a[1].total);
-
-  const clientMap = new Map<string, ClientAgg>();
-  for (const r of runItems) {
-    const key = r.client_name || "미확인";
-    const agg = clientMap.get(key) ?? { total: 0, active: 0, failed: 0 };
-    agg.total += 1;
-    if (active.has(r.status)) agg.active += 1;
-    if (r.status === "failed") agg.failed += 1;
-    clientMap.set(key, agg);
-  }
-  const clientRows = [...clientMap.entries()].sort((a, b) => b[1].total - a[1].total);
-
-  const typeCounts = new Map<string, number>();
-  for (const e of eventItems) typeCounts.set(e.type || "(유형 없음)", (typeCounts.get(e.type || "(유형 없음)") ?? 0) + 1);
-  const typeRows = [...typeCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
-  const typeTotal = eventItems.length;
+  const { rows: typeRows, total: typeTotal } = aggregateEventTypes(eventItems);
 
   // 시간대 히스토그램은 선택 기간과 무관하게 "최근 24시간" 고정 —
-  // occurred_at 우선, 없으면 received_at으로 버킷팅한다.
-  const HOUR_MS = 3600_000;
-  const nowMs = Date.now();
-  const windowStart = Math.floor(nowMs / HOUR_MS) * HOUR_MS - 23 * HOUR_MS;
-  const hourCounts = new Array<number>(24).fill(0);
-  for (const e of events.data?.items ?? []) {
-    const t = timeMs(e.occurred_at || e.received_at);
-    if (t == null || t < windowStart || t > nowMs) continue;
-    hourCounts[Math.min(23, Math.floor((t - windowStart) / HOUR_MS))] += 1;
-  }
-  const hourLabels = hourCounts.map((_, i) => {
-    const d = new Date(windowStart + i * HOUR_MS);
-    return i % 3 === 0
-      ? d.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false })
-      : "";
-  });
+  // 기간 필터 전 원본 events.items 전체를 버킷팅한다.
+  const { counts: hourCounts, labels: hourLabels } = hourlyEventCounts(events.data?.items ?? []);
 
-  const agentStateCounts = new Map<string, number>();
-  for (const a of agents.data?.items ?? []) {
-    const key = a.connection_state || "미확인";
-    agentStateCounts.set(key, (agentStateCounts.get(key) ?? 0) + 1);
-  }
-  const agentStateRows = [...agentStateCounts.entries()].sort((a, b) => b[1] - a[1]);
+  const agentStateRows = aggregateAgentStates(agents.data?.items ?? []);
 
   const refreshFailed =
     (runs.error && runs.data) || (agents.error && agents.data) || (events.error && events.data);

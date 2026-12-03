@@ -1,75 +1,27 @@
 import { useState, type FormEvent } from "react";
-import { ApiError, apiErrorInfo, apiPatch, apiPost } from "../api/client";
-import { useApi, useCursorStack, useIdempotencyKeys } from "../api/hooks";
-import type { Page } from "../api/metrics";
-import { dash, fmtTime } from "./common";
-import { Pager } from "./Pager";
-
-interface Machine {
-  id: string;
-  organization_id: string;
-  name: string;
-  os: string;
-  os_version: string;
-  device_type: string;
-  project_scope: string[];
-  version: number | null;
-  created_at: string;
-  updated_at: string;
-}
-
-interface Project {
-  id: string;
-  organization_id: string;
-  name: string;
-  status: string;
-  version: number | null;
-  created_at: string;
-  updated_at: string;
-}
-
-interface WriteMessage {
-  status: number;
-  text: string;
-}
-
-function writeMessage(error: unknown, fallback: string): WriteMessage {
-  const info = apiErrorInfo(error, {
-    conflict: "다른 곳에서 먼저 수정되었습니다. 최신 목록을 다시 불러옵니다.",
-    forbidden: "operator 권한이 필요합니다.",
-    auth: "로그인이 필요합니다.",
-    fallback,
-  });
-  if (info.kind !== "other") return { status: info.status, text: info.text };
-  // 이 페이지는 422/404 등 나머지 상태도 상태코드+HTTP 표기로 구분한다.
-  return error instanceof ApiError
-    ? { status: info.status, text: `${fallback} (HTTP ${info.status})` }
-    : { status: 0, text: `${fallback}. 네트워크 연결을 확인하세요.` };
-}
-
-const MACHINE_LIMIT = 50;
-const PROJECT_LIMIT = 200;
-const POLL_MS = 30000;
-/** 06_API §2 — device_type은 자유 문자열(≤128자)이지만 문서상 구분값은 이 셋. */
-const DEVICE_TYPES = ["desktop", "mobile", "server"] as const;
-
-const PROJECT_STATUS_LABELS: Record<string, string> = {
-  active: "활성", suspended: "중지", archived: "보관",
-};
-
-/** 프로젝트 상태 → 기존 pill 톤. */
-function projectPillClass(status: string): string {
-  if (status === "active") return "running";
-  if (status === "suspended") return "waiting";
-  if (status === "archived") return "end";
-  return "start";
-}
-
-function deviceTypeOptions(current: string): string[] {
-  return current && !(DEVICE_TYPES as readonly string[]).includes(current)
-    ? [...DEVICE_TYPES, current]
-    : [...DEVICE_TYPES];
-}
+import { apiPatch, apiPost } from "../../api/client";
+import { useApi, useCursorStack, useIdempotencyKeys } from "../../api/hooks";
+import type { Page } from "../../api/metrics";
+import { dash, fmtTime } from "../../components/common";
+import { Pager } from "../../components/Pager";
+import {
+  infraApi,
+  INFRA_POLL_MS,
+  PROJECT_LIMIT,
+  type Machine,
+  type MachineDraft,
+  type Project,
+  type WriteMessage,
+} from "./api";
+import {
+  DEVICE_TYPES,
+  deviceTypeOptions,
+  editDraftFor,
+  projectPillClass,
+  PROJECT_STATUS_LABELS,
+  scopeLabel,
+  writeMessage,
+} from "./model";
 
 function WriteNotice({ message }: { message: WriteMessage | null }) {
   if (!message) return null;
@@ -87,7 +39,7 @@ export default function InfraPage() {
   const { cursor, canPrev, push, pop } = useCursorStack();
   const { idemKeyFor, release } = useIdempotencyKeys();
   const [editing, setEditing] = useState<Machine | null>(null);
-  const [draft, setDraft] = useState({ name: "", os: "", os_version: "", device_type: "desktop", project_ids: [] as string[] });
+  const [draft, setDraft] = useState<MachineDraft>({ name: "", os: "", os_version: "", device_type: "desktop", project_ids: [] });
   const [busy, setBusy] = useState(false);
   const [createMsg, setCreateMsg] = useState<WriteMessage | null>(null);
   const [editMsg, setEditMsg] = useState<WriteMessage | null>(null);
@@ -95,14 +47,14 @@ export default function InfraPage() {
   const [projectName, setProjectName] = useState("");
   const [projectBusy, setProjectBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
-  const machineQuery = new URLSearchParams({ limit: String(MACHINE_LIMIT) });
-  if (cursor) machineQuery.set("cursor", cursor);
-  machineQuery.set("r", String(refresh));
-  const machines = useApi<Page<Machine>>(`/api/v1/machines?${machineQuery.toString()}`, POLL_MS);
-
-  const projectQuery = new URLSearchParams({ limit: String(PROJECT_LIMIT) });
-  projectQuery.set("r", String(refresh));
-  const projects = useApi<Page<Project>>(`/api/v1/projects?${projectQuery.toString()}`, POLL_MS);
+  const machines = useApi<Page<Machine>>(
+    infraApi.machines({ cursor, refresh }),
+    INFRA_POLL_MS,
+  );
+  const projects = useApi<Page<Project>>(
+    infraApi.projects(refresh),
+    INFRA_POLL_MS,
+  );
 
   const denied = machines.status === 401 || machines.status === 403
     || projects.status === 401 || projects.status === 403;
@@ -126,26 +78,15 @@ export default function InfraPage() {
   const activeProjects = projectItems.filter((p) => p.status === "active");
   const activeProjectIds = new Set(activeProjects.map((p) => p.id));
 
-  function scopeLabel(machine: Machine): string {
-    if (!machine.project_scope.length) return "–";
-    return machine.project_scope.map((id) => projectNames.get(id) ?? id).join(", ");
-  }
-
   function startEdit(machine: Machine) {
     setEditing(machine);
     // 비활성 프로젝트는 서버가 404로 거부 — draft에서 미리 제외한다.
     // 프로젝트 목록 미로드 시에는 판정할 수 없으므로 원래 범위를 유지한다.
-    const kept = projects.data
-      ? machine.project_scope.filter((id) => activeProjectIds.has(id))
-      : [...machine.project_scope];
-    const stripped = machine.project_scope.length - kept.length;
-    setDraft({
-      name: machine.name,
-      os: machine.os,
-      os_version: machine.os_version,
-      device_type: machine.device_type || "desktop",
-      project_ids: kept,
-    });
+    const { draft: next, stripped } = editDraftFor(
+      machine,
+      projects.data ? activeProjectIds : null,
+    );
+    setDraft(next);
     setEditMsg(
       stripped > 0
         ? { status: 200, text: `비활성 프로젝트 ${stripped}개가 범위에서 제외되었습니다` }
@@ -176,7 +117,7 @@ export default function InfraPage() {
         project_ids: draft.project_ids,
       };
       await apiPatch<Machine>(
-        `/api/v1/machines/${encodeURIComponent(editing.id)}`,
+        infraApi.machineDetail(editing.id),
         patchBody,
         idemKeyFor(`machine-patch-${editing.id}`, patchBody),
       );
@@ -216,7 +157,7 @@ export default function InfraPage() {
     setBusy(true);
     setCreateMsg(null);
     try {
-      await apiPost<Machine>("/api/v1/machines", body, {
+      await apiPost<Machine>(infraApi.machineCreate(), body, {
         idempotencyKey: idemKeyFor("machine-create", body),
       });
       release("machine-create");
@@ -241,7 +182,7 @@ export default function InfraPage() {
     setProjectMsg(null);
     try {
       const body = { name };
-      await apiPost<Project>("/api/v1/projects", body, {
+      await apiPost<Project>(infraApi.projectCreate(), body, {
         idempotencyKey: idemKeyFor("project-create", body),
       });
       release("project-create");
@@ -303,7 +244,7 @@ export default function InfraPage() {
                     <td>{dash(machine.name)}</td>
                     <td>{[machine.os, machine.os_version].filter(Boolean).join(" ") || "–"}</td>
                     <td>{dash(machine.device_type)}</td>
-                    <td title={scopeLabel(machine)} style={{ overflowWrap: "anywhere" }}>
+                    <td title={scopeLabel(machine.project_scope, projectNames)} style={{ overflowWrap: "anywhere" }}>
                       {machine.project_scope.length ? `${machine.project_scope.length}개` : "–"}
                     </td>
                     <td style={{ whiteSpace: "nowrap" }}>{fmtTime(machine.created_at)}</td>

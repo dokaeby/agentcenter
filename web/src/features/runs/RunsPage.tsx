@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { useApi, useCursorStack } from "../api/hooks";
-import type { EventView, Page, RunView } from "../api/types";
+import { useApi, useCursorStack } from "../../api/hooks";
+import type { Page, RunView } from "../../api/types";
 import {
   dash,
   FieldTable,
@@ -10,72 +10,10 @@ import {
   RUN_STATUSES,
   RUN_STATUS_LABELS,
   runPillClass,
-} from "./common";
-import { Pager } from "./Pager";
-
-interface UsageRow {
-  id: string;
-  run_id: string;
-  event_id: string;
-  input_tokens: number | null;
-  output_tokens: number | null;
-  cached_tokens: number | null;
-  estimated_cost: string | null;
-  currency: string;
-  pricing_version: string;
-  evidence: string;
-  created_at: string;
-}
-
-interface RunConfiguration {
-  snapshot_id?: string | null;
-  configuration_hash?: string | null;
-  machine_id?: string | null;
-  observed_at?: string | null;
-}
-
-interface RunDetail {
-  run: RunView;
-  session: Record<string, unknown> | null;
-  agent: Record<string, unknown> | null;
-  configuration: RunConfiguration;
-  usage: UsageRow[];
-  history: EventView[];
-}
-
-const LIMIT = 50;
-const POLL_MS = 15000;
-
-function fmtCost(cost: string | null | undefined, currency: string | null | undefined): string {
-  if (cost == null || cost === "") return "–";
-  const cur = currency || "";
-  return cur ? `${cur} ${cost}` : cost;
-}
-
-function payloadSummary(payload: Record<string, unknown>): string {
-  try {
-    const text = JSON.stringify(payload);
-    return text.length > 140 ? `${text.slice(0, 140)}…` : text;
-  } catch {
-    return "–";
-  }
-}
-
-/** session/agent 원시 행에서 문자열/숫자 필드만 안전하게 꺼낸다. */
-function pickRaw(row: Record<string, unknown> | null, key: string): string | null {
-  const value = row?.[key];
-  if (typeof value === "string") return value === "" ? null : value;
-  if (typeof value === "number") return String(value);
-  return null;
-}
-
-function pick(row: Record<string, unknown> | null, key: string): string {
-  return dash(pickRaw(row, key));
-}
-
-function pickTime(row: Record<string, unknown> | null, key: string): string {
-  return fmtTime(pickRaw(row, key));
-}
+} from "../../components/common";
+import { Pager } from "../../components/Pager";
+import { runsApi, RUNS_POLL_MS, type RunDetail } from "./api";
+import { fmtCost, payloadSummary, pick, pickTime, sortHistory } from "./model";
 
 export default function RunsPage() {
   const [status, setStatus] = useState("");
@@ -83,14 +21,14 @@ export default function RunsPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [goneNotice, setGoneNotice] = useState(false);
 
-  const query = new URLSearchParams({ limit: String(LIMIT) });
-  if (status) query.set("status", status);
-  if (cursor) query.set("cursor", cursor);
-  const list = useApi<Page<RunView>>(`/api/v1/runs?${query.toString()}`, POLL_MS);
+  const list = useApi<Page<RunView>>(
+    runsApi.list({ status, cursor }),
+    RUNS_POLL_MS,
+  );
 
   const detail = useApi<RunDetail>(
-    selectedId ? `/api/v1/runs/${encodeURIComponent(selectedId)}` : null,
-    POLL_MS,
+    selectedId ? runsApi.detail(selectedId) : null,
+    RUNS_POLL_MS,
   );
 
   // 삭제된 run을 계속 폴링하지 않도록 404면 선택을 해제하고 안내를 한 번 표시.
@@ -116,9 +54,7 @@ export default function RunsPage() {
   const items = list.data?.items ?? [];
   const next = list.data?.next_cursor ?? null;
   const run = detail.data?.run ?? null;
-  const history = [...(detail.data?.history ?? [])].sort(
-    (a, b) => a.receive_cursor - b.receive_cursor,
-  );
+  const history = sortHistory(detail.data?.history ?? []);
 
   return (
     <>
