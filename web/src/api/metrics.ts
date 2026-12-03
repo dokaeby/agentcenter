@@ -1,37 +1,48 @@
-import { useApi, type MachineList, type OperationList } from "./hooks";
-import { MOCK_KPI } from "./mock";
+import { useApi } from "./hooks";
+import { useEventStream, type ObservabilityEvent } from "../hooks/useEventStream";
 
-/** operation.status 중 '실행 중'으로 간주하는 상태 — services/operations.py OPERATION_STATUSES 기준. */
-const ACTIVE_OP_STATUSES = new Set([
-  "planned",
-  "scanning",
-  "awaiting_approval",
-  "applying",
-  "verifying",
-  "rollback_pending",
-]);
-
-export interface DashboardMetrics {
-  /** 활성 에이전트 수 — GET /api/v1/machines 개수 (fetch 실패 시에만 목업 24) */
-  agentCount: number;
-  /** 실행 중 세션 수 — GET /api/v1/operations 활성 상태 개수 (동일 폴백) */
-  sessionCount: number;
+export interface Page<T> { items: T[]; next_cursor: string | null }
+export interface Agent {
+  id: string;
+  display_name: string;
+  client_name: string;
+  model_label: string | null;
+  response_model: string | null;
+  connection_state: string;
+  reported_work_status: string | null;
+}
+export interface Run {
+  id: string;
+  external_run_id: string | null;
+  session_id: string | null;
+  session_external_id: string | null;
+  client_name: string | null;
+  agent_id: string | null;
+  status: string;
+  created_at: string;
+  updated_at: string;
+  last_observed_at: string | null;
 }
 
-/** 대시보드 공통 지표 — KPI 카드와 섹션 헤더 카운트가 같은 값을 쓰도록 한 곳에서 계산.
- *  목업 폴백은 fetch 실패(미인증·네트워크)시에만 적용한다 — API가 정상 응답으로
- *  빈 목록을 주면 실제 0을 표시해 관제 지표가 실측처럼 위장되지 않게 한다. */
-export function useDashboardMetrics(): DashboardMetrics {
-  const machines = useApi<MachineList>("/api/v1/machines?limit=200", 15000);
-  const operations = useApi<OperationList>("/api/v1/operations?limit=200", 15000);
+export const terminal = new Set(["completed", "failed", "cancelled"]);
+export const active = new Set(["running", "waiting_input", "waiting_approval"]);
 
-  const agentCount =
-    machines.error || !machines.data ? MOCK_KPI.agents : machines.data.items.length;
+export function useDashboardMetrics(demo: boolean, live: boolean, hours: number) {
+  const poll = live ? 15000 : false;
+  const agents = useApi<Page<Agent>>(demo ? null : "/api/v1/agents?limit=200", poll);
+  const runs = useApi<Page<Run>>(demo ? null : "/api/v1/runs?limit=200", poll);
+  const history = useApi<Page<ObservabilityEvent>>(demo ? null : "/api/v1/events?limit=200", poll);
+  const stream = useEventStream(undefined, { enabled: !demo && live && Boolean(history.data) && !history.error });
+  const cutoff = Date.now() - hours * 3600000;
+  const recentRuns = (runs.data?.items ?? []).filter((run) =>
+    active.has(run.status) || run.status === "queued" || Date.parse(run.last_observed_at || run.updated_at) >= cutoff,
+  );
+  const events = history.data ? [...new Map([
+    ...(history.data?.items ?? []),
+    ...stream.events,
+  ].map((event) => [event.receive_cursor, event])).values()]
+    .filter((event) => Date.parse(event.occurred_at || event.received_at) >= cutoff)
+    .sort((a, b) => b.receive_cursor - a.receive_cursor) : [];
 
-  const runningOps =
-    operations.error || !operations.data
-      ? MOCK_KPI.sessions
-      : operations.data.items.filter((op) => ACTIVE_OP_STATUSES.has(op.status)).length;
-
-  return { agentCount, sessionCount: runningOps };
+  return { agents, runs, recentRuns, events, history, stream };
 }

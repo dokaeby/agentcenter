@@ -13,9 +13,6 @@ interface LineChartProps {
   height?: number;
   /** y축 눈금 라벨 포맷 */
   formatY?: (v: number) => string;
-  /** 영역 채우기를 적용할 시리즈 index (비용 차트용) */
-  areaIndex?: number;
-  areaGradientId?: string;
 }
 
 const PAD_L = 34;
@@ -29,8 +26,6 @@ export function LineChart({
   max,
   height = 190,
   formatY = (v) => String(Math.round(v)),
-  areaIndex = -1,
-  areaGradientId = "areaGrad",
 }: LineChartProps) {
   const W = 560;
   const H = height;
@@ -45,18 +40,15 @@ export function LineChart({
   const pathFor = (values: number[]) =>
     values.map((v, i) => `${i === 0 ? "M" : "L"} ${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join(" ");
 
-  const ticks = [0, 0.25, 0.5, 0.75, 1].map((t) => t * max);
-  const labelEvery = Math.ceil(labels.length / 8);
+  const ticks = [0, 0.2, 0.4, 0.6, 0.8, 1].map((t) => t * max);
 
   return (
     <svg className="chart-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-hidden="true">
       <defs>
-        {areaIndex >= 0 && (
-          <linearGradient id={areaGradientId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={series[areaIndex].color} stopOpacity="0.35" />
-            <stop offset="100%" stopColor={series[areaIndex].color} stopOpacity="0.02" />
-          </linearGradient>
-        )}
+        {series.map((item) => <linearGradient key={item.name} id={`area-${item.name}`} x2="0%" y2="100%">
+          <stop stopColor={item.color} stopOpacity=".56" />
+          <stop offset="1" stopColor={item.color} stopOpacity=".05" />
+        </linearGradient>)}
       </defs>
       {ticks.map((t) => (
         <g key={t}>
@@ -66,22 +58,20 @@ export function LineChart({
           </text>
         </g>
       ))}
+      <path className="chart-axis" d={`M${PAD_L} ${PAD_T}V${y(0)}H${W - PAD_R}`} />
       {labels.map((l, i) =>
-        i % labelEvery === 0 ? (
+        l ? (
           <text key={i} className="chart-axis-label" x={x(i)} y={H - 6} textAnchor="middle">
             {l}
           </text>
         ) : null,
       )}
-      {series.map((s, si) => {
+      {series.map((s) => {
         const d = pathFor(s.values);
-        const areaD =
-          areaIndex === si
-            ? `${d} L ${x(s.values.length - 1).toFixed(1)} ${y(0).toFixed(1)} L ${x(0).toFixed(1)} ${y(0).toFixed(1)} Z`
-            : null;
+        const areaD = `${d} L ${x(s.values.length - 1)} ${y(0)} H ${x(0)} Z`;
         return (
           <g key={s.name}>
-            {areaD && <path className="chart-area" d={areaD} fill={`url(#${areaGradientId})`} />}
+            <path d={areaD} fill={`url(#area-${s.name})`} />
             <path className="chart-line" d={d} stroke={s.color} />
           </g>
         );
@@ -131,7 +121,7 @@ export function Donut({
                 fill="none"
                 stroke={s.color}
                 strokeWidth={thickness}
-                strokeDasharray={`${Math.max(len - 1.5, 0.5)} ${c - len + 1.5}`}
+                strokeDasharray={`${len} ${c - len}`}
                 strokeDashoffset={-offset}
                 strokeLinecap="butt"
               />
@@ -142,8 +132,8 @@ export function Donut({
         </g>
       </svg>
       <div className="donut-center">
-        <span className="big num">{centerTop}</span>
-        <span className="small">{centerBottom}</span>
+        <span>{centerBottom}</span>
+        <strong>{centerTop}</strong>
       </div>
     </div>
   );

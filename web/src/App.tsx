@@ -1,60 +1,155 @@
+import { useEffect, useState, type ReactNode } from "react";
 import Header from "./components/Header";
 import KpiCards from "./components/KpiCards";
 import SwarmGraph from "./components/SwarmGraph";
 import AgentStatus from "./components/AgentStatus";
-import { ThroughputPanel, CostPanel } from "./components/MetricPanels";
+import { ThroughputPanel, ModelPanel, CostPanel } from "./components/MetricPanels";
 import Pipeline from "./components/Pipeline";
-import EventStream from "./components/EventStream";
-import { useDashboardMetrics } from "./api/metrics";
+import EventStream, { toEventRow } from "./components/EventStream";
+import WorkTable, { toWorkRow } from "./components/WorkTable";
+import SkillManager from "./components/SkillManager";
+import { Icon } from "./components/icons";
+import { active, terminal, useDashboardMetrics, type Agent, type Page } from "./api/metrics";
+import { useApi } from "./api/hooks";
+import type { ObservabilityEvent } from "./hooks/useEventStream";
+import type { EventRow } from "./components/EventStream";
+import { MOCK_AGENTS, MOCK_EVENTS, MOCK_WORK } from "./api/mock";
+
+const isSkills = () => location.hash === "#skills";
 
 export default function App() {
-  const { agentCount } = useDashboardMetrics();
+  const [skills, setSkills] = useState(isSkills);
+  const [mode, setMode] = useState(() => new URLSearchParams(location.search).get("demo"));
+  const [live, setLive] = useState(true);
+  const [hours, setHours] = useState(24);
+  const [dialog, setDialog] = useState<"agents" | "events" | "alerts" | null>(null);
+  const data = useDashboardMetrics(mode === "1", live, hours);
+  const accessError = [data.agents.status, data.runs.status, data.history.status].includes(401);
+  const demo = mode === "1" || (mode === null && accessError);
+  const agents = data.agents.data?.items ?? [];
+  const runs = data.recentRuns;
+  const agentCount = data.agents.data ? agents.filter((agent) => agent.connection_state === "online").length : null;
+  const sessionCount = data.runs.data
+    ? new Set(runs.filter((run) => active.has(run.status) && run.session_id).map((run) => run.session_id)).size
+    : null;
+  const ended = runs.filter((run) => terminal.has(run.status));
+  const success = data.runs.data && !data.runs.data.next_cursor && ended.length
+    ? ended.filter((run) => run.status === "completed").length / ended.length
+    : null;
+  const current = runs.find((run) => active.has(run.status)) ?? runs[0];
+  const events = demo ? MOCK_EVENTS : data.events.map(toEventRow);
+  const alerts = events.filter((event) => event.level === "WARN" || event.level === "ERROR");
+  const dataError = data.agents.error || data.runs.error || data.history.error;
+  const work = demo ? MOCK_WORK : runs.map(toWorkRow);
+  const title = dialog === "agents" ? "전체 에이전트" : dialog === "alerts" ? "알림" : "전체 로그";
+
+  useEffect(() => {
+    const update = () => setSkills(isSkills());
+    window.addEventListener("hashchange", update);
+    return () => window.removeEventListener("hashchange", update);
+  }, []);
+
+  function changeMode() {
+    const url = new URL(location.href);
+    const next = demo ? "0" : "1";
+    url.searchParams.set("demo", next);
+    history.replaceState(null, "", url);
+    setMode(next);
+  }
+
   return (
     <>
-      <Header />
+      <Header {...{ demo, live, hours, skills }} setLive={setLive} setHours={setHours} onMode={changeMode}
+        alertCount={alerts.length} onAlerts={() => setDialog("alerts")} />
+      <aside className="sidebar">
+        <nav aria-label="주요 메뉴">
+          <a href="#" className={!skills ? "selected" : ""} aria-current={!skills ? "page" : undefined}><Icon name="layers" />관제센터</a>
+          <a href="#skills" className={skills ? "selected" : ""} aria-current={skills ? "page" : undefined}><Icon name="box" />스킬 매니저</a>
+        </nav>
+      </aside>
       <main className="page">
-        <div className="page-head">
-          <h1 className="page-title">관제센터</h1>
-          <p className="page-desc">
-            AI 에이전트 실행 현황을 실시간으로 모니터링하고, 안전하게 제어합니다.
-          </p>
-          <p className="page-sub">
-            AgentCenter Agent Office - LLM과 여러 에이전트의 실행 흐름, 성능, 비용, 보안을
-            한눈에.
-          </p>
-        </div>
-
-        <KpiCards />
-
-        <div className="main-grid">
-          <section className="panel">
-            <header className="panel-head">
-              <h2 className="panel-title">에이전트 스웜(Agent Swarm)</h2>
-              <span className="panel-sub">실시간 실행 그래프</span>
-              <span className="spacer" />
-              <span className="pill running">LIVE</span>
-            </header>
-            <SwarmGraph />
-          </section>
-          <section className="panel">
-            <header className="panel-head">
-              <h2 className="panel-title">에이전트 실시간 상태</h2>
-              <span className="spacer" />
-              <span className="pill running num">{agentCount}</span>
-            </header>
-            <div className="panel-body">
-              <AgentStatus />
-            </div>
-          </section>
-        </div>
-
-        <div className="bottom-grid">
-          <ThroughputPanel />
-          <CostPanel />
-          <Pipeline />
-          <EventStream />
-        </div>
+        {skills ? <SkillManager /> : <>
+          <div className="page-head">
+            <h1>AI 에이전트 실행 현황을 <em>실시간으로 모니터링</em>하고, <em>안전하게 제어</em>합니다.</h1>
+            <p>AgentCenter Agent Office – LLM과 여러 에이전트의 실행 흐름, 성능, 비용, 보안을 한눈에.</p>
+          </div>
+          {accessError && !demo && <div className="notice" role="status">관제 데이터를 보려면 <a href="/api/v1/auth/oidc/login">로그인</a>하세요. <button onClick={changeMode}>목업 데이터 보기</button></div>}
+          {dataError && !accessError && !demo && <p className="notice" role="status">관제 데이터를 불러오지 못했습니다. 마지막으로 불러온 데이터가 표시될 수 있습니다.</p>}
+          <KpiCards {...{ demo, success }}
+            agentCount={agentCount == null ? null : `${agentCount}${data.agents.data?.next_cursor ? "+" : ""}`}
+            sessionCount={sessionCount == null ? null : `${sessionCount}${data.runs.data?.next_cursor ? "+" : ""}`} />
+          <div className="main-grid">
+            <section className="panel agent-panel">
+              <header className="panel-head"><h2>에이전트 실시간 상태 ({demo ? 24 : data.agents.data ? `${agents.length}${data.agents.data.next_cursor ? "+" : ""}` : "–"})</h2></header>
+              <div className="panel-body">
+                <AgentStatus demo={demo} agents={agents.slice(0, 5)} />
+                <button className="agent-more" onClick={() => setDialog("agents")}>전체 에이전트 보기 <Icon name="arrow" size={16} /></button>
+              </div>
+            </section>
+            <section className="panel swarm-panel">
+              <header className="panel-head"><h2>에이전트 스웜 (Agent Swarm) <small>– 실시간 실행 그래프</small></h2></header>
+              <SwarmGraph demo={demo} run={current} />
+            </section>
+            <WorkTable rows={work} hasMore={!demo && Boolean(data.runs.data?.next_cursor)} />
+          </div>
+          <div className="metrics-grid">
+            <ThroughputPanel demo={demo} />
+            <ModelPanel demo={demo} />
+            <CostPanel demo={demo} />
+          </div>
+          <div className="bottom-grid">
+            <Pipeline demo={demo} run={current} />
+            <section className="panel">
+              <header className="panel-head"><h2>실시간 이벤트 스트림 <small>(Live Event Stream)</small></h2>
+                <button className="panel-link" onClick={() => setDialog("events")}>전체 로그 <Icon name="arrow" size={15} /></button>
+              </header>
+              <div className="panel-body"><EventStream events={events.slice(0, 6)} /></div>
+            </section>
+          </div>
+        </>}
       </main>
+      {dialog && <Modal title={title} close={() => setDialog(null)}>
+        {dialog === "alerts" ? <EventStream events={alerts} />
+          : <DashboardDetails kind={dialog} {...{ demo, agents, events, hours }}
+              firstCursor={dialog === "agents" ? data.agents.data?.next_cursor : data.history.data?.next_cursor} />}
+      </Modal>}
     </>
   );
+}
+
+function DashboardDetails({ kind, demo, agents, events, hours, firstCursor }: {
+  kind: "agents" | "events"; demo: boolean; agents: Agent[]; events: EventRow[]; hours: number; firstCursor?: string | null;
+}) {
+  const [cursors, setCursors] = useState<string[]>([""]);
+  const cursor = cursors.at(-1);
+  const { data, loading, error } = useApi<Page<Agent | ObservabilityEvent>>(
+    cursor ? `/api/v1/${kind}?limit=200&cursor=${encodeURIComponent(cursor)}` : null, false,
+  );
+  const next = cursor ? data?.next_cursor : firstCursor;
+  const cutoff = Date.now() - hours * 3600000;
+  const page = data?.items ?? [];
+  const oldEvents = page.filter((item): item is ObservabilityEvent =>
+    "occurred_at" in item && Date.parse(item.occurred_at || item.received_at) >= cutoff,
+  );
+  return <>
+    {loading ? <p className="empty" role="status">불러오는 중입니다.</p>
+      : error ? <p className="empty" role="status">이 페이지를 불러오지 못했습니다.</p>
+      : kind === "agents" ? <AgentStatus demo={demo} agents={cursor ? page.filter((item): item is Agent => "connection_state" in item) : agents} />
+      : <EventStream events={cursor ? oldEvents.map(toEventRow) : events} />}
+    {demo && kind === "agents" && <p className="empty">목업에 포함된 에이전트 {MOCK_AGENTS.length}개</p>}
+    {!demo && (cursors.length > 1 || next) && <div className="work-controls">
+      <button disabled={cursors.length < 2 || loading} onClick={() => setCursors(cursors.slice(0, -1))}>이전</button>
+      <button disabled={!next || loading} onClick={() => { if (next) setCursors([...cursors, next]); }}>다음</button>
+    </div>}
+  </>;
+}
+
+function Modal({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
+  return <dialog aria-label={title} ref={(element) => { if (element && !element.open) element.showModal(); }}
+    onCancel={(event) => { event.preventDefault(); close(); }} onClick={(event) => { if (event.target === event.currentTarget) close(); }}>
+    <div className="dialog-content">
+      <header className="panel-head"><h2>{title}</h2><button className="panel-link" onClick={close}>닫기</button></header>
+      <div className="panel-body">{children}</div>
+    </div>
+  </dialog>;
 }

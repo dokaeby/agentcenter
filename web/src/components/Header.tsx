@@ -1,51 +1,47 @@
-import { useEffect, useState } from "react";
-import { LogoMark, BellIcon } from "./icons";
-import { useApi, type HealthStatus } from "../api/hooks";
+import { useApi } from "../api/hooks";
+import { Icon, LogoMark } from "./icons";
 
-function useClock(): string {
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const t = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(t);
-  }, []);
-  return now.toLocaleTimeString("ko-KR", { hour12: false });
+interface HeaderProps {
+  demo: boolean;
+  live: boolean;
+  hours: number;
+  skills: boolean;
+  alertCount: number;
+  setLive: (value: boolean) => void;
+  setHours: (value: number) => void;
+  onMode: () => void;
+  onAlerts: () => void;
 }
 
-export default function Header() {
-  const clock = useClock();
-  // /api/v1/health는 인증 불필요 — ONLINE 배지의 실제 상태 소스.
-  // 실패/비정상이면 오프라인으로 표시(목업 폴백 없음 — 상태 표시이므로).
-  const health = useApi<HealthStatus>("/api/v1/health", 10000);
-  const online = !health.error && health.data?.status === "ok";
+export default function Header({ demo, live, hours, skills, alertCount, setLive, setHours, onMode, onAlerts }: HeaderProps) {
+  const health = useApi<{ status: string }>(demo ? null : "/api/v1/health", live ? 10000 : false);
+  const account = useApi<{ user: { display_name: string; email: string } }>(demo ? null : "/api/v1/me", false);
+  const online = demo || (!health.error && health.data?.status === "ok");
+  const healthLabel = online ? "시스템 정상 (ONLINE)" : health.loading ? "시스템 상태 확인 중" : "시스템 연결 확인 필요";
 
-  return (
-    <header className="topbar">
-      <div className="brand">
-        <LogoMark />
-        <div>
-          <div className="brand-name">AgentCenter</div>
-          <div className="brand-sub">AI 에이전트 관제 플랫폼</div>
+  return <header className="topbar">
+    <a className="brand" href="#"><LogoMark /><span>AgentCenter</span></a>
+    <div className="office">Agent Office | {skills ? "스킬 매니저" : "관제센터"}<small>AI AGENT OPERATION CENTER</small></div>
+    <div className="topbar-right">
+      <span className={`online-badge ${online ? "" : "offline"}`} role="status"><i />{healthLabel}</span>
+      <span className="header-chip"><Icon name="latency" size={15} />지연 {demo ? "48ms" : health.error || health.latency == null ? "–" : `${health.latency}ms`}</span>
+      <button className="header-chip" type="button" role="switch" aria-label="실시간 모니터링" aria-checked={live} onClick={() => setLive(!live)}>
+        <Icon name="refresh" size={16} />실시간 모니터링 <strong>{live ? "ON" : "OFF"}</strong><i className="switch-track" />
+      </button>
+      <label className="header-chip period"><Icon name="calendar" size={15} />
+        <select aria-label="조회 기간" value={hours} onChange={(event) => setHours(Number(event.target.value))}>
+          <option value={1}>최근 1시간</option><option value={24}>최근 24시간</option><option value={168}>최근 7일</option>
+        </select>
+      </label>
+      <button className="icon-btn" aria-label={`알림 ${alertCount}건`} onClick={onAlerts}><Icon name="bell" />{alertCount > 0 && <sup>{alertCount}</sup>}</button>
+      <details className="profile">
+        <summary className="icon-btn" aria-label="계정"><Icon name="user" /></summary>
+        <div className="profile-menu">
+          {account.data ? <span>{account.data.user.display_name || account.data.user.email}</span> : <a href="/api/v1/auth/oidc/login">로그인</a>}
+          <button onClick={onMode}>{demo ? "운영 데이터 보기" : "목업 데이터 보기"}</button>
         </div>
-      </div>
-      <nav className="nav" aria-label="주요 메뉴">
-        <a className="nav-item active" href="/app/" aria-current="page">
-          관제센터
-        </a>
-        <a className="nav-item" href="/app/">
-          스킬 매니저
-        </a>
-      </nav>
-      <div className="topbar-right">
-        <span className={`online-badge${online ? "" : " offline"}`} role="status">
-          <span className="online-dot" aria-hidden="true" />
-          {online ? "시스템 정상 (ONLINE)" : "시스템 상태 확인 중"}
-        </span>
-        <span className="topbar-clock num">{clock}</span>
-        <button className="icon-btn" type="button" aria-label="알림">
-          <BellIcon />
-          <span className="dot" aria-hidden="true" />
-        </button>
-      </div>
-    </header>
-  );
+      </details>
+      {demo && <span className="demo-label">목업 데이터</span>}
+    </div>
+  </header>;
 }

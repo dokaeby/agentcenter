@@ -74,20 +74,12 @@ export function useEventStream(
     error: null,
   });
   const lastCursorRef = useRef(0);
-  const abortRef = useRef<AbortController | null>(null);
-  const mountedRef = useRef(true);
 
   const pushEvent = useCallback(
     (ev: ObservabilityEvent) => {
+      if (!Number.isFinite(ev.receive_cursor) || ev.receive_cursor <= lastCursorRef.current) return;
+      lastCursorRef.current = ev.receive_cursor;
       setState((prev) => {
-        // receive_cursor 중복·역순 방지 — 서버 커서보다 오래된 이벤트는 버림.
-        // 커서 전진은 여기서(중복 판정을 통과한 이벤트에만) 수행한다 —
-        // 호출부에서 미리 전진시키면 이 검사에 걸려 모든 이벤트가 폐기된다.
-        if (!Number.isFinite(ev.receive_cursor)) return prev;
-        if (ev.receive_cursor <= lastCursorRef.current && lastCursorRef.current !== 0) {
-          return prev;
-        }
-        lastCursorRef.current = ev.receive_cursor;
         const next = [...prev.events, ev];
         return {
           ...prev,
@@ -103,7 +95,7 @@ export function useEventStream(
    *  gap을 메운 뒤 스트림을 재구독한다. 단일 페이지(200건)만 받으면
    *  만료 구간의 갭이 영구히 남을 수 있다. 스트림과 동일한 필터
    *  (type/machine_id/run_id/session_id)를 쿼리로 전달한다. */
-  const resync = useCallback(async (): Promise<void> => {
+  const resync = useCallback(async (signal: AbortSignal): Promise<void> => {
     setState((prev) => ({ ...prev, resyncing: true }));
     try {
       // path의 쿼리에서 커서 파라미터만 제거하고 나머지 필터를 유지한다.
@@ -124,6 +116,7 @@ export function useEventStream(
         const res = await fetch(`/api/v1/events?${params.toString()}`, {
           credentials: "same-origin",
           headers: { Accept: "application/json" },
+          signal,
         });
         if (!res.ok) throw new Error(`resync HTTP ${res.status}`);
         const body = (await res.json()) as {
@@ -153,25 +146,26 @@ export function useEventStream(
         if (!before) break;
       }
       // 페이지는 각각 DESC — 수집분을 receive_cursor ASC로 정렬해 순서대로 반영.
+      if (signal.aborted) return;
       collected.sort((a, b) => a.receive_cursor - b.receive_cursor);
       for (const ev of collected) pushEvent(ev);
     } finally {
-      if (mountedRef.current) {
+      if (!signal.aborted) {
         setState((prev) => ({ ...prev, resyncing: false }));
       }
     }
   }, [pushEvent, path]);
 
   useEffect(() => {
-    if (!enabled) return;
-    mountedRef.current = true;
+    if (!enabled) {
+      setState((prev) => ({ ...prev, connected: false, resyncing: false }));
+      return;
+    }
+    const ctrl = new AbortController();
     let backoff = BASE_BACKOFF_MS;
-    let stopped = false;
 
     const connect = async (): Promise<void> => {
-      while (!stopped && mountedRef.current) {
-        const ctrl = new AbortController();
-        abortRef.current = ctrl;
+      while (!ctrl.signal.aborted) {
         try {
           const cursor = lastCursorRef.current;
           // path가 이미 쿼리를 포함할 수 있다 — ?/ & 구분을 정확히.
@@ -184,13 +178,14 @@ export function useEventStream(
           });
           if (res.status === 410) {
             // 커서 만료 — 스냅샷 재동기화 후 커서부터 재구독.
-            await resync();
+            await resync(ctrl.signal);
             backoff = BASE_BACKOFF_MS;
-            continue;
+            if (lastCursorRef.current > cursor) continue;
           }
           if (!res.ok || !res.body) {
             throw new Error(`stream HTTP ${res.status}`);
           }
+          if (ctrl.signal.aborted) break;
           setState((prev) => ({ ...prev, connected: true, error: null }));
           backoff = BASE_BACKOFF_MS;
 
@@ -199,7 +194,7 @@ export function useEventStream(
           let buf = "";
           for (;;) {
             const { done, value } = await reader.read();
-            if (done) break;
+            if (done || ctrl.signal.aborted) break;
             buf += decoder.decode(value, { stream: true });
             let idx = buf.indexOf("\n\n");
             while (idx >= 0) {
@@ -221,27 +216,23 @@ export function useEventStream(
             }
           }
           // 서버가 정상 종료 — 재연결.
-          setState((prev) => ({ ...prev, connected: false }));
+          if (!ctrl.signal.aborted) setState((prev) => ({ ...prev, connected: false }));
         } catch (err) {
-          if (stopped || (err instanceof Error && err.name === "AbortError")) break;
+          if (ctrl.signal.aborted) break;
           setState((prev) => ({
             ...prev,
             connected: false,
             error: err instanceof Error ? err.message : "stream error",
           }));
         }
-        if (stopped) break;
+        if (ctrl.signal.aborted) break;
         await new Promise((r) => setTimeout(r, backoff));
         backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
       }
     };
 
     void connect();
-    return () => {
-      stopped = true;
-      mountedRef.current = false;
-      abortRef.current?.abort();
-    };
+    return () => ctrl.abort();
   }, [path, enabled, pushEvent, resync]);
 
   return state;
