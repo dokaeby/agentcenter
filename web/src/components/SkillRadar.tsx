@@ -85,11 +85,16 @@ export default function SkillRadar() {
   const [repoName, setRepoName] = useState<string | null>(null);
   const [refreshMsg, setRefreshMsg] = useState("");
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
 
   const statusQ = useApi<StatusResponse>("/api/v1/radar/status", false);
   const platforms = statusQ.data?.platforms?.length ? statusQ.data.platforms : FALLBACK_PLATFORMS;
+  useEffect(() => {
+    if (platforms.length && !platforms.includes(platform)) setPlatform(platforms[0]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statusQ.data]);
 
-  const datesQ = useApi<DatesResponse>(`/api/v1/radar/dates?platform=${platform}`, false);
+  const datesQ = useApi<DatesResponse>(`/api/v1/radar/dates?platform=${platform}&_r=${refreshTick}`, false);
   const dates = datesQ.data?.dates ?? [];
   useEffect(() => {
     if (dates.length && (!date || !dates.includes(date))) setDate(dates[0]);
@@ -102,19 +107,19 @@ export default function SkillRadar() {
   const inList = !topic && !repoName;
   const trendingQ = useApi<ItemList>(
     inList && period === "daily"
-      ? `/api/v1/radar/trending?${qs({ platform, lang, ...(date ? { date } : {}) })}`
+      ? `/api/v1/radar/trending?${qs({ platform, lang, ...(date ? { date } : {}), _r: String(refreshTick) })}`
       : null,
     false,
   );
   const rankingQ = useApi<ItemList>(
     inList && period !== "daily"
-      ? `/api/v1/radar/ranking?${qs({ period: period === "week" ? "week" : "month", platform, lang })}`
+      ? `/api/v1/radar/ranking?${qs({ period: period === "week" ? "week" : "month", platform, lang, _r: String(refreshTick) })}`
       : null,
     false,
   );
   const topicReposQ = useApi<ItemList>(
     topic && !repoName
-      ? `/api/v1/radar/topic-repos?${qs({ topic, platform: topicPlatform, lang, limit: "20" })}`
+      ? `/api/v1/radar/topic-repos?${qs({ topic, platform: topicPlatform, lang, limit: "20", _r: String(refreshTick) })}`
       : null,
     false,
   );
@@ -156,7 +161,7 @@ export default function SkillRadar() {
         { idempotencyKey: crypto.randomUUID() },
       );
       setRefreshMsg(`수집 작업 등록됨 — job ${(r.job_ids ?? []).join(", ") || "-"}`);
-      void datesQ; // refetch는 다음 마운트/재진입 시
+      setRefreshTick((t) => t + 1);
     } catch (e) {
       setRefreshMsg(e instanceof ApiError ? `수집 실패 (HTTP ${e.status})` : "수집 실패");
     } finally {
@@ -272,17 +277,21 @@ export default function SkillRadar() {
                       <button onClick={() => setRepoName(null)}>← 트렌딩으로</button>
                     </div></section>
                   ) : (
-                    <RepoDetail item={repoQ.data.item} lang={lang}
+                    <RepoDetail key={`${repoName}:${lang}`} item={repoQ.data.item} lang={lang}
                       onBack={() => setRepoName(null)} onTopic={selectTopic} />
                   )
               ) : listLoading ? (
                 <section className="panel"><div className="panel-body"><p className="empty">불러오는 중…</p></div></section>
               ) : listError ? (
                 <section className="panel"><div className="panel-body"><p className="empty">데이터를 불러오지 못했습니다.</p></div></section>
-              ) : rawItems.length === 0 ? (
+              ) : rawItems.length === 0 || items.length === 0 ? (
                 <section className="panel"><div className="panel-body">
                   <p className="empty">
-                    {topic ? "이 주제의 저장소가 없습니다." : "아직 수집된 데이터가 없습니다. 매일 KST 06:00 자동 수집되거나 수집 버튼으로 시작하세요."}
+                    {rawItems.length > 0
+                      ? "현재 필터(분류/최소 스타) 조건에 맞는 저장소가 없습니다."
+                      : topic
+                        ? "이 주제의 저장소가 없습니다."
+                        : "아직 수집된 데이터가 없습니다. 매일 KST 06:00 자동 수집되거나 수집 버튼으로 시작하세요."}
                   </p>
                 </div></section>
               ) : (
