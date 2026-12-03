@@ -17,5 +17,5 @@
 
 ## Phase 3 — 경계 강제 + 마무리
 - [x] 3A. import-linter(또는 아키텍처 테스트)로 계층 방향 강제
-- [ ] 3B. features/*/model.ts 순수 로직 단위 테스트 추가 (TDD)
+- [x] 3B. features/*/model.ts 순수 로직 단위 테스트 추가 (TDD)
 - [x] 3C. 최종 전체 검증 + 배포
