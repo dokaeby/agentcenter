@@ -225,6 +225,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             return guard.replay_response
         payload, err = _parse_body(request, body, ctx)
         if err is not None:
+            guard.release()
             return err
         assert payload is not None
         try:
@@ -236,6 +237,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 created_by=principal_id(scope),
             )
         except ConflictCheckError as e:
+            guard.release()
             return _check_error(request, ctx, e)
         check = result["check"]
         job = result["job"]
@@ -368,6 +370,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             return guard.replay_response
         payload, err = _parse_body(request, body, ctx)
         if err is not None:
+            guard.release()
             return err
         assert payload is not None
         try:
@@ -380,6 +383,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 created_by=principal_id(scope),
             )
         except MergeProposalError as e:
+            guard.release()
             return _proposal_error(request, ctx, e)
         proposal = result["proposal"]
         job = result["job"]

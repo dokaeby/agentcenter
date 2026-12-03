@@ -279,6 +279,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             return guard.replay_response
         payload, err = _parse_body(request, body, ctx)
         if err is not None:
+            guard.release()
             return err
         assert payload is not None
         try:
@@ -430,6 +431,7 @@ def register(app: FastAPI, ctx: Any) -> None:
         if body.strip():
             _, err = _parse_body(request, body, ctx)
             if err is not None:
+                guard.release()
                 return err
         try:
             result = request_scan(store, organization_id=scope.org_id, operation_id=operation_id)
@@ -486,10 +488,12 @@ def register(app: FastAPI, ctx: Any) -> None:
         if body.strip():
             payload, err = _parse_body(request, body, ctx)
             if err is not None:
+                guard.release()
                 return err
             assert payload is not None
             raw_purpose = str(payload.get("purpose") or "apply").strip()
             if raw_purpose not in APPROVAL_PURPOSES:
+                guard.release()
                 return ctx.err(
                     422,
                     "validation_failed",
@@ -559,10 +563,12 @@ def register(app: FastAPI, ctx: Any) -> None:
             return guard.replay_response
         payload, err = _parse_body(request, body, ctx)
         if err is not None:
+            guard.release()
             return err
         assert payload is not None
         expected_version = payload.get("expected_version")
         if expected_version is None:
+            guard.release()
             return ctx.err(
                 422,
                 "validation_failed",
@@ -573,6 +579,7 @@ def register(app: FastAPI, ctx: Any) -> None:
         try:
             expected_version = int(expected_version)
         except (TypeError, ValueError):
+            guard.release()
             return ctx.err(
                 422,
                 "validation_failed",
@@ -652,6 +659,7 @@ def register(app: FastAPI, ctx: Any) -> None:
         if body.strip():
             payload, err = _parse_body(request, body, ctx)
             if err is not None:
+                guard.release()
                 return err
             assert payload is not None
             reason = str(payload.get("reason") or "")[:500]
@@ -716,10 +724,12 @@ def register(app: FastAPI, ctx: Any) -> None:
             return guard.replay_response
         payload, err = _parse_body(request, body, ctx)
         if err is not None:
+            guard.release()
             return err
         assert payload is not None
         mode = str(payload.get("mode") or "").strip()
         if mode not in ("prepare", "execute"):
+            guard.release()
             return ctx.err(
                 422,
                 "validation_failed",
@@ -751,6 +761,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             else:
                 expected_version = payload.get("expected_version")
                 if expected_version is None:
+                    guard.release()
                     return ctx.err(
                         422,
                         "validation_failed",
@@ -761,6 +772,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 try:
                     expected_version = int(expected_version)
                 except (TypeError, ValueError):
+                    guard.release()
                     return ctx.err(
                         422,
                         "validation_failed",
@@ -855,6 +867,7 @@ def register(app: FastAPI, ctx: Any) -> None:
         if body.strip():
             _, err = _parse_body(request, body, ctx)
             if err is not None:
+                guard.release()
                 return err
         try:
             result = retry_operation(

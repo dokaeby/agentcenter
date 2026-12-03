@@ -365,8 +365,10 @@ def register(app: FastAPI, ctx: Any) -> None:
         try:
             payload = json.loads(body.decode("utf-8") or "{}")
         except (UnicodeDecodeError, json.JSONDecodeError):
+            guard.release()
             return ctx.err(422, "validation_failed", "request body must be a JSON object", request)
         if not isinstance(payload, dict):
+            guard.release()
             return ctx.err(422, "validation_failed", "request body must be a JSON object", request)
         allowed = radar_platforms(settings)
         raw_platforms = payload.get("platforms")
@@ -374,8 +376,10 @@ def register(app: FastAPI, ctx: Any) -> None:
             platforms = list(allowed)
         else:
             if not isinstance(raw_platforms, list):
+                guard.release()
                 return ctx.err(422, "validation", "platforms must be a list", request)
             if len(raw_platforms) > len(allowed):
+                guard.release()
                 return ctx.err(
                     422,
                     "validation",
@@ -384,6 +388,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 )
             bad = [p for p in raw_platforms if p not in allowed]
             if bad:
+                guard.release()
                 return ctx.err(
                     422,
                     "validation",

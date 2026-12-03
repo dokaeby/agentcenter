@@ -116,11 +116,14 @@ def register(app: FastAPI, ctx: Any) -> None:
         try:
             payload = json.loads(body.decode("utf-8") or "{}")
         except (UnicodeDecodeError, json.JSONDecodeError):
+            guard.release()
             return ctx.err(422, "validation_failed", "request body must be a JSON object", request)
         if not isinstance(payload, dict):
+            guard.release()
             return ctx.err(422, "validation_failed", "request body must be a JSON object", request)
         asset_version_id = payload.get("asset_version_id")
         if not isinstance(asset_version_id, str) or not asset_version_id.strip():
+            guard.release()
             return ctx.err(
                 422,
                 "validation_failed",
@@ -130,6 +133,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             )
         target_language = payload.get("target_language", "ko")
         if not isinstance(target_language, str):
+            guard.release()
             return ctx.err(
                 422,
                 "validation_failed",
@@ -146,6 +150,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 target_language=target_language.strip() or "ko",
             )
         except AnalysisInputError as e:
+            guard.release()
             return _input_error(request, ctx, e)
         ctx._audit(
             request,

@@ -321,8 +321,10 @@ def register(app: FastAPI, ctx: Any) -> None:
         try:
             payload = json.loads(body.decode("utf-8") or "{}")
         except (UnicodeDecodeError, json.JSONDecodeError):
+            guard.release()
             return ctx.err(422, "validation_failed", "request body must be a JSON object", request)
         if not isinstance(payload, dict):
+            guard.release()
             return ctx.err(422, "validation_failed", "request body must be a JSON object", request)
         try:
             result = enqueue_import(
@@ -334,6 +336,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 requested_by=principal_id(scope),
             )
         except AssetImportError as e:
+            guard.release()
             return _import_err(request, ctx, e)
         job = result["job"]
         resp = {
@@ -393,11 +396,14 @@ def register(app: FastAPI, ctx: Any) -> None:
         try:
             payload = json.loads(body.decode("utf-8") or "{}")
         except (UnicodeDecodeError, json.JSONDecodeError):
+            guard.release()
             return ctx.err(422, "validation_failed", "request body must be a JSON object", request)
         if not isinstance(payload, dict):
+            guard.release()
             return ctx.err(422, "validation_failed", "request body must be a JSON object", request)
         source_url = str(payload.get("source_url") or "").strip()
         if not source_url or len(source_url) > 2048:
+            guard.release()
             return ctx.err(
                 422,
                 "validation_failed",
@@ -412,6 +418,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             if parts.scheme not in ("https", "http") or not parts.hostname:
                 raise ValueError("bad url")
         except ValueError:
+            guard.release()
             return ctx.err(
                 422,
                 "validation_failed",
@@ -421,6 +428,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             )
         existing = store.find_source_by_url(scope.org_id, source_url)
         if existing is not None and str(existing.get("organization_id") or "") == scope.org_id:
+            guard.release()
             return ctx.err(
                 409,
                 "source_exists",

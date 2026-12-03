@@ -107,10 +107,12 @@ def register(app: FastAPI, ctx: Any) -> None:
             return guard.replay_response
         payload, err = _parse_body(request, body, ctx)
         if err is not None:
+            guard.release()
             return err
         assert payload is not None
         asset_version_id = payload.get("asset_version_id")
         if not isinstance(asset_version_id, str) or not asset_version_id.strip():
+            guard.release()
             return ctx.err(
                 422,
                 "validation_failed",
@@ -126,10 +128,12 @@ def register(app: FastAPI, ctx: Any) -> None:
         # 규칙) — 그 외 조직 자산은 교차 조직 404로 존재를 숨긴다.
         version = store.get_asset_version(asset_version_id)
         if version is None:
+            guard.release()
             return ctx.err(404, "not_found", "asset version not found", request)
         asset = store.get_asset(str(version.get("asset_id") or ""))
         asset_org = str((asset or {}).get("organization_id") or "")
         if asset is None or asset_org not in ("", scope.org_id):
+            guard.release()
             return ctx.err(404, "not_found", "asset version not found", request)
 
         # 스캔 job 큐 등록 — resource_id=asset_version_id(스캔 대상),

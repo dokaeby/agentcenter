@@ -178,6 +178,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             return guard.replay_response
         payload, err = _parse_body(request, body, ctx)
         if err is not None:
+            guard.release()
             return err
         assert payload is not None
         name, err = _valid_str(
@@ -189,6 +190,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             ctx=ctx,
         )
         if err is not None:
+            guard.release()
             return err
         os_v, err = _valid_str(
             payload.get("os", ""),
@@ -199,6 +201,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             ctx=ctx,
         )
         if err is not None:
+            guard.release()
             return err
         os_ver, err = _valid_str(
             payload.get("os_version", ""),
@@ -209,6 +212,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             ctx=ctx,
         )
         if err is not None:
+            guard.release()
             return err
         device_type = payload.get("device_type", "desktop")
         device_type, err = _valid_str(
@@ -220,6 +224,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             ctx=ctx,
         )
         if err is not None:
+            guard.release()
             return err
         project_ids: list[str] = []
         if "project_ids" in payload:
@@ -227,6 +232,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 store, scope.org_id, payload.get("project_ids"), request, ctx
             )
             if err is not None:
+                guard.release()
                 return err
             assert validated is not None
             project_ids = validated
@@ -281,10 +287,12 @@ def register(app: FastAPI, ctx: Any) -> None:
             return guard.replay_response
         payload, err = _parse_body(request, body, ctx)
         if err is not None:
+            guard.release()
             return err
         assert payload is not None
         expected = payload.get("expected_version")
         if not isinstance(expected, int) or isinstance(expected, bool) or expected < 1:
+            guard.release()
             return ctx.err(
                 422,
                 "validation_failed",
@@ -304,6 +312,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 ctx=ctx,
             )
             if err is not None:
+                guard.release()
                 return err
             kwargs["name"] = v
             changed.append("name")
@@ -317,6 +326,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 ctx=ctx,
             )
             if err is not None:
+                guard.release()
                 return err
             kwargs["os"] = v
             changed.append("os")
@@ -330,6 +340,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 ctx=ctx,
             )
             if err is not None:
+                guard.release()
                 return err
             kwargs["os_version"] = v
             changed.append("os_version")
@@ -343,6 +354,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 ctx=ctx,
             )
             if err is not None:
+                guard.release()
                 return err
             kwargs["device_type"] = v
             changed.append("device_type")
@@ -351,6 +363,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 store, scope.org_id, payload.get("project_ids"), request, ctx
             )
             if err is not None:
+                guard.release()
                 return err
             assert ids is not None
             kwargs["project_scope"] = ids
@@ -358,6 +371,7 @@ def register(app: FastAPI, ctx: Any) -> None:
         row = store.update_machine(machine_id, expected_version=expected, **kwargs)
         if row is None:
             # 존재는 위에서 확인 — CAS 실패는 version 충돌.
+            guard.release()
             return ctx.err(
                 409,
                 "version_conflict",

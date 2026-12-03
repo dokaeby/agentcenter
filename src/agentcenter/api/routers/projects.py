@@ -109,11 +109,14 @@ def register(app: FastAPI, ctx: Any) -> None:
         try:
             payload = json.loads(body.decode("utf-8") or "{}")
         except (UnicodeDecodeError, json.JSONDecodeError):
+            guard.release()
             return ctx.err(422, "validation_failed", "request body must be a JSON object", request)
         if not isinstance(payload, dict):
+            guard.release()
             return ctx.err(422, "validation_failed", "request body must be a JSON object", request)
         name = str(payload.get("name") or "").strip()
         if not name or len(name) > _NAME_MAX:
+            guard.release()
             return ctx.err(
                 422,
                 "validation_failed",

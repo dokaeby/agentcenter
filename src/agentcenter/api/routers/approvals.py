@@ -60,15 +60,18 @@ def register(app: FastAPI, ctx: Any) -> None:
         try:
             payload = json.loads(body.decode("utf-8") or "{}")
         except (UnicodeDecodeError, json.JSONDecodeError):
+            guard.release()
             return ctx.err(
                 422, "validation_failed", "request body must be a JSON object", request
             )
         if not isinstance(payload, dict):
+            guard.release()
             return ctx.err(
                 422, "validation_failed", "request body must be a JSON object", request
             )
         decision = str(payload.get("decision") or "").strip()
         if decision not in ("approve", "reject"):
+            guard.release()
             return ctx.err(
                 422,
                 "validation_failed",
@@ -78,6 +81,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             )
         plan_hash = str(payload.get("plan_hash") or "").strip()
         if not plan_hash:
+            guard.release()
             return ctx.err(
                 422,
                 "validation_failed",
@@ -87,6 +91,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             )
         expected_version = payload.get("expected_version")
         if expected_version is None:
+            guard.release()
             return ctx.err(
                 422,
                 "validation_failed",
@@ -97,6 +102,7 @@ def register(app: FastAPI, ctx: Any) -> None:
         try:
             expected_version = int(expected_version)
         except (TypeError, ValueError):
+            guard.release()
             return ctx.err(
                 422,
                 "validation_failed",
@@ -106,6 +112,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             )
         reason = payload.get("reason")
         if reason is not None and not isinstance(reason, str):
+            guard.release()
             return ctx.err(
                 422,
                 "validation_failed",

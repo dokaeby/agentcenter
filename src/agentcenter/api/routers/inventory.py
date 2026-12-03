@@ -115,8 +115,10 @@ def register(app: FastAPI, ctx: Any) -> None:
         try:
             payload = json.loads(body.decode("utf-8") or "{}")
         except (UnicodeDecodeError, json.JSONDecodeError):
+            guard.release()
             return ctx.err(422, "validation_failed", "request body must be a JSON object", request)
         if not isinstance(payload, dict):
+            guard.release()
             return ctx.err(422, "validation_failed", "request body must be a JSON object", request)
 
         # 서버 측 바인딩 — credential의 organization_id/machine_id가
@@ -124,8 +126,10 @@ def register(app: FastAPI, ctx: Any) -> None:
         # (위조 machine/org 주장 거부 — spec US2-2).
         claimed_machine, bad = _claimed_str(payload, "machine_id", _STR_FIELD_MAX["machine_id"])
         if bad == "type":
+            guard.release()
             return ctx.err(422, "validation_failed", "machine_id must be a string", request)
         if bad == "length":
+            guard.release()
             return ctx.err(422, "validation_failed", "machine_id too long", request)
         if claimed_machine and claimed_machine != scope.machine_id:
             ctx._audit(
@@ -137,6 +141,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 decision="deny",
                 reason="machine_binding_mismatch",
             )
+            guard.release()
             return ctx.err(
                 403,
                 "forbidden",
@@ -147,8 +152,10 @@ def register(app: FastAPI, ctx: Any) -> None:
             payload, "organization_id", _STR_FIELD_MAX["organization_id"]
         )
         if bad == "type":
+            guard.release()
             return ctx.err(422, "validation_failed", "organization_id must be a string", request)
         if bad == "length":
+            guard.release()
             return ctx.err(422, "validation_failed", "organization_id too long", request)
         if claimed_org and claimed_org != scope.org_id:
             ctx._audit(
@@ -160,6 +167,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 decision="deny",
                 reason="org_binding_mismatch",
             )
+            guard.release()
             return ctx.err(
                 403,
                 "forbidden",
@@ -179,6 +187,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 break
             fields[f] = v
         if field_err is not None:
+            guard.release()
             return field_err
 
         # project_id는 조직 스코프 검증 — 다른 조직 프로젝트는 404.
@@ -186,12 +195,14 @@ def register(app: FastAPI, ctx: Any) -> None:
         if project_id:
             proj = org_resource(store, scope.org_id, "project", project_id)
             if proj is None:
+                guard.release()
                 return ctx.err(404, "not_found", "project not found", request)
 
         observed_raw = payload.get("observed_at")
         observed_at: str | None = None
         if observed_raw is not None:
             if not isinstance(observed_raw, str) or len(observed_raw.strip()) > 64:
+                guard.release()
                 return ctx.err(
                     422,
                     "validation_failed",
@@ -213,6 +224,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 entries=payload.get("entries"),
             )
         except SnapshotError as e:
+            guard.release()
             return ctx.err(422, "validation_failed", str(e), request)
 
         snapshot = result["snapshot"]

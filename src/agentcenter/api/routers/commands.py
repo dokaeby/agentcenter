@@ -407,6 +407,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             return guard.replay_response
         payload, err = _parse_json_body(body, request, ctx)
         if err is not None:
+            guard.release()
             return err
         assert payload is not None
         try:
@@ -419,6 +420,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 body=payload,
             )
         except results_svc.ResultsError as e:
+            guard.release()
             return _results_error(request, ctx, e)
         ctx._audit(
             request,
