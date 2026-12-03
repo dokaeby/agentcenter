@@ -1,6 +1,8 @@
 import { Fragment, useMemo, useState } from "react";
-import { useApi } from "../api/hooks";
+import { useApi, useCursorStack } from "../api/hooks";
 import type { Page } from "../api/metrics";
+import { dash, fmtTime } from "./common";
+import { Pager } from "./Pager";
 
 interface AuditItem {
   id: string;
@@ -50,18 +52,6 @@ const DECISION_SUGGESTIONS = [
 const ALLOW_DECISIONS = new Set(["approved", "allowed", "applied", "permit", "accepted"]);
 const DENY_DECISIONS = new Set(["denied", "rejected", "deny", "invalidated", "voided"]);
 
-function dash(value: string | number | null | undefined): string {
-  return value == null || value === "" ? "–" : String(value);
-}
-
-function fmtTime(iso: string | null | undefined): string {
-  if (!iso) return "–";
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime())
-    ? "–"
-    : date.toLocaleString("ko-KR", { hour12: false });
-}
-
 function pillClass(decision: string): string {
   const d = decision.toLowerCase();
   if (ALLOW_DECISIONS.has(d)) return "running";
@@ -88,10 +78,9 @@ export default function AuditPage() {
   const [action, setAction] = useState("");
   const [decision, setDecision] = useState("");
   const [search, setSearch] = useState("");
-  const [cursors, setCursors] = useState<string[]>([""]);
+  const { cursor, canPrev, push, pop, reset } = useCursorStack();
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
-  const cursor = cursors.at(-1) ?? "";
 
   const query = new URLSearchParams({ limit: String(LIMIT) });
   if (actorType) query.set("actor_type", actorType);
@@ -101,6 +90,21 @@ export default function AuditPage() {
   // 수동 갱신용 더미 파라미터 — 백엔드는 알 수 없는 쿼리 파라미터를 무시한다.
   if (refreshTick) query.set("refresh", String(refreshTick));
   const list = useApi<Page<AuditItem>>(`/api/v1/audit-logs?${query.toString()}`, POLL_MS);
+
+  const items = list.data?.items ?? [];
+  const next = list.data?.next_cursor ?? null;
+
+  /** 클라이언트측 필터 — 현재 페이지에 로드된 항목만 대상으로 한다.
+   *  서버 equality 필터가 아니므로 "로드된 페이지 내 검색"으로 표기한다. */
+  const filtered = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    if (!needle) return items;
+    return items.filter((item) =>
+      [item.action, item.actor_id, item.request_id, item.operation_id, item.reason, item.id]
+        .some((field) => (field ?? "").toLowerCase().includes(needle)),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- items는 data?.items ?? [] 파생
+  }, [list.data, search]);
 
   const denied = list.status === 401 || list.status === 403;
   if (denied) {
@@ -119,22 +123,6 @@ export default function AuditPage() {
       </div>
     );
   }
-
-  const items = list.data?.items ?? [];
-  const next = list.data?.next_cursor ?? null;
-
-  /** 클라이언트측 필터 — 현재 페이지에 로드된 항목만 대상으로 한다.
-   *  서버 equality 필터가 아니므로 "로드된 페이지 내 검색"으로 표기한다. */
-  const filtered = useMemo(() => {
-    const needle = search.trim().toLowerCase();
-    if (!needle) return items;
-    return items.filter((item) =>
-      [item.action, item.actor_id, item.request_id, item.operation_id, item.reason, item.id]
-        .some((field) => (field ?? "").toLowerCase().includes(needle)),
-    );
-  }, [items, search]);
-
-  const resetPage = () => setCursors([""]);
 
   return (
     <>
@@ -157,7 +145,7 @@ export default function AuditPage() {
             행위자 유형{" "}
             <select
               value={actorType}
-              onChange={(event) => { setActorType(event.target.value); resetPage(); }}
+              onChange={(event) => { setActorType(event.target.value); reset(); }}
               aria-label="행위자 유형 필터"
             >
               <option value="">전체</option>
@@ -171,7 +159,7 @@ export default function AuditPage() {
             <input
               list="audit-action-suggestions"
               value={action}
-              onChange={(event) => { setAction(event.target.value); resetPage(); }}
+              onChange={(event) => { setAction(event.target.value); reset(); }}
               placeholder="정확히 일치 (예: operation_created)"
               aria-label="행위 필터"
               style={{ width: 220 }}
@@ -182,7 +170,7 @@ export default function AuditPage() {
             <input
               list="audit-decision-suggestions"
               value={decision}
-              onChange={(event) => { setDecision(event.target.value); resetPage(); }}
+              onChange={(event) => { setDecision(event.target.value); reset(); }}
               placeholder="정확히 일치 (예: approved)"
               aria-label="결정 필터"
               style={{ width: 140 }}
@@ -208,21 +196,14 @@ export default function AuditPage() {
           >
             새로고침
           </button>
-          {(cursors.length > 1 || next) && (
-            <>
-              <button
-                disabled={cursors.length < 2 || list.loading}
-                onClick={() => setCursors(cursors.slice(0, -1))}
-              >
-                이전
-              </button>
-              <button
-                disabled={!next || list.loading}
-                onClick={() => { if (next) setCursors([...cursors, next]); }}
-              >
-                다음
-              </button>
-            </>
+          {(canPrev || next) && (
+            <Pager
+              canPrev={canPrev}
+              canNext={Boolean(next)}
+              loading={list.loading}
+              onPrev={pop}
+              onNext={() => push(next)}
+            />
           )}
         </div>
         <div className="panel-body">

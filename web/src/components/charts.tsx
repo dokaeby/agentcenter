@@ -120,6 +120,10 @@ export function StackedBars({
   const max = Math.max(1, ...labels.map((_, i) => daySum(i)));
   const slot = iw / (n - 1);
   const barW = Math.min(28, slot * 0.62);
+  // 마지막 막대 중심이 W-PAD_R에 놓이면 barW/2만큼 viewBox를 넘어
+  // 잘린다 — 슬롯을 barW만큼 안쪽으로 당겨 양 끝 막대가 모두 들어가게 한다.
+  const step = (iw - barW) / (n - 1);
+  const barX = (i: number) => PAD_L + barW / 2 + i * step;
   const y = (v: number) => PAD_T + ih - (v / max) * ih;
 
   return (
@@ -135,13 +139,13 @@ export function StackedBars({
       <path className="chart-axis" d={`M${PAD_L} ${PAD_T}V${y(0)}H${W - PAD_R}`} />
       {labels.map((l, i) =>
         l ? (
-          <text key={i} className="chart-axis-label" x={PAD_L + i * slot} y={H - 6} textAnchor="middle">
+          <text key={i} className="chart-axis-label" x={barX(i)} y={H - 6} textAnchor="middle">
             {l}
           </text>
         ) : null,
       )}
       {labels.map((_, i) => {
-        const cx = PAD_L + i * slot;
+        const cx = barX(i);
         let acc = 0;
         return series.map((s) => {
           const v = s.values[i] ?? 0;

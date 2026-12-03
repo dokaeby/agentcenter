@@ -1,7 +1,9 @@
-import { useRef, useState, type FormEvent } from "react";
-import { ApiError, apiPost } from "../api/client";
-import { useApi } from "../api/hooks";
+import { useState, type FormEvent } from "react";
+import { ApiError, apiErrorInfo, apiPatch, apiPost } from "../api/client";
+import { useApi, useCursorStack, useIdempotencyKeys } from "../api/hooks";
 import type { Page } from "../api/metrics";
+import { dash, fmtTime } from "./common";
+import { Pager } from "./Pager";
 
 interface Machine {
   id: string;
@@ -26,36 +28,23 @@ interface Project {
   updated_at: string;
 }
 
-/** PATCH는 client.ts에 없어 로컬에서 동일 규약으로 구현한다. */
-async function apiPatch<T>(path: string, body: unknown, idempotencyKey: string): Promise<T> {
-  const res = await fetch(path, {
-    method: "PATCH",
-    credentials: "same-origin",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      "Idempotency-Key": idempotencyKey,
-    },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(8000),
-  });
-  if (!res.ok) throw new ApiError(res.status, `PATCH ${path} -> HTTP ${res.status}`);
-  return (await res.json()) as T;
-}
-
 interface WriteMessage {
   status: number;
   text: string;
 }
 
 function writeMessage(error: unknown, fallback: string): WriteMessage {
-  if (error instanceof ApiError) {
-    if (error.status === 401) return { status: 401, text: "로그인이 필요합니다." };
-    if (error.status === 403) return { status: 403, text: "operator 권한이 필요합니다." };
-    if (error.status === 409) return { status: 409, text: "다른 곳에서 먼저 수정되었습니다. 최신 목록을 다시 불러옵니다." };
-    return { status: error.status, text: `${fallback} (HTTP ${error.status})` };
-  }
-  return { status: 0, text: `${fallback}. 네트워크 연결을 확인하세요.` };
+  const info = apiErrorInfo(error, {
+    conflict: "다른 곳에서 먼저 수정되었습니다. 최신 목록을 다시 불러옵니다.",
+    forbidden: "operator 권한이 필요합니다.",
+    auth: "로그인이 필요합니다.",
+    fallback,
+  });
+  if (info.kind !== "other") return { status: info.status, text: info.text };
+  // 이 페이지는 422/404 등 나머지 상태도 상태코드+HTTP 표기로 구분한다.
+  return error instanceof ApiError
+    ? { status: info.status, text: `${fallback} (HTTP ${info.status})` }
+    : { status: 0, text: `${fallback}. 네트워크 연결을 확인하세요.` };
 }
 
 const MACHINE_LIMIT = 50;
@@ -67,18 +56,6 @@ const DEVICE_TYPES = ["desktop", "mobile", "server"] as const;
 const PROJECT_STATUS_LABELS: Record<string, string> = {
   active: "활성", suspended: "중지", archived: "보관",
 };
-
-function dash(value: string | number | null | undefined): string {
-  return value == null || value === "" ? "–" : String(value);
-}
-
-function fmtTime(iso: string | null | undefined): string {
-  if (!iso) return "–";
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime())
-    ? "–"
-    : date.toLocaleString("ko-KR", { hour12: false });
-}
 
 /** 프로젝트 상태 → 기존 pill 톤. */
 function projectPillClass(status: string): string {
@@ -107,7 +84,8 @@ function WriteNotice({ message }: { message: WriteMessage | null }) {
 }
 
 export default function InfraPage() {
-  const [machineCursors, setMachineCursors] = useState<string[]>([""]);
+  const { cursor, canPrev, push, pop } = useCursorStack();
+  const { idemKeyFor, release } = useIdempotencyKeys();
   const [editing, setEditing] = useState<Machine | null>(null);
   const [draft, setDraft] = useState({ name: "", os: "", os_version: "", device_type: "desktop", project_ids: [] as string[] });
   const [busy, setBusy] = useState(false);
@@ -117,20 +95,7 @@ export default function InfraPage() {
   const [projectName, setProjectName] = useState("");
   const [projectBusy, setProjectBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
-  // 같은 본문의 재시도는 같은 Idempotency-Key를 재사용해 응답 유실 시
-  // 중복 생성을 막는다. 본문이 바뀌거나 성공하면 새 키를 발급한다.
-  const idemKeys = useRef(new Map<string, { body: string; key: string }>());
-  const idemKeyFor = (slot: string, body: unknown): string => {
-    const json = JSON.stringify(body);
-    const cur = idemKeys.current.get(slot);
-    if (cur && cur.body === json) return cur.key;
-    const next = { body: json, key: crypto.randomUUID() };
-    idemKeys.current.set(slot, next);
-    return next.key;
-  };
-
   const machineQuery = new URLSearchParams({ limit: String(MACHINE_LIMIT) });
-  const cursor = machineCursors.at(-1) ?? "";
   if (cursor) machineQuery.set("cursor", cursor);
   machineQuery.set("r", String(refresh));
   const machines = useApi<Page<Machine>>(`/api/v1/machines?${machineQuery.toString()}`, POLL_MS);
@@ -156,6 +121,10 @@ export default function InfraPage() {
   const machineNext = machines.data?.next_cursor ?? null;
   const projectItems = projects.data?.items ?? [];
   const projectNames = new Map(projectItems.map((p) => [p.id, p.name]));
+  // PATCH는 active 프로젝트만 허용(_validate_project_ids) — 비활성은
+  // 선택지에서 제외하되 이름 매핑에는 남겨 기존 scope 표시를 유지한다.
+  const activeProjects = projectItems.filter((p) => p.status === "active");
+  const activeProjectIds = new Set(activeProjects.map((p) => p.id));
 
   function scopeLabel(machine: Machine): string {
     if (!machine.project_scope.length) return "–";
@@ -164,14 +133,24 @@ export default function InfraPage() {
 
   function startEdit(machine: Machine) {
     setEditing(machine);
+    // 비활성 프로젝트는 서버가 404로 거부 — draft에서 미리 제외한다.
+    // 프로젝트 목록 미로드 시에는 판정할 수 없으므로 원래 범위를 유지한다.
+    const kept = projects.data
+      ? machine.project_scope.filter((id) => activeProjectIds.has(id))
+      : [...machine.project_scope];
+    const stripped = machine.project_scope.length - kept.length;
     setDraft({
       name: machine.name,
       os: machine.os,
       os_version: machine.os_version,
       device_type: machine.device_type || "desktop",
-      project_ids: [...machine.project_scope],
+      project_ids: kept,
     });
-    setEditMsg(null);
+    setEditMsg(
+      stripped > 0
+        ? { status: 200, text: `비활성 프로젝트 ${stripped}개가 범위에서 제외되었습니다` }
+        : null,
+    );
     setCreateMsg(null);
   }
 
@@ -201,7 +180,7 @@ export default function InfraPage() {
         patchBody,
         idemKeyFor(`machine-patch-${editing.id}`, patchBody),
       );
-      idemKeys.current.delete(`machine-patch-${editing.id}`);
+      release(`machine-patch-${editing.id}`);
       setEditing(null);
       setCreateMsg({ status: 200, text: "머신 정보를 저장했습니다." });
       setRefresh((n) => n + 1);
@@ -240,7 +219,7 @@ export default function InfraPage() {
       await apiPost<Machine>("/api/v1/machines", body, {
         idempotencyKey: idemKeyFor("machine-create", body),
       });
-      idemKeys.current.delete("machine-create");
+      release("machine-create");
       form.reset();
       setCreateMsg({ status: 201, text: "머신을 등록했습니다." });
       setRefresh((n) => n + 1);
@@ -265,7 +244,7 @@ export default function InfraPage() {
       await apiPost<Project>("/api/v1/projects", body, {
         idempotencyKey: idemKeyFor("project-create", body),
       });
-      idemKeys.current.delete("project-create");
+      release("project-create");
       setProjectName("");
       setProjectMsg({ status: 201, text: "프로젝트를 등록했습니다." });
       setRefresh((n) => n + 1);
@@ -288,21 +267,14 @@ export default function InfraPage() {
           <h2>머신 목록 <small>– 등록된 실행 머신</small></h2>
         </header>
         <div className="work-controls">
-          {(machineCursors.length > 1 || machineNext) && (
-            <>
-              <button
-                disabled={machineCursors.length < 2 || machines.loading}
-                onClick={() => setMachineCursors(machineCursors.slice(0, -1))}
-              >
-                이전
-              </button>
-              <button
-                disabled={!machineNext || machines.loading}
-                onClick={() => { if (machineNext) setMachineCursors([...machineCursors, machineNext]); }}
-              >
-                다음
-              </button>
-            </>
+          {(canPrev || machineNext) && (
+            <Pager
+              canPrev={canPrev}
+              canNext={Boolean(machineNext)}
+              loading={machines.loading}
+              onPrev={pop}
+              onNext={() => push(machineNext)}
+            />
           )}
         </div>
         <div className="panel-body">
@@ -367,7 +339,7 @@ export default function InfraPage() {
             <label>
               프로젝트{" "}
               <select name="project_ids" multiple size={3} aria-label="프로젝트 범위" style={{ minWidth: 140 }}>
-                {projectItems.map((p) => (
+                {activeProjects.map((p) => (
                   <option key={p.id} value={p.id}>{p.name}</option>
                 ))}
               </select>
@@ -425,7 +397,7 @@ export default function InfraPage() {
                   aria-label="프로젝트 범위"
                   style={{ minWidth: 140 }}
                 >
-                  {projectItems.map((p) => (
+                  {activeProjects.map((p) => (
                     <option key={p.id} value={p.id}>{p.name}</option>
                   ))}
                 </select>

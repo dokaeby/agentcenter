@@ -19,7 +19,8 @@ import AuditPage from "./components/AuditPage";
 import InfraPage from "./components/InfraPage";
 import { Icon } from "./components/icons";
 import { active, terminal, useDashboardMetrics, type Agent, type Page } from "./api/metrics";
-import { useApi } from "./api/hooks";
+import { useApi, useCursorStack } from "./api/hooks";
+import { Pager } from "./components/Pager";
 import type { ObservabilityEvent } from "./hooks/useEventStream";
 import type { EventRow } from "./components/EventStream";
 import { MOCK_AGENTS, MOCK_EVENTS, MOCK_WORK } from "./api/mock";
@@ -45,7 +46,8 @@ export default function App() {
   const [live, setLive] = useState(true);
   const [hours, setHours] = useState(24);
   const [dialog, setDialog] = useState<"agents" | "events" | "alerts" | null>(null);
-  const data = useDashboardMetrics(mode === "1", live, hours);
+  // 대시보드/다이얼로그가 보일 때만 지표 폴링·이벤트 스트림을 켠다.
+  const data = useDashboardMetrics(mode === "1", live, hours, view === "dashboard" || dialog !== null);
   const accessError = [data.agents.status, data.runs.status, data.history.status].includes(401);
   const demo = mode === "1" || (mode === null && accessError);
   const agents = data.agents.data?.items ?? [];
@@ -88,15 +90,18 @@ export default function App() {
       <aside className="sidebar">
         <nav aria-label="주요 메뉴">
           <a href="#" className={view === "dashboard" ? "selected" : ""} aria-current={view === "dashboard" ? "page" : undefined}><Icon name="layers" />관제센터</a>
-          <a href="#usage" className={`nav-sub${view === "usage" ? " selected" : ""}`} aria-current={view === "usage" ? "page" : undefined}><Icon name="dollar" size={18} />토큰 사용량</a>
+          <p className="nav-group">실행 관측</p>
           <a href="#runs" className={`nav-sub${view === "runs" ? " selected" : ""}`} aria-current={view === "runs" ? "page" : undefined}><Icon name="play" size={18} />실행 내역</a>
-          <a href="#approvals" className={`nav-sub${view === "approvals" ? " selected" : ""}`} aria-current={view === "approvals" ? "page" : undefined}><Icon name="check" size={18} />승인 센터</a>
-          <a href="#monitor" className={`nav-sub${view === "monitor" ? " selected" : ""}`} aria-current={view === "monitor" ? "page" : undefined}><Icon name="latency" size={18} />실행 분석</a>
           <a href="#sessions" className={`nav-sub${view === "sessions" ? " selected" : ""}`} aria-current={view === "sessions" ? "page" : undefined}><Icon name="message" size={18} />세션</a>
+          <a href="#monitor" className={`nav-sub${view === "monitor" ? " selected" : ""}`} aria-current={view === "monitor" ? "page" : undefined}><Icon name="latency" size={18} />실행 분석</a>
+          <p className="nav-group">운영 관리</p>
+          <a href="#approvals" className={`nav-sub${view === "approvals" ? " selected" : ""}`} aria-current={view === "approvals" ? "page" : undefined}><Icon name="check" size={18} />승인 센터</a>
           <a href="#ops" className={`nav-sub${view === "ops" ? " selected" : ""}`} aria-current={view === "ops" ? "page" : undefined}><Icon name="refresh" size={18} />변경 운영</a>
-          <a href="#audit" className={`nav-sub${view === "audit" ? " selected" : ""}`} aria-current={view === "audit" ? "page" : undefined}><Icon name="code" size={18} />활동 로그</a>
           <a href="#infra" className={`nav-sub${view === "infra" ? " selected" : ""}`} aria-current={view === "infra" ? "page" : undefined}><Icon name="robot" size={18} />인프라</a>
-          <a href="#skills" className={view === "skills" ? "selected" : ""} aria-current={view === "skills" ? "page" : undefined}><Icon name="box" />스킬 매니저</a>
+          <a href="#audit" className={`nav-sub${view === "audit" ? " selected" : ""}`} aria-current={view === "audit" ? "page" : undefined}><Icon name="code" size={18} />활동 로그</a>
+          <p className="nav-group">자산 · 분석</p>
+          <a href="#usage" className={`nav-sub${view === "usage" ? " selected" : ""}`} aria-current={view === "usage" ? "page" : undefined}><Icon name="dollar" size={18} />토큰 사용량</a>
+          <a href="#skills" className={`nav-sub${view === "skills" ? " selected" : ""}`} aria-current={view === "skills" ? "page" : undefined}><Icon name="box" size={18} />스킬 매니저</a>
           <a href="#radar" className={`nav-sub${view === "radar" ? " selected" : ""}`} aria-current={view === "radar" ? "page" : undefined}><Icon name="search" size={18} />Skill Radar</a>
         </nav>
       </aside>
@@ -153,8 +158,7 @@ export default function App() {
 function DashboardDetails({ kind, demo, agents, events, hours, firstCursor }: {
   kind: "agents" | "events"; demo: boolean; agents: Agent[]; events: EventRow[]; hours: number; firstCursor?: string | null;
 }) {
-  const [cursors, setCursors] = useState<string[]>([""]);
-  const cursor = cursors.at(-1);
+  const { cursor, canPrev, push, pop } = useCursorStack();
   const { data, loading, error } = useApi<Page<Agent | ObservabilityEvent>>(
     cursor ? `/api/v1/${kind}?limit=200&cursor=${encodeURIComponent(cursor)}` : null, false,
   );
@@ -170,9 +174,8 @@ function DashboardDetails({ kind, demo, agents, events, hours, firstCursor }: {
       : kind === "agents" ? <AgentStatus demo={demo} agents={cursor ? page.filter((item): item is Agent => "connection_state" in item) : agents} />
       : <EventStream events={cursor ? oldEvents.map(toEventRow) : events} />}
     {demo && kind === "agents" && <p className="empty">목업에 포함된 에이전트 {MOCK_AGENTS.length}개</p>}
-    {!demo && (cursors.length > 1 || next) && <div className="work-controls">
-      <button disabled={cursors.length < 2 || loading} onClick={() => setCursors(cursors.slice(0, -1))}>이전</button>
-      <button disabled={!next || loading} onClick={() => { if (next) setCursors([...cursors, next]); }}>다음</button>
+    {!demo && (canPrev || next) && <div className="work-controls">
+      <Pager canPrev={canPrev} canNext={Boolean(next)} loading={loading} onPrev={pop} onNext={() => push(next)} />
     </div>}
   </>;
 }

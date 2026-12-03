@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { useApi } from "../api/hooks";
+import { useApi, useCursorStack } from "../api/hooks";
 import type { Page } from "../api/metrics";
 import { Icon } from "./icons";
+import { Pager } from "./Pager";
 
 const columns = ["스킬", "제공자", "버전", "라이선스", "설명"];
 
@@ -15,9 +16,9 @@ interface Asset {
 }
 
 export default function SkillManager() {
-  const [search, setSearch] = useState({ query: "", cursors: [""] });
-  const cursor = search.cursors.at(-1) ?? "";
-  const params = new URLSearchParams({ type: "skill", query: search.query, limit: "30" });
+  const [query, setQuery] = useState("");
+  const { cursor, canPrev, push, pop, reset } = useCursorStack();
+  const params = new URLSearchParams({ type: "skill", query, limit: "30" });
   if (cursor) params.set("cursor", cursor);
   const { data, loading, error, status } = useApi<Page<Asset>>(`/api/v1/assets?${params}`, false);
   const next = data?.next_cursor;
@@ -28,7 +29,8 @@ export default function SkillManager() {
       <div className="panel-body">
         <form className="work-controls" onSubmit={(event) => {
           event.preventDefault();
-          setSearch({ query: String(new FormData(event.currentTarget).get("query") ?? "").trim(), cursors: [""] });
+          setQuery(String(new FormData(event.currentTarget).get("query") ?? "").trim());
+          reset();
         }}>
           <label className="search"><Icon name="search" size={16} /><input name="query" aria-label="스킬 검색" placeholder="스킬 검색" /></label>
           <button type="submit">검색</button>
@@ -44,8 +46,14 @@ export default function SkillManager() {
             </tr>)}</tbody>
           </table> : <p className="empty">검색 결과가 없습니다.</p>}
         <div className="work-controls">
-          <button disabled={loading || search.cursors.length === 1} onClick={() => setSearch({ ...search, cursors: search.cursors.slice(0, -1) })}>이전</button>
-          <button disabled={loading || error || !next} onClick={() => { if (next) setSearch({ ...search, cursors: [...search.cursors, next] }); }}>다음</button>
+          {/* 다음 버튼은 오류 시에도 비활성 — canNext에 error를 반영한다. */}
+          <Pager
+            canPrev={canPrev}
+            canNext={Boolean(next) && !error}
+            loading={loading}
+            onPrev={pop}
+            onNext={() => push(next)}
+          />
         </div>
       </div>
     </section>

@@ -1,52 +1,17 @@
 import { useState } from "react";
 import { useApi } from "../api/hooks";
-import { type Agent, type Page } from "../api/metrics";
+import { active, terminal, type Agent, type Page } from "../api/metrics";
+import type { EventView, RunView } from "../api/types";
+import {
+  dash,
+  fmtTime,
+  modelOf,
+  RUN_STATUSES,
+  RUN_STATUS_LABELS,
+  runPillClass,
+} from "./common";
 import { StackedBars } from "./charts";
 import { Icon } from "./icons";
-
-interface RunView {
-  id: string;
-  session_id: string | null;
-  session_external_id: string | null;
-  external_run_id: string | null;
-  project_id: string | null;
-  agent_id: string | null;
-  machine_id: string | null;
-  client_name: string | null;
-  requested_model: string | null;
-  response_model: string | null;
-  model_evidence: string | null;
-  status: string;
-  last_observed_at: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-interface EventView {
-  id: string;
-  type: string;
-  occurred_at: string | null;
-  received_at: string | null;
-  run_id: string | null;
-  resolved_run_id: string | null;
-  session_id: string | null;
-  payload: Record<string, unknown>;
-  receive_cursor: number;
-}
-
-const RUN_STATUSES = [
-  "unknown", "idle", "queued", "running", "waiting_input",
-  "waiting_approval", "completed", "failed", "cancelled",
-] as const;
-
-const STATUS_LABELS: Record<string, string> = {
-  unknown: "알 수 없음", idle: "유휴", queued: "대기", running: "실행 중",
-  waiting_input: "입력 대기", waiting_approval: "승인 대기",
-  completed: "완료", failed: "실패", cancelled: "취소됨",
-};
-
-const TERMINAL = new Set(["completed", "failed", "cancelled"]);
-const ACTIVE = new Set(["running", "waiting_input", "waiting_approval"]);
 
 const POLL_MS = 30000;
 const PERIODS = {
@@ -58,32 +23,8 @@ type Period = keyof typeof PERIODS;
 
 const PALETTE = ["#099fff", "#ce7ff3", "#00dd9c", "#e2a354", "#f26d7d", "#7cc4ff", "#b78cff", "#5ee0b0"];
 
-function dash(value: string | number | null | undefined): string {
-  return value == null || value === "" ? "–" : String(value);
-}
-
-function fmtTime(iso: string | null | undefined): string {
-  if (!iso) return "–";
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime())
-    ? "–"
-    : date.toLocaleString("ko-KR", { hour12: false });
-}
-
 function pct(part: number, total: number): string {
   return total > 0 ? `${((part / total) * 100).toFixed(1)}%` : "–";
-}
-
-function modelOf(run: RunView): string {
-  return run.response_model || run.requested_model || "미확인";
-}
-
-function pillClass(status: string): string {
-  if (status === "running") return "running";
-  if (status === "waiting_input" || status === "waiting_approval") return "waiting";
-  if (status === "completed" || status === "cancelled") return "end";
-  if (status === "failed") return "planning";
-  return "start";
 }
 
 /** ISO 문자열의 파싱 가능 시각(ms). 파싱 불가/누락은 null — 0으로 위장하지 않는다. */
@@ -140,10 +81,10 @@ export default function MonitorPage() {
   const totalRuns = runItems.length;
   const statusCounts = new Map<string, number>();
   for (const r of runItems) statusCounts.set(r.status, (statusCounts.get(r.status) ?? 0) + 1);
-  const terminalCount = runItems.filter((r) => TERMINAL.has(r.status)).length;
+  const terminalCount = runItems.filter((r) => terminal.has(r.status)).length;
   const failedCount = statusCounts.get("failed") ?? 0;
   const cancelledCount = statusCounts.get("cancelled") ?? 0;
-  const activeCount = runItems.filter((r) => ACTIVE.has(r.status)).length;
+  const activeCount = runItems.filter((r) => active.has(r.status)).length;
   const failureRate = terminalCount > 0 ? failedCount / terminalCount : null;
 
   const orderedStatuses = [
@@ -158,11 +99,11 @@ export default function MonitorPage() {
 
   const modelMap = new Map<string, ModelAgg>();
   for (const r of runItems) {
-    const key = modelOf(r);
+    const key = modelOf(r, "미확인");
     const agg = modelMap.get(key) ?? { total: 0, completed: 0, terminal: 0, failed: 0, lastSeen: null };
     agg.total += 1;
     if (r.status === "completed") agg.completed += 1;
-    if (TERMINAL.has(r.status)) agg.terminal += 1;
+    if (terminal.has(r.status)) agg.terminal += 1;
     if (r.status === "failed") agg.failed += 1;
     const seen = r.last_observed_at || r.updated_at;
     if (seen && (agg.lastSeen == null || (timeMs(seen) ?? 0) > (timeMs(agg.lastSeen) ?? 0))) agg.lastSeen = seen;
@@ -175,7 +116,7 @@ export default function MonitorPage() {
     const key = r.client_name || "미확인";
     const agg = clientMap.get(key) ?? { total: 0, active: 0, failed: 0 };
     agg.total += 1;
-    if (ACTIVE.has(r.status)) agg.active += 1;
+    if (active.has(r.status)) agg.active += 1;
     if (r.status === "failed") agg.failed += 1;
     clientMap.set(key, agg);
   }
@@ -297,8 +238,8 @@ export default function MonitorPage() {
                       return (
                         <tr key={s}>
                           <td>
-                            <span className={`pill ${pillClass(s)}`}>
-                              {STATUS_LABELS[s] ?? s}
+                            <span className={`pill ${runPillClass(s)}`}>
+                              {RUN_STATUS_LABELS[s] ?? s}
                             </span>
                           </td>
                           <td className="num">{count}</td>
@@ -346,15 +287,15 @@ export default function MonitorPage() {
                       {recentFailed.map((r) => (
                         <tr key={r.id}>
                           <td>
-                            <span className={`pill ${pillClass(r.status)}`}>
-                              {STATUS_LABELS[r.status] ?? r.status}
+                            <span className={`pill ${runPillClass(r.status)}`}>
+                              {RUN_STATUS_LABELS[r.status] ?? r.status}
                             </span>
                           </td>
                           <td title={r.external_run_id ?? r.id}>
                             {dash(r.external_run_id) !== "–" ? r.external_run_id : r.id}
                           </td>
                           <td>{dash(r.client_name)}</td>
-                          <td title={modelOf(r)}>{modelOf(r)}</td>
+                          <td title={modelOf(r, "미확인")}>{modelOf(r, "미확인")}</td>
                           <td style={{ whiteSpace: "nowrap" }}>{fmtTime(r.last_observed_at || r.updated_at)}</td>
                         </tr>
                       ))}

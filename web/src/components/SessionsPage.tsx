@@ -1,6 +1,15 @@
 import { useState } from "react";
-import { useApi } from "../api/hooks";
-import type { Page } from "../api/metrics";
+import { useApi, useCursorStack } from "../api/hooks";
+import type { Page, RunView } from "../api/types";
+import {
+  dash,
+  FieldTable,
+  fmtTime,
+  modelOf,
+  RUN_STATUS_LABELS,
+  runPillClass,
+} from "./common";
+import { Pager } from "./Pager";
 
 interface SessionView {
   id: string;
@@ -18,32 +27,11 @@ interface SessionView {
   updated_at: string;
 }
 
-interface RunView {
-  id: string;
-  session_id: string | null;
-  session_external_id: string | null;
-  external_run_id: string | null;
-  project_id: string | null;
-  client_name: string | null;
-  requested_model: string | null;
-  response_model: string | null;
-  status: string;
-  last_observed_at: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
 const SESSION_STATUSES = [
   { value: "", label: "전체" },
   { value: "active", label: "활성" },
   { value: "ended", label: "종료" },
 ] as const;
-
-const RUN_STATUS_LABELS: Record<string, string> = {
-  unknown: "알 수 없음", idle: "유휴", queued: "대기", running: "실행 중",
-  waiting_input: "입력 대기", waiting_approval: "승인 대기",
-  completed: "완료", failed: "실패", cancelled: "취소됨",
-};
 
 const SESSION_STATUS_LABELS: Record<string, string> = {
   active: "활성", ended: "종료",
@@ -52,25 +40,10 @@ const SESSION_STATUS_LABELS: Record<string, string> = {
 const LIMIT = 50;
 const POLL_MS = 15000;
 
-function dash(value: string | number | null | undefined): string {
-  return value == null || value === "" ? "–" : String(value);
-}
-
-function fmtTime(iso: string | null | undefined): string {
-  if (!iso) return "–";
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime())
-    ? "–"
-    : date.toLocaleString("ko-KR", { hour12: false });
-}
-
-/** 상태 → 기존 pill 톤. RunsPage와 동일 규칙. */
-function pillClass(status: string): string {
-  if (status === "running") return "running";
-  if (status === "waiting_input" || status === "waiting_approval") return "waiting";
-  if (status === "completed" || status === "cancelled" || status === "ended") return "end";
-  if (status === "failed") return "planning";
-  return "start"; // queued / idle / unknown / active
+/** 세션 상태 → pill 톤. 'ended'는 run 상태에 없는 세션 전용 값이라
+ *  runPillClass에 위임하되 여기서만 end로 매핑한다. */
+function sessionPillClass(status: string): string {
+  return status === "ended" ? "end" : runPillClass(status);
 }
 
 function sessionLabel(session: SessionView): string {
@@ -81,32 +54,12 @@ function agentLabel(session: SessionView): string {
   return session.display_name || session.client_name || "–";
 }
 
-function modelOf(run: RunView): string {
-  return run.response_model || run.requested_model || "–";
-}
-
-function FieldTable({ rows }: { rows: [string, string][] }) {
-  return (
-    <table className="usage-table">
-      <tbody>
-        {rows.map(([label, value]) => (
-          <tr key={label}>
-            <th style={{ width: "34%" }}>{label}</th>
-            <td style={{ overflowWrap: "anywhere" }}>{value}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
-
 export default function SessionsPage() {
   const [status, setStatus] = useState("");
   const [clientDraft, setClientDraft] = useState("");
   const [clientName, setClientName] = useState("");
-  const [cursors, setCursors] = useState<string[]>([""]);
+  const { cursor, canPrev, push, pop, reset } = useCursorStack();
   const [selected, setSelected] = useState<SessionView | null>(null);
-  const cursor = cursors.at(-1) ?? "";
 
   const query = new URLSearchParams({ limit: String(LIMIT) });
   if (status) query.set("status", status);
@@ -138,6 +91,9 @@ export default function SessionsPage() {
   const items = list.data?.items ?? [];
   const next = list.data?.next_cursor ?? null;
   const runItems = runs.data?.items ?? [];
+  // 선택 시점의 스냅샷은 오래될 수 있다 — 최신 목록의 행으로 갱신하되
+  // 목록에서 사라진 경우(다른 페이지/필터)는 마지막 스냅샷을 유지한다.
+  const current = items.find((s) => s.id === selected?.id) ?? selected;
 
   return (
     <>
@@ -157,7 +113,7 @@ export default function SessionsPage() {
               value={status}
               onChange={(event) => {
                 setStatus(event.target.value);
-                setCursors([""]);
+                reset();
               }}
               aria-label="상태 필터"
             >
@@ -170,7 +126,7 @@ export default function SessionsPage() {
             onSubmit={(event) => {
               event.preventDefault();
               setClientName(clientDraft.trim());
-              setCursors([""]);
+              reset();
             }}
           >
             <label>
@@ -185,21 +141,14 @@ export default function SessionsPage() {
             </label>
             <button type="submit">적용</button>
           </form>
-          {(cursors.length > 1 || next) && (
-            <>
-              <button
-                disabled={cursors.length < 2 || list.loading}
-                onClick={() => setCursors(cursors.slice(0, -1))}
-              >
-                이전
-              </button>
-              <button
-                disabled={!next || list.loading}
-                onClick={() => { if (next) setCursors([...cursors, next]); }}
-              >
-                다음
-              </button>
-            </>
+          {(canPrev || next) && (
+            <Pager
+              canPrev={canPrev}
+              canNext={Boolean(next)}
+              loading={list.loading}
+              onPrev={pop}
+              onNext={() => push(next)}
+            />
           )}
         </div>
         <div className="panel-body">
@@ -238,7 +187,7 @@ export default function SessionsPage() {
                     <td title={item.client_name ?? ""}>{agentLabel(item)}</td>
                     <td>{dash(item.project_id)}</td>
                     <td>
-                      <span className={`pill ${pillClass(item.status)}`}>
+                      <span className={`pill ${sessionPillClass(item.status)}`}>
                         {SESSION_STATUS_LABELS[item.status] ?? item.status}
                       </span>
                     </td>
@@ -256,29 +205,29 @@ export default function SessionsPage() {
         </div>
       </section>
 
-      {selected && (
+      {current && (
         <section className="panel">
           <header className="panel-head">
             <h2>
-              세션 상세 <small>– {sessionLabel(selected)}</small>
+              세션 상세 <small>– {sessionLabel(current)}</small>
             </h2>
             <button className="panel-link" onClick={() => setSelected(null)}>닫기</button>
           </header>
           <div className="panel-body">
             <h3 style={{ fontSize: 14, margin: "8px 0 4px" }}>세션 정보</h3>
             <FieldTable rows={[
-              ["내부 ID", selected.id],
-              ["외부 세션 ID", dash(selected.external_session_id)],
-              ["에이전트", agentLabel(selected)],
-              ["클라이언트", dash(selected.client_name)],
-              ["머신", dash(selected.machine_id)],
-              ["프로젝트", dash(selected.project_id)],
-              ["상태", SESSION_STATUS_LABELS[selected.status] ?? selected.status],
-              ["실행 수", dash(selected.run_count)],
-              ["시작", fmtTime(selected.started_at)],
-              ["종료", fmtTime(selected.ended_at)],
-              ["생성", fmtTime(selected.created_at)],
-              ["수정", fmtTime(selected.updated_at)],
+              ["내부 ID", current.id],
+              ["외부 세션 ID", dash(current.external_session_id)],
+              ["에이전트", agentLabel(current)],
+              ["클라이언트", dash(current.client_name)],
+              ["머신", dash(current.machine_id)],
+              ["프로젝트", dash(current.project_id)],
+              ["상태", SESSION_STATUS_LABELS[current.status] ?? current.status],
+              ["실행 수", dash(current.run_count)],
+              ["시작", fmtTime(current.started_at)],
+              ["종료", fmtTime(current.ended_at)],
+              ["생성", fmtTime(current.created_at)],
+              ["수정", fmtTime(current.updated_at)],
             ]} />
 
             <h3 style={{ fontSize: 14, margin: "12px 0 4px" }}>
@@ -304,7 +253,7 @@ export default function SessionsPage() {
                   {runItems.map((run) => (
                     <tr key={run.id}>
                       <td>
-                        <span className={`pill ${pillClass(run.status)}`}>
+                        <span className={`pill ${runPillClass(run.status)}`}>
                           {RUN_STATUS_LABELS[run.status] ?? run.status}
                         </span>
                       </td>

@@ -125,6 +125,8 @@ def register(app: FastAPI, ctx: Any) -> None:
                 expected_version=expected_version,
             )
         except ApprovalError as e:
+            # claim만 된 pending 행을 해제 — 같은 키 재시도가 409로 막히지 않게.
+            guard.release()
             return _approval_error(request, ctx, e)
         resp = approval_to_json(updated)
         # actor separation — 요청자(requested_by)와 결정자(decided_by)를

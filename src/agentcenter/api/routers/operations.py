@@ -293,6 +293,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 merge_proposal_id=str(payload.get("merge_proposal_id") or ""),
             )
         except OperationError as e:
+            guard.release()
             return _op_error(request, ctx, e)
         operation = result["operation"]
         targets = result["targets"]
@@ -433,6 +434,7 @@ def register(app: FastAPI, ctx: Any) -> None:
         try:
             result = request_scan(store, organization_id=scope.org_id, operation_id=operation_id)
         except OperationError as e:
+            guard.release()
             return _op_error(request, ctx, e)
         operation = result["operation"]
         job = result["job"]
@@ -506,6 +508,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 requested_by=principal_id(scope),
             )
         except ApprovalError as e:
+            guard.release()
             return _approval_error(request, ctx, e)
         resp = approval_to_json(approval)
         resp["created"] = created
@@ -608,6 +611,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 },
                 operation_id=operation_id,
             )
+            guard.release()
             return _dispatch_error(request, ctx, e)
         operation = result["operation"]
         approval = result["approval"]
@@ -660,6 +664,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 request_id=str(getattr(request.state, "request_id", "") or ""),
             )
         except OperationError as e:
+            guard.release()
             return _op_error(request, ctx, e)
         operation = result["operation"]
         resp = {
@@ -809,6 +814,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 },
                 operation_id=operation_id,
             )
+            guard.release()
             return _recovery_error(request, ctx, e)
         audit_svc.record(
             store,
@@ -859,6 +865,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 request_id=str(getattr(request.state, "request_id", "") or ""),
             )
         except OperationError as e:
+            guard.release()
             return _op_error(request, ctx, e)
         operation = result["operation"]
         targets = result["targets"]

@@ -1,7 +1,12 @@
-import { useRef, useState } from "react";
-import { apiPost, ApiError } from "../api/client";
-import { useApi } from "../api/hooks";
+import { useEffect, useState } from "react";
+import { apiErrorInfo, apiPost } from "../api/client";
+import { useApi, useIdempotencyKeys } from "../api/hooks";
 import type { Page } from "../api/metrics";
+import type {
+  OperationDetail,
+  OperationListItem,
+} from "../api/types";
+import { DECISION_LABELS, dash, fmtTime, shortHash } from "./common";
 
 /** 변경 운영(Operations) — spec 003/004/006 변경 관리 백엔드의 운영 뷰.
  *
@@ -16,68 +21,6 @@ import type { Page } from "../api/metrics";
  * - 변경 계획 생성(POST /operations) — asset_version·targets 스키마가
  *   복잡해 별도 폼 설계가 필요(후속 작업).
  */
-
-interface OperationListItem {
-  id: string;
-  organization_id?: string;
-  action: string;
-  asset_version_id?: string;
-  merge_proposal_id?: string;
-  parent_operation_id?: string;
-  plan_hash: string;
-  status: string;
-  version: number | null;
-  created_by?: string;
-  created_at: string | null;
-  updated_at?: string | null;
-  expected_snapshot_id?: string;
-  target_count?: number;
-}
-
-interface OperationTarget {
-  id: string;
-  machine_id: string;
-  client_id: string;
-  project_id: string;
-  scope: string;
-  expected_snapshot_id?: string;
-  expected_configuration_hash?: string;
-  status: string;
-  before_ref: string;
-  after_ref: string;
-  result?: unknown;
-  created_at?: string | null;
-}
-
-interface ScanBrief {
-  id: string;
-  status: string;
-  risk: string;
-  completeness: string;
-  rule_version: string;
-  created_at: string | null;
-}
-
-interface Approval {
-  id: string;
-  operation_id: string;
-  purpose: string;
-  plan_hash: string;
-  expected_version: number | null;
-  decision: string;
-  requested_by: string;
-  decided_by: string;
-  expires_at: string;
-  decided_at: string | null;
-  created_at: string | null;
-}
-
-interface OperationDetail extends OperationListItem {
-  targets: OperationTarget[];
-  scan: ScanBrief | null;
-  approvals: Approval[];
-  recovery: { supported: boolean };
-}
 
 const POLL_MS = 15000;
 const LIST_LIMIT = 100;
@@ -123,14 +66,6 @@ const ACTION_LABELS: Record<string, string> = {
 
 const ACTIONS = Object.keys(ACTION_LABELS);
 
-const DECISION_LABELS: Record<string, string> = {
-  pending: "대기",
-  approved: "승인됨",
-  rejected: "거절됨",
-  expired: "만료",
-  invalidated: "무효화",
-};
-
 /** 상태 → 기존 pill 톤 (RunsPage 규칙 준용: terminal=보라 end, 실패=planning). */
 function statusPillClass(status: string): string {
   switch (status) {
@@ -171,60 +106,19 @@ const CANCELLABLE = new Set([
   "awaiting_approval",
   "applying",
   "verifying",
-  "rollback_pending",
 ]);
 const RETRYABLE = new Set(["failed", "partial", "cancelled", "blocked"]);
 const TERMINAL = new Set(["completed", "rolled_back"]);
 
-function fmtTs(iso: string | null | undefined): string {
-  if (!iso) return "–";
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime())
-    ? "–"
-    : d.toLocaleString("ko-KR", { hour12: false });
-}
-
-function dash(v: string | null | undefined): string {
-  return v ? v : "–";
-}
-
-function shortHash(hash: string | null | undefined): string {
-  const h = hash || "";
-  if (!h) return "–";
-  return h.length > 14 ? `${h.slice(0, 12)}…` : h;
-}
-
-function actionErrorMessage(err: unknown): {
-  kind: "conflict" | "forbidden" | "auth" | "other";
-  text: string;
-} {
-  if (err instanceof ApiError) {
-    if (err.status === 409) {
-      return {
-        kind: "conflict",
-        text: "작업 상태가 변경되었거나 전제 조건이 충족되지 않습니다. 최신 상태를 다시 불러옵니다.",
-      };
-    }
-    if (err.status === 403) {
-      return {
-        kind: "forbidden",
-        text: "이 작업을 수행할 권한이 없습니다. operator 역할이 필요합니다.",
-      };
-    }
-    if (err.status === 401) {
-      return { kind: "auth", text: "세션이 만료되었습니다. 다시 로그인하세요." };
-    }
-    if (err.status === 422) {
-      return { kind: "other", text: "요청 형식이 올바르지 않습니다(422)." };
-    }
-    if (err.status === 404) {
-      return { kind: "other", text: "작업을 찾을 수 없습니다(404)." };
-    }
-  }
-  return {
-    kind: "other",
-    text: "요청을 처리하지 못했습니다. 잠시 후 다시 시도하세요.",
-  };
+function actionErrorMessage(err: unknown) {
+  return apiErrorInfo(err, {
+    conflict: "작업 상태가 변경되었거나 전제 조건이 충족되지 않습니다. 최신 상태를 다시 불러옵니다.",
+    forbidden: "이 작업을 수행할 권한이 없습니다. operator 역할이 필요합니다.",
+    auth: "세션이 만료되었습니다. 다시 로그인하세요.",
+    invalid: "요청 형식이 올바르지 않습니다(422).",
+    notFound: "작업을 찾을 수 없습니다(404).",
+    fallback: "요청을 처리하지 못했습니다. 잠시 후 다시 시도하세요.",
+  });
 }
 
 export default function OperationsPage() {
@@ -352,8 +246,8 @@ export default function OperationsPage() {
                     >
                       {shortHash(op.plan_hash)}
                     </td>
-                    <td>{fmtTs(op.created_at)}</td>
-                    <td>{fmtTs(op.updated_at)}</td>
+                    <td>{fmtTime(op.created_at)}</td>
+                    <td>{fmtTime(op.updated_at)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -401,7 +295,7 @@ function OperationDetailPanel({
   // 같은 동작의 재시도는 같은 Idempotency-Key를 재사용한다 — 응답 유실 후
   // 재클릭이 서버에서 중복 실행(예: retry의 새 operation 생성)되지 않게.
   // 성공하면 키를 버려 다음 의도적 동작은 새 키를 받는다.
-  const idemKeys = useRef(new Map<string, string>());
+  const { idemKeyFor, release } = useIdempotencyKeys();
 
   const refresh = () => {
     setTick((t) => t + 1);
@@ -424,13 +318,8 @@ function OperationDetailPanel({
     setBusy(key);
     setNotice(null);
     try {
-      let idemKey = idemKeys.current.get(key);
-      if (!idemKey) {
-        idemKey = crypto.randomUUID();
-        idemKeys.current.set(key, idemKey);
-      }
-      await apiPost(path, body, { idempotencyKey: idemKey });
-      idemKeys.current.delete(key);
+      await apiPost(path, body, { idempotencyKey: idemKeyFor(key, body) });
+      release(key);
       setNotice({ ok: true, text: okText });
       setArmed(null);
       refresh();
@@ -445,6 +334,11 @@ function OperationDetailPanel({
 
   const d = detail.data;
   const status = d?.status ?? "";
+  // 상태가 폴링으로 바뀌면 이전 armed 확인 상태를 해제한다 — 버튼이
+  // 사라졌다 돌아와도 한 번의 클릭으로 파괴 동작이 실행되지 않게.
+  useEffect(() => {
+    setArmed(null);
+  }, [status]);
   const approvals = d?.approvals ?? [];
   const pendingApprovals = approvals.filter((a) => a.decision === "pending");
   const approvedApply = approvals.find(
@@ -624,8 +518,8 @@ function OperationDetailPanel({
                     ["병합 제안", dash(d.merge_proposal_id)],
                     ["예상 스냅샷", dash(d.expected_snapshot_id)],
                     ["생성자", dash(d.created_by)],
-                    ["생성", fmtTs(d.created_at)],
-                    ["수정", fmtTs(d.updated_at)],
+                    ["생성", fmtTime(d.created_at)],
+                    ["수정", fmtTime(d.updated_at)],
                   ] as [string, string][]
                 ).map(([label, value]) => (
                   <tr key={label}>
@@ -683,7 +577,7 @@ function OperationDetailPanel({
                       ["위험도", d.scan.risk || "–"],
                       ["완전성", d.scan.completeness || "–"],
                       ["규칙 버전", d.scan.rule_version || "–"],
-                      ["스캔 시각", fmtTs(d.scan.created_at)],
+                      ["스캔 시각", fmtTime(d.scan.created_at)],
                     ] as [string, string][]
                   ).map(([label, value]) => (
                     <tr key={label}>
@@ -732,8 +626,8 @@ function OperationDetailPanel({
                       </td>
                       <td>{dash(a.requested_by)}</td>
                       <td>{dash(a.decided_by)}</td>
-                      <td>{a.expires_at ? fmtTs(a.expires_at) : "–"}</td>
-                      <td>{a.decided_at ? fmtTs(a.decided_at) : "–"}</td>
+                      <td>{a.expires_at ? fmtTime(a.expires_at) : "–"}</td>
+                      <td>{a.decided_at ? fmtTime(a.decided_at) : "–"}</td>
                     </tr>
                   ))}
                 </tbody>

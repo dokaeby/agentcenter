@@ -1,7 +1,14 @@
-import { useRef, useState } from "react";
-import { apiPost, ApiError } from "../api/client";
-import { useApi } from "../api/hooks";
+import { useState } from "react";
+import { apiErrorInfo, apiPost } from "../api/client";
+import { useApi, useIdempotencyKeys } from "../api/hooks";
 import type { Page } from "../api/metrics";
+import type {
+  Approval,
+  OperationDetail,
+  OperationListItem,
+  RunView,
+} from "../api/types";
+import { DECISION_LABELS, fmtTime, shortHash } from "./common";
 
 /** 승인 센터 — 변경 작업(operation) 승인 결정 + 커넥터 관측 승인 대기.
  *
@@ -13,97 +20,6 @@ import type { Page } from "../api/metrics";
  *    로컬 결정 API가 없으므로 읽기 전용으로만 표시한다.
  */
 
-interface OperationListItem {
-  id: string;
-  organization_id?: string;
-  action: string;
-  asset_version_id?: string;
-  merge_proposal_id?: string;
-  parent_operation_id?: string;
-  plan_hash: string;
-  status: string;
-  version: number | null;
-  created_by?: string;
-  created_at: string | null;
-  updated_at?: string | null;
-  expected_snapshot_id?: string;
-  target_count?: number;
-}
-
-interface OperationTarget {
-  id: string;
-  machine_id: string;
-  client_id: string;
-  project_id: string;
-  scope: string;
-  status: string;
-}
-
-interface ScanBrief {
-  id: string;
-  status: string;
-  risk: string;
-  completeness: string;
-  rule_version: string;
-  created_at: string | null;
-}
-
-interface ScopeSnapshotTarget {
-  machine_id?: string;
-  client_id?: string;
-  project_id?: string;
-  scope?: string;
-}
-
-interface ScopeSnapshot {
-  action?: string;
-  asset_type?: string;
-  content_hash?: string;
-  plan_hash?: string;
-  targets?: ScopeSnapshotTarget[];
-}
-
-interface Approval {
-  id: string;
-  organization_id?: string;
-  operation_id: string;
-  purpose: string;
-  plan_hash: string;
-  expected_version: number | null;
-  decision: string;
-  requested_by: string;
-  decided_by: string;
-  expires_at: string;
-  decided_at: string | null;
-  scope_snapshot: ScopeSnapshot | null;
-  created_at: string | null;
-  updated_at?: string | null;
-}
-
-interface OperationDetail extends OperationListItem {
-  approvals: Approval[];
-  targets: OperationTarget[];
-  scan: ScanBrief | null;
-  recovery: { supported: boolean };
-}
-
-interface WaitingRun {
-  id: string;
-  session_id: string | null;
-  session_external_id: string | null;
-  external_run_id: string | null;
-  project_id: string | null;
-  agent_id: string | null;
-  machine_id: string | null;
-  client_name: string | null;
-  requested_model: string | null;
-  response_model: string | null;
-  status: string;
-  last_observed_at: string | null;
-  created_at: string | null;
-  updated_at?: string | null;
-}
-
 const POLL_MS = 15000;
 const OPS_LIMIT = 25;
 const RUNS_LIMIT = 50;
@@ -112,28 +28,6 @@ const ACTION_LABEL: Record<string, string> = {
   apply: "적용",
   rollback: "롤백",
 };
-
-const DECISION_LABEL: Record<string, string> = {
-  pending: "대기",
-  approved: "승인됨",
-  rejected: "거절됨",
-  expired: "만료",
-  invalidated: "무효화",
-};
-
-function fmtTs(iso: string | null | undefined): string {
-  if (!iso) return "–";
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime())
-    ? "–"
-    : d.toLocaleString("ko-KR", { hour12: false });
-}
-
-function shortHash(hash: string | null | undefined): string {
-  const h = hash || "";
-  if (!h) return "–";
-  return h.length > 14 ? `${h.slice(0, 12)}…` : h;
-}
 
 function approvalExpired(a: Approval): boolean {
   if (!a.expires_at) return false;
@@ -146,25 +40,14 @@ function scopeTargetCount(a: Approval): number | null {
   return Array.isArray(targets) ? targets.length : null;
 }
 
-function decisionErrorMessage(err: unknown): { kind: "conflict" | "forbidden" | "auth" | "other"; text: string } {
-  if (err instanceof ApiError) {
-    if (err.status === 409) {
-      return {
-        kind: "conflict",
-        text: "계획이 변경되었거나 이미 결정된 승인입니다. 최신 상태를 다시 불러옵니다.",
-      };
-    }
-    if (err.status === 403) {
-      return { kind: "forbidden", text: "승인 권한이 없습니다. approver 역할이 필요합니다." };
-    }
-    if (err.status === 401) {
-      return { kind: "auth", text: "세션이 만료되었습니다. 다시 로그인하세요." };
-    }
-    if (err.status === 422) {
-      return { kind: "other", text: "요청 형식이 올바르지 않습니다(422)." };
-    }
-  }
-  return { kind: "other", text: "결정 요청을 처리하지 못했습니다. 잠시 후 다시 시도하세요." };
+function decisionErrorMessage(err: unknown) {
+  return apiErrorInfo(err, {
+    conflict: "계획이 변경되었거나 이미 결정된 승인입니다. 최신 상태를 다시 불러옵니다.",
+    forbidden: "승인 권한이 없습니다. approver 역할이 필요합니다.",
+    auth: "세션이 만료되었습니다. 다시 로그인하세요.",
+    invalid: "요청 형식이 올바르지 않습니다(422).",
+    fallback: "결정 요청을 처리하지 못했습니다. 잠시 후 다시 시도하세요.",
+  });
 }
 
 export default function ApprovalsPage() {
@@ -175,12 +58,21 @@ export default function ApprovalsPage() {
     `/api/v1/operations?status=awaiting_approval&limit=${OPS_LIMIT}&_r=${listTick}`,
     POLL_MS,
   );
-  const runs = useApi<Page<WaitingRun>>(
+  // 롤백 준비(prepare)가 만든 purpose=rollback pending 승인도 같은
+  // 결정 엔드포인트로 처리한다 — rollback_pending 작업을 함께 조회하지
+  // 않으면 롤백 승인이 어느 화면에서도 결정될 수 없다.
+  const rollbackOps = useApi<Page<OperationListItem>>(
+    `/api/v1/operations?status=rollback_pending&limit=${OPS_LIMIT}&_r=${listTick}`,
+    POLL_MS,
+  );
+  const runs = useApi<Page<RunView>>(
     `/api/v1/runs?status=waiting_approval&limit=${RUNS_LIMIT}`,
     POLL_MS,
   );
 
-  const opItems = ops.data?.items ?? [];
+  const seen = new Set<string>();
+  const opItems = [...(ops.data?.items ?? []), ...(rollbackOps.data?.items ?? [])]
+    .filter((op) => (seen.has(op.id) ? false : (seen.add(op.id), true)));
   const runItems = runs.data?.items ?? [];
   const authStatus = ops.status === 401 || ops.status === 403 ? ops.status : runs.status;
 
@@ -209,9 +101,9 @@ export default function ApprovalsPage() {
           <small>{opItems.length ? `총 ${opItems.length}건` : ""}</small>
         </header>
         <div className="panel-body">
-          {ops.loading && !ops.data ? (
+          {(ops.loading || rollbackOps.loading) && !ops.data && !rollbackOps.data ? (
             <p className="empty" role="status">승인 대기 작업을 불러오는 중입니다.</p>
-          ) : ops.error && !ops.data ? (
+          ) : (ops.error || rollbackOps.error) && !ops.data && !rollbackOps.data ? (
             <p className="empty" role="status">승인 대기 작업을 불러오지 못했습니다.</p>
           ) : opItems.length === 0 ? (
             <p className="empty">
@@ -274,7 +166,7 @@ export default function ApprovalsPage() {
                     <td title={run.response_model || run.requested_model || ""}>
                       {run.response_model || run.requested_model || "–"}
                     </td>
-                    <td>{fmtTs(run.last_observed_at)}</td>
+                    <td>{fmtTime(run.last_observed_at)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -297,7 +189,7 @@ function OperationCard({
   const [tick, setTick] = useState(0);
   const detail = useApi<OperationDetail>(
     `/api/v1/operations/${encodeURIComponent(op.id)}?_r=${tick}`,
-    POLL_MS,
+    POLL_MS * 4,
   );
   const [busyId, setBusyId] = useState<string | null>(null);
   const [rejectFor, setRejectFor] = useState<string | null>(null);
@@ -306,15 +198,7 @@ function OperationCard({
   const [requestBusy, setRequestBusy] = useState(false);
   // 응답 유실 후 재시도가 중복 결정/중복 요청이 되지 않도록 동작별
   // Idempotency-Key를 성공까지 재사용한다.
-  const idemKeys = useRef(new Map<string, string>());
-  const idemKeyFor = (slot: string): string => {
-    let k = idemKeys.current.get(slot);
-    if (!k) {
-      k = crypto.randomUUID();
-      idemKeys.current.set(slot, k);
-    }
-    return k;
-  };
+  const { idemKeyFor, release } = useIdempotencyKeys();
 
   const refresh = () => {
     setTick((t) => t + 1);
@@ -330,19 +214,19 @@ function OperationCard({
     setBusyId(approval.id);
     setNotice(null);
     try {
-      // 결정 API는 {decision, plan_hash, expected_version}만 계약한다.
-      // reason은 서버가 무시하는 부가 필드 — 향후 감사 확장 여지로 보낸다.
+      // 결정 API는 {decision, plan_hash, expected_version, reason?} 계약.
+      const decideBody = {
+        decision,
+        plan_hash: approval.plan_hash,
+        expected_version: approval.expected_version,
+        ...(decision === "reject" ? { reason: rejectReason } : {}),
+      };
       await apiPost<Approval>(
         `/api/v1/approvals/${encodeURIComponent(approval.id)}/decisions`,
-        {
-          decision,
-          plan_hash: approval.plan_hash,
-          expected_version: approval.expected_version,
-          ...(decision === "reject" ? { reason: rejectReason } : {}),
-        },
-        { idempotencyKey: idemKeyFor(`decide-${approval.id}-${decision}`) },
+        decideBody,
+        { idempotencyKey: idemKeyFor(`decide-${approval.id}-${decision}`, decideBody) },
       );
-      idemKeys.current.delete(`decide-${approval.id}-${decision}`);
+      release(`decide-${approval.id}-${decision}`);
       setNotice({
         ok: true,
         text: decision === "approve" ? "승인했습니다." : "거절했습니다.",
@@ -364,17 +248,23 @@ function OperationCard({
     setRequestBusy(true);
     setNotice(null);
     try {
+      const reqBody = { purpose: "apply" };
       await apiPost<Approval>(
         `/api/v1/operations/${encodeURIComponent(op.id)}/approval-requests`,
-        { purpose: "apply" },
-        { idempotencyKey: idemKeyFor(`req-${op.id}`) },
+        reqBody,
+        { idempotencyKey: idemKeyFor(`req-${op.id}`, reqBody) },
       );
-      idemKeys.current.delete(`req-${op.id}`);
+      release(`req-${op.id}`);
       setNotice({ ok: true, text: "승인 요청을 생성했습니다." });
       refresh();
     } catch (err) {
       const mapped = decisionErrorMessage(err);
-      setNotice({ ok: false, text: mapped.text });
+      // approval-requests는 operator+ — approver 전용 사용자에게는
+      // 결정용 메시지와 다른 안내가 필요하다.
+      const text = mapped.kind === "forbidden"
+        ? "승인 요청 생성에는 operator 역할이 필요합니다."
+        : mapped.text;
+      setNotice({ ok: false, text });
       if (mapped.kind === "conflict" || mapped.kind === "auth") refresh();
     } finally {
       setRequestBusy(false);
@@ -405,7 +295,7 @@ function OperationCard({
             {shortHash(op.plan_hash)}
           </small>
         </h2>
-        <small>{fmtTs(op.created_at)}</small>
+        <small>{fmtTime(op.created_at)}</small>
       </header>
       <div className="panel-body">
         {detail.loading && !d ? (
@@ -483,7 +373,7 @@ function OperationCard({
               </>
             )}
 
-            {d && actionable.length === 0 && (
+            {d && d.status === "awaiting_approval" && actionable.length === 0 && (
               <div className="work-controls" style={{ padding: "4px 0" }}>
                 <button
                   type="button"
@@ -507,7 +397,7 @@ function OperationCard({
                   .map(
                     (a) =>
                       `${ACTION_LABEL[a.purpose] ?? a.purpose} → ${
-                        DECISION_LABEL[a.decision] ?? a.decision
+                        DECISION_LABELS[a.decision] ?? a.decision
                       }`,
                   )
                   .join(" · ")}
@@ -572,7 +462,7 @@ function ApprovalRow({
         </span>
         <span>요청자 {a.requested_by || "–"}</span>
         <span title={a.expires_at || ""}>
-          만료 {a.expires_at ? fmtTs(a.expires_at) : "없음"}
+          만료 {a.expires_at ? fmtTime(a.expires_at) : "없음"}
         </span>
         {!expired ? (
           <span style={{ marginLeft: "auto" }} className="work-controls" >

@@ -1,45 +1,17 @@
-import { useState } from "react";
-import { useApi } from "../api/hooks";
-
-interface RunView {
-  id: string;
-  session_id: string | null;
-  session_external_id: string | null;
-  external_run_id: string | null;
-  snapshot_id: string | null;
-  project_id: string | null;
-  agent_id: string | null;
-  machine_id: string | null;
-  client_name: string | null;
-  requested_model: string | null;
-  response_model: string | null;
-  model_evidence: string | null;
-  status: string;
-  last_source_epoch: string | null;
-  last_source_sequence: number | null;
-  last_observed_at: string | null;
-  version: number | null;
-  created_at: string;
-  updated_at: string;
-}
-
-interface EventView {
-  id: string;
-  event_id: string | null;
-  connector_id: string | null;
-  type: string;
-  occurred_at: string | null;
-  received_at: string | null;
-  receive_cursor: number;
-  session_id: string | null;
-  run_id: string | null;
-  resolved_session_id: string | null;
-  resolved_run_id: string | null;
-  source_epoch: string | null;
-  source_sequence: number | null;
-  payload: Record<string, unknown>;
-  created_at: string;
-}
+import { useEffect, useState } from "react";
+import { useApi, useCursorStack } from "../api/hooks";
+import type { EventView, Page, RunView } from "../api/types";
+import {
+  dash,
+  FieldTable,
+  fmtTime,
+  fmtTokens,
+  modelOf,
+  RUN_STATUSES,
+  RUN_STATUS_LABELS,
+  runPillClass,
+} from "./common";
+import { Pager } from "./Pager";
 
 interface UsageRow {
   id: string;
@@ -71,61 +43,13 @@ interface RunDetail {
   history: EventView[];
 }
 
-interface RunsPage {
-  items: RunView[];
-  next_cursor: string | null;
-}
-
-const RUN_STATUSES = [
-  "unknown", "idle", "queued", "running", "waiting_input",
-  "waiting_approval", "completed", "failed", "cancelled",
-] as const;
-
-const STATUS_LABELS: Record<string, string> = {
-  unknown: "알 수 없음", idle: "유휴", queued: "대기", running: "실행 중",
-  waiting_input: "입력 대기", waiting_approval: "승인 대기",
-  completed: "완료", failed: "실패", cancelled: "취소됨",
-};
-
 const LIMIT = 50;
 const POLL_MS = 15000;
-
-function dash(value: string | number | null | undefined): string {
-  return value == null || value === "" ? "–" : String(value);
-}
-
-function fmtTime(iso: string | null | undefined): string {
-  if (!iso) return "–";
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime())
-    ? "–"
-    : date.toLocaleString("ko-KR", { hour12: false });
-}
-
-function fmtTokens(n: number | null | undefined): string {
-  if (n == null) return "–";
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return String(n);
-}
 
 function fmtCost(cost: string | null | undefined, currency: string | null | undefined): string {
   if (cost == null || cost === "") return "–";
   const cur = currency || "";
   return cur ? `${cur} ${cost}` : cost;
-}
-
-/** 상태 → 기존 pill 톤. terminal은 end(보라), 실패만 planning으로 구분한다. */
-function pillClass(status: string): string {
-  if (status === "running") return "running";
-  if (status === "waiting_input" || status === "waiting_approval") return "waiting";
-  if (status === "completed" || status === "cancelled") return "end";
-  if (status === "failed") return "planning";
-  return "start"; // queued / idle / unknown
-}
-
-function modelOf(run: RunView): string {
-  return run.response_model || run.requested_model || "–";
 }
 
 function payloadSummary(payload: Record<string, unknown>): string {
@@ -153,36 +77,29 @@ function pickTime(row: Record<string, unknown> | null, key: string): string {
   return fmtTime(pickRaw(row, key));
 }
 
-function FieldTable({ rows }: { rows: [string, string][] }) {
-  return (
-    <table className="usage-table">
-      <tbody>
-        {rows.map(([label, value]) => (
-          <tr key={label}>
-            <th style={{ width: "34%" }}>{label}</th>
-            <td style={{ overflowWrap: "anywhere" }}>{value}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
-
 export default function RunsPage() {
   const [status, setStatus] = useState("");
-  const [cursors, setCursors] = useState<string[]>([""]);
+  const { cursor, canPrev, push, pop, reset } = useCursorStack();
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const cursor = cursors.at(-1) ?? "";
+  const [goneNotice, setGoneNotice] = useState(false);
 
   const query = new URLSearchParams({ limit: String(LIMIT) });
   if (status) query.set("status", status);
   if (cursor) query.set("cursor", cursor);
-  const list = useApi<RunsPage>(`/api/v1/runs?${query.toString()}`, POLL_MS);
+  const list = useApi<Page<RunView>>(`/api/v1/runs?${query.toString()}`, POLL_MS);
 
   const detail = useApi<RunDetail>(
     selectedId ? `/api/v1/runs/${encodeURIComponent(selectedId)}` : null,
     POLL_MS,
   );
+
+  // 삭제된 run을 계속 폴링하지 않도록 404면 선택을 해제하고 안내를 한 번 표시.
+  useEffect(() => {
+    if (detail.status === 404 && selectedId) {
+      setSelectedId(null);
+      setGoneNotice(true);
+    }
+  }, [detail.status, selectedId]);
 
   const denied = list.status === 401 || list.status === 403 || detail.status === 401 || detail.status === 403;
   if (denied) {
@@ -221,31 +138,24 @@ export default function RunsPage() {
               value={status}
               onChange={(event) => {
                 setStatus(event.target.value);
-                setCursors([""]);
+                reset();
               }}
               aria-label="상태 필터"
             >
               <option value="">전체</option>
               {RUN_STATUSES.map((key) => (
-                <option key={key} value={key}>{STATUS_LABELS[key]}</option>
+                <option key={key} value={key}>{RUN_STATUS_LABELS[key]}</option>
               ))}
             </select>
           </label>
-          {(cursors.length > 1 || next) && (
-            <>
-              <button
-                disabled={cursors.length < 2 || list.loading}
-                onClick={() => setCursors(cursors.slice(0, -1))}
-              >
-                이전
-              </button>
-              <button
-                disabled={!next || list.loading}
-                onClick={() => { if (next) setCursors([...cursors, next]); }}
-              >
-                다음
-              </button>
-            </>
+          {(canPrev || next) && (
+            <Pager
+              canPrev={canPrev}
+              canNext={Boolean(next)}
+              loading={list.loading}
+              onPrev={pop}
+              onNext={() => push(next)}
+            />
           )}
         </div>
         <div className="panel-body">
@@ -255,7 +165,7 @@ export default function RunsPage() {
             <p className="empty" role="status">실행 목록을 불러오지 못했습니다.</p>
           ) : items.length === 0 ? (
             <p className="empty">
-              {status ? `"${STATUS_LABELS[status] ?? status}" 상태의 실행 기록이 없습니다.` : "표시할 실행 기록이 없습니다."}
+              {status ? `"${RUN_STATUS_LABELS[status] ?? status}" 상태의 실행 기록이 없습니다.` : "표시할 실행 기록이 없습니다."}
             </p>
           ) : (
             <table className="usage-table">
@@ -273,13 +183,13 @@ export default function RunsPage() {
                 {items.map((item) => (
                   <tr
                     key={item.id}
-                    onClick={() => setSelectedId(item.id)}
+                    onClick={() => { setSelectedId(item.id); setGoneNotice(false); }}
                     style={{ cursor: "pointer" }}
                     aria-selected={selectedId === item.id}
                   >
                     <td>
-                      <span className={`pill ${pillClass(item.status)}`}>
-                        {STATUS_LABELS[item.status] ?? item.status}
+                      <span className={`pill ${runPillClass(item.status)}`}>
+                        {RUN_STATUS_LABELS[item.status] ?? item.status}
                       </span>
                     </td>
                     <td title={item.external_run_id ?? item.id}>
@@ -296,6 +206,9 @@ export default function RunsPage() {
           )}
           {list.error && list.data && (
             <p className="notice" role="status">최신 갱신에 실패했습니다. 마지막으로 불러온 목록이 표시됩니다.</p>
+          )}
+          {goneNotice && (
+            <p className="notice" role="status">선택한 실행이 삭제되었거나 존재하지 않습니다.</p>
           )}
         </div>
       </section>
@@ -319,7 +232,7 @@ export default function RunsPage() {
                 <FieldTable rows={[
                   ["내부 ID", run.id],
                   ["외부 실행 ID", dash(run.external_run_id)],
-                  ["상태", STATUS_LABELS[run.status] ?? run.status],
+                  ["상태", RUN_STATUS_LABELS[run.status] ?? run.status],
                   ["모델", modelOf(run)],
                   ["모델 근거", dash(run.model_evidence)],
                   ["프로젝트", dash(run.project_id)],

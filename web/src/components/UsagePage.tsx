@@ -1,5 +1,6 @@
 import { useApi } from "../api/hooks";
 import { useState } from "react";
+import { fmtTokens } from "./common";
 import { LineChart, Donut, StackedBars } from "./charts";
 import { Icon } from "./icons";
 
@@ -65,13 +66,6 @@ const PROVIDER_COLORS = [
   "#099fff", "#ce7ff3", "#00dd9c", "#e2a354", "#f26d7d",
   "#7cc4ff", "#b78cff", "#5ee0b0", "#ffb27a", "#8be9a8",
 ];
-
-function fmtTokens(n: number | null): string {
-  if (n == null) return "–";
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return String(n);
-}
 
 function fmtCost(costs: Record<string, string>): string {
   const entries = Object.entries(costs);

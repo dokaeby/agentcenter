@@ -178,9 +178,15 @@ export function useEventStream(
           });
           if (res.status === 410) {
             // 커서 만료 — 스냅샷 재동기화 후 커서부터 재구독.
+            // res.ok가 false라 아래 throw로 떨어지면 안 된다 — 재연결.
+            // resync가 커서를 전진시키지 못하면(신규 이벤트 없음) 같은
+            // 만료 커서로 즉시 재접속해 410→resync를 핫루프하지 않도록
+            // 백오프 경로로 보낸다.
             await resync(ctrl.signal);
-            backoff = BASE_BACKOFF_MS;
-            if (lastCursorRef.current > cursor) continue;
+            if (lastCursorRef.current > cursor) {
+              backoff = BASE_BACKOFF_MS;
+              continue;
+            }
           }
           if (!res.ok || !res.body) {
             throw new Error(`stream HTTP ${res.status}`);
@@ -195,7 +201,9 @@ export function useEventStream(
           for (;;) {
             const { done, value } = await reader.read();
             if (done || ctrl.signal.aborted) break;
-            buf += decoder.decode(value, { stream: true });
+            // SSE 프레임 구분은 LF 기준 — 프록시가 CRLF로 내려도
+            // "\n\n" 경계가 맞도록 디코딩 시점에 정규화한다.
+            buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
             let idx = buf.indexOf("\n\n");
             while (idx >= 0) {
               const block = buf.slice(0, idx);

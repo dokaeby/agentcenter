@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { apiPost, ApiError } from "../api/client";
+import { apiPost, ApiError, newIdempotencyKey } from "../api/client";
 import { useApi } from "../api/hooks";
 
 /** Skill Radar — workmateboard v2/features/radar 포팅.
@@ -158,7 +158,7 @@ export default function SkillRadar() {
       const r = await apiPost<RunResponse>(
         "/api/v1/radar/run",
         { platforms },
-        { idempotencyKey: crypto.randomUUID() },
+        { idempotencyKey: newIdempotencyKey() },
       );
       setRefreshMsg(`수집 작업 등록됨 — job ${(r.job_ids ?? []).join(", ") || "-"}`);
       setRefreshTick((t) => t + 1);
