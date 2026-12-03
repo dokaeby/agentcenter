@@ -607,52 +607,170 @@ def register(app: FastAPI, ctx: Any) -> None:
             # NaN/Infinity는 합산 시 InvalidOperation을 유발한다.
             return d if d.is_finite() else None
 
+        token_keys = ("input_tokens", "output_tokens", "cached_tokens")
+
+        def _bucket() -> dict[str, Any]:
+            # 토큰 필드는 미수집(NULL)이면 None 유지 — 0으로 변환 금지(null≠0).
+            return {
+                "records": 0,
+                "input_tokens": None,
+                "output_tokens": None,
+                "cached_tokens": None,
+                "cost_by_currency": {},
+            }
+
+        def _add_cost(costs: dict[str, Decimal], cur: str, cost: Decimal) -> None:
+            try:
+                # 기본 context 정밀도(28자리)는 유효한 고정밀 비용을 조용히
+                # 반올림한다 — 정밀도를 최대치로 올려 정확히 합산. 지수
+                # 한계(Emax)를 넘는 값은 Overflow — 해당 버킷만 건너뛴다.
+                with localcontext() as lc:
+                    lc.prec = MAX_PREC
+                    costs[cur] = costs.get(cur, Decimal(0)) + cost
+            except (InvalidOperation, Overflow):
+                pass
+
+        def _acc(bucket: dict[str, Any], r: dict[str, Any]) -> None:
+            bucket["records"] += 1
+            for key in token_keys:
+                v = r.get(key)
+                if v is not None:
+                    bucket[key] = (bucket[key] or 0) + int(v)
+
         daily: dict[str, dict[str, Any]] = {}
-        # 토큰 필드는 미수집(NULL)이면 None 유지 — 0으로 변환 금지(null≠0).
-        totals: dict[str, Any] = {
-            "records": 0,
-            "input_tokens": None,
-            "output_tokens": None,
-            "cached_tokens": None,
-        }
+        prov_groups: dict[str, dict[str, Any]] = {}
+        model_groups: dict[str, dict[str, Any]] = {}
+        day_prov: dict[tuple[str, str], int] = {}
+        totals: dict[str, Any] = {"records": 0, **{k: None for k in token_keys}}
         cost_by_currency: dict[str, Decimal] = {}
         for r in rows:
             day = str(r.get("created_at") or "")[:10]
-            d = daily.setdefault(
-                day,
+            # 미해석(LEFT JOIN 실패)은 빈 키 — 실제 "unknown" 이름의
+            # provider/model과 충돌하지 않도록 구분한다.
+            pkey = str(r.get("provider_key") or "")
+            mkey = str(r.get("model_key") or "")
+
+            d = daily.setdefault(day, {"date": day, **_bucket()})
+            pg = prov_groups.setdefault(
+                pkey,
                 {
-                    "date": day,
-                    "records": 0,
-                    "input_tokens": None,
-                    "output_tokens": None,
-                    "cached_tokens": None,
-                    "cost_by_currency": {},
+                    **_bucket(),
+                    "key": pkey,
+                    "label": (
+                        str(r.get("provider_label") or "") or pkey or "미확인"
+                    ),
+                    "family": str(r.get("provider_family") or ""),
                 },
             )
-            d["records"] += 1
+            mg = model_groups.setdefault(mkey, {**_bucket(), "key": mkey})
+            for b in (d, pg, mg):
+                _acc(b, r)
             totals["records"] += 1
-            for key in ("input_tokens", "output_tokens", "cached_tokens"):
+            for key in token_keys:
                 v = r.get(key)
                 if v is not None:
-                    n = int(v)
-                    d[key] = (d[key] or 0) + n
-                    totals[key] = (totals[key] or 0) + n
+                    totals[key] = (totals[key] or 0) + int(v)
+
+            # 차트용 일별 프로바이더 토큰 — 측정된 값만 합산(미수집은 제외).
+            measured = [int(r[k]) for k in token_keys if r.get(k) is not None]
+            if measured:
+                day_prov[(day, pkey)] = day_prov.get((day, pkey), 0) + sum(measured)
+
             cost = _cost(r.get("estimated_cost"))
             if cost is not None:
                 cur = str(r.get("currency") or "")
-                try:
-                    # 기본 context 정밀도(28자리)는 유효한 고정밀 비용을
-                    # 조용히 반올림한다 — 정밀도를 최대치로 올려 정확히 합산.
-                    # 지수 한계(Emax)를 넘는 값은 Overflow — 해당 레코드
-                    # 비용만 건너뛰고 집계를 유지한다.
-                    with localcontext() as lc:
-                        lc.prec = MAX_PREC
-                        d_cost = d["cost_by_currency"].get(cur, Decimal(0)) + cost
-                        t_cost = cost_by_currency.get(cur, Decimal(0)) + cost
-                except (InvalidOperation, Overflow):
-                    continue
-                d["cost_by_currency"][cur] = d_cost
-                cost_by_currency[cur] = t_cost
+                for costs in (
+                    d["cost_by_currency"],
+                    pg["cost_by_currency"],
+                    mg["cost_by_currency"],
+                    cost_by_currency,
+                ):
+                    _add_cost(costs, cur, cost)
+
+        has_tokens = any(totals[k] is not None for k in token_keys)
+        grand_tokens = (
+            sum(totals[k] or 0 for k in token_keys) if has_tokens else None
+        )
+
+        def _group_out(g: dict[str, Any]) -> dict[str, Any]:
+            parts = [g[k] for k in token_keys]
+            total = (
+                sum(v or 0 for v in parts) if any(v is not None for v in parts) else None
+            )
+            out = {
+                "key": g["key"],
+                "records": g["records"],
+                **{k: g[k] for k in token_keys},
+                "total_tokens": total,
+                "share": (
+                    round(total / grand_tokens, 4)
+                    if total is not None and grand_tokens
+                    else None
+                ),
+                # Decimal을 문자열로 반환 — float 변환은 정밀도 손실과
+                # 1e10000급 값의 inf→JSON 직렬화 500을 유발한다.
+                "cost_by_currency": {
+                    k: str(v) for k, v in g["cost_by_currency"].items()
+                },
+            }
+            if "label" in g:
+                out["label"] = g["label"]
+                out["family"] = g["family"]
+            return out
+
+        by_provider = sorted(
+            (_group_out(g) for g in prov_groups.values()),
+            key=lambda x: (x["total_tokens"] is None, -(x["total_tokens"] or 0)),
+        )
+        by_model = sorted(
+            (_group_out(g) for g in model_groups.values()),
+            key=lambda x: (x["total_tokens"] is None, -(x["total_tokens"] or 0)),
+        )
+
+        # 일별 × 프로바이더 토큰 — 상위 5개 + 기타로 묶어 스택 차트용.
+        top_keys = [g["key"] for g in by_provider[:5]]
+        providers_daily: dict[str, dict[str, Any]] = {}
+        for (day, pkey), tok in day_prov.items():
+            pd = providers_daily.setdefault(day, {"date": day, "tokens": {}, "other": 0})
+            if pkey in top_keys:
+                pd["tokens"][pkey] = pd["tokens"].get(pkey, 0) + tok
+            else:
+                pd["other"] += tok
+
+        # 페이스 추정 — phosphor-hud의 burn rate에 대응: 최근 7개 관측일
+        # 평균을 전주 같은 길이와 비교한다(쿼터 %가 아닌 토큰량 기준).
+        dates = sorted(daily)
+        recent, prev = dates[-7:], dates[-14:-7]
+
+        def _day_tokens(dd: dict[str, Any]) -> int:
+            vals = [dd[k] for k in token_keys if dd[k] is not None]
+            return sum(vals) if vals else 0
+
+        last7 = sum(_day_tokens(daily[x]) for x in recent)
+        prev7 = sum(_day_tokens(daily[x]) for x in prev)
+        # 서로 다른 길이의 창을 비교하지 않도록 일평균으로 정규화한다 —
+        # 관측일이 7일 미만이면 있는 만큼만 평균을 낸다.
+        last_avg = round(last7 / len(recent), 1) if recent else None
+        prev_avg = round(prev7 / len(prev), 1) if prev else None
+        trend = {
+            "window": 7,
+            "observed_days": len(dates),
+            "last_days": len(recent),
+            "prev_days": len(prev),
+            "last_tokens": last7,
+            "prev_tokens": prev7 if prev else None,
+            "last_avg": last_avg,
+            "prev_avg": prev_avg,
+            "delta_pct": (
+                round((last_avg - prev_avg) / prev_avg * 100, 1)
+                if last_avg is not None and prev_avg
+                else None
+            ),
+            "daily_avg": last_avg,
+            "month_projection": (
+                round(last_avg * 30) if last_avg is not None else None
+            ),
+        }
 
         def _day_out(d: dict[str, Any]) -> dict[str, Any]:
             return {
@@ -661,8 +779,6 @@ def register(app: FastAPI, ctx: Any) -> None:
                 "input_tokens": d["input_tokens"],
                 "output_tokens": d["output_tokens"],
                 "cached_tokens": d["cached_tokens"],
-                # Decimal을 문자열로 반환 — float 변환은 정밀도 손실과
-                # 1e10000급 값의 inf→JSON 직렬화 500을 유발한다.
                 "cost_by_currency": {
                     k: str(v) for k, v in d["cost_by_currency"].items()
                 },
@@ -673,11 +789,18 @@ def register(app: FastAPI, ctx: Any) -> None:
             "since": since[:10],
             "totals": {
                 **totals,
+                "total_tokens": grand_tokens,
                 "cost_by_currency": {
                     k: str(v) for k, v in cost_by_currency.items()
                 },
             },
             "daily": [_day_out(d) for d in daily.values()],
+            "by_provider": by_provider,
+            "by_model": by_model,
+            "providers_daily": [
+                providers_daily[x] for x in sorted(providers_daily)
+            ],
+            "trend": trend,
         }
 
     # ---------------- POST /manual-agents ----------------

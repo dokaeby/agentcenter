@@ -1,31 +1,70 @@
 import { useApi } from "../api/hooks";
 import { useState } from "react";
-import { LineChart, Donut } from "./charts";
+import { LineChart, Donut, StackedBars } from "./charts";
 import { Icon } from "./icons";
 
-interface UsageDay {
-  date: string;
+interface UsageBucket {
   records: number;
   input_tokens: number | null;
   output_tokens: number | null;
   cached_tokens: number | null;
+  total_tokens?: number | null;
+  share?: number | null;
   cost_by_currency: Record<string, string>;
+}
+
+interface UsageDay extends UsageBucket {
+  date: string;
+}
+
+interface ProviderGroup extends UsageBucket {
+  key: string;
+  label: string;
+  family: string;
+}
+
+interface ModelGroup extends UsageBucket {
+  key: string;
+}
+
+interface ProviderDay {
+  date: string;
+  tokens: Record<string, number>;
+  other: number;
+}
+
+interface UsageTrend {
+  window: number;
+  observed_days: number;
+  last_days: number;
+  prev_days: number;
+  last_tokens: number;
+  prev_tokens: number | null;
+  last_avg: number | null;
+  prev_avg: number | null;
+  delta_pct: number | null;
+  daily_avg: number | null;
+  month_projection: number | null;
 }
 
 interface UsageSummary {
   days: number;
   since: string;
-  totals: {
-    records: number;
-    input_tokens: number | null;
-    output_tokens: number | null;
-    cached_tokens: number | null;
-    cost_by_currency: Record<string, string>;
-  };
+  totals: UsageBucket;
   daily: UsageDay[];
+  by_provider: ProviderGroup[];
+  by_model: ModelGroup[];
+  providers_daily: ProviderDay[];
+  trend: UsageTrend;
 }
 
 const DAY_OPTIONS = [7, 30, 90] as const;
+
+/** phosphor-hud의 프로바이더 행 색상 팔레트에 대응하는 순환 색상표. */
+const PROVIDER_COLORS = [
+  "#099fff", "#ce7ff3", "#00dd9c", "#e2a354", "#f26d7d",
+  "#7cc4ff", "#b78cff", "#5ee0b0", "#ffb27a", "#8be9a8",
+];
 
 function fmtTokens(n: number | null): string {
   if (n == null) return "–";
@@ -90,6 +129,40 @@ export default function UsagePage() {
     { name: "cached", pct: tokenTotal ? ((totals!.cached_tokens ?? 0) / tokenTotal) * 100 : 0, color: "#00dd9c" },
   ].filter((s) => s.pct > 0);
 
+  const byProvider = data?.by_provider ?? [];
+  const byModel = data?.by_model ?? [];
+  const providerDaily = data?.providers_daily ?? [];
+  const trend = data?.trend;
+  const provColor = new Map(
+    byProvider.map((p, i) => [p.key, PROVIDER_COLORS[i % PROVIDER_COLORS.length]]),
+  );
+  const stackLabels = providerDaily.map((d) => dayLabel(d.date));
+  // 시리즈 id는 React key 전용 — provider key/표시명과 무관하게 유일성을 보장.
+  const usedIds = new Set<string>();
+  const uniqueId = (base: string) => {
+    let id = base || "(미확인)";
+    while (usedIds.has(id)) id = `_${id}`;
+    usedIds.add(id);
+    return id;
+  };
+  const topProviders = byProvider.slice(0, 5);
+  const stackSeries = [
+    ...topProviders.map((p) => ({
+      id: uniqueId(p.key),
+      name: p.label,
+      color: provColor.get(p.key) ?? "#5a7184",
+      values: providerDaily.map((d) => d.tokens[p.key] ?? 0),
+    })),
+    ...(providerDaily.some((d) => d.other > 0)
+      ? [{
+          id: uniqueId("__other__"),
+          name: "기타",
+          color: "#5a7184",
+          values: providerDaily.map((d) => d.other),
+        }]
+      : []),
+  ];
+
   return (
     <>
       <div className="page-head">
@@ -141,6 +214,29 @@ export default function UsagePage() {
             />
           </section>
 
+          {trend && trend.observed_days > 0 && (
+            <section className="panel">
+              <header className="panel-head">
+                <h2>사용 페이스 <small>– 일평균 기준 · 최근 {trend.last_days}일 vs 이전 {trend.prev_days}일</small></h2>
+              </header>
+              <div className="panel-body">
+                <div className="usage-pace">
+                  <div><span>일평균</span><strong>{trend.daily_avg != null ? fmtTokens(Math.round(trend.daily_avg)) : "–"}</strong></div>
+                  <div>
+                    <span>전주 대비</span>
+                    <strong>
+                      {trend.delta_pct != null
+                        ? `${trend.delta_pct > 0 ? "+" : ""}${trend.delta_pct}%`
+                        : "–"}
+                    </strong>
+                  </div>
+                  <div><span>월 환산 전망</span><strong>{trend.month_projection != null ? fmtTokens(trend.month_projection) : "–"}</strong></div>
+                  <div><span>관측일</span><strong>{trend.observed_days}일</strong></div>
+                </div>
+              </div>
+            </section>
+          )}
+
           <div className="usage-grid">
             <section className="panel">
               <header className="panel-head">
@@ -174,6 +270,118 @@ export default function UsagePage() {
               </div>
             </section>
           </div>
+
+          {byProvider.length > 0 && (
+            <section className="panel">
+              <header className="panel-head">
+                <h2>AI별 사용량 <small>– {byProvider.length}개 서비스</small></h2>
+              </header>
+              <div className="panel-body">
+                <table className="usage-table">
+                  <thead>
+                    <tr>
+                      <th>AI 서비스</th>
+                      <th>총 토큰</th>
+                      <th>입력</th>
+                      <th>출력</th>
+                      <th>캐시</th>
+                      <th>비용</th>
+                      <th className="num">비중</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {byProvider.map((p) => (
+                      <tr key={p.key}>
+                        <td>
+                          <span className="usage-provider">
+                            <i className="usage-swatch" style={{ background: provColor.get(p.key) }} />
+                            {p.label}
+                            {p.family && p.family !== p.key ? <small>{p.family}</small> : null}
+                          </span>
+                        </td>
+                        <td>{fmtTokens(p.total_tokens ?? null)}</td>
+                        <td>{fmtTokens(p.input_tokens)}</td>
+                        <td>{fmtTokens(p.output_tokens)}</td>
+                        <td>{fmtTokens(p.cached_tokens)}</td>
+                        <td>{fmtCost(p.cost_by_currency)}</td>
+                        <td className="num">
+                          {p.share != null ? (
+                            <span className="usage-share">
+                              <span className="usage-share-track">
+                                <i style={{ width: `${Math.min(100, p.share * 100)}%` }} />
+                              </span>
+                              {(p.share * 100).toFixed(1)}%
+                            </span>
+                          ) : "–"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
+          {byModel.length > 0 && (
+            <section className="panel">
+              <header className="panel-head">
+                <h2>모델별 사용량 <small>– {byModel.length}개 모델</small></h2>
+              </header>
+              <div className="panel-body">
+                <table className="usage-table">
+                  <thead>
+                    <tr>
+                      <th>모델</th>
+                      <th>총 토큰</th>
+                      <th>입력</th>
+                      <th>출력</th>
+                      <th>캐시</th>
+                      <th>비용</th>
+                      <th className="num">비중</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {byModel.map((m) => (
+                      <tr key={m.key}>
+                        <td>{m.key ? m.key : "미확인"}</td>
+                        <td>{fmtTokens(m.total_tokens ?? null)}</td>
+                        <td>{fmtTokens(m.input_tokens)}</td>
+                        <td>{fmtTokens(m.output_tokens)}</td>
+                        <td>{fmtTokens(m.cached_tokens)}</td>
+                        <td>{fmtCost(m.cost_by_currency)}</td>
+                        <td className="num">
+                          {m.share != null ? `${(m.share * 100).toFixed(1)}%` : "–"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
+          {stackSeries.length > 0 && (
+            <section className="panel">
+              <header className="panel-head">
+                <h2>AI별 일별 사용량 <small>– 측정된 토큰 기준 · 상위 {Math.min(5, byProvider.length)}개 + 기타 스택</small></h2>
+              </header>
+              <div className="panel-body">
+                <StackedBars
+                  labels={stackLabels}
+                  series={stackSeries}
+                  formatY={fmtTokens}
+                />
+                <ul className="usage-legend usage-stack-legend">
+                  {stackSeries.map((s) => (
+                    <li key={s.id}>
+                      <i className="usage-swatch" style={{ background: s.color }} />
+                      {s.name}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </section>
+          )}
 
           <section className="panel">
             <header className="panel-head">

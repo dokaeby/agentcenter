@@ -95,6 +95,78 @@ export function LineChart({
   );
 }
 
+interface StackedBarsProps {
+  labels: string[];
+  /** id는 React key용 고유값 — name(표시명)은 중복될 수 있다. */
+  series: { id?: string; name: string; color: string; values: number[] }[];
+  height?: number;
+  formatY?: (v: number) => string;
+}
+
+/** 일별 스택 막대 — phosphor-hud의 "14일 툴별 토큰/비용" 차트에 대응. */
+export function StackedBars({
+  labels,
+  series,
+  height = 190,
+  formatY = (v) => String(Math.round(v)),
+}: StackedBarsProps) {
+  const W = 560;
+  const H = height;
+  const iw = W - PAD_L - PAD_R;
+  const ih = H - PAD_T - PAD_B;
+  const n = Math.max(labels.length, 2);
+  const daySum = (i: number) =>
+    series.reduce((acc, s) => acc + (s.values[i] ?? 0), 0);
+  const max = Math.max(1, ...labels.map((_, i) => daySum(i)));
+  const slot = iw / (n - 1);
+  const barW = Math.min(28, slot * 0.62);
+  const y = (v: number) => PAD_T + ih - (v / max) * ih;
+
+  return (
+    <svg className="chart-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-hidden="true">
+      {[0, 0.25, 0.5, 0.75, 1].map((t) => (
+        <g key={t}>
+          <line className="chart-grid" x1={PAD_L} x2={W - PAD_R} y1={y(t * max)} y2={y(t * max)} />
+          <text className="chart-axis-label" x={PAD_L - 6} y={y(t * max) + 3} textAnchor="end">
+            {formatY(t * max)}
+          </text>
+        </g>
+      ))}
+      <path className="chart-axis" d={`M${PAD_L} ${PAD_T}V${y(0)}H${W - PAD_R}`} />
+      {labels.map((l, i) =>
+        l ? (
+          <text key={i} className="chart-axis-label" x={PAD_L + i * slot} y={H - 6} textAnchor="middle">
+            {l}
+          </text>
+        ) : null,
+      )}
+      {labels.map((_, i) => {
+        const cx = PAD_L + i * slot;
+        let acc = 0;
+        return series.map((s) => {
+          const v = s.values[i] ?? 0;
+          const y0 = y(acc);
+          acc += v;
+          const y1 = y(acc);
+          if (v <= 0) return null;
+          return (
+            <rect
+              key={`${i}-${s.id ?? s.name}`}
+              x={cx - barW / 2}
+              y={y1}
+              width={barW}
+              height={Math.max(0, y0 - y1)}
+              fill={s.color}
+            >
+              <title>{`${s.name}: ${formatY(v)}`}</title>
+            </rect>
+          );
+        });
+      })}
+    </svg>
+  );
+}
+
 interface DonutProps {
   segments: { name: string; pct: number; color: string }[];
   size?: number;

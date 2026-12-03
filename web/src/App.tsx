@@ -74,9 +74,9 @@ export default function App() {
       <aside className="sidebar">
         <nav aria-label="주요 메뉴">
           <a href="#" className={view === "dashboard" ? "selected" : ""} aria-current={view === "dashboard" ? "page" : undefined}><Icon name="layers" />관제센터</a>
+          <a href="#usage" className={`nav-sub${view === "usage" ? " selected" : ""}`} aria-current={view === "usage" ? "page" : undefined}><Icon name="dollar" size={18} />토큰 사용량</a>
           <a href="#skills" className={view === "skills" ? "selected" : ""} aria-current={view === "skills" ? "page" : undefined}><Icon name="box" />스킬 매니저</a>
           <a href="#radar" className={`nav-sub${view === "radar" ? " selected" : ""}`} aria-current={view === "radar" ? "page" : undefined}><Icon name="search" size={18} />Skill Radar</a>
-          <a href="#usage" className={`nav-sub${view === "usage" ? " selected" : ""}`} aria-current={view === "usage" ? "page" : undefined}><Icon name="dollar" size={18} />토큰 사용량</a>
         </nav>
       </aside>
       <main className="page">
