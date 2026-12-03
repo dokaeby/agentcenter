@@ -1,0 +1,149 @@
+"""GET /api/v1/runs, GET /api/v1/runs/{run_id} — 실행 이력 (viewer+).
+
+목록은 session/project/machine/status/model/시간 필터,
+(last_observed_at,id) DESC 커서 페이지. 단건은 run + session + agent +
+usage + 이벤트 이력. 다른 조직 리소스는 404(존재 비공개).
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import FastAPI, Request
+
+from ....services.run_projection import RUN_STATUSES
+from ...deps import principal_id, require_org
+from ...pagination import (
+    LIMIT_MAX as _LIMIT_MAX,
+)
+from ...pagination import (
+    cursor_decode,
+    next_cursor,
+)
+from ...pagination import (
+    parse_limit as _parse_limit,
+)
+from ...pagination import (
+    query_param as _q,
+)
+from ._common import _event_view, _run_view
+
+
+def register(app: FastAPI, ctx: Any) -> None:
+    @app.get("/api/v1/runs")
+    def list_runs(request: Request) -> Any:
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        limit, err = _parse_limit(request, ctx)
+        if err is not None:
+            return err
+
+        session_id = _q(request, "session_id", 128)
+        project_id = _q(request, "project_id", 128)
+        machine_id = _q(request, "machine_id", 128)
+        status = _q(request, "status", 32)
+        if status and status not in RUN_STATUSES:
+            return ctx.err(
+                422,
+                "validation_failed",
+                f"status must be one of {list(RUN_STATUSES)}",
+                request,
+            )
+        model = _q(request, "model")
+        observed_from = _q(request, "from", 64)
+        observed_to = _q(request, "to", 64)
+
+        # session_id 필터: 내부 id 또는 외부 session id 모두 허용.
+        internal_session_id = ""
+        if session_id:
+            sess = store.find_agent_session_by_external(scope.org_id, session_id)
+            if sess is None:
+                return {"items": [], "next_cursor": None}
+            internal_session_id = str(sess.get("id") or "")
+
+        raw_cursor = _q(request, "cursor", 4096)
+        cursor: tuple[str, str] | None = None
+        if raw_cursor:
+            dec = cursor_decode(raw_cursor, parts=2)
+            if dec is None:
+                return ctx.err(422, "invalid_cursor", "cursor is malformed", request)
+            cursor = (dec[0], dec[1])
+
+        rows = store.list_runs(
+            scope.org_id,
+            session_id=internal_session_id,
+            project_id=project_id,
+            machine_id=machine_id,
+            status=status,
+            model=model,
+            observed_from=observed_from,
+            observed_to=observed_to,
+            limit=limit + 1,
+            cursor=cursor,
+        )
+        nc = next_cursor(
+            rows,
+            limit,
+            key=lambda r: (str(r.get("last_observed_at") or ""), str(r.get("id") or "")),
+        )
+        return {"items": [_run_view(r) for r in rows[:limit]], "next_cursor": nc}
+
+    @app.get("/api/v1/runs/{run_id}")
+    def get_run(request: Request, run_id: str) -> Any:
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        run = store.get_run(run_id)
+        if run is None or str(run.get("organization_id") or "") != scope.org_id:
+            return ctx.err(404, "not_found", "run not found", request)
+        # list_runs의 조인 필드를 단건 조회에도 동일하게 붙인다.
+        joined = store._conn.execute(
+            "SELECT r.*, s.external_session_id AS session_external_id,"
+            " s.project_id AS session_project_id,"
+            " a.id AS agent_id, a.machine_id AS agent_machine_id,"
+            " a.client_name AS agent_client_name"
+            " FROM runs r"
+            " JOIN agent_sessions s ON s.id = r.session_id"
+            " JOIN agents a ON a.id = s.agent_id"
+            " WHERE r.id=?",
+            (run_id,),
+        ).fetchone()
+        run_view = _run_view(dict(joined) if joined else run)
+        session = store.get_agent_session_by_id(str(run.get("session_id") or ""))
+        agent = store.get_agent(str(session.get("agent_id") or "")) if session else None
+        usage = store.list_usage_for_run(scope.org_id, run_id)
+        history = store.list_run_events(scope.org_id, run_id, limit=_LIMIT_MAX)
+        # T032 — snapshot_id로 실행 당시 인벤토리 구성(configuration_hash)을
+        # 연결한다. snapshot이 없거나 다른 조직 것이면 비워 둔다(G3 해시 계약).
+        configuration: dict[str, Any] = {}
+        snapshot_id = str(run.get("snapshot_id") or "")
+        if snapshot_id:
+            snap = store.get_inventory_snapshot(snapshot_id)
+            if snap is not None and str(snap.get("organization_id") or "") == scope.org_id:
+                configuration = {
+                    "snapshot_id": snapshot_id,
+                    "configuration_hash": snap.get("configuration_hash"),
+                    "machine_id": snap.get("machine_id"),
+                    "observed_at": snap.get("observed_at"),
+                }
+        ctx._audit(
+            request,
+            "observability_run_viewed",
+            organization_id=scope.org_id,
+            actor_type=scope.kind,
+            actor_id=principal_id(scope),
+            details={"run_id": run_id},
+        )
+        return {
+            "run": run_view,
+            "session": session,
+            "agent": agent,
+            "configuration": configuration,
+            "usage": usage,
+            "history": [_event_view(e) for e in history],
+        }
