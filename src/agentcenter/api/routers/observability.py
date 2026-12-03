@@ -40,28 +40,22 @@ from ...services import sse as sse_svc
 from ...services.run_projection import RUN_STATUSES
 from ..deps import org_resource, principal_id, require_org
 from ..idempotency import IdempotencyGuard
-from ..pagination import cursor_decode, cursor_encode, next_cursor
+from ..pagination import (
+    LIMIT_MAX as _LIMIT_MAX,
+)
+from ..pagination import (
+    cursor_decode,
+    cursor_encode,
+    next_cursor,
+)
+from ..pagination import (
+    parse_limit as _parse_limit,
+)
+from ..pagination import (
+    query_param as _q,
+)
 
-_LIMIT_DEFAULT = 50
-_LIMIT_MAX = 200
 _FIELD_MAX = 256
-
-
-def _parse_limit(request: Request, ctx: Any) -> tuple[int, JSONResponse | None]:
-    raw = request.query_params.get("limit", "")
-    if not raw:
-        return _LIMIT_DEFAULT, None
-    try:
-        n = int(raw)
-    except (TypeError, ValueError):
-        return 0, ctx.err(422, "invalid_limit", "limit must be an integer", request)
-    if n < 1:
-        return 0, ctx.err(422, "invalid_limit", "limit must be >= 1", request)
-    return min(n, _LIMIT_MAX), None
-
-
-def _q(request: Request, name: str, max_len: int = _FIELD_MAX) -> str:
-    return (request.query_params.get(name) or "").strip()[:max_len]
 
 
 def _machine_connector(store: Any, org_id: str, machine_id: str) -> dict[str, Any] | None:

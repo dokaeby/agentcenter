@@ -45,9 +45,8 @@ from ...services import writegrants as writegrants_svc
 from ..deps import principal_id, require_org
 from ..idempotency import IdempotencyGuard
 from ..pagination import cursor_decode, cursor_encode
+from ..pagination import parse_limit as _parse_limit
 
-_LIMIT_DEFAULT = 50
-_LIMIT_MAX = 200
 # list_commands_for_connector의 created_at ASC,id ASC 정렬에 대응하는
 # keyset 커서 — (created_at, id) 순으로 cursor 이후 행만 반환한다.
 _CURSOR_PARTS = 2
@@ -183,19 +182,6 @@ def _parse_json_body(
             422, "validation_failed", "request body must be a JSON object", request
         )
     return payload, None
-
-
-def _parse_limit(request: Request, ctx: Any) -> tuple[int, JSONResponse | None]:
-    raw = request.query_params.get("limit", "")
-    if not raw:
-        return _LIMIT_DEFAULT, None
-    try:
-        n = int(raw)
-    except (TypeError, ValueError):
-        return 0, ctx.err(422, "invalid_limit", "limit must be an integer", request)
-    if n < 1:
-        return 0, ctx.err(422, "invalid_limit", "limit must be >= 1", request)
-    return min(n, _LIMIT_MAX), None
 
 
 def register(app: FastAPI, ctx: Any) -> None:

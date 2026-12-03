@@ -19,8 +19,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 
 from ..deps import require_org
-
-_LIMIT_MAX = 200
+from ..pagination import LIMIT_MAX as _LIMIT_MAX
 
 
 def _capability_json(row: dict[str, Any]) -> dict[str, Any]:

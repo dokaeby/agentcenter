@@ -19,6 +19,7 @@ body: 라우터가 `await request.body()` 원문 bytes를 넘긴다.
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from typing import TYPE_CHECKING, Any
 
@@ -29,6 +30,8 @@ from ..security import hash_token
 
 if TYPE_CHECKING:
     from ..store.db import Store
+
+logger = logging.getLogger("agentcenter.api")
 
 
 class IdempotencyGuard:
@@ -129,13 +132,19 @@ class IdempotencyGuard:
                 status = 200
             guard.replay_response = JSONResponse(status_code=status, content=payload)
             return guard
-        return cls(
+        guard = cls(
             store,
             principal_id=principal_id,
             route=route,
             key_hash=key_hash,
             body_hash=body_hash,
         )
+        # 이 guard만이 pending claim을 잡았다 — 요청 단위 레지스트리에
+        # 등록해 api/app.py의 멱등 미들웨어가 핸들러 종료 시(오류 반환·
+        # 예외 포함) 미완료 claim을 자동 해제하게 한다. replay guard는
+        # 등록하지 않는다 — 자기가 claim한 행이 없으므로 해제 대상이 아니다.
+        _request_guards(request).append(guard)
+        return guard
 
     def release(self) -> None:
         """선점만 된 pending 행을 해제한다.
@@ -186,6 +195,35 @@ class IdempotencyGuard:
         # begin()의 원자 선점이 만든 pending 행을 완성한다 — 동시 동일 요청은
         # 선점에서 하나만 통과하므로 여기서는 UPDATE로 응답이 채워진다.
         # store 내부에서 UNIQUE 충돌은 OR IGNORE로 흡수된다.
+
+
+def _request_guards(request: Request) -> list[IdempotencyGuard]:
+    """이 요청에서 claim된 guard 목록 — request.state에 보관한다.
+
+    contextvar 대신 request.state를 쓰는 이유: @app.middleware("http")
+    (BaseHTTPMiddleware)는 엔드포인트를 별도 태스크에서 실행해 contextvar
+    변경이 미들웨어로 역전파되지 않지만, scope["state"]는 공유된다
+    (request_id 주입과 같은 경로). 미들웨어가 없는 bare 앱(단위 테스트)에서는
+    목록만 만들어지고 해제되지 않는다 — 기존 수동 release() 경로와 동일."""
+    guards = getattr(request.state, "idempotency_guards", None)
+    if guards is None:
+        guards = []
+        request.state.idempotency_guards = guards
+    return guards
+
+
+def release_pending_claims(request: Request) -> None:
+    """요청 처리 종료 시 미완료 claim 일괄 해제 — 멱등 가드 미들웨어용.
+
+    store_response()로 완료된 행은 idempotency_release의
+    `response_status IS NULL` 조건 때문에 no-op이고, replay guard는
+    애초에 등록되지 않으므로 전원 호출해도 안전하다. 해제 실패는
+    로그만 남기고 삼킨다 — 응답 반환을 깨지 않기 위함."""
+    for guard in getattr(request.state, "idempotency_guards", None) or []:
+        try:
+            guard.release()
+        except Exception:
+            logger.warning("idempotency claim release failed", exc_info=True)
 
 
 def _err(request: Request, status: int, code: str, message: str) -> JSONResponse:

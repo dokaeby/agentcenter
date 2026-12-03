@@ -37,10 +37,10 @@ from ...services.conflict_check import ConflictCheckError
 from ...services.merge_proposals import MergeProposalError
 from ..deps import principal_id, require_org
 from ..idempotency import IdempotencyGuard
-from ..pagination import cursor_decode, next_cursor
+from ..pagination import next_cursor
+from ..pagination import parse_cursor as _parse_cursor
+from ..pagination import parse_limit as _parse_limit
 
-_LIMIT_DEFAULT = 50
-_LIMIT_MAX = 200
 # GET /conflict-checks/{id}에 포함하는 conflicts 상한 — 초과분은
 # conflicts_truncated=true + conflicts_total(DB 집계)로 표시한다.
 _DETAIL_CONFLICT_LIMIT = 500
@@ -158,29 +158,6 @@ def _proposal_error(request: Request, ctx: Any, exc: MergeProposalError) -> JSON
     if exc.reason in ("invalid_state", "version_conflict"):
         return ctx.err(409, exc.reason, str(exc), request)
     return ctx.err(422, "validation_failed", str(exc), request)
-
-
-def _parse_limit(request: Request, ctx: Any) -> tuple[int, JSONResponse | None]:
-    raw = request.query_params.get("limit", "")
-    if not raw:
-        return _LIMIT_DEFAULT, None
-    try:
-        n = int(raw)
-    except (TypeError, ValueError):
-        return 0, ctx.err(422, "invalid_limit", "limit must be an integer", request)
-    if n < 1:
-        return 0, ctx.err(422, "invalid_limit", "limit must be >= 1", request)
-    return min(n, _LIMIT_MAX), None
-
-
-def _parse_cursor(request: Request, ctx: Any) -> tuple[tuple[str, str] | None, JSONResponse | None]:
-    raw = request.query_params.get("cursor", "")
-    if not raw:
-        return None, None
-    decoded = cursor_decode(raw, parts=2)
-    if decoded is None:
-        return None, ctx.err(422, "invalid_cursor", "cursor is malformed", request)
-    return (decoded[0], decoded[1]), None
 
 
 def _parse_body(

@@ -28,6 +28,7 @@ from ..store.db import Store
 from .appctx import build_app_context
 from .csrf import csrf_candidate
 from .csrf import origin_allowed as csrf_origin_allowed
+from .idempotency import release_pending_claims
 
 logger = logging.getLogger("agentcenter.api")
 
@@ -283,6 +284,24 @@ def create_app(
         else:
             logger.debug(msg)
         return response
+
+    @app.middleware("http")
+    async def idempotency_release_middleware(request: Request, call_next: Any) -> Any:
+        """멱등 claim 자동 해제 — 가장 바깥 미들웨어.
+
+        IdempotencyGuard.begin()이 claim에 성공하면 guard를
+        request.state.idempotency_guards에 등록한다. 핸들러가
+        store_response() 없이 종료(오류 반환·예외)하면 여기서 pending 행을
+        해제해, 같은 키 재시도가 stale 기간(600s) 동안 409
+        idempotency_in_progress로 막히는 것을 방지한다.
+        store_response()로 완료된 행은 release()가 no-op이므로 성공
+        경로에는 영향이 없다. 수동 guard.release()/guard.error() 호출은
+        그대로 두되 이중 해제는 무해하다."""
+        request.state.idempotency_guards = []
+        try:
+            return await call_next(request)
+        finally:
+            release_pending_claims(request)
 
     @app.exception_handler(Exception)
     async def _unhandled_exception(request: Request, exc: Exception) -> JSONResponse:

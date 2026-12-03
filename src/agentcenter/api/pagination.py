@@ -16,6 +16,10 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import Callable, Sequence
+from typing import Any
+
+from fastapi import Request
+from fastapi.responses import JSONResponse
 
 # 비정상 대형 커서/비정상 파트로 인한 디코드 비용·메모리 남용 방지.
 _MAX_CURSOR_LEN = 4096
@@ -63,3 +67,50 @@ def next_cursor[T](rows: Sequence[T], size: int, key: Callable[[T], tuple[str, .
     if size < 1 or len(rows) <= size:
         return None
     return cursor_encode(*key(rows[size - 1]))
+
+
+# ---- 요청 쿼리 파라미터 공통 파서 ----
+# routers/*에 복사돼 있던 _parse_limit/_parse_cursor/_q 헬퍼의 정본.
+# 라우터는 `parse_limit as _parse_limit` 형태로 임포트해 호출부를 그대로
+# 유지한다. 의미 규약(06_API §1): limit은 기본 50·최대 200 클램프,
+# 비정수·1 미만은 422 invalid_limit; cursor는 (정렬키, id) 2파트 keyset만
+# 지원하고 형식 오류는 422 invalid_cursor.
+
+LIMIT_DEFAULT = 50
+LIMIT_MAX = 200
+
+
+def parse_limit(
+    request: Request,
+    ctx: Any,
+    *,
+    default: int = LIMIT_DEFAULT,
+    max_limit: int = LIMIT_MAX,
+) -> tuple[int, JSONResponse | None]:
+    """?limit= 파싱 — 기본 default, 최대 max_limit 클램프. 비정수·1 미만은 422."""
+    raw = request.query_params.get("limit", "")
+    if not raw:
+        return default, None
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        return 0, ctx.err(422, "invalid_limit", "limit must be an integer", request)
+    if n < 1:
+        return 0, ctx.err(422, "invalid_limit", "limit must be >= 1", request)
+    return min(n, max_limit), None
+
+
+def parse_cursor(request: Request, ctx: Any) -> tuple[tuple[str, str] | None, JSONResponse | None]:
+    """?cursor= 디코드 — (정렬키, id) 2파트 keyset. 형식 오류는 422."""
+    raw = request.query_params.get("cursor", "")
+    if not raw:
+        return None, None
+    decoded = cursor_decode(raw, parts=2)
+    if decoded is None:
+        return None, ctx.err(422, "invalid_cursor", "cursor is malformed", request)
+    return (decoded[0], decoded[1]), None
+
+
+def query_param(request: Request, name: str, max_len: int = 256) -> str:
+    """?name= 쿼리 파라미터 — strip 후 max_len으로 절단(미지정 시 '')."""
+    return (request.query_params.get(name) or "").strip()[:max_len]

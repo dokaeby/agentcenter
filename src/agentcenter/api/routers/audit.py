@@ -22,10 +22,9 @@ from typing import Any
 from fastapi import FastAPI, Request
 
 from ..deps import require_org
-from ..pagination import cursor_decode, next_cursor
-
-_LIMIT_DEFAULT = 50
-_LIMIT_MAX = 200
+from ..pagination import next_cursor
+from ..pagination import parse_cursor as _parse_cursor
+from ..pagination import parse_limit as _parse_limit
 
 # equality 필터 — 값이 비어 있으면 조건을 추가하지 않는다.
 _EQUALITY_FILTERS = ("actor_type", "actor_id", "action", "decision", "request_id", "operation_id")
@@ -52,29 +51,6 @@ def _audit_json(row: dict[str, Any]) -> dict[str, Any]:
         "redacted_details": details,
         "recorded_at": row.get("recorded_at"),
     }
-
-
-def _parse_limit(request: Request, ctx: Any) -> tuple[int, Any]:
-    raw = request.query_params.get("limit", "")
-    if not raw:
-        return _LIMIT_DEFAULT, None
-    try:
-        n = int(raw)
-    except (TypeError, ValueError):
-        return 0, ctx.err(422, "invalid_limit", "limit must be an integer", request)
-    if n < 1:
-        return 0, ctx.err(422, "invalid_limit", "limit must be >= 1", request)
-    return min(n, _LIMIT_MAX), None
-
-
-def _parse_cursor(request: Request, ctx: Any) -> tuple[tuple[str, str] | None, Any]:
-    raw = request.query_params.get("cursor", "")
-    if not raw:
-        return None, None
-    decoded = cursor_decode(raw, parts=2)
-    if decoded is None:
-        return None, ctx.err(422, "invalid_cursor", "cursor is malformed", request)
-    return (decoded[0], decoded[1]), None
 
 
 def _query_audit_logs(

@@ -26,9 +26,6 @@ from ...services import ingestion
 from ..deps import OrgScope, principal_id, resolve_scope
 from ..idempotency import IdempotencyGuard
 
-_LIMIT_DEFAULT = 50
-_LIMIT_MAX = 200
-
 _CLAIMED_BINDING_FIELDS = ("organization_id", "machine_id", "connector_id")
 
 

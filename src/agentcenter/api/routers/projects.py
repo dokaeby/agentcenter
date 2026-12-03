@@ -17,11 +17,11 @@ from fastapi.responses import JSONResponse
 
 from ..deps import principal_id, require_org
 from ..idempotency import IdempotencyGuard
-from ..pagination import cursor_decode, next_cursor
+from ..pagination import next_cursor
+from ..pagination import parse_cursor as _parse_cursor
+from ..pagination import parse_limit as _parse_limit
 
 _NAME_MAX = 200
-_LIMIT_DEFAULT = 50
-_LIMIT_MAX = 200
 
 
 def _project_json(row: dict[str, Any]) -> dict[str, Any]:
@@ -35,31 +35,6 @@ def _project_json(row: dict[str, Any]) -> dict[str, Any]:
         "created_at": row.get("created_at"),
         "updated_at": row.get("updated_at"),
     }
-
-
-def _parse_limit(request: Request, ctx: Any) -> tuple[int, JSONResponse | None]:
-    """?limit= 파싱 — 기본 50, 최대 200 클램프. 비정수·1 미만은 422."""
-    raw = request.query_params.get("limit", "")
-    if not raw:
-        return _LIMIT_DEFAULT, None
-    try:
-        n = int(raw)
-    except (TypeError, ValueError):
-        return 0, ctx.err(422, "invalid_limit", "limit must be an integer", request)
-    if n < 1:
-        return 0, ctx.err(422, "invalid_limit", "limit must be >= 1", request)
-    return min(n, _LIMIT_MAX), None
-
-
-def _parse_cursor(request: Request, ctx: Any) -> tuple[tuple[str, str] | None, JSONResponse | None]:
-    """?cursor= 디코드 — (created_at,id) 2파트. 형식 오류는 422."""
-    raw = request.query_params.get("cursor", "")
-    if not raw:
-        return None, None
-    decoded = cursor_decode(raw, parts=2)
-    if decoded is None:
-        return None, ctx.err(422, "invalid_cursor", "cursor is malformed", request)
-    return (decoded[0], decoded[1]), None
 
 
 def register(app: FastAPI, ctx: Any) -> None:
