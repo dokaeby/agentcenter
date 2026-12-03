@@ -3,7 +3,8 @@
 export interface ChartSeries {
   name: string;
   color: string;
-  values: number[];
+  /** null은 "미수집" — 선을 끊고(area 미적용) 0으로 위장하지 않는다. */
+  values: (number | null)[];
 }
 
 interface LineChartProps {
@@ -37,8 +38,19 @@ export function LineChart({
   const x = (i: number) => PAD_L + (i / (n - 1)) * iw;
   const y = (v: number) => PAD_T + ih - (v / safeMax) * ih;
 
-  const pathFor = (values: number[]) =>
-    values.map((v, i) => `${i === 0 ? "M" : "L"} ${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join(" ");
+  const pathFor = (values: (number | null)[]) => {
+    let d = "";
+    let pen = false;
+    values.forEach((v, i) => {
+      if (v == null) {
+        pen = false;
+        return;
+      }
+      d += `${pen ? "L" : "M"} ${x(i).toFixed(1)} ${y(v).toFixed(1)} `;
+      pen = true;
+    });
+    return d.trim();
+  };
 
   const ticks = [0, 0.2, 0.4, 0.6, 0.8, 1].map((t) => t * max);
 
@@ -68,10 +80,13 @@ export function LineChart({
       )}
       {series.map((s) => {
         const d = pathFor(s.values);
-        const areaD = `${d} L ${x(s.values.length - 1)} ${y(0)} H ${x(0)} Z`;
+        const hasNull = s.values.some((v) => v == null);
+        const areaD = hasNull
+          ? ""
+          : `${d} L ${x(s.values.length - 1)} ${y(0)} H ${x(0)} Z`;
         return (
           <g key={s.name}>
-            <path d={areaD} fill={`url(#area-${s.name})`} />
+            {areaD ? <path d={areaD} fill={`url(#area-${s.name})`} /> : null}
             <path className="chart-line" d={d} stroke={s.color} />
           </g>
         );

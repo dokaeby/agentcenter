@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import UTC, datetime, timedelta
+from decimal import MAX_PREC, Decimal, InvalidOperation, Overflow, localcontext
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -566,6 +568,117 @@ def register(app: FastAPI, ctx: Any) -> None:
                 "X-Accel-Buffering": "no",
             },
         )
+
+    # ---------------- GET /usage/summary ----------------
+
+    @app.get("/api/v1/usage/summary")
+    def usage_summary(request: Request) -> Any:
+        """토큰 사용량 집계 — viewer+. days=1..90(기본 30).
+
+        usage_records를 Python에서 집계한다 — estimated_cost가 TEXT
+        십진 문자열이고 통화가 섞일 수 있어 SQL SUM이 아닌 코드 집계가
+        정직하다(null≠0 원칙 유지: 미수집 토큰은 0이 아니라 집계 제외)."""
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        if "days" in request.query_params:
+            try:
+                days = int(_q(request, "days", 8))
+            except ValueError:
+                days = -1
+        else:
+            days = 30
+        if not 1 <= days <= 90:
+            return ctx.err(
+                422, "validation_failed", "days must be an integer between 1 and 90", request
+            )
+        since = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+        rows = store.list_usage_since(scope.org_id, since)
+
+        def _cost(value: Any) -> Decimal | None:
+            if value in (None, ""):
+                return None
+            try:
+                d = Decimal(str(value))
+            except InvalidOperation:
+                return None
+            # NaN/Infinity는 합산 시 InvalidOperation을 유발한다.
+            return d if d.is_finite() else None
+
+        daily: dict[str, dict[str, Any]] = {}
+        # 토큰 필드는 미수집(NULL)이면 None 유지 — 0으로 변환 금지(null≠0).
+        totals: dict[str, Any] = {
+            "records": 0,
+            "input_tokens": None,
+            "output_tokens": None,
+            "cached_tokens": None,
+        }
+        cost_by_currency: dict[str, Decimal] = {}
+        for r in rows:
+            day = str(r.get("created_at") or "")[:10]
+            d = daily.setdefault(
+                day,
+                {
+                    "date": day,
+                    "records": 0,
+                    "input_tokens": None,
+                    "output_tokens": None,
+                    "cached_tokens": None,
+                    "cost_by_currency": {},
+                },
+            )
+            d["records"] += 1
+            totals["records"] += 1
+            for key in ("input_tokens", "output_tokens", "cached_tokens"):
+                v = r.get(key)
+                if v is not None:
+                    n = int(v)
+                    d[key] = (d[key] or 0) + n
+                    totals[key] = (totals[key] or 0) + n
+            cost = _cost(r.get("estimated_cost"))
+            if cost is not None:
+                cur = str(r.get("currency") or "")
+                try:
+                    # 기본 context 정밀도(28자리)는 유효한 고정밀 비용을
+                    # 조용히 반올림한다 — 정밀도를 최대치로 올려 정확히 합산.
+                    # 지수 한계(Emax)를 넘는 값은 Overflow — 해당 레코드
+                    # 비용만 건너뛰고 집계를 유지한다.
+                    with localcontext() as lc:
+                        lc.prec = MAX_PREC
+                        d_cost = d["cost_by_currency"].get(cur, Decimal(0)) + cost
+                        t_cost = cost_by_currency.get(cur, Decimal(0)) + cost
+                except (InvalidOperation, Overflow):
+                    continue
+                d["cost_by_currency"][cur] = d_cost
+                cost_by_currency[cur] = t_cost
+
+        def _day_out(d: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "date": d["date"],
+                "records": d["records"],
+                "input_tokens": d["input_tokens"],
+                "output_tokens": d["output_tokens"],
+                "cached_tokens": d["cached_tokens"],
+                # Decimal을 문자열로 반환 — float 변환은 정밀도 손실과
+                # 1e10000급 값의 inf→JSON 직렬화 500을 유발한다.
+                "cost_by_currency": {
+                    k: str(v) for k, v in d["cost_by_currency"].items()
+                },
+            }
+
+        return {
+            "days": days,
+            "since": since[:10],
+            "totals": {
+                **totals,
+                "cost_by_currency": {
+                    k: str(v) for k, v in cost_by_currency.items()
+                },
+            },
+            "daily": [_day_out(d) for d in daily.values()],
+        }
 
     # ---------------- POST /manual-agents ----------------
 

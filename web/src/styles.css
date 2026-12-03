@@ -100,6 +100,19 @@ svg { flex-shrink: 0; }
 .radar-h { margin: 12px 0 6px; font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--muted); letter-spacing: 0.4px; }
 .radar-readme summary { cursor: pointer; font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--muted); }
 .radar-readme pre { margin-top: 8px; max-height: 280px; overflow: auto; padding: 10px; border-radius: 8px; background: rgba(255,255,255,0.04); font-size: 11px; white-space: pre-wrap; }
+.usage-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; }
+.usage-since { margin-left: auto; font-size: 12px; color: var(--muted); }
+.usage-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin-bottom: 12px; }
+.usage-donut-wrap { display: flex; align-items: center; gap: 14px; padding: 8px; }
+.usage-legend { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 12px; flex: 1; }
+.usage-legend li { display: flex; align-items: center; gap: 8px; }
+.usage-swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.usage-legend b { margin-left: auto; font-variant-numeric: tabular-nums; }
+.usage-legend small { color: var(--muted); }
+.usage-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.usage-table th { text-align: left; color: var(--muted); font-weight: 600; padding: 6px 8px; border-bottom: 1px solid #224252; }
+.usage-table td { padding: 6px 8px; border-bottom: 1px solid rgba(34,66,82,0.5); font-variant-numeric: tabular-nums; }
+.usage-table .num { text-align: right; }
 @media (max-width: 900px) {
   .radar-layout { grid-template-columns: minmax(0, 1fr); }
 }

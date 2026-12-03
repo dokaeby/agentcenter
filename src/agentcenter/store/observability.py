@@ -878,3 +878,19 @@ class ObservabilityStoreMixin:
             (organization_id, run_id),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    def list_usage_since(
+        self, organization_id: str, since_iso: str
+    ) -> list[dict[str, Any]]:
+        """since_iso(UTC ISO) 이후 사용량 레코드 — 대시보드 집계용.
+
+        usage_records는 org 범위가 넓어 행 수가 커질 수 있으므로
+        호출부가 기간을 제한한다(기본 90일)."""
+        rows = self._conn.execute(
+            "SELECT run_id,event_id,input_tokens,output_tokens,cached_tokens,"
+            "estimated_cost,currency,evidence,created_at FROM usage_records"
+            " WHERE organization_id=? AND created_at>=?"
+            " ORDER BY created_at ASC",
+            (organization_id, since_iso),
+        ).fetchall()
+        return [dict(r) for r in rows]

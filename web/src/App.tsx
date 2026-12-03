@@ -9,6 +9,7 @@ import EventStream, { toEventRow } from "./components/EventStream";
 import WorkTable, { toWorkRow } from "./components/WorkTable";
 import SkillManager from "./components/SkillManager";
 import SkillRadar from "./components/SkillRadar";
+import UsagePage from "./components/UsagePage";
 import { Icon } from "./components/icons";
 import { active, terminal, useDashboardMetrics, type Agent, type Page } from "./api/metrics";
 import { useApi } from "./api/hooks";
@@ -16,10 +17,13 @@ import type { ObservabilityEvent } from "./hooks/useEventStream";
 import type { EventRow } from "./components/EventStream";
 import { MOCK_AGENTS, MOCK_EVENTS, MOCK_WORK } from "./api/mock";
 
-type View = "dashboard" | "skills" | "radar";
+type View = "dashboard" | "skills" | "radar" | "usage";
 
 const viewFromHash = (): View =>
-  location.hash === "#radar" ? "radar" : location.hash === "#skills" ? "skills" : "dashboard";
+  location.hash === "#radar" ? "radar"
+    : location.hash === "#skills" ? "skills"
+    : location.hash === "#usage" ? "usage"
+    : "dashboard";
 
 export default function App() {
   const [view, setView] = useState<View>(viewFromHash);
@@ -64,7 +68,7 @@ export default function App() {
   return (
     <>
       <Header {...{ demo, live, hours }}
-        section={view === "radar" ? "Skill Radar" : view === "skills" ? "스킬 매니저" : "관제센터"}
+        section={view === "radar" ? "Skill Radar" : view === "skills" ? "스킬 매니저" : view === "usage" ? "토큰 사용량" : "관제센터"}
         setLive={setLive} setHours={setHours} onMode={changeMode}
         alertCount={alerts.length} onAlerts={() => setDialog("alerts")} />
       <aside className="sidebar">
@@ -72,10 +76,11 @@ export default function App() {
           <a href="#" className={view === "dashboard" ? "selected" : ""} aria-current={view === "dashboard" ? "page" : undefined}><Icon name="layers" />관제센터</a>
           <a href="#skills" className={view === "skills" ? "selected" : ""} aria-current={view === "skills" ? "page" : undefined}><Icon name="box" />스킬 매니저</a>
           <a href="#radar" className={`nav-sub${view === "radar" ? " selected" : ""}`} aria-current={view === "radar" ? "page" : undefined}><Icon name="search" size={18} />Skill Radar</a>
+          <a href="#usage" className={`nav-sub${view === "usage" ? " selected" : ""}`} aria-current={view === "usage" ? "page" : undefined}><Icon name="dollar" size={18} />토큰 사용량</a>
         </nav>
       </aside>
       <main className="page">
-        {view === "skills" ? <SkillManager /> : view === "radar" ? <SkillRadar /> : <>
+        {view === "skills" ? <SkillManager /> : view === "radar" ? <SkillRadar /> : view === "usage" ? <UsagePage /> : <>
           <div className="page-head">
             <h1>AI 에이전트 실행 현황을 <em>실시간으로 모니터링</em>하고, <em>안전하게 제어</em>합니다.</h1>
             <p>LLM과 여러 에이전트의 실행 흐름, 성능, 비용, 보안을 한눈에.</p>
