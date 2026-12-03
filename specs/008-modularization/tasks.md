@@ -1,16 +1,21 @@
 # Tasks: 모듈화 리팩터링
 
+## Phase 0 — 선행 수정
+- [x] 0A. 멱등키 claim 누수 전수 수정 (77개소 guard.release) — `0fb161b`
+
 ## Phase 1 — 횡단 관심사 + 프론트엔드 구조 (병렬)
-- [ ] 1A. `api/crosscutting/` 추출: pagination(limit/cursor), errors 표준 매핑 — 라우터 공통 import로 교체
-- [ ] 1B. 멱등키 자동 release: dependency/middleware 또는 guard 컨텍스트 매니저 — 수동 release 전수 제거 가능한 구조
-- [ ] 1C. web/src `features/<name>/` 재배치: 페이지별 api.ts(엔드포인트·타입) + model.ts(순수 집계) 분리, App.tsx 라우팅 테이블 유지
+- [x] 1A. 페이지네이션 헬퍼 통합 — `api/pagination.py`에 parse_limit/parse_cursor/query_param, 라우터 복사본 제거 — `51bd91c`
+- [x] 1B. 멱등키 자동 release — `idempotency_release_middleware`(request.state 레지스트리 + finally 해제) — `51bd91c`
+- [x] 1C. web/src `features/<name>/{api.ts,model.ts,<Name>Page.tsx}` 10개 모듈 — `eee060c`
 
 ## Phase 2 — 백엔드 대형 파일 분할 (병렬, 파일 단위)
-- [ ] 2A. services/operations.py → operations/{state_machine,lifecycle,policy}
-- [ ] 2B. services/recovery.py → recovery/{prepare,execute,verify}
-- [ ] 2C. store/catalog_domain.py → store/catalog/{assets,versions,snapshots}
-- [ ] 2D. api/routers/observability.py → observability/{agents,runs,events,usage,sessions}
+- [x] 2A. services/operations.py(1261) → operations/{state_machine,plan,scan_policy,targets,lifecycle,common} — `1805602`
+- [x] 2B. services/recovery.py(1075) → recovery/{prepare,verify,targets,execute,common} — `1805602`
+- [x] 2C. store/catalog_domain.py(1198) → catalog_domain/{sources,assets,inventory,analysis,operations,_common} + services/catalog.py(905) → catalog/{policy,enqueue,importer,recommend,handler,common,errors} — `1805602`
+- [x] 2D. api/routers/observability.py(1090) → observability/{agents,runs,sessions,events,usage,manual_agents,_common} — `c899642`
+- [x] 2E. api/routers/operations.py(892) → operations/{operations,actions,common} — `c899642`
 
-## Phase 3 — 경계 강제
+## Phase 3 — 경계 강제 + 마무리
 - [ ] 3A. import-linter(또는 아키텍처 테스트)로 계층 방향 강제
-- [ ] 3B. 최종 전체 검증 + 배포
+- [ ] 3B. features/*/model.ts 순수 로직 단위 테스트 추가 (TDD)
+- [ ] 3C. 최종 전체 검증 + 배포
