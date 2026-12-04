@@ -386,10 +386,14 @@ dialog::backdrop { background: #000b; }
 .skills-kpi-value { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .skills-filter-group { display: inline-flex; gap: 4px; }
 .skills-list-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 420px); gap: 10px; align-items: start; }
+.skills-list-grid-solo { grid-template-columns: minmax(0, 1fr); }
 .skills-detail-col, .skills-chart-col { min-width: 0; display: flex; flex-direction: column; }
 .skills-row-active { background: rgba(0, 229, 255, 0.08); }
 .skill-cell-name { display: block; font-weight: 600; overflow-wrap: anywhere; }
-.skill-cell-sub { display: block; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.skill-cell-sub {
+  display: -webkit-box; font-size: 11px; color: var(--muted); overflow-wrap: anywhere;
+  -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden;
+}
 .skill-switch {
   position: relative; width: 36px; height: 20px; flex: none; padding: 0;
   border: 1px solid #506571; border-radius: 12px; background: #253944; cursor: pointer;

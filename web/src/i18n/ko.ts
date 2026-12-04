@@ -867,6 +867,7 @@ export const ko: Record<string, string> = {
   "skills.col.updated": "수정",
   "skills.col.enabled": "활성",
   "skills.empty": "표시할 스킬이 없습니다.",
+  "skills.showMore": "나머지 {n}개 더 보기",
   "skills.loading": "스킬을 불러오는 중입니다.",
   "skills.loginPost": "하면 스킬을 조회할 수 있습니다.",
   "skills.listFail": "스킬을 불러오지 못했습니다.",

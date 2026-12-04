@@ -94,12 +94,13 @@ function SourceSelect({ sources, value, onChange, allowAll, withMachine }: {
   );
 }
 
-function SkillDetail({ item, onOp, onNotice, onDeleted }: {
+function SkillDetail({ item, onOp, onNotice, onDeleted, onClose }: {
   item: SkillItem;
   /** op 큐잉 래퍼 — 목록 갱신+폴링 틱을 공통 처리한다. */
   onOp: (op: Parameters<typeof createSkillOp>[0], payload: Record<string, unknown>) => Promise<SkillOpRecord | null>;
   onNotice: (msg: string) => void;
   onDeleted: () => void;
+  onClose: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -205,6 +206,9 @@ function SkillDetail({ item, onOp, onNotice, onDeleted }: {
           onToggle={() => void toggle()}
           label={skillEnabled(item) ? t("skills.detail.disable") : t("skills.detail.enable")}
         />
+        <button type="button" onClick={onClose} aria-label={t("common.close")}>
+          ✕
+        </button>
       </header>
       <div className="panel-body">
         <div className="skill-detail-meta">
@@ -453,6 +457,7 @@ export default function SkillManager() {
   const [source, setSource] = useState("");
   const [enabledFilter, setEnabledFilter] = useState<EnabledFilter>("all");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [visibleCount, setVisibleCount] = useState(100);
   const [notice, setNotice] = useState("");
   const [dialog, setDialog] = useState<DialogKind>(null);
   const [refreshTick, setRefreshTick] = useState(0);
@@ -479,6 +484,10 @@ export default function SkillManager() {
   const kpis = useMemo(() => skillKpis(items, sources, opsPending), [items, sources, opsPending]);
   const selected = items.find((i) => skillKey(i) === selectedKey) ?? null;
 
+  // 필터가 바뀌면 표시 개수를 초기화한다.
+  useEffect(() => { setVisibleCount(100); }, [q, source, enabledFilter]);
+  const visibleItems = items.slice(0, visibleCount);
+
   const bump = () => setRefreshTick((v) => v + 1);
 
   /** op 생성 공통 래퍼 — 성공 시 목록 갱신+pending 안내, 실패는 예외 전파. */
@@ -499,6 +508,8 @@ export default function SkillManager() {
     }
   };
 
+  // 선택된 스킬이 있을 때만 상세 컬럼을 렌더한다 — 미선택 시 테이블이
+  // 전체 폭을 쓰도록 두 번째 그리드 컬럼을 만들지 않는다.
   const detailPanel = selected ? (
     <SkillDetail
       key={skillKey(selected)}
@@ -506,12 +517,9 @@ export default function SkillManager() {
       onOp={runOp}
       onNotice={setNotice}
       onDeleted={() => { setSelectedKey(null); bump(); }}
+      onClose={() => setSelectedKey(null)}
     />
-  ) : (
-    <section className="panel skills-panel">
-      <div className="panel-body"><p className="empty">{t("skills.detail.select")}</p></div>
-    </section>
-  );
+  ) : null;
 
   const tabs: { key: Tab; label: string }[] = [
     { key: "list", label: t("skills.tab.list") },
@@ -612,7 +620,7 @@ export default function SkillManager() {
                 : error ? <p className="empty" role="status">{t("skills.listFail")}</p>
                 : !items.length ? <p className="empty">{t("skills.empty")}</p>
                 : (
-                  <div className="skills-list-grid">
+                  <div className={`skills-list-grid${selected ? "" : " skills-list-grid-solo"}`}>
                     <div className="skills-table-wrap">
                       <table aria-label={t("skills.localTitle")}>
                         <thead>
@@ -627,13 +635,13 @@ export default function SkillManager() {
                           </tr>
                         </thead>
                         <tbody>
-                          {items.map((it) => {
+                          {visibleItems.map((it) => {
                             const key = skillKey(it);
                             const active = key === selectedKey;
                             return (
                               <tr
                                 key={key}
-                                onClick={() => setSelectedKey(key)}
+                                onClick={() => setSelectedKey(active ? null : key)}
                                 className={active ? "skills-row-active" : undefined}
                                 style={{ cursor: "pointer" }}
                               >
@@ -677,10 +685,17 @@ export default function SkillManager() {
                         </tbody>
                       </table>
                     </div>
-                    <div className="skills-detail-col">{detailPanel}</div>
+                    {detailPanel && <div className="skills-detail-col">{detailPanel}</div>}
                   </div>
                 )
               }
+              {items.length > visibleCount && (
+                <p className="empty">
+                  <button onClick={() => setVisibleCount((v) => v + 200)}>
+                    {t("skills.showMore", { n: Math.min(200, items.length - visibleCount) })}
+                  </button>
+                </p>
+              )}
             </>
           )}
 
@@ -689,7 +704,7 @@ export default function SkillManager() {
               : status === 401 ? <p className="notice" role="status"><a href="/api/v1/auth/oidc/login">{t("common.login")}</a>{t("skills.loginPost")}</p>
               : error ? <p className="empty" role="status">{t("skills.listFail")}</p>
               : (
-                <div className="skills-list-grid">
+                <div className={`skills-list-grid${selected ? "" : " skills-list-grid-solo"}`}>
                   <div className="skills-chart-col">
                     {tab === "chart" ? <SkillsBarChart items={items} /> : (
                       <Suspense fallback={<p className="empty">{t("common.loading")}</p>}>
@@ -701,7 +716,7 @@ export default function SkillManager() {
                       </Suspense>
                     )}
                   </div>
-                  <div className="skills-detail-col">{detailPanel}</div>
+                  {detailPanel && <div className="skills-detail-col">{detailPanel}</div>}
                 </div>
               )
           )}

@@ -865,6 +865,7 @@ export const en: Record<string, string> = {
   "skills.col.updated": "Updated",
   "skills.col.enabled": "Enabled",
   "skills.empty": "No skills to display.",
+  "skills.showMore": "Show {n} more",
   "skills.loading": "Loading skills…",
   "skills.loginPost": " to browse skills.",
   "skills.listFail": "Failed to load skills.",
