@@ -111,6 +111,19 @@ def _turn_context(turn_id: str) -> dict:
     }
 
 
+def _token_usage_record(
+    turn_id: str, i: int, o: int, cached: int | None = None
+) -> dict:
+    """token_usage_record — 턴 누적(turn_token_usage) 원천."""
+    ttu: dict = {"input_tokens": i, "output_tokens": o}
+    if cached is not None:
+        ttu["cached_input_tokens"] = cached
+    return {
+        "type": "token_usage_record",
+        "payload": {"turn_id": turn_id, "turn_token_usage": ttu},
+    }
+
+
 def _task_complete_turn(turn_id: str, completed_at: float = 1764243780.0) -> dict:
     return {
         "type": "event_msg",
@@ -196,6 +209,95 @@ def test_scan_turns_completed_and_running(tmp_path):
     assert by_id["turn-1"].status == "completed"
     assert by_id["turn-1"].doing == "turn finished"
     assert by_id["turn-2"].status == "running"
+
+
+def test_scan_turn_tokens_from_usage_record(tmp_path):
+    """token_usage_record.turn_token_usage(턴 내 누적)가 턴 스냅샷에 붙는다."""
+    root = tmp_path / "sessions"
+    _write_rollout(
+        root,
+        [
+            _meta(),
+            _turn_context("turn-1"),
+            _token_usage_record("turn-1", 100, 10, 50),
+            _token_usage_record("turn-1", 150, 15, 60),  # 누적 갱신 — 마지막 값
+            _task_complete_turn("turn-1"),
+        ],
+    )
+    s = scan_codex(root, NOW)[0]
+    t = s.turns[0]
+    assert t.tokens_in == 150
+    assert t.tokens_out == 15
+    assert t.tokens_cached == 60
+
+
+def test_cycle_turn_usage_and_session_residual(tmp_path):
+    """턴 토큰은 턴 run의 usage_reported로, 세션 run에는 잔여만 간다 —
+    총량(세션 누적)과 이중 집계 없이 일치해야 한다."""
+    http = FakeHTTP()
+    c, root, t = _collector(tmp_path, http)
+    _write_rollout(
+        root,
+        [
+            _meta(),
+            _turn_context("turn-1"),
+            _token_usage_record("turn-1", 100, 10, 50),
+            _task_complete_turn("turn-1"),
+            _turn_context("turn-2"),
+            _token_usage_record("turn-2", 50, 5, 20),
+            _token_count(200, 20, 80),  # 세션 누적 — 턴 합계(150/15/70)보다 큼
+            _msg("user", "next"),
+        ],
+    )
+    counts = c.cycle()
+    assert counts["usage"] == 3  # 세션 잔여 1 + 턴 2
+    events = http.batches[0]
+    usage_events = [e for e in events if e["type"] == "usage_reported"]
+    by_run = {e["run_id"]: e["payload"]["usage"] for e in usage_events}
+    assert by_run[UUID] == {
+        "input_tokens": 50,  # 200 - (100+50)
+        "output_tokens": 5,  # 20 - (10+5)
+        "cached_tokens": 10,  # 80 - (50+20)
+    }
+    assert by_run["turn-1"] == {
+        "input_tokens": 100,
+        "output_tokens": 10,
+        "cached_tokens": 50,
+    }
+    assert by_run["turn-2"] == {
+        "input_tokens": 50,
+        "output_tokens": 5,
+        "cached_tokens": 20,
+    }
+
+    # 턴 토큰 증가 → 턴 run에 델타만. 세션 총량도 증가시켜 잔여 유지.
+    _write_rollout(
+        root,
+        [
+            _meta(),
+            _turn_context("turn-1"),
+            _token_usage_record("turn-1", 150, 15, 60),
+            _task_complete_turn("turn-1"),
+            _turn_context("turn-2"),
+            _token_usage_record("turn-2", 50, 5, 20),
+            _token_count(260, 25, 95),
+            _msg("user", "next"),
+        ],
+    )
+    t["now"] = NOW
+    c.cycle()
+    usage2 = [
+        e for e in http.batches[-1] if e["type"] == "usage_reported"
+    ]
+    by_run2 = {e["run_id"]: e["payload"]["usage"] for e in usage2}
+    # 턴1 델타 50/5/10, 세션 잔여 = 260-(150+50)=60 → 델타 10/3/5
+    assert by_run2["turn-1"] == {
+        "input_tokens": 50,
+        "output_tokens": 5,
+        "cached_tokens": 10,
+    }
+    assert by_run2[UUID]["input_tokens"] == 10
+    assert "turn-2" not in by_run2  # 증가 없음 — emit 안 함
 
 
 def test_scan_requested_model_empty_without_settings(tmp_path):

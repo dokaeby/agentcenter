@@ -262,6 +262,10 @@ class TurnSnapshot:
     status: str = "running"  # running | completed | failed | cancelled
     event_at: str = ""  # ISO timestamp
     doing: str = ""
+    # 턴 누적 토큰 (원천 제공 시) — usage_reported(run_id=turn_id)용.
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+    tokens_cached: int | None = None
 
 
 @dataclass
@@ -313,6 +317,13 @@ class SessionTrack:
     tool_calls: int | None = None
     # emit 완료된 턴 id — 턴 run의 중복 emit 방지(최근 500개만 유지)
     turns_sent: list[str] = field(default_factory=list)
+    # 턴별 마지막 emit 누적 [in,out,cached] (-1=미관측) — usage 델타 기준
+    turn_usage: dict[str, list[int]] = field(default_factory=dict)
+    # 세션 run에 emit된 미귀속 잔여 누적 — usage_reported 델타 기준.
+    # 세션 총량에서 관측된 턴 토큰 합을 뺀 값(스캔 창 밖 턴·집계 오차 흡수).
+    resid_in: int | None = None
+    resid_out: int | None = None
+    resid_cached: int | None = None
     # ended 이벤트 재구성용 마지막 스냅샷
     title: str = ""
     status: str = ""
@@ -333,6 +344,14 @@ class SessionTrack:
             "requests": self.requests,
             "tool_calls": self.tool_calls,
             "turns_sent": self.turns_sent[-500:],
+            "turn_usage": {
+                k: [int(x) for x in v[:3]]
+                for k, v in list(self.turn_usage.items())[-1000:]
+                if isinstance(v, list) and len(v) >= 3
+            },
+            "resid_in": self.resid_in,
+            "resid_out": self.resid_out,
+            "resid_cached": self.resid_cached,
             "title": self.title,
             "status": self.status,
             "doing": self.doing,
@@ -361,6 +380,20 @@ class SessionTrack:
                 if isinstance(d.get("turns_sent"), list)
                 else []
             ),
+            turn_usage=(
+                {
+                    str(k): [int(x) for x in v[:3]]
+                    for k, v in d["turn_usage"].items()
+                    if isinstance(v, list)
+                    and len(v) >= 3
+                    and all(isinstance(x, int) and not isinstance(x, bool) for x in v[:3])
+                }
+                if isinstance(d.get("turn_usage"), dict)
+                else {}
+            ),
+            resid_in=_i(d.get("resid_in")),
+            resid_out=_i(d.get("resid_out")),
+            resid_cached=_i(d.get("resid_cached")),
             title=str(d.get("title") or ""),
             status=str(d.get("status") or ""),
             doing=str(d.get("doing") or ""),
@@ -938,22 +971,52 @@ class CollectorEngine:
             else:
                 counts["skipped"] += 1
 
-            # usage_reported — 누적 토큰 증가 시 델타만
+            turns = list(getattr(st, "turns", None) or [])
+            resid_vals: list[int] | None = None
+            resid_committed: list[int] | None = None
+
+            # usage_reported — 세션 run에는 미귀속 잔여(세션 누적 − 관측된
+            # 턴 누적 합)만 보낸다. 턴 토큰이 없는 세션은 잔여=총량이라
+            # 기존 동작과 동일하다. 스캔 창 밖 턴·집계 오차는 잔여가 흡수해
+            # 턴 run과의 이중 집계 없이 총량을 유지한다.
             if st.tokens_in is not None and st.tokens_out is not None:
-                prev_in = tr.tokens_in if tr.tokens_in is not None else 0
-                prev_out = tr.tokens_out if tr.tokens_out is not None else 0
-                prev_cached = tr.tokens_cached if tr.tokens_cached is not None else 0
-                cur_in = st.tokens_in or 0
-                cur_out = st.tokens_out or 0
-                cur_cached = st.tokens_cached if st.tokens_cached is not None else 0
-                if cur_in > prev_in or cur_out > prev_out or cur_cached > prev_cached:
+                turn_in = sum(getattr(t, "tokens_in", None) or 0 for t in turns)
+                turn_out = sum(getattr(t, "tokens_out", None) or 0 for t in turns)
+                turn_cached = sum(
+                    getattr(t, "tokens_cached", None) or 0 for t in turns
+                )
+                resid_vals = [
+                    max(0, (st.tokens_in or 0) - turn_in),
+                    max(0, (st.tokens_out or 0) - turn_out),
+                    (
+                        max(0, (st.tokens_cached or 0) - turn_cached)
+                        if st.tokens_cached is not None
+                        else 0
+                    ),
+                ]
+                prev_resid = [
+                    tr.resid_in or 0,
+                    tr.resid_out or 0,
+                    tr.resid_cached or 0,
+                ]
+                # emit 기준은 단조 증가 — 잔여가 줄어도(턴 귀속이 먼저
+                # 관측된 경우) 이미 보낸 누적을 되돌릴 수 없으므로
+                # baseline은 max로 유지한다.
+                resid_committed = [
+                    max(prev_resid[i], resid_vals[i]) for i in range(3)
+                ]
+                if (
+                    resid_vals[0] > prev_resid[0]
+                    or resid_vals[1] > prev_resid[1]
+                    or resid_vals[2] > prev_resid[2]
+                ):
                     usage: dict[str, Any] = {}
-                    if cur_in > prev_in:
-                        usage["input_tokens"] = cur_in - prev_in
-                    if cur_out > prev_out:
-                        usage["output_tokens"] = cur_out - prev_out
-                    if st.tokens_cached is not None and cur_cached > prev_cached:
-                        usage["cached_tokens"] = cur_cached - prev_cached
+                    if resid_vals[0] > prev_resid[0]:
+                        usage["input_tokens"] = resid_vals[0] - prev_resid[0]
+                    if resid_vals[1] > prev_resid[1]:
+                        usage["output_tokens"] = resid_vals[1] - prev_resid[1]
+                    if st.tokens_cached is not None and resid_vals[2] > prev_resid[2]:
+                        usage["cached_tokens"] = resid_vals[2] - prev_resid[2]
                     if (
                         st.requests is not None
                         and tr.requests is not None
@@ -986,7 +1049,7 @@ class CollectorEngine:
             turns_sent = list(getattr(tr, "turns_sent", None) or [])
             sent_set = set(turns_sent)
             new_turn_ids: list[str] = []
-            for t in getattr(st, "turns", None) or []:
+            for t in turns:
                 tid = getattr(t, "turn_id", "")
                 if not tid or tid in sent_set:
                     continue
@@ -1012,6 +1075,64 @@ class CollectorEngine:
                 counts["turns"] += 1
                 touched = True
 
+            # 턴별 usage_reported — run_id=turn_id, 턴 누적 델타.
+            # 토큰 원천이 없는 턴은 건너뛴다. baseline은 요소별 max로
+            # 잡아 집계 역행(원천 수정·재계산) 시 재emit 부풀림을 막는다.
+            tu_prev = dict(getattr(tr, "turn_usage", None) or {})
+            tu_new: dict[str, list[int]] = {}
+            for t in turns:
+                tid = getattr(t, "turn_id", "")
+                if not tid:
+                    continue
+                ti = getattr(t, "tokens_in", None)
+                to = getattr(t, "tokens_out", None)
+                tc = getattr(t, "tokens_cached", None)
+                if ti is None and to is None and tc is None:
+                    continue
+                prev = tu_prev.get(tid) or [-1, -1, -1]
+                cur = [
+                    ti if ti is not None else -1,
+                    to if to is not None else -1,
+                    tc if tc is not None else -1,
+                ]
+                base = [max(cur[i], prev[i]) for i in range(3)]
+                tu_new[tid] = base
+                usage = {}
+                for name, idx in (
+                    ("input_tokens", 0),
+                    ("output_tokens", 1),
+                    ("cached_tokens", 2),
+                ):
+                    c, p = base[idx], prev[idx]
+                    if c >= 0 and (p < 0 or c > p):
+                        usage[name] = c - max(p, 0)
+                if not usage:
+                    continue
+                records.append(
+                    (
+                        self._record(
+                            st,
+                            kind="usage_reported",
+                            occurred_at=(
+                                getattr(t, "event_at", "")
+                                or st.event_at
+                                or _now_iso()
+                            ),
+                            usage=usage,
+                            run_id=tid,
+                        ),
+                        key,
+                    )
+                )
+                counts["usage"] += 1
+                touched = True
+            if tu_new:
+                tu_merged = dict(tu_prev)
+                tu_merged.update(tu_new)
+                tr_turn_usage = dict(list(tu_merged.items())[-1000:])
+            else:
+                tr_turn_usage = tu_prev
+
             if touched:
                 self._pending[key] = {
                     "last_push": now,
@@ -1029,6 +1150,22 @@ class CollectorEngine:
                     "model": st.model,
                     "requested_model": st.requested_model,
                     "turns_sent": (turns_sent + new_turn_ids)[-500:],
+                    "turn_usage": tr_turn_usage,
+                    "resid_in": (
+                        resid_committed[0]
+                        if resid_committed is not None
+                        else tr.resid_in
+                    ),
+                    "resid_out": (
+                        resid_committed[1]
+                        if resid_committed is not None
+                        else tr.resid_out
+                    ),
+                    "resid_cached": (
+                        resid_committed[2]
+                        if resid_committed is not None
+                        else tr.resid_cached
+                    ),
                 }
 
         if not records:

@@ -84,7 +84,17 @@ CLI의 `turn.completed`는 서버 Run에 `idle`로 표시된다. 현재 로컬 �
 
 위 잔여 차이를 해소하기 위해 파일 수집기에 턴 단위 Run emit을 추가했다. rollout의 `turn_context`(turn_id·시작)와 `event_msg/task_complete`(turn_id·completed_at·last_agent_message)를 추적해 `run_id=turn_id`의 `run_state_changed`를 보낸다 — App Server 데모 수집기(session_id=thread, run_id=turn)와 동일 계약이며 세션 Run은 재개 가능 단위로 `idle`을 유지한다. 완료 이벤트를 놓친 중간 `turn_context`는 running으로 오인하지 않도록 가장 마지막 turn_context만 running 후보다(head+tail 스캔 절단 대응). `SessionTrack.turns_sent`(최근 500개)로 중복 emit을 막고, 상태 영속은 기존 seq 롤백 경로를 그대로 사용한다.
 
-검증: `test_codex_collector.py`에 턴 스캔·emit 1회성 회귀 테스트를 추가해 27 passed, 2 skipped, Ruff 통과. Windows CLI 0.173.0 신규 턴(`01a240fa-…`, `-m gpt-6.1-sol`)의 rollout에서 turn 1건 `completed`·요청=관측 모델을 실측 확인했다. WSL `agentcenter-demo-codex.service`에도 재배포·재시작했다. 턴별 usage 분리 기록과 head+tail 중간 구간 턴 누락은 남은 한계다.
+검증: `test_codex_collector.py`에 턴 스캔·emit 1회성 회귀 테스트를 추가해 27 passed, 2 skipped, Ruff 통과. Windows CLI 0.173.0 신규 턴(`01a240fa-…`, `-m gpt-6.1-sol`)의 rollout에서 turn 1건 `completed`·요청=관측 모델을 실측 확인했다. WSL `agentcenter-demo-codex.service`에도 재배포·재시작했다. head+tail 중간 구간 턴 누락은 남은 한계다.
+
+### 턴 Run 서버 반영·턴별 사용량 (2026-12-04 검증·구현)
+
+WSL codex 수집기가 재기동된 뒤 `heartbeats`/`events/batch`가 network timeout을 반복하는 장애를 확인했다. 원인은 WSL 가상 스위치 재생성으로 WSL IP가 `172.21.32.x`→`172.21.42.x` 대역으로 바뀐 뒤 Windows 측 API 프로세스(개발용 터미널 기동)가 종료된 것이었다. Windows API를 `127.0.0.1:8000`과 WSL 게이트웨이 `172.21.32.1:8001` 두 인스턴스로 `AGENTCENTER_DB_PATH=C:\AI4_02\agentcenter_demo.db`로 재기동해 복구했다(두 인스턴스는 같은 데모 DB 공유 — SQLite 파일 경로 기준). WSL collector.env의 `AGENTCENTER_BASE_URL=http://172.21.32.1:8001`은 게이트웨이 주소라 WSL IP 대역 변경과 무관하게 유효함을 확인했다.
+
+터치한 WSL rollout(`01a24014-36c5-…`) 재스캔으로 `session_started`+턴 `run_state_changed`가 서버에 수신됐고, `runs` 테이블에 `external_run_id=01a24014-3cde-…`(rollout 내 turn_id와 일치)·`status=completed`·요청=관측 `gpt-6.2-sol`인 턴 Run이 실제 생성됨을 DB로 확인했다. 세션 Run은 `idle`을 유지한다.
+
+턴별 사용량: rollout의 `token_usage_record`(event_msg가 아닌 최상위 레코드)에 `turn_id`·`turn_token_usage`(턴 내 누적, 응답마다 갱신 — 실측에서 `Σusage == 마지막 turn_token_usage` 확인)가 있음을 확인하고 수집에 추가했다. `TurnSnapshot.tokens_*`에 턴 누적을 싣고, `collector_common`이 턴 run에는 `usage_reported`(run_id=turn_id, 누적 델타 — `SessionTrack.turn_usage`로 추적)를, 세션 run에는 `total_token_usage` 누적 − 관측 턴 합계의 잔여만 보낸다. 잔여는 스캔 창 밖 턴과 집계 오차(대용량 rollout 1건에서 Σ턴=108,328,358 vs 세션 총량=107,876,522, 약 +0.4%)를 흡수하며 baseline은 단조 증가로 유지해 이중 집계·재emit 부풀림을 막는다. 턴 토큰이 없는 수집기는 잔여=총량이라 기존 동작과 동일하다.
+
+검증: `test_codex_collector.py` 29 passed, 2 skipped(턴 토큰 스캔·세션 잔여+턴 usage emit·델타 회귀 추가), Ruff 통과, 수집기 테스트 160 passed(기존 Windows symlink 권한 실패 3건 제외). 65턴 실측 rollout에서 스캔 창 내 5턴의 토큰이 턴 스냅샷에 정상 부착됨을 확인했다. WSL `agentcenter-demo-codex.service` 재배포·재시작 완료.
 
 ### 직접 조작할 수 있는 로컬 화면
 

@@ -305,10 +305,24 @@ def _scan_rollout(
     # head+tail 스캔이라 중간 턴은 누락될 수 있다(아래에서 마지막만 running).
     turn_info: dict[str, dict[str, str]] = {}
     turn_order: list[str] = []
+    # 턴별 누적 토큰 — token_usage_record.turn_token_usage(턴 내 누적,
+    # 응답마다 갱신)의 마지막 값을 취한다. 세션 총량과 별도로 턴 run의
+    # usage_reported 원천이 된다.
+    turn_tokens: dict[str, tuple[int | None, int | None, int | None]] = {}
     for e in entries:
         etype = e.get("type")
         p = _payload(e)
         ptype = p.get("type")
+        if etype == "token_usage_record":
+            tid = str(p.get("turn_id") or p.get("root_turn_id") or "")
+            ttu = p.get("turn_token_usage")
+            if tid and isinstance(ttu, dict):
+                turn_tokens[tid] = (
+                    _usage_int(ttu.get("input_tokens")),
+                    _usage_int(ttu.get("output_tokens")),
+                    _usage_int(ttu.get("cached_input_tokens")),
+                )
+            continue
         # 모델/요청/도구 집계 — head+tail 스캔 범위 내 best-effort
         if not model:
             for container in (
@@ -408,12 +422,16 @@ def _scan_rollout(
         info = turn_info[tid]
         if info["status"] == "running" and tid != turn_order[-1]:
             continue
+        ti, to, tc = turn_tokens.get(tid, (None, None, None))
         turns.append(
             TurnSnapshot(
                 turn_id=tid,
                 status=info["status"],
                 event_at=info["event_at"],
                 doing=info["doing"],
+                tokens_in=ti,
+                tokens_out=to,
+                tokens_cached=tc,
             )
         )
 
