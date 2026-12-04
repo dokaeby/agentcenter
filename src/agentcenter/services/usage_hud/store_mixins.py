@@ -13,10 +13,14 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ...store.util import _clamp_limit, _iso, _now
+
+# usage_quota_samples 보존일 — 읽는 쪽 최대 범위는 sparkline 14d
+# (service._SPARK_DAYS)라 35일이면 여유 있다.
+_QUOTA_SAMPLE_RETENTION_DAYS = 35
 
 
 def _j(value: Any, default: str = "{}") -> str:
@@ -187,6 +191,25 @@ class UsageHudStoreMixin:
                 " ON CONFLICT(organization_id,connector_id,provider_instance,"
                 "window_label,sampled_at) DO NOTHING",
                 rows,
+            )
+            # 보존기간 prune — forecast(≤8h)/sparkline(14d)만 읽으므로
+            # 35일이면 충분. 기준 시각은 배치 최신 sampled_at과 now 중
+            # 이른 쪽 — 백필·테스트의 과거 배치는 그 시점 기준으로만
+            # 오래된 행을 지워 방금 넣은 행을 지우지 않는다.
+            latest = max(str(r[4]) for r in rows)
+            try:
+                ref = datetime.fromisoformat(latest)
+            except ValueError:
+                ref = datetime.now(UTC)
+            if ref.tzinfo is None:
+                ref = ref.replace(tzinfo=UTC)
+            ref = min(ref, datetime.now(UTC))
+            cutoff = _norm_instant((ref - timedelta(days=_QUOTA_SAMPLE_RETENTION_DAYS)).isoformat())
+            c.execute(
+                "DELETE FROM usage_quota_samples"
+                " WHERE organization_id=? AND connector_id=?"
+                " AND provider_instance=? AND sampled_at<?",
+                (organization_id, connector_id, provider_instance, cutoff),
             )
         return len(rows)
 
