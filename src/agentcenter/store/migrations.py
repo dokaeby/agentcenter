@@ -309,6 +309,86 @@ class MigrationStoreMixin:
             return False
         return True
 
+    # spec 010 — skill_sources/skills/skill_ops 테이블 DDL. SCHEMA/
+    # SCHEMA_PG의 CREATE TABLE IF NOT EXISTS와 동일 정의를 방언 공통
+    # 문장으로 둔다(TEXT/INTEGER는 양쪽에서 그대로 동작). 스키마 스크립트가
+    # 이미 테이블을 만들지만, 이 스텝은 "테이블 생성이 실제로 적용됐는지"
+    # 를 schema_migrations에 기록하는 bookkeeping 겸 안전망이다 —
+    # CREATE IF NOT EXISTS라 재실행해도 무해하다.
+    _SKILL_INVENTORY_DDL: tuple[str, ...] = (
+        """CREATE TABLE IF NOT EXISTS skill_sources (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  machine_id TEXT NOT NULL DEFAULT '',
+  connector_id TEXT NOT NULL DEFAULT '',
+  source_id TEXT NOT NULL,
+  path TEXT NOT NULL DEFAULT '',
+  reachable INTEGER NOT NULL DEFAULT 1,
+  synced_at TEXT,
+  UNIQUE(organization_id, machine_id, source_id)
+)""",
+        "CREATE INDEX IF NOT EXISTS idx_skill_sources_org ON skill_sources(organization_id)",
+        "CREATE INDEX IF NOT EXISTS idx_skill_sources_machine"
+        " ON skill_sources(organization_id, machine_id)",
+        """CREATE TABLE IF NOT EXISTS skills (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  machine_id TEXT NOT NULL DEFAULT '',
+  source_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  relpath TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  description TEXT NOT NULL DEFAULT '',
+  version TEXT NOT NULL DEFAULT '',
+  allowed_tools_json TEXT NOT NULL DEFAULT '[]',
+  frontmatter_json TEXT NOT NULL DEFAULT '{}',
+  file_count INTEGER NOT NULL DEFAULT 0,
+  size_bytes INTEGER NOT NULL DEFAULT 0,
+  mtime TEXT,
+  has_skill_md INTEGER NOT NULL DEFAULT 0,
+  parse_error TEXT NOT NULL DEFAULT '',
+  synced_at TEXT,
+  UNIQUE(organization_id, machine_id, source_id, name)
+)""",
+        "CREATE INDEX IF NOT EXISTS idx_skills_org ON skills(organization_id)",
+        "CREATE INDEX IF NOT EXISTS idx_skills_source"
+        " ON skills(organization_id, machine_id, source_id)",
+        "CREATE INDEX IF NOT EXISTS idx_skills_name ON skills(organization_id, name)",
+        """CREATE TABLE IF NOT EXISTS skill_ops (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  machine_id TEXT NOT NULL DEFAULT '',
+  connector_id TEXT NOT NULL DEFAULT '',
+  op TEXT NOT NULL,
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'queued',
+  result_json TEXT NOT NULL DEFAULT '{}',
+  error TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  claimed_at TEXT,
+  finished_at TEXT
+)""",
+        "CREATE INDEX IF NOT EXISTS idx_skill_ops_pending"
+        " ON skill_ops(organization_id, status, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_skill_ops_machine"
+        " ON skill_ops(organization_id, machine_id, status)",
+    )
+
+    def _migrate_skill_inventory(self) -> bool:
+        """spec 010 — 로컬 스킬 인벤토리 3종 테이블 보장.
+
+        SCHEMA가 이미 CREATE IF NOT EXISTS로 만들지만, 기존 DB에서
+        스키마 스크립트 이전에 다른 경로로 부팅된 경우를 대비해 동일
+        DDL을 여기서도 멱등 실행한다. 실패 시 False — 다음 기동 재시도."""
+        try:
+            for stmt in self._SKILL_INVENTORY_DDL:
+                self._conn.execute(stmt)
+        except Exception as e:
+            logger.warning("skill_inventory tables ensure failed: %s", e)
+            return False
+        return True
+
     # ---- schema_migrations 버전 bookkeeping ----
     # 실제 업그레이드 메커니즘은 여전히 각 _migrate_*의 멱등 ALTER이다.
     # schema_migrations 테이블은 "어느 스텝이 적용됐는지"를 ops 가시성

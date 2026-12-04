@@ -37,6 +37,7 @@ from .radar import RadarStoreMixin
 from .schema_pg import SCHEMA_PG
 from .schema_sqlite import SCHEMA
 from .skill_actions import SkillActionsStoreMixin
+from .skill_inventory import SkillInventoryStoreMixin
 
 logger = logging.getLogger("agentcenter.store")
 
@@ -60,6 +61,7 @@ class Store(
     SkillActionsStoreMixin,
     CollectorConfigStoreMixin,
     ConnectorStatusStoreMixin,
+    SkillInventoryStoreMixin,
 ):
     """동기 store. path가 postgres(ql):// DSN이면 PostgreSQL, 아니면 SQLite 파일."""
 
@@ -160,6 +162,11 @@ class Store(
             3,
             "collector_foundation",
             self._migrate_collector_foundation,
+        )
+        self._run_migration(
+            4,
+            "skill_inventory",
+            self._migrate_skill_inventory,
         )
 
     @property

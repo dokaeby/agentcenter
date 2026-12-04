@@ -330,6 +330,7 @@ def create_app(
     from .routers import enrollments as _r_enrollments
     from .routers import inventory as _r_inventory
     from .routers import jobs as _r_jobs
+    from .routers import local_skills as _r_local_skills
     from .routers import machines as _r_machines
     from .routers import operations as _r_operations
     from .routers import projects as _r_projects
@@ -361,6 +362,8 @@ def create_app(
     _r_audit.register(app, ctx)
     _r_commands.register(app, ctx)
     _r_skill_actions.register(app, ctx)
+    # spec 010 US1 — 로컬 스킬 인벤토리 sync/ops 큐 + 조직 스킬 목록.
+    _r_local_skills.register(app, ctx)
     # spec 009 US2 — 조직 단위 수집기 config 채널(self GET + 운영자 GET/PUT).
     _r_collector_config.register(app, ctx)
     # spec 005 — 관제·이력: 커넥터 수집(heartbeat/events) + 조회·수동 등록·SSE.

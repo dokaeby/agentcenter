@@ -1,0 +1,448 @@
+"""local_skills 단위 테스트 — spec 010 US1 서버 경로.
+
+POST /api/v1/connectors/self/skills/sync(스킬 인벤토리 push),
+GET /api/v1/connectors/self/skill-ops/pending + POST result(op 큐),
+GET /api/v1/skills(조직 스코프 조회)를 검증한다.
+"""
+
+from __future__ import annotations
+
+import secrets
+
+import pytest
+from fastapi.testclient import TestClient
+
+from agentcenter.api.app import create_app
+from agentcenter.config import Settings
+from agentcenter.security import SESSION_COOKIE, hash_token
+from agentcenter.store.db import Store
+
+SYNC_URL = "/api/v1/connectors/self/skills/sync"
+PENDING_URL = "/api/v1/connectors/self/skill-ops/pending"
+SKILLS_URL = "/api/v1/skills"
+
+
+@pytest.fixture()
+def api_env(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTCENTER_API_KEY", "test-machine-key")
+    store = Store(tmp_path / "api.db")
+    app = create_app(settings=Settings(mode="debug", db_path=tmp_path / "api.db"), store=store)
+    yield store, app
+    store.close()
+
+
+def _seed(store: Store):
+    """org + operator/viewer 세션 + 머신 + 커넥터 credential."""
+    org = store.create_organization("SkillOrg")
+    oid = str(org["id"])
+    op_user = store.upsert_oidc_user(
+        "https://idp.test", "sk-op", display_name="op", email="sk-op@example.com"
+    )
+    store.ensure_membership(oid, str(op_user["id"]), role="operator")
+    op_token = "sess_" + secrets.token_urlsafe(24)
+    store.create_session(op_user["id"], hash_token(op_token), org_id=oid)
+
+    viewer = store.upsert_oidc_user(
+        "https://idp.test", "sk-viewer", display_name="vw", email="sk-vw@example.com"
+    )
+    store.ensure_membership(oid, str(viewer["id"]), role="viewer")
+    vw_token = "sess_" + secrets.token_urlsafe(24)
+    store.create_session(viewer["id"], hash_token(vw_token), org_id=oid)
+
+    machine = store.create_machine(oid, "studio-mac", os="macos")
+    mid = str(machine["id"])
+    cred = "conn-skills-" + secrets.token_urlsafe(16)
+    conn = store.create_connector(oid, mid, hash_token(cred))
+    cid = str(conn["id"])
+    return oid, mid, cid, cred, op_token, vw_token
+
+
+def _bearer(cred: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {cred}"}
+
+
+def _cookie(token: str) -> dict[str, str]:
+    return {"Cookie": f"{SESSION_COOKIE}={token}"}
+
+
+def _skill(name: str, **over) -> dict:
+    row = {
+        "name": name,
+        "relpath": name,
+        "enabled": True,
+        "description": f"{name} 스킬",
+        "version": "1.0.0",
+        "allowed_tools": ["read", "write"],
+        "frontmatter": {"tags": ["test"]},
+        "file_count": 3,
+        "size_bytes": 1024,
+        "mtime": "2026-01-01T00:00:00Z",
+        "has_skill_md": True,
+        "parse_error": "",
+    }
+    row.update(over)
+    return row
+
+
+def _sync_body(*sources: dict) -> dict:
+    return {"sources": list(sources)}
+
+
+def _source(source_id: str, skills: list[dict], **over) -> dict:
+    src = {"id": source_id, "path": f"~/.agents/skills/{source_id}", "reachable": True}
+    src.update(over)
+    src["skills"] = skills
+    return src
+
+
+def _sync(c: TestClient, cred: str, body: dict):
+    return c.post(SYNC_URL, json=body, headers=_bearer(cred))
+
+
+# ---------------- sync ----------------
+
+
+def test_sync_happy_path_and_stale_cleanup(api_env) -> None:
+    store, app = api_env
+    oid, mid, _cid, cred, _op, _vw = _seed(store)
+    with TestClient(app) as c:
+        body = _sync_body(
+            _source("claude", [_skill("alpha"), _skill("beta")]),
+            _source("codex", [_skill("gamma")]),
+        )
+        r = _sync(c, cred, body)
+        assert r.status_code == 200, r.text
+        assert r.json() == {"ok": True, "sources": 2, "skills": 3}
+
+        # 두 번째 sync — beta 제거, delta 추가 → stale beta 삭제.
+        body2 = _sync_body(
+            _source("claude", [_skill("alpha"), _skill("delta")]),
+            _source("codex", [_skill("gamma")]),
+        )
+        assert _sync(c, cred, body2).status_code == 200
+
+        rows = store.list_skills(oid)
+        names = sorted(r["name"] for r in rows)
+        assert names == ["alpha", "delta", "gamma"]
+        srcs = store.list_skill_sources(oid)
+        assert {s["source_id"] for s in srcs} == {"claude", "codex"}
+        assert all(s["machine_id"] == mid for s in srcs)
+        counts = {(c2["machine_id"], c2["source_id"]): c2 for c2 in store.skill_source_counts(oid)}
+        assert counts[(mid, "claude")]["skill_count"] == 2
+
+
+def test_sync_whitelist_drops_skill_md_and_unknown_fields(api_env) -> None:
+    store, app = api_env
+    oid, _mid, _cid, cred, _op, _vw = _seed(store)
+    raw = _skill(
+        "alpha",
+        skill_md="# 원문 " + "x" * 1000,  # 화이트리스트 밖 — 버려져야 한다
+        evil_field="drop-me",
+        description="d" * 5000,  # 2000자로 클램프
+        relpath="../escape",  # unsafe → 빈 문자열
+        file_count=-5,  # 음수 → 0
+        enabled="yes",  # 비bool → 기본 True
+    )
+    raw["name"] = "n" * 300  # 128자로 클램프 — _skill 시그니처 충돌 회피
+    with TestClient(app) as c:
+        r = _sync(c, cred, _sync_body(_source("claude", [raw])))
+        assert r.status_code == 200, r.text
+        rows = store.list_skills(oid)
+        assert len(rows) == 1
+        row = rows[0]
+        assert len(row["name"]) == 128
+        assert len(row["description"]) == 2000
+        assert row["relpath"] == ""
+        assert row["file_count"] == 0
+        assert row["enabled"] == 1
+        # skill_md 원문·알 수 없는 키는 어떤 컬럼에도 저장되지 않는다.
+        assert "skill_md" not in row
+        assert "evil_field" not in row
+        # 저장된 컬럼 전체에 원문 문자열이 없다.
+        assert not any("x" * 500 in str(v) for v in row.values())
+
+
+def test_sync_source_and_skill_limits(api_env) -> None:
+    store, app = api_env
+    _oid, _mid, _cid, cred, _op, _vw = _seed(store)
+    with TestClient(app) as c:
+        too_many_sources = _sync_body(*[_source(f"s{i}", []) for i in range(17)])
+        r = _sync(c, cred, too_many_sources)
+        assert r.status_code == 422
+        too_many_skills = _sync_body(_source("claude", [_skill(f"s{i}") for i in range(2001)]))
+        r2 = _sync(c, cred, too_many_skills)
+        assert r2.status_code == 422
+        bad_shape = _sync(c, cred, {"sources": "nope"})
+        assert bad_shape.status_code == 422
+
+
+def test_sync_body_size_limit(api_env) -> None:
+    store, app = api_env
+    _oid, _mid, _cid, cred, _op, _vw = _seed(store)
+    with TestClient(app) as c:
+        big = _sync_body(_source("claude", [_skill("a", description="x" * (2 * 1024 * 1024))]))
+        r = _sync(c, cred, big)
+        assert r.status_code == 413
+
+
+def test_sync_requires_connector_credential(api_env) -> None:
+    store, app = api_env
+    _oid, _mid, _cid, cred, op_token, _vw = _seed(store)
+    body = _sync_body(_source("claude", [_skill("alpha")]))
+    with TestClient(app) as c:
+        assert c.post(SYNC_URL, json=body).status_code == 401
+        # 조직 세션 쿠키는 커넥터 전용 엔드포인트에서 거부.
+        r = c.post(SYNC_URL, json=body, headers=_cookie(op_token))
+        assert r.status_code == 401
+        # 잘못된 Bearer → 401, 유효 credential → 200.
+        assert c.post(SYNC_URL, json=body, headers=_bearer("bogus")).status_code == 401
+        assert _sync(c, cred, body).status_code == 200
+
+
+def test_sync_empty_source_clears_skills(api_env) -> None:
+    """skills:[] sync는 해당 소스의 기존 행을 전부 stale로 정리한다."""
+    store, app = api_env
+    oid, _mid, _cid, cred, _op, _vw = _seed(store)
+    with TestClient(app) as c:
+        assert _sync(c, cred, _sync_body(_source("claude", [_skill("a")]))).status_code == 200
+        assert _sync(c, cred, _sync_body(_source("claude", []))).status_code == 200
+        assert store.list_skills(oid) == []
+        # 소스 행 자체는 reachable 표시와 함께 남는다.
+        srcs = store.list_skill_sources(oid)
+        assert len(srcs) == 1 and srcs[0]["source_id"] == "claude"
+
+
+# ---------------- skill ops 큐 ----------------
+
+
+def _create_op(store: Store, oid: str, mid: str, op: str = "set_enabled", **payload) -> dict:
+    body = {"source_id": "claude", "name": "alpha", **payload}
+    return store.create_skill_op(oid, machine_id=mid, op=op, payload=body, created_by="test")
+
+
+def test_ops_pending_claim_result_cas(api_env) -> None:
+    store, app = api_env
+    oid, mid, cid, cred, _op, _vw = _seed(store)
+    op = _create_op(store, oid, mid, enabled=True)
+    op_id = str(op["id"])
+    result_url = f"/api/v1/connectors/self/skill-ops/{op_id}/result"
+
+    with TestClient(app) as c:
+        # pending 폴링 — payload가 파싱돼 내려온다.
+        r = c.get(PENDING_URL, headers=_bearer(cred))
+        assert r.status_code == 200, r.text
+        ops = r.json()["ops"]
+        assert len(ops) == 1
+        assert ops[0]["id"] == op_id
+        assert ops[0]["op"] == "set_enabled"
+        assert ops[0]["payload"]["name"] == "alpha"
+        assert ops[0]["status"] == "queued"
+
+        # result 보고 — queued→running claim 후 running→done finish.
+        r2 = c.post(
+            result_url,
+            json={"status": "done", "result": {"enabled": True}},
+            headers=_bearer(cred),
+        )
+        assert r2.status_code == 200, r2.text
+        assert r2.json()["status"] == "done"
+        assert r2.json()["result"] == {"enabled": True}
+        fresh = store.get_skill_op(op_id)
+        assert fresh["status"] == "done"
+        assert fresh["claimed_at"] and fresh["finished_at"]
+
+        # 재보고는 멱등 — 현재 상태를 그대로 반환.
+        r3 = c.post(result_url, json={"status": "failed"}, headers=_bearer(cred))
+        assert r3.status_code == 200
+        assert r3.json()["status"] == "done"
+        assert store.get_skill_op(op_id)["status"] == "done"
+
+        # pending은 비어 있다.
+        assert c.get(PENDING_URL, headers=_bearer(cred)).json()["ops"] == []
+
+
+def test_ops_claim_cas_blocks_double_claim(api_env) -> None:
+    store, app = api_env
+    oid, mid, _cid, cred, _op, _vw = _seed(store)
+    op = _create_op(store, oid, mid)
+    op_id = str(op["id"])
+
+    # store 레벨 CAS — 첫 claim만 성공.
+    assert store.claim_skill_op(op_id, organization_id=oid, machine_id=mid) is not None
+    assert store.claim_skill_op(op_id, organization_id=oid, machine_id=mid) is None
+
+    with TestClient(app) as c:
+        # running 상태에서 result 보고는 finish CAS로 바로 전이된다.
+        r = c.post(
+            f"/api/v1/connectors/self/skill-ops/{op_id}/result",
+            json={"status": "failed", "error": "boom"},
+            headers=_bearer(cred),
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["status"] == "failed"
+        assert store.get_skill_op(op_id)["error"] == "boom"
+
+
+def test_ops_result_wrong_machine_and_org(api_env) -> None:
+    store, app = api_env
+    oid, mid, _cid, cred, _op, _vw = _seed(store)
+    other = store.create_organization("OtherOrg")
+    other_machine = store.create_machine(str(other["id"]), "other-pc")
+    foreign_op = _create_op(store, str(other["id"]), str(other_machine["id"]))
+    own_op = _create_op(store, oid, mid)
+
+    with TestClient(app) as c:
+        # 다른 조직 op → 404.
+        r = c.post(
+            f"/api/v1/connectors/self/skill-ops/{foreign_op['id']}/result",
+            json={"status": "done"},
+            headers=_bearer(cred),
+        )
+        assert r.status_code == 404
+        # 존재하지 않는 op → 404.
+        assert (
+            c.post(
+                "/api/v1/connectors/self/skill-ops/nope/result",
+                json={"status": "done"},
+                headers=_bearer(cred),
+            ).status_code
+            == 404
+        )
+        # 잘못된 status/누락 → 422.
+        assert (
+            c.post(
+                f"/api/v1/connectors/self/skill-ops/{own_op['id']}/result",
+                json={"status": "running"},
+                headers=_bearer(cred),
+            ).status_code
+            == 422
+        )
+        assert (
+            c.post(
+                f"/api/v1/connectors/self/skill-ops/{own_op['id']}/result",
+                json={"result": {}},
+                headers=_bearer(cred),
+            ).status_code
+            == 422
+        )
+
+
+def test_ops_pending_scoped_to_machine(api_env) -> None:
+    """같은 조직의 다른 머신 op는 이 커넥터의 pending에 나타나지 않는다."""
+    store, app = api_env
+    oid, mid, _cid, cred, _op, _vw = _seed(store)
+    other_machine = store.create_machine(oid, "laptop", os="linux")
+    _create_op(store, oid, mid)
+    _create_op(store, oid, str(other_machine["id"]))
+    with TestClient(app) as c:
+        ops = c.get(PENDING_URL, headers=_bearer(cred)).json()["ops"]
+    assert len(ops) == 1
+    assert ops[0]["machine_id"] == mid
+
+
+def test_ops_result_requires_connector_credential(api_env) -> None:
+    store, app = api_env
+    oid, mid, _cid, cred, op_token, _vw = _seed(store)
+    op = _create_op(store, oid, mid)
+    url = f"/api/v1/connectors/self/skill-ops/{op['id']}/result"
+    with TestClient(app) as c:
+        assert c.get(PENDING_URL).status_code == 401
+        assert c.post(url, json={"status": "done"}).status_code == 401
+        assert c.post(url, json={"status": "done"}, headers=_cookie(op_token)).status_code == 401
+        assert c.post(url, json={"status": "done"}, headers=_bearer(cred)).status_code == 200
+
+
+# ---------------- GET /api/v1/skills ----------------
+
+
+def test_skills_list_filters_and_shape(api_env) -> None:
+    store, app = api_env
+    oid, mid, _cid, cred, _op, vw_token = _seed(store)
+    with TestClient(app) as c:
+        assert (
+            _sync(
+                c,
+                cred,
+                _sync_body(
+                    _source(
+                        "claude",
+                        [
+                            _skill("alpha", enabled=True),
+                            _skill("beta", enabled=False, description="베타 스킬"),
+                        ],
+                    )
+                ),
+            ).status_code
+            == 200
+        )
+        _create_op(store, oid, mid)
+
+        # viewer도 읽기 가능.
+        r = c.get(SKILLS_URL, headers=_cookie(vw_token))
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["ops_pending"] == 1
+        assert len(body["items"]) == 2
+        assert len(body["sources"]) == 1
+        src = body["sources"][0]
+        assert src["id"] == "claude"
+        assert src["skill_count"] == 2
+        assert src["disabled_count"] == 1
+        assert src["machine_id"] == mid
+        item = next(i for i in body["items"] if i["name"] == "alpha")
+        assert item["enabled"] is True
+        assert item["allowed_tools"] == ["read", "write"]
+        assert item["frontmatter"] == {"tags": ["test"]}
+        assert "allowed_tools_json" not in item
+        assert "frontmatter_json" not in item
+
+        # q 필터 — name/description 부분일치.
+        r_q = c.get(SKILLS_URL, params={"q": "베타"}, headers=_cookie(vw_token))
+        assert [i["name"] for i in r_q.json()["items"]] == ["beta"]
+        # source 필터.
+        r_s = c.get(SKILLS_URL, params={"source": "claude"}, headers=_cookie(vw_token))
+        assert len(r_s.json()["items"]) == 2
+        r_s2 = c.get(SKILLS_URL, params={"source": "other"}, headers=_cookie(vw_token))
+        assert r_s2.json()["items"] == []
+        # enabled 필터.
+        r_e = c.get(SKILLS_URL, params={"enabled": "false"}, headers=_cookie(vw_token))
+        assert [i["name"] for i in r_e.json()["items"]] == ["beta"]
+        r_e2 = c.get(SKILLS_URL, params={"enabled": "bogus"}, headers=_cookie(vw_token))
+        assert r_e2.status_code == 422
+
+
+def test_skills_list_auth_boundaries(api_env) -> None:
+    store, app = api_env
+    _oid, _mid, _cid, cred, _op, vw_token = _seed(store)
+    with TestClient(app) as c:
+        # 미인증 → 401.
+        assert c.get(SKILLS_URL).status_code == 401
+        # 커넥터 credential은 조직 엔드포인트에서 403.
+        r = c.get(SKILLS_URL, headers=_bearer(cred))
+        assert r.status_code == 403
+        # viewer 세션 → 200.
+        assert c.get(SKILLS_URL, headers=_cookie(vw_token)).status_code == 200
+
+
+def test_skills_org_isolation(api_env) -> None:
+    """다른 조직의 스킬·op은 보이지 않는다."""
+    store, app = api_env
+    oid, mid, _cid, _cred, _op, vw_token = _seed(store)
+    other = store.create_organization("OtherOrg")
+    ooid = str(other["id"])
+    om = store.create_machine(ooid, "other-mac")
+    store.replace_source_skills(
+        ooid,
+        machine_id=str(om["id"]),
+        connector_id="",
+        source_id="claude",
+        path="/x",
+        reachable=True,
+        skills_rows=[{"name": "foreign", "enabled": True}],
+        synced_at="2026-01-01T00:00:00+00:00",
+    )
+    with TestClient(app) as c:
+        body = c.get(SKILLS_URL, headers=_cookie(vw_token)).json()
+    assert body["items"] == []
+    assert body["sources"] == []
+    assert body["ops_pending"] == 0
