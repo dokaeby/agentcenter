@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -1047,7 +1048,13 @@ class CollectorEngine:
             if self.http.post_heartbeat():
                 self._last_heartbeat = now
 
-    def run(self) -> None:
+    def run(self, stop_event: threading.Event | None = None) -> None:
+        """수집 루프 — SIGINT/SIGTERM 또는 stop_event로 종료한다.
+
+        stop_event을 넘기면(통합 pc_collector의 소스 스레드) 신호 대신
+        이벤트로 종료를 지시한다 — signal.signal은 메인 스레드에서만
+        등록 가능하므로 현재 스레드가 메인 스레드일 때만 등록한다.
+        stop_event이 None이면 기존 동작과 동일하다."""
         self._log.info(
             "%s collector starting: base=%s data_dir=%s poll=%ss heartbeat=%ss max_sessions=%d",
             self.tool,
@@ -1063,19 +1070,26 @@ class CollectorEngine:
             nonlocal stop
             stop = True
 
+        def _stopped() -> bool:
+            return stop or (stop_event is not None and stop_event.is_set())
+
         import signal
 
-        signal.signal(signal.SIGINT, _sig)
-        signal.signal(signal.SIGTERM, _sig)
-        while not stop:
+        # signal.signal은 메인 스레드에서만 등록 가능 — 워커 스레드에서
+        # run()을 호출하는 통합 수집기(pc_collector)는 stop_event로 종료한다.
+        if threading.current_thread() is threading.main_thread():
+            signal.signal(signal.SIGINT, _sig)
+            signal.signal(signal.SIGTERM, _sig)
+        while not _stopped():
             try:
                 self.cycle()
             except Exception as e:  # 루프는 절대 죽지 않는다
                 self._log.warning("cycle failed: %s", e)
             self.maybe_heartbeat()
-            # poll 간격 sleep — signal은 sleep을 깨운다
+            # poll 간격 sleep — signal은 sleep을 깨우고, stop_event은
+            # 최대 1초 내 감지된다(1초 단위 분할 sleep 유지).
             for _ in range(max(1, int(self.poll_seconds))):
-                if stop:
+                if _stopped():
                     break
                 time.sleep(1)
         self._maybe_save()
