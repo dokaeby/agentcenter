@@ -5,6 +5,7 @@ import { LineChart, Donut, StackedBars } from "../../components/charts";
 import { Icon } from "../../components/icons";
 import { t } from "../../i18n";
 import { usageApi, USAGE_POLL_MS, type UsageSummary } from "./api";
+import HudPage from "./hud/HudPage";
 import {
   dailyChart,
   donutSegments,
@@ -17,9 +18,10 @@ import {
 const DAY_OPTIONS = [7, 30, 90] as const;
 
 export default function UsagePage() {
+  const [tab, setTab] = useState<"aggregate" | "hud">("aggregate");
   const [days, setDays] = useState<number>(30);
   const { data, loading, error, status } = useApi<UsageSummary>(
-    usageApi.summary(days),
+    tab === "aggregate" ? usageApi.summary(days) : null,
     USAGE_POLL_MS,
   );
 
@@ -54,6 +56,25 @@ export default function UsagePage() {
         <p>{t("usage.desc")}</p>
       </div>
 
+      <div className="skills-tabs usage-tabs" role="group" aria-label={t("usage.tabAria")}>
+        <button
+          aria-pressed={tab === "aggregate"}
+          onClick={() => setTab("aggregate")}
+        >
+          {t("usage.tabAggregate")}
+        </button>
+        <button
+          aria-pressed={tab === "hud"}
+          onClick={() => setTab("hud")}
+        >
+          {t("usage.tabHud")}
+        </button>
+      </div>
+
+      {tab === "hud" ? (
+        <HudPage />
+      ) : (
+      <>
       <div className="usage-controls">
         <div className="work-controls" role="tablist" aria-label={t("usage.periodAria")}>
           {DAY_OPTIONS.map((d) => (
@@ -299,6 +320,8 @@ export default function UsagePage() {
             </div>
           </section>
         </>
+      )}
+      </>
       )}
     </>
   );

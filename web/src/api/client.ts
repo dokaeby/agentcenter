@@ -112,6 +112,22 @@ export function apiErrorInfo(err: unknown, texts: ApiErrorTexts): ApiErrorInfo {
   return { kind: "other", status: 0, text: texts.fallback };
 }
 
+export async function apiPut<T>(path: string, body: unknown): Promise<T> {
+  const timeout = timeoutSignal(DEFAULT_TIMEOUT_MS);
+  const res = await fetch(path, {
+    method: "PUT",
+    credentials: "same-origin",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+    signal: timeout,
+  });
+  if (!res.ok) throw new ApiError(res.status, `PUT ${path} -> HTTP ${res.status}`);
+  return (await res.json()) as T;
+}
+
 export async function apiPost<T>(
   path: string,
   body: unknown,
