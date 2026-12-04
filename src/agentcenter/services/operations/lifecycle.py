@@ -180,6 +180,7 @@ def cancel_operation(
     organization_id: str,
     operation_id: str,
     actor_id: str = "",
+    actor_type: str = "user",
     request_id: str = "",
     user_reason: str = "",
 ) -> dict[str, Any]:
@@ -226,7 +227,7 @@ def cancel_operation(
             op,
             "cancelled",
             audit_action="operation_cancelled",
-            actor_type="user",
+            actor_type=actor_type,
             actor_id=actor_id or "operator",
             reason="pre_write_cancel",
             request_id=request_id,
@@ -284,7 +285,7 @@ def cancel_operation(
                         op,
                         "cancelled",
                         audit_action="operation_cancelled",
-                        actor_type="user",
+                        actor_type=actor_type,
                         actor_id=actor_id or "operator",
                         reason="zero_write_cancel",
                         request_id=request_id,
@@ -304,7 +305,7 @@ def cancel_operation(
                     op,
                     classification,
                     audit_action="operation_cancel_classified",
-                    actor_type="user",
+                    actor_type=actor_type,
                     actor_id=actor_id or "operator",
                     reason="post_write_cancel",
                     request_id=request_id,
@@ -341,6 +342,7 @@ def retry_operation(
     organization_id: str,
     operation_id: str,
     created_by: str = "",
+    actor_type: str = "",
     request_id: str = "",
 ) -> dict[str, Any]:
     """실패·중단 작업의 재시도 — parent_operation_id를 가진 새 planned
@@ -402,7 +404,7 @@ def retry_operation(
     )
     store.audit(
         organization_id,
-        "user" if created_by else "system",
+        actor_type or ("user" if created_by else "system"),
         created_by or "retry",
         "operation_retried",
         {
@@ -410,6 +412,8 @@ def retry_operation(
             "parent_operation_id": op.get("id"),
             "parent_status": status,
             "invalidated_approvals": invalidated,
+            "plan_hash": result["operation"].get("plan_hash"),
+            "target_count": len(result.get("targets") or []),
             "request_id": request_id,
         },
         decision="planned",

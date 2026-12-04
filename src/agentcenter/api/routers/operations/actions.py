@@ -319,6 +319,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 organization_id=scope.org_id,
                 operation_id=operation_id,
                 actor_id=principal_id(scope),
+                actor_type=scope.kind,
                 request_id=str(getattr(request.state, "request_id", "") or ""),
                 user_reason=reason,
             )
@@ -511,6 +512,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 organization_id=scope.org_id,
                 operation_id=operation_id,
                 created_by=principal_id(scope),
+                actor_type=scope.kind,
                 request_id=str(getattr(request.state, "request_id", "") or ""),
             )
         except OperationError as e:
