@@ -43,12 +43,12 @@
 
 **Independent Test**: 토큰 발급 → 클린 환경에서 `install-collector.sh` 1회 → 머신 목록에 PC 표시 + credential 발급 확인
 
-- [ ] T008 [US1] `issue_enrollment` machine_id optional 지원 — `src/agentcenter/services/connectors.py` (machine_id=None 허용, 바인딩 검증은 제공 시에만)
-- [ ] T009 [US1] enroll 라우터 machine 자동 생성 — `src/agentcenter/api/routers/enrollments.py`: 미바인딩 토큰 + `machine{name,os}` 필수 검증(1~128자/≤64자, 제어문자 제거), `enroll_with_token`에 머신 생성 경로 추가 — `src/agentcenter/services/connectors.py` (name 충돌 시 `<name>-<random6>` 접미, org는 토큰 org_id만 사용)
-- [ ] T010 [US1] enrollments POST machine_id optional화 — `src/agentcenter/api/routers/enrollments.py` (machine_id 생략 시 미바인딩 토큰, 응답 machine_id=null 허용)
-- [ ] T011 [P] [US1] enroll/config/status 단위 테스트 — `tests/unit/test_enrollments.py`에 미바인딩 발급·자동 머신 생성·machine 필드 누락 422·바인딩 토큰 회귀 케이스 추가
-- [ ] T012 [US1] `scripts/install-collector.sh` 신규 — POSIX sh: `--server URL --token TOKEN`, `~/.agentcenter/` 배치, git clone 또는 tarball, `collector.env`(600), `POST /connectors/enroll {token, machine:{name:$(hostname),os:$(uname)}}` → credential 저장, launchd plist(systemd는 후속 표시) 생성·bootstrap, `--status`/`--uninstall` 옵션
-- [ ] T013 [P] [US1] install 스크립트 셸 문법 검증 — `bash -n scripts/install-collector.sh` + enroll 호출부 mock 테스트(서버 URL/토큰 인자, credential 파일 권한 600 확인은 수동 검증 항목으로 quickstart에 기록)
+- [x] T008 [US1] `issue_enrollment` machine_id optional 지원 — `src/agentcenter/services/connectors.py` (machine_id=None 허용, 바인딩 검증은 제공 시에만)
+- [x] T009 [US1] enroll 라우터 machine 자동 생성 — `src/agentcenter/api/routers/enrollments.py`: 미바인딩 토큰 + `machine{name,os}` 필수 검증(1~128자/≤64자, 제어문자 제거), `enroll_with_token`에 머신 생성 경로 추가 — `src/agentcenter/services/connectors.py` (name 충돌 시 `<name>-<random6>` 접미, org는 토큰 org_id만 사용)
+- [x] T010 [US1] enrollments POST machine_id optional화 — `src/agentcenter/api/routers/enrollments.py` (machine_id 생략 시 미바인딩 토큰, 응답 machine_id=null 허용)
+- [x] T011 [P] [US1] enroll/config/status 단위 테스트 — `tests/unit/test_enrollments.py`에 미바인딩 발급·자동 머신 생성·machine 필드 누락 422·바인딩 토큰 회귀 케이스 추가
+- [x] T012 [US1] `scripts/install-collector.sh` 신규 — POSIX sh: `--server URL --token TOKEN`, `~/.agentcenter/` 배치, git clone 또는 tarball, `collector.env`(600), `POST /connectors/enroll {token, machine:{name:$(hostname),os:$(uname)}}` → credential 저장, launchd plist(systemd는 후속 표시) 생성·bootstrap, `--status`/`--uninstall` 옵션
+- [x] T013 [P] [US1] install 스크립트 셸 문법 검증 — `bash -n scripts/install-collector.sh` + enroll 호출부 mock 테스트(서버 URL/토큰 인자, credential 파일 권한 600 확인은 수동 검증 항목으로 quickstart에 기록)
 
 **Checkpoint**: US1 독립 검증 가능 — 등록 자동화 MVP
 
