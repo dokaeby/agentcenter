@@ -788,6 +788,140 @@ CREATE INDEX IF NOT EXISTS idx_skill_ops_pending
 CREATE INDEX IF NOT EXISTS idx_skill_ops_machine
   ON skill_ops(organization_id, machine_id, status);
 
+-- ---- 토큰 사용량 HUD (spec 011 — phosphor-hud 이식, schema_sqlite.py와 동일 정의)
+CREATE TABLE IF NOT EXISTS usage_provider_snapshots (
+  organization_id TEXT NOT NULL,
+  connector_id TEXT NOT NULL,
+  machine_id TEXT NOT NULL DEFAULT '',
+  provider_instance TEXT NOT NULL,
+  provider_id TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'loading',
+  state_message TEXT NOT NULL DEFAULT '',
+  plan TEXT,
+  windows_json TEXT NOT NULL DEFAULT '[]',
+  detected_evidence TEXT NOT NULL DEFAULT '',
+  enabled_override INTEGER,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (organization_id, connector_id, provider_instance)
+);
+CREATE INDEX IF NOT EXISTS idx_usage_snapshots_org
+  ON usage_provider_snapshots(organization_id);
+
+CREATE TABLE IF NOT EXISTS usage_quota_samples (
+  organization_id TEXT NOT NULL,
+  connector_id TEXT NOT NULL,
+  provider_instance TEXT NOT NULL,
+  window_label TEXT NOT NULL,
+  sampled_at TEXT NOT NULL,
+  used_percent REAL NOT NULL DEFAULT 0,
+  resets_at TEXT,
+  window_seconds REAL,
+  PRIMARY KEY (organization_id, connector_id, provider_instance,
+               window_label, sampled_at)
+);
+CREATE INDEX IF NOT EXISTS idx_usage_quota_samples_lookup
+  ON usage_quota_samples(organization_id, provider_instance, window_label,
+                         sampled_at DESC);
+
+CREATE TABLE IF NOT EXISTS usage_token_daily (
+  organization_id TEXT NOT NULL,
+  connector_id TEXT NOT NULL,
+  day TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+  logged_cost TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (organization_id, connector_id, day, source, model)
+);
+CREATE INDEX IF NOT EXISTS idx_usage_token_daily_org
+  ON usage_token_daily(organization_id, day);
+
+CREATE TABLE IF NOT EXISTS usage_accounts (
+  organization_id TEXT NOT NULL,
+  connector_id TEXT NOT NULL,
+  provider_instance TEXT NOT NULL,
+  account_json TEXT NOT NULL DEFAULT '{}',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (organization_id, connector_id, provider_instance)
+);
+CREATE INDEX IF NOT EXISTS idx_usage_accounts_org
+  ON usage_accounts(organization_id);
+
+CREATE TABLE IF NOT EXISTS usage_billing_screens (
+  organization_id TEXT NOT NULL,
+  connector_id TEXT NOT NULL,
+  provider_id TEXT NOT NULL,
+  reading_json TEXT NOT NULL DEFAULT '{}',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (organization_id, connector_id, provider_id)
+);
+
+CREATE TABLE IF NOT EXISTS usage_devstats (
+  organization_id TEXT NOT NULL,
+  connector_id TEXT NOT NULL,
+  devstats_json TEXT NOT NULL DEFAULT '{}',
+  fx_json TEXT NOT NULL DEFAULT '{}',
+  problem TEXT NOT NULL DEFAULT '',
+  fetched_at TEXT,
+  PRIMARY KEY (organization_id, connector_id)
+);
+
+CREATE TABLE IF NOT EXISTS usage_alerts (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  connector_id TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT '',
+  provider_instance TEXT NOT NULL DEFAULT '',
+  window_label TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  fired_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_usage_alerts_org
+  ON usage_alerts(organization_id, fired_at DESC);
+
+CREATE TABLE IF NOT EXISTS usage_alert_memory (
+  organization_id TEXT NOT NULL,
+  connector_id TEXT NOT NULL,
+  memory_json TEXT NOT NULL DEFAULT '{}',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (organization_id, connector_id)
+);
+
+CREATE TABLE IF NOT EXISTS usage_prefs (
+  organization_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  row_order_json TEXT NOT NULL DEFAULT '[]',
+  hidden_json TEXT NOT NULL DEFAULT '[]',
+  collapsed_groups_json TEXT NOT NULL DEFAULT '[]',
+  provider_overrides_json TEXT NOT NULL DEFAULT '{}',
+  alert_settings_json TEXT NOT NULL DEFAULT '{}',
+  show_unavailable INTEGER NOT NULL DEFAULT 0,
+  show_devstats INTEGER NOT NULL DEFAULT 0,
+  chart_cost INTEGER NOT NULL DEFAULT 1,
+  claude_reset_credits INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (organization_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS usage_price_table (
+  key TEXT PRIMARY KEY,
+  prices_json TEXT NOT NULL DEFAULT '{}',
+  fetched_at TEXT,
+  source_url TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS usage_service_health (
+  feed TEXT PRIMARY KEY,
+  feed_status_json TEXT NOT NULL DEFAULT '{}',
+  fetched_at TEXT,
+  error TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,
   name TEXT NOT NULL,

@@ -20,6 +20,7 @@ from typing import Any
 
 import psycopg
 
+from ..services.usage_hud.store_mixins import UsageHudStoreMixin
 from .catalog import CatalogStoreMixin
 from .catalog_domain import CatalogDomainStoreMixin
 from .collector_config import CollectorConfigStoreMixin
@@ -62,6 +63,7 @@ class Store(
     CollectorConfigStoreMixin,
     ConnectorStatusStoreMixin,
     SkillInventoryStoreMixin,
+    UsageHudStoreMixin,
 ):
     """동기 store. path가 postgres(ql):// DSN이면 PostgreSQL, 아니면 SQLite 파일."""
 
@@ -167,6 +169,11 @@ class Store(
             4,
             "skill_inventory",
             self._migrate_skill_inventory,
+        )
+        self._run_migration(
+            5,
+            "usage_hud",
+            self._migrate_usage_hud,
         )
 
     @property

@@ -850,6 +850,161 @@ CREATE INDEX IF NOT EXISTS idx_skill_ops_pending
 CREATE INDEX IF NOT EXISTS idx_skill_ops_machine
   ON skill_ops(organization_id, machine_id, status);
 
+-- ---- 토큰 사용량 HUD (spec 011 — phosphor-hud 이식) ----
+-- usage_provider_snapshots — 머신×provider_instance별 최신 쿼터 스냅샷.
+-- state: loading/ok/idle/unavailable/error. windows_json은 connector가 보낸
+-- UsageWindow[] 원본 JSON(measure 포함, forecast는 서버가 계산해 저장하지 않음).
+-- enabled_override는 사용자 토글(provider_overrides와 별개의 행 단위 강제).
+CREATE TABLE IF NOT EXISTS usage_provider_snapshots (
+  organization_id TEXT NOT NULL,
+  connector_id TEXT NOT NULL,
+  machine_id TEXT NOT NULL DEFAULT '',
+  provider_instance TEXT NOT NULL,
+  provider_id TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'loading',
+  state_message TEXT NOT NULL DEFAULT '',
+  plan TEXT,
+  windows_json TEXT NOT NULL DEFAULT '[]',
+  detected_evidence TEXT NOT NULL DEFAULT '',
+  enabled_override INTEGER,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (organization_id, connector_id, provider_instance)
+);
+CREATE INDEX IF NOT EXISTS idx_usage_snapshots_org
+  ON usage_provider_snapshots(organization_id);
+
+-- usage_quota_samples — (org,connector,provider_instance,window_label)별
+-- used_percent 시계열. 서버가 보고 수신 시점에 append하고 forecast·
+-- 스파크라인 계산에 쓴다. 동일 sampled_at 재보고는 PK 충돌로 무시된다.
+CREATE TABLE IF NOT EXISTS usage_quota_samples (
+  organization_id TEXT NOT NULL,
+  connector_id TEXT NOT NULL,
+  provider_instance TEXT NOT NULL,
+  window_label TEXT NOT NULL,
+  sampled_at TEXT NOT NULL,
+  used_percent REAL NOT NULL DEFAULT 0,
+  resets_at TEXT,
+  window_seconds REAL,
+  PRIMARY KEY (organization_id, connector_id, provider_instance,
+               window_label, sampled_at)
+);
+CREATE INDEX IF NOT EXISTS idx_usage_quota_samples_lookup
+  ON usage_quota_samples(organization_id, provider_instance, window_label,
+                         sampled_at DESC);
+
+-- usage_token_daily — 로컬 로그 토큰 일별 집계. day는 connector 로컬 tz의
+-- yyyy-MM-dd. 비용은 서버 가격표로 계산한다(estimated_cost_text는 계산
+-- 시점 스냅샷으로 저장 가능 — 후속 태스크에서 컬럼 추가 예정).
+CREATE TABLE IF NOT EXISTS usage_token_daily (
+  organization_id TEXT NOT NULL,
+  connector_id TEXT NOT NULL,
+  day TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+  logged_cost TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (organization_id, connector_id, day, source, model)
+);
+CREATE INDEX IF NOT EXISTS idx_usage_token_daily_org
+  ON usage_token_daily(organization_id, day);
+
+-- usage_accounts — provider_instance별 AccountInfo JSON(plan/price/
+-- nextBill/credits/source/fromScreen/screenSource/screenCheckedAt/staleReasons).
+CREATE TABLE IF NOT EXISTS usage_accounts (
+  organization_id TEXT NOT NULL,
+  connector_id TEXT NOT NULL,
+  provider_instance TEXT NOT NULL,
+  account_json TEXT NOT NULL DEFAULT '{}',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (organization_id, connector_id, provider_instance)
+);
+CREATE INDEX IF NOT EXISTS idx_usage_accounts_org
+  ON usage_accounts(organization_id);
+
+-- usage_billing_screens — billing-screens.json의 provider별 reading.
+CREATE TABLE IF NOT EXISTS usage_billing_screens (
+  organization_id TEXT NOT NULL,
+  connector_id TEXT NOT NULL,
+  provider_id TEXT NOT NULL,
+  reading_json TEXT NOT NULL DEFAULT '{}',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (organization_id, connector_id, provider_id)
+);
+
+-- usage_devstats — 머신별 DevStats(DevCounts+localCommits)와 FX 환율.
+CREATE TABLE IF NOT EXISTS usage_devstats (
+  organization_id TEXT NOT NULL,
+  connector_id TEXT NOT NULL,
+  devstats_json TEXT NOT NULL DEFAULT '{}',
+  fx_json TEXT NOT NULL DEFAULT '{}',
+  problem TEXT NOT NULL DEFAULT '',
+  fetched_at TEXT,
+  PRIMARY KEY (organization_id, connector_id)
+);
+
+-- usage_alerts — AlertEngine이 발화한 알림. 보존 90일(조회 시 필터).
+CREATE TABLE IF NOT EXISTS usage_alerts (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  connector_id TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT '',
+  provider_instance TEXT NOT NULL DEFAULT '',
+  window_label TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  fired_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_usage_alerts_org
+  ON usage_alerts(organization_id, fired_at DESC);
+
+-- usage_alert_memory — AlertEngine의 머신별 메모리(sent/last JSON blob).
+CREATE TABLE IF NOT EXISTS usage_alert_memory (
+  organization_id TEXT NOT NULL,
+  connector_id TEXT NOT NULL,
+  memory_json TEXT NOT NULL DEFAULT '{}',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (organization_id, connector_id)
+);
+
+-- usage_prefs — 사용자 설정(org+user 스코프). 정렬/숨김/그룹/알림 설정과
+-- 표시 플래그를 JSON 컬럼으로 보관한다.
+CREATE TABLE IF NOT EXISTS usage_prefs (
+  organization_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  row_order_json TEXT NOT NULL DEFAULT '[]',
+  hidden_json TEXT NOT NULL DEFAULT '[]',
+  collapsed_groups_json TEXT NOT NULL DEFAULT '[]',
+  provider_overrides_json TEXT NOT NULL DEFAULT '{}',
+  alert_settings_json TEXT NOT NULL DEFAULT '{}',
+  show_unavailable INTEGER NOT NULL DEFAULT 0,
+  show_devstats INTEGER NOT NULL DEFAULT 0,
+  chart_cost INTEGER NOT NULL DEFAULT 1,
+  claude_reset_credits INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (organization_id, user_id)
+);
+
+-- usage_price_table — LiteLLM 가격표 캐시(전역, org 무관). key='litellm'.
+CREATE TABLE IF NOT EXISTS usage_price_table (
+  key TEXT PRIMARY KEY,
+  prices_json TEXT NOT NULL DEFAULT '{}',
+  fetched_at TEXT,
+  source_url TEXT NOT NULL DEFAULT ''
+);
+
+-- usage_service_health — 상태피드 스냅샷(전역 캐시, org 무관).
+-- feed: anthropic/openai/github/xai/windsurf/googleCloud.
+CREATE TABLE IF NOT EXISTS usage_service_health (
+  feed TEXT PRIMARY KEY,
+  feed_status_json TEXT NOT NULL DEFAULT '{}',
+  fetched_at TEXT,
+  error TEXT NOT NULL DEFAULT ''
+);
+
 -- 마이그레이션 bookkeeping — jobMate와 동일 패턴
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,
