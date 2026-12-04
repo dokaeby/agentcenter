@@ -320,6 +320,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 operation_id=operation_id,
                 actor_id=principal_id(scope),
                 request_id=str(getattr(request.state, "request_id", "") or ""),
+                user_reason=reason,
             )
         except OperationError as e:
             guard.release()
@@ -332,21 +333,8 @@ def register(app: FastAPI, ctx: Any) -> None:
             "commands_cancelled": result.get("commands_cancelled"),
             "version": operation.get("version"),
         }
-        ctx._audit(
-            request,
-            "operation_cancelled",
-            organization_id=scope.org_id,
-            actor_type=scope.kind,
-            actor_id=principal_id(scope),
-            decision=str(operation.get("status") or ""),
-            reason=reason,
-            details={
-                "operation_id": operation.get("id"),
-                "classification": result.get("classification"),
-                "commands_cancelled": result.get("commands_cancelled"),
-            },
-            operation_id=str(operation.get("id") or "") or None,
-        )
+        # 감사는 서비스 계층이 단일 기록한다 — operation_cancelled /
+        # operation_cancel_classified (도메인 전이 + request_id + user_reason).
         guard.store_response(status=200, payload=resp, resource_id=str(operation.get("id")))
         return JSONResponse(status_code=200, content=resp)
 
@@ -535,19 +523,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             str(targets[0].get("expected_snapshot_id") or "") if targets else ""
         )
         resp["targets"] = [_target_json(t) for t in targets]
-        ctx._audit(
-            request,
-            "operation_retried",
-            organization_id=scope.org_id,
-            actor_type=scope.kind,
-            actor_id=principal_id(scope),
-            details={
-                "operation_id": operation.get("id"),
-                "parent_operation_id": operation.get("parent_operation_id"),
-                "plan_hash": operation.get("plan_hash"),
-                "target_count": len(targets),
-            },
-            operation_id=str(operation.get("id") or "") or None,
-        )
+        # 감사는 서비스 계층이 단일 기록한다 — operation_retried
+        # (request_id 컬럼 + parent/invalidated 상세 포함).
         guard.store_response(status=201, payload=resp, resource_id=str(operation["id"]))
         return JSONResponse(status_code=201, content=resp)

@@ -70,6 +70,7 @@ def transition_operation(
     actor_id: str = "",
     decision: str = "",
     reason: str = "",
+    request_id: str = "",
     details: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """OPERATION_TRANSITIONS 허용 표 + version CAS 상태 전이.
@@ -115,6 +116,7 @@ def transition_operation(
             decision=decision or target,
             reason=reason,
             operation_id=str(updated.get("id") or "") or None,
+            request_id=request_id,
         )
     return updated
 

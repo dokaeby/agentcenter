@@ -181,6 +181,7 @@ def cancel_operation(
     operation_id: str,
     actor_id: str = "",
     request_id: str = "",
+    user_reason: str = "",
 ) -> dict[str, Any]:
     """POST /operations/{id}/cancel 본체 (FR-010, 06 §4.1).
 
@@ -228,9 +229,10 @@ def cancel_operation(
             actor_type="user",
             actor_id=actor_id or "operator",
             reason="pre_write_cancel",
+            request_id=request_id,
             details={
                 "commands_cancelled": n,
-                "request_id": request_id,
+                "user_reason": user_reason,
             },
         )
         return {
@@ -285,9 +287,10 @@ def cancel_operation(
                         actor_type="user",
                         actor_id=actor_id or "operator",
                         reason="zero_write_cancel",
+                        request_id=request_id,
                         details={
                             "commands_cancelled": n,
-                            "request_id": request_id,
+                            "user_reason": user_reason,
                         },
                     )
                     return {
@@ -304,10 +307,11 @@ def cancel_operation(
                     actor_type="user",
                     actor_id=actor_id or "operator",
                     reason="post_write_cancel",
+                    request_id=request_id,
                     details={
                         "classification": classification,
                         "commands_cancelled": n,
-                        "request_id": request_id,
+                        "user_reason": user_reason,
                     },
                 )
                 return {
