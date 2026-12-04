@@ -9,6 +9,7 @@ import {
   RUN_STATUS_LABELS,
   runPillClass,
 } from "../../components/common";
+import { t } from "../../i18n";
 import { Pager } from "../../components/Pager";
 import { sessionsApi, SESSIONS_LIMIT, SESSIONS_POLL_MS, type SessionView } from "./api";
 import {
@@ -19,11 +20,7 @@ import {
   sessionPillClass,
 } from "./model";
 
-const SESSION_STATUSES = [
-  { value: "", label: "전체" },
-  { value: "active", label: "활성" },
-  { value: "ended", label: "종료" },
-] as const;
+const SESSION_STATUS_KEYS = ["", "active", "ended"] as const;
 
 export default function SessionsPage() {
   const [status, setStatus] = useState("");
@@ -48,9 +45,9 @@ export default function SessionsPage() {
   if (denied) {
     return (
       <div className="page-head">
-        <h1>세션 <em>뷰</em></h1>
+        <h1>{t("sessions.titlePre")}<em>{t("sessions.titleEm")}</em></h1>
         <p className="notice" role="status">
-          세션 목록을 보려면 <a href="/api/v1/auth/oidc/login">로그인</a>하세요.
+          {t("sessions.loginPre")}<a href="/api/v1/auth/oidc/login">{t("common.login")}</a>{t("sessions.loginPost")}
         </p>
       </div>
     );
@@ -64,27 +61,29 @@ export default function SessionsPage() {
   return (
     <>
       <div className="page-head">
-        <h1>세션 <em>뷰</em></h1>
-        <p>에이전트 세션과 세션별 실행 기록을 조회합니다. 15초마다 자동 갱신됩니다.</p>
+        <h1>{t("sessions.titlePre")}<em>{t("sessions.titleEm")}</em></h1>
+        <p>{t("sessions.desc")}</p>
       </div>
 
       <section className="panel">
         <header className="panel-head">
-          <h2>세션 목록 <small>– 최근 활동 순</small></h2>
+          <h2>{t("sessions.listTitle")} <small>{t("sessions.listSub")}</small></h2>
         </header>
         <div className="work-controls">
           <label>
-            상태{" "}
+            {t("sessions.statusLabel")}{" "}
             <select
               value={status}
               onChange={(event) => {
                 setStatus(event.target.value);
                 reset();
               }}
-              aria-label="상태 필터"
+              aria-label={t("sessions.statusFilter")}
             >
-              {SESSION_STATUSES.map((opt) => (
-                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              {SESSION_STATUS_KEYS.map((value) => (
+                <option key={value} value={value}>
+                  {value === "" ? t("common.all") : SESSION_STATUS_LABELS[value] ?? value}
+                </option>
               ))}
             </select>
           </label>
@@ -96,16 +95,16 @@ export default function SessionsPage() {
             }}
           >
             <label>
-              클라이언트{" "}
+              {t("sessions.client")}{" "}
               <input
                 type="search"
                 value={clientDraft}
                 onChange={(event) => setClientDraft(event.target.value)}
                 placeholder="client_name"
-                aria-label="클라이언트 필터"
+                aria-label={t("sessions.clientAria")}
               />
             </label>
-            <button type="submit">적용</button>
+            <button type="submit">{t("common.apply")}</button>
           </form>
           {(canPrev || next) && (
             <Pager
@@ -119,26 +118,26 @@ export default function SessionsPage() {
         </div>
         <div className="panel-body">
           {list.loading && !list.data ? (
-            <p className="empty" role="status">불러오는 중입니다.</p>
+            <p className="empty" role="status">{t("common.loading")}</p>
           ) : list.error && !list.data ? (
-            <p className="empty" role="status">세션 목록을 불러오지 못했습니다.</p>
+            <p className="empty" role="status">{t("sessions.listFail")}</p>
           ) : items.length === 0 ? (
             <p className="empty">
               {status || clientName
-                ? "조건에 맞는 세션이 없습니다."
-                : "표시할 세션이 없습니다."}
+                ? t("sessions.emptyFiltered")
+                : t("sessions.empty")}
             </p>
           ) : (
             <table className="usage-table">
               <thead>
                 <tr>
-                  <th>세션</th>
-                  <th>에이전트</th>
-                  <th>프로젝트</th>
-                  <th>상태</th>
-                  <th className="num">실행 수</th>
-                  <th>시작</th>
-                  <th>마지막 활동</th>
+                  <th>{t("sessions.th.session")}</th>
+                  <th>{t("sessions.th.agent")}</th>
+                  <th>{t("sessions.th.project")}</th>
+                  <th>{t("sessions.th.status")}</th>
+                  <th className="num">{t("sessions.th.runCount")}</th>
+                  <th>{t("sessions.th.started")}</th>
+                  <th>{t("sessions.th.lastActivity")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -166,7 +165,7 @@ export default function SessionsPage() {
             </table>
           )}
           {list.error && list.data && (
-            <p className="notice" role="status">최신 갱신에 실패했습니다. 마지막으로 불러온 목록이 표시됩니다.</p>
+            <p className="notice" role="status">{t("common.staleList")}</p>
           )}
         </div>
       </section>
@@ -175,44 +174,44 @@ export default function SessionsPage() {
         <section className="panel">
           <header className="panel-head">
             <h2>
-              세션 상세 <small>– {sessionLabel(current)}</small>
+              {t("sessions.detailTitle")} <small>– {sessionLabel(current)}</small>
             </h2>
-            <button className="panel-link" onClick={() => setSelected(null)}>닫기</button>
+            <button className="panel-link" onClick={() => setSelected(null)}>{t("common.close")}</button>
           </header>
           <div className="panel-body">
-            <h3 style={{ fontSize: 14, margin: "8px 0 4px" }}>세션 정보</h3>
+            <h3 style={{ fontSize: 14, margin: "8px 0 4px" }}>{t("sessions.sectionInfo")}</h3>
             <FieldTable rows={[
-              ["내부 ID", current.id],
-              ["외부 세션 ID", dash(current.external_session_id)],
-              ["에이전트", agentLabel(current)],
-              ["클라이언트", dash(current.client_name)],
-              ["머신", dash(current.machine_id)],
-              ["프로젝트", dash(current.project_id)],
-              ["상태", SESSION_STATUS_LABELS[current.status] ?? current.status],
-              ["실행 수", dash(current.run_count)],
-              ["시작", fmtTime(current.started_at)],
-              ["종료", fmtTime(current.ended_at)],
-              ["생성", fmtTime(current.created_at)],
-              ["수정", fmtTime(current.updated_at)],
+              [t("sessions.f.internalId"), current.id],
+              [t("sessions.f.externalSessionId"), dash(current.external_session_id)],
+              [t("sessions.f.agent"), agentLabel(current)],
+              [t("sessions.f.client"), dash(current.client_name)],
+              [t("sessions.f.machine"), dash(current.machine_id)],
+              [t("sessions.f.project"), dash(current.project_id)],
+              [t("sessions.f.status"), SESSION_STATUS_LABELS[current.status] ?? current.status],
+              [t("sessions.f.runCount"), dash(current.run_count)],
+              [t("sessions.f.started"), fmtTime(current.started_at)],
+              [t("sessions.f.ended"), fmtTime(current.ended_at)],
+              [t("sessions.f.created"), fmtTime(current.created_at)],
+              [t("sessions.f.updated"), fmtTime(current.updated_at)],
             ]} />
 
             <h3 style={{ fontSize: 14, margin: "12px 0 4px" }}>
-              실행 기록 <small>– 최대 {SESSIONS_LIMIT}건</small>
+              {t("sessions.runsTitle")} <small>{t("sessions.runsSub", { n: SESSIONS_LIMIT })}</small>
             </h3>
             {runs.loading && !runs.data ? (
-              <p className="empty" role="status">실행 기록을 불러오는 중입니다.</p>
+              <p className="empty" role="status">{t("sessions.runsLoading")}</p>
             ) : runs.error && !runs.data ? (
-              <p className="empty" role="status">실행 기록을 불러오지 못했습니다.</p>
+              <p className="empty" role="status">{t("sessions.runsFail")}</p>
             ) : runItems.length === 0 ? (
-              <p className="empty">이 세션의 실행 기록이 없습니다.</p>
+              <p className="empty">{t("sessions.runsEmpty")}</p>
             ) : (
               <table className="usage-table">
                 <thead>
                   <tr>
-                    <th>상태</th>
-                    <th>작업 ID</th>
-                    <th>모델</th>
-                    <th>마지막 관측</th>
+                    <th>{t("sessions.th.status")}</th>
+                    <th>{t("sessions.th.workId")}</th>
+                    <th>{t("sessions.th.model")}</th>
+                    <th>{t("sessions.th.lastSeen")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -234,7 +233,7 @@ export default function SessionsPage() {
               </table>
             )}
             {runs.error && runs.data && (
-              <p className="notice" role="status">실행 기록 갱신에 실패했습니다. 마지막으로 불러온 내용이 표시됩니다.</p>
+              <p className="notice" role="status">{t("sessions.runsStale")}</p>
             )}
           </div>
         </section>

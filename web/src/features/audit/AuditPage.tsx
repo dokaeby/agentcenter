@@ -3,6 +3,7 @@ import { useApi, useCursorStack } from "../../api/hooks";
 import type { Page } from "../../api/metrics";
 import { dash, fmtTime } from "../../components/common";
 import { Pager } from "../../components/Pager";
+import { t } from "../../i18n";
 import { auditApi, AUDIT_POLL_MS, type AuditItem } from "./api";
 import { detailsJson, filterAuditItems, pillClass, truncate } from "./model";
 
@@ -63,13 +64,13 @@ export default function AuditPage() {
   if (denied) {
     return (
       <div className="page-head">
-        <h1>감사 <em>로그</em></h1>
+        <h1>{t("audit.titlePre")}<em>{t("audit.titleEm")}</em></h1>
         <p className="notice" role="status">
           {list.status === 403
-            ? "감사 로그는 운영자(operator) 이상 권한이 필요합니다. 권한이 없습니다."
+            ? t("audit.denied403")
             : (
               <>
-                감사 로그를 보려면 <a href="/api/v1/auth/oidc/login">로그인</a>하세요.
+                {t("audit.loginPre")}<a href="/api/v1/auth/oidc/login">{t("common.login")}</a>{t("audit.loginPost")}
               </>
             )}
         </p>
@@ -80,52 +81,49 @@ export default function AuditPage() {
   return (
     <>
       <div className="page-head">
-        <h1>감사 <em>로그</em></h1>
-        <p>
-          조직의 감사 로그를 최신순으로 조회합니다. 30초마다 자동 갱신되며,
-          조회에는 운영자(operator) 이상 권한이 필요합니다.
-        </p>
+        <h1>{t("audit.titlePre")}<em>{t("audit.titleEm")}</em></h1>
+        <p>{t("audit.desc")}</p>
       </div>
 
       <section className="panel">
         <header className="panel-head">
           <h2>
-            감사 로그 <small>– 서버 필터: 행위자 유형/행위/결정 · 페이지 내 검색: 나머지</small>
+            {t("audit.sectionTitle")} <small>{t("audit.sectionSub")}</small>
           </h2>
         </header>
         <div className="work-controls">
           <label>
-            행위자 유형{" "}
+            {t("audit.actorType")}{" "}
             <select
               value={actorType}
               onChange={(event) => { setActorType(event.target.value); reset(); }}
-              aria-label="행위자 유형 필터"
+              aria-label={t("audit.actorAria")}
             >
-              <option value="">전체</option>
+              <option value="">{t("common.all")}</option>
               {ACTOR_TYPES.map((key) => (
                 <option key={key} value={key}>{key}</option>
               ))}
             </select>
           </label>
           <label>
-            행위{" "}
+            {t("audit.action")}{" "}
             <input
               list="audit-action-suggestions"
               value={action}
               onChange={(event) => { setAction(event.target.value); reset(); }}
-              placeholder="정확히 일치 (예: operation_created)"
-              aria-label="행위 필터"
+              placeholder={t("audit.actionPlaceholder")}
+              aria-label={t("audit.actionAria")}
               style={{ width: 220 }}
             />
           </label>
           <label>
-            결정{" "}
+            {t("audit.decision")}{" "}
             <input
               list="audit-decision-suggestions"
               value={decision}
               onChange={(event) => { setDecision(event.target.value); reset(); }}
-              placeholder="정확히 일치 (예: approved)"
-              aria-label="결정 필터"
+              placeholder={t("audit.decisionPlaceholder")}
+              aria-label={t("audit.decisionAria")}
               style={{ width: 140 }}
             />
           </label>
@@ -139,15 +137,15 @@ export default function AuditPage() {
             <input
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="로드된 페이지 내 검색 (행위자ID/요청ID/사유…)"
-              aria-label="페이지 내 검색"
+              placeholder={t("audit.searchPlaceholder")}
+              aria-label={t("audit.searchAria")}
             />
           </span>
           <button
             onClick={() => setRefreshTick((tick) => tick + 1)}
             disabled={list.loading}
           >
-            새로고침
+            {t("audit.refresh")}
           </button>
           {(canPrev || next) && (
             <Pager
@@ -161,26 +159,26 @@ export default function AuditPage() {
         </div>
         <div className="panel-body">
           {list.loading && !list.data ? (
-            <p className="empty" role="status">불러오는 중입니다.</p>
+            <p className="empty" role="status">{t("common.loading")}</p>
           ) : list.error && !list.data ? (
-            <p className="empty" role="status">감사 로그를 불러오지 못했습니다.</p>
+            <p className="empty" role="status">{t("audit.listFail")}</p>
           ) : filtered.length === 0 ? (
             <p className="empty">
               {items.length === 0
-                ? "조건에 맞는 감사 로그가 없습니다."
-                : "검색 조건에 맞는 항목이 이 페이지에 없습니다. (서버 필터를 조정하거나 다음 페이지를 확인하세요)"}
+                ? t("audit.emptyNone")
+                : t("audit.emptySearch")}
             </p>
           ) : (
             <table className="usage-table">
               <thead>
                 <tr>
-                  <th>기록 시각</th>
-                  <th>행위자</th>
-                  <th>행위</th>
-                  <th>결정</th>
-                  <th>사유</th>
-                  <th>요청 ID</th>
-                  <th>작업 ID</th>
+                  <th>{t("audit.th.recordedAt")}</th>
+                  <th>{t("audit.th.actor")}</th>
+                  <th>{t("audit.th.action")}</th>
+                  <th>{t("audit.th.decision")}</th>
+                  <th>{t("audit.th.reason")}</th>
+                  <th>{t("audit.th.requestId")}</th>
+                  <th>{t("audit.th.operationId")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -193,7 +191,7 @@ export default function AuditPage() {
                         onClick={() => setExpandedId(open ? null : item.id)}
                         style={{ cursor: "pointer" }}
                         aria-selected={open}
-                        title={json ? "클릭하면 상세를 펼칩니다" : undefined}
+                        title={json ? t("audit.expandTitle") : undefined}
                       >
                         <td style={{ whiteSpace: "nowrap" }}>{fmtTime(item.recorded_at)}</td>
                         <td title={`${item.actor_type}:${item.actor_id}`}>
@@ -220,20 +218,20 @@ export default function AuditPage() {
                           <td colSpan={7} style={{ background: "#07131c", padding: "10px 14px" }}>
                             <table className="usage-table">
                               <tbody>
-                                <tr><th style={{ width: "18%" }}>기록 ID</th><td>{item.id}</td></tr>
-                                <tr><th>조직</th><td>{dash(item.organization_id)}</td></tr>
-                                <tr><th>행위자 유형</th><td>{dash(item.actor_type)}</td></tr>
-                                <tr><th>행위자 ID</th><td style={{ overflowWrap: "anywhere" }}>{dash(item.actor_id)}</td></tr>
-                                <tr><th>행위</th><td>{dash(item.action)}</td></tr>
-                                <tr><th>결정</th><td>{dash(item.decision)}</td></tr>
-                                <tr><th>사유</th><td style={{ overflowWrap: "anywhere" }}>{dash(item.reason)}</td></tr>
-                                <tr><th>요청 ID</th><td style={{ fontFamily: "monospace", fontSize: 12 }}>{dash(item.request_id)}</td></tr>
-                                <tr><th>작업 ID</th><td style={{ fontFamily: "monospace", fontSize: 12 }}>{dash(item.operation_id)}</td></tr>
-                                <tr><th>기록 시각</th><td>{fmtTime(item.recorded_at)}</td></tr>
+                                <tr><th style={{ width: "18%" }}>{t("audit.f.recordId")}</th><td>{item.id}</td></tr>
+                                <tr><th>{t("audit.f.org")}</th><td>{dash(item.organization_id)}</td></tr>
+                                <tr><th>{t("audit.f.actorType")}</th><td>{dash(item.actor_type)}</td></tr>
+                                <tr><th>{t("audit.f.actorId")}</th><td style={{ overflowWrap: "anywhere" }}>{dash(item.actor_id)}</td></tr>
+                                <tr><th>{t("audit.f.action")}</th><td>{dash(item.action)}</td></tr>
+                                <tr><th>{t("audit.f.decision")}</th><td>{dash(item.decision)}</td></tr>
+                                <tr><th>{t("audit.f.reason")}</th><td style={{ overflowWrap: "anywhere" }}>{dash(item.reason)}</td></tr>
+                                <tr><th>{t("audit.f.requestId")}</th><td style={{ fontFamily: "monospace", fontSize: 12 }}>{dash(item.request_id)}</td></tr>
+                                <tr><th>{t("audit.f.operationId")}</th><td style={{ fontFamily: "monospace", fontSize: 12 }}>{dash(item.operation_id)}</td></tr>
+                                <tr><th>{t("audit.f.recordedAt")}</th><td>{fmtTime(item.recorded_at)}</td></tr>
                               </tbody>
                             </table>
                             <h3 style={{ fontSize: 13, margin: "10px 0 4px" }}>
-                              마스킹된 상세 <small>– redacted_details</small>
+                              {t("audit.maskedTitle")} <small>{t("audit.maskedSub")}</small>
                             </h3>
                             {json ? (
                               <pre
@@ -250,7 +248,7 @@ export default function AuditPage() {
                                 {json}
                               </pre>
                             ) : (
-                              <p className="empty">기록된 상세 정보가 없습니다.</p>
+                              <p className="empty">{t("audit.detailEmpty")}</p>
                             )}
                           </td>
                         </tr>
@@ -262,7 +260,7 @@ export default function AuditPage() {
             </table>
           )}
           {list.error && list.data && (
-            <p className="notice" role="status">최신 갱신에 실패했습니다. 마지막으로 불러온 목록이 표시됩니다.</p>
+            <p className="notice" role="status">{t("common.staleList")}</p>
           )}
         </div>
       </section>

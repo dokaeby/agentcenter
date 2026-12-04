@@ -7,6 +7,7 @@ import type {
   OperationListItem,
 } from "../../api/types";
 import { DECISION_LABELS, dash, fmtTime, Modal, shortHash } from "../../components/common";
+import { t } from "../../i18n";
 import { auditApi } from "../audit/api";
 import type { AuditItem } from "../audit/api";
 import { detailsJson, pillClass, truncate } from "../audit/model";
@@ -56,37 +57,34 @@ export default function OperationsPage() {
   return (
     <>
       <div className="page-head">
-        <h1>변경 <em>운영</em></h1>
-        <p>
-          변경 계획(operation)의 상태·승인·적용·복구를 관리합니다.
-          15초마다 자동 갱신됩니다.
-        </p>
+        <h1>{t("ops.titlePre")}<em>{t("ops.titleEm")}</em></h1>
+        <p>{t("ops.desc")}</p>
       </div>
 
       {authBlocked ? (
         <p className="notice" role="status">
-          운영 정보를 보려면 <a href="/api/v1/auth/oidc/login">로그인</a>하세요.
-          {list.status === 403 ? " (충분한 역할이 필요합니다)" : ""}
+          {t("ops.loginPre")}<a href="/api/v1/auth/oidc/login">{t("common.login")}</a>{t("ops.loginPost")}
+          {list.status === 403 ? t("common.insufficientRole") : ""}
         </p>
       ) : null}
 
       <section className="panel">
         <header className="panel-head">
           <h2>
-            변경 작업 목록{" "}
-            <small>– 상태·액션 필터 적용 · 행을 클릭하면 상세가 열립니다</small>
+            {t("ops.listTitle")}{" "}
+            <small>{t("ops.listSub")}</small>
           </h2>
-          <small>{items.length ? `총 ${items.length}건` : ""}</small>
+          <small>{items.length ? t("common.totalCount", { n: items.length }) : ""}</small>
         </header>
         <div className="work-controls">
           <label>
-            상태{" "}
+            {t("sessions.statusLabel")}{" "}
             <select
               value={status}
               onChange={(e) => setStatus(e.target.value)}
-              aria-label="상태 필터"
+              aria-label={t("ops.statusFilter")}
             >
-              <option value="">전체</option>
+              <option value="">{t("common.all")}</option>
               {OPERATION_STATUSES.map((s) => (
                 <option key={s} value={s}>
                   {STATUS_LABELS[s]}
@@ -95,13 +93,13 @@ export default function OperationsPage() {
             </select>
           </label>
           <label>
-            액션{" "}
+            {t("ops.actionLabel")}{" "}
             <select
               value={action}
               onChange={(e) => setAction(e.target.value)}
-              aria-label="액션 필터"
+              aria-label={t("ops.actionFilter")}
             >
-              <option value="">전체</option>
+              <option value="">{t("common.all")}</option>
               {ACTIONS.map((a) => (
                 <option key={a} value={a}>
                   {ACTION_LABELS[a]}
@@ -113,29 +111,29 @@ export default function OperationsPage() {
         <div className="panel-body">
           {list.loading && !list.data ? (
             <p className="empty" role="status">
-              변경 작업을 불러오는 중입니다.
+              {t("common.loading")}
             </p>
           ) : list.error && !list.data ? (
             <p className="empty" role="status">
-              변경 작업을 불러오지 못했습니다.
+              {t("ops.listFail")}
             </p>
           ) : items.length === 0 ? (
             <p className="empty">
               {status || action
-                ? "필터 조건에 맞는 변경 작업이 없습니다."
-                : "표시할 변경 작업이 없습니다."}
+                ? t("ops.emptyFiltered")
+                : t("ops.empty")}
             </p>
           ) : (
-            <table className="usage-table" aria-label="변경 작업 목록">
+            <table className="usage-table" aria-label={t("ops.listAria")}>
               <thead>
                 <tr>
-                  <th>상태</th>
-                  <th>작업 ID</th>
-                  <th>액션</th>
-                  <th className="num">대상</th>
-                  <th>계획 해시</th>
-                  <th>생성</th>
-                  <th>수정</th>
+                  <th>{t("ops.th.status")}</th>
+                  <th>{t("runs.th.workId")}</th>
+                  <th>{t("ops.th.opAction")}</th>
+                  <th className="num">{t("ops.targetsTitle")}</th>
+                  <th>{t("ops.f.planHash")}</th>
+                  <th>{t("ops.f.created")}</th>
+                  <th>{t("ops.f.updated")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -171,7 +169,7 @@ export default function OperationsPage() {
           )}
           {list.error && list.data ? (
             <p className="notice" role="status">
-              최신 갱신에 실패했습니다. 마지막으로 불러온 목록이 표시됩니다.
+              {t("common.staleList")}
             </p>
           ) : null}
         </div>
@@ -179,13 +177,13 @@ export default function OperationsPage() {
 
       {selectedId ? (
         <Modal
-          title={`작업 상세 — ${shortHash(selectedId)}`}
+          title={t("ops.detailTitle", { id: shortHash(selectedId) })}
           close={() => setSelectedId(null)}
         >
           <OperationDetailPanel
             key={selectedId}
             opId={selectedId}
-            onChanged={() => setListTick((t) => t + 1)}
+            onChanged={() => setListTick((tick) => tick + 1)}
           />
         </Modal>
       ) : null}
@@ -216,7 +214,7 @@ function OperationDetailPanel({
   const { idemKeyFor, release } = useIdempotencyKeys();
 
   const refresh = () => {
-    setTick((t) => t + 1);
+    setTick((tick) => tick + 1);
     onChanged();
   };
 
@@ -276,35 +274,35 @@ function OperationDetailPanel({
     if (status === "planned") {
       actionDefs.push({
         key: "scan",
-        label: "스캔 실행",
+        label: t("ops.act.scan"),
         run: () =>
           void runAction(
             "scan",
             opsApi.scan(d.id),
             {},
-            "스캔 작업을 큐에 넣었습니다. 완료되면 상태가 자동 갱신됩니다.",
+            t("ops.act.scanOk"),
           ),
       });
     }
     if (status === "awaiting_approval") {
       actionDefs.push({
         key: "approval-request",
-        label: "승인 요청 생성",
+        label: t("approvals.requestCreate"),
         run: () =>
           void runAction(
             "approval-request",
             opsApi.approvalRequests(d.id),
             { purpose: "apply" },
-            "승인 요청을 생성했습니다(동일 조건의 기존 요청은 재사용됩니다).",
+            t("ops.act.approvalReqOk"),
           ),
       });
       actionDefs.push({
         key: "apply",
-        label: "적용 실행",
+        label: t("ops.act.apply"),
         disabled: !canApply,
         hint: approvedApply
           ? undefined
-          : "승인된 '적용' 승인이 있어야 적용할 수 있습니다.",
+          : t("ops.act.applyHint"),
         run: () => {
           if (!canApply || !approvedApply || d.version == null) return;
           void runAction(
@@ -315,7 +313,7 @@ function OperationDetailPanel({
               plan_hash: approvedApply.plan_hash,
               expected_version: d.version,
             },
-            "적용을 시작했습니다. 상태가 '적용 중'으로 전이됩니다.",
+            t("ops.act.applyOk"),
           );
         },
       });
@@ -323,14 +321,14 @@ function OperationDetailPanel({
     if (CANCELLABLE.has(status)) {
       actionDefs.push({
         key: "cancel",
-        label: "취소",
+        label: t("common.cancel"),
         destructive: true,
         run: () =>
           void runAction(
             "cancel",
             opsApi.cancel(d.id),
             {},
-            "취소를 요청했습니다. 쓰기 여부에 따라 상태가 분류됩니다.",
+            t("ops.act.cancelOk"),
             true,
           ),
       });
@@ -338,14 +336,14 @@ function OperationDetailPanel({
     if (d.recovery?.supported && status !== "rollback_pending") {
       actionDefs.push({
         key: "rollback-prepare",
-        label: "롤백 준비",
+        label: t("ops.act.rollbackPrep"),
         destructive: true,
         run: () =>
           void runAction(
             "rollback-prepare",
             opsApi.rollback(d.id),
             { mode: "prepare" },
-            "롤백 계획을 준비했습니다. 승인 후 실행할 수 있습니다.",
+            t("ops.act.rollbackOk"),
             true,
           ),
       });
@@ -353,13 +351,13 @@ function OperationDetailPanel({
     if (RETRYABLE.has(status)) {
       actionDefs.push({
         key: "retry",
-        label: "재시도",
+        label: t("ops.act.retry"),
         run: () =>
           void runAction(
             "retry",
             opsApi.retry(d.id),
             {},
-            "재시도용 새 작업(planned)을 생성했습니다.",
+            t("ops.act.retryOk"),
           ),
       });
     }
@@ -373,16 +371,16 @@ function OperationDetailPanel({
   const auditDenied = audit.status === 401 || audit.status === 403;
 
   return (
-    <div aria-label={`작업 상세 ${opId}`}>
+    <div aria-label={t("ops.detailAria", { id: opId })}>
       <div className="panel-body" style={{ paddingTop: 0 }}>
         {detail.loading && !d ? (
           <p className="empty" role="status">
-            작업 상세를 불러오는 중입니다.
+            {t("ops.detailLoading")}
           </p>
         ) : detail.error && !d ? (
           <p className="empty" role="status">
-            작업 상세를 불러오지 못했습니다.
-            {authBlocked ? " (로그인 또는 권한을 확인하세요)" : ""}
+            {t("ops.detailFail")}
+            {authBlocked ? t("common.authHint") : ""}
           </p>
         ) : d ? (
           <>
@@ -400,33 +398,33 @@ function OperationDetailPanel({
               </p>
             ) : null}
 
-            <h3 style={{ fontSize: 14, margin: "8px 0 4px" }}>작업 정보</h3>
+            <h3 style={{ fontSize: 14, margin: "8px 0 4px" }}>{t("ops.sectionInfo")}</h3>
             <table className="usage-table">
               <tbody>
                 {(
                   [
-                    ["내부 ID", d.id],
-                    ["액션", ACTION_LABELS[d.action] ?? dash(d.action)],
+                    [t("ops.f.internalId"), d.id],
+                    [t("ops.f.action"), ACTION_LABELS[d.action] ?? dash(d.action)],
                     [
-                      "상태",
+                      t("ops.f.status"),
                       `${STATUS_LABELS[d.status] ?? d.status} (${d.status})`,
                     ],
-                    ["계획 해시", d.plan_hash || "–"],
-                    ["버전", d.version != null ? String(d.version) : "–"],
+                    [t("ops.f.planHash"), d.plan_hash || "–"],
+                    [t("ops.f.version"), d.version != null ? String(d.version) : "–"],
                     [
-                      "부모 작업",
+                      t("ops.f.parentOp"),
                       d.parent_operation_id
                         ? d.parent_operation_id.length > 14
                           ? `${d.parent_operation_id.slice(0, 12)}…`
                           : d.parent_operation_id
                         : "–",
                     ],
-                    ["에셋 버전", dash(d.asset_version_id)],
-                    ["병합 제안", dash(d.merge_proposal_id)],
-                    ["예상 스냅샷", dash(d.expected_snapshot_id)],
-                    ["생성자", dash(d.created_by)],
-                    ["생성", fmtTime(d.created_at)],
-                    ["수정", fmtTime(d.updated_at)],
+                    [t("ops.f.assetVersion"), dash(d.asset_version_id)],
+                    [t("ops.f.mergeProposal"), dash(d.merge_proposal_id)],
+                    [t("ops.f.expectedSnapshot"), dash(d.expected_snapshot_id)],
+                    [t("ops.f.creator"), dash(d.created_by)],
+                    [t("ops.f.created"), fmtTime(d.created_at)],
+                    [t("ops.f.updated"), fmtTime(d.updated_at)],
                   ] as [string, string][]
                 ).map(([label, value]) => (
                   <tr key={label}>
@@ -438,35 +436,35 @@ function OperationDetailPanel({
             </table>
 
             <h3 style={{ fontSize: 14, margin: "12px 0 4px" }}>
-              대상 <small>– {d.targets.length}개</small>
+              {t("ops.targetsTitle")} <small>– {t("common.itemCount", { n: d.targets.length })}</small>
             </h3>
             {d.targets.length === 0 ? (
-              <p className="empty">대상 정보가 없습니다.</p>
+              <p className="empty">{t("ops.targetsEmpty")}</p>
             ) : (
-              <table className="usage-table" aria-label="작업 대상">
+              <table className="usage-table" aria-label={t("ops.targetsAria")}>
                 <thead>
                   <tr>
-                    <th>머신</th>
-                    <th>클라이언트</th>
-                    <th>프로젝트</th>
-                    <th>범위</th>
-                    <th>상태</th>
-                    <th>변경 전 → 후</th>
+                    <th>{t("ops.th.machine")}</th>
+                    <th>{t("ops.th.client")}</th>
+                    <th>{t("ops.th.project")}</th>
+                    <th>{t("ops.th.scope")}</th>
+                    <th>{t("ops.th.status")}</th>
+                    <th>{t("ops.th.beforeAfter")}</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {d.targets.map((t) => (
-                    <tr key={t.id}>
-                      <td title={t.machine_id}>{dash(t.machine_id)}</td>
-                      <td title={t.client_id}>{dash(t.client_id)}</td>
-                      <td title={t.project_id}>{dash(t.project_id)}</td>
-                      <td>{dash(t.scope)}</td>
-                      <td>{STATUS_LABELS[t.status] ?? dash(t.status)}</td>
+                  {d.targets.map((target) => (
+                    <tr key={target.id}>
+                      <td title={target.machine_id}>{dash(target.machine_id)}</td>
+                      <td title={target.client_id}>{dash(target.client_id)}</td>
+                      <td title={target.project_id}>{dash(target.project_id)}</td>
+                      <td>{dash(target.scope)}</td>
+                      <td>{STATUS_LABELS[target.status] ?? dash(target.status)}</td>
                       <td
-                        title={`${t.before_ref || "–"} → ${t.after_ref || "–"}`}
+                        title={`${target.before_ref || "–"} → ${target.after_ref || "–"}`}
                         style={{ overflowWrap: "anywhere" }}
                       >
-                        {dash(t.before_ref)} → {dash(t.after_ref)}
+                        {dash(target.before_ref)} → {dash(target.after_ref)}
                       </td>
                     </tr>
                   ))}
@@ -474,17 +472,17 @@ function OperationDetailPanel({
               </table>
             )}
 
-            <h3 style={{ fontSize: 14, margin: "12px 0 4px" }}>스캔 요약</h3>
+            <h3 style={{ fontSize: 14, margin: "12px 0 4px" }}>{t("ops.scanTitle")}</h3>
             {d.scan ? (
               <table className="usage-table">
                 <tbody>
                   {(
                     [
-                      ["상태", d.scan.status || "–"],
-                      ["위험도", d.scan.risk || "–"],
-                      ["완전성", d.scan.completeness || "–"],
-                      ["규칙 버전", d.scan.rule_version || "–"],
-                      ["스캔 시각", fmtTime(d.scan.created_at)],
+                      [t("ops.th.status"), d.scan.status || "–"],
+                      [t("ops.f.risk"), d.scan.risk || "–"],
+                      [t("ops.f.completeness"), d.scan.completeness || "–"],
+                      [t("ops.f.ruleVersion"), d.scan.rule_version || "–"],
+                      [t("ops.f.scannedAt"), fmtTime(d.scan.created_at)],
                     ] as [string, string][]
                   ).map(([label, value]) => (
                     <tr key={label}>
@@ -495,25 +493,25 @@ function OperationDetailPanel({
                 </tbody>
               </table>
             ) : (
-              <p className="empty">연결된 스캔 보고가 없습니다.</p>
+              <p className="empty">{t("ops.scanEmpty")}</p>
             )}
 
             <h3 style={{ fontSize: 14, margin: "12px 0 4px" }}>
-              승인 <small>– {approvals.length}건</small>
+              {t("ops.approvalsTitle")} <small>– {t("common.countItems", { n: approvals.length })}</small>
             </h3>
             {approvals.length === 0 ? (
-              <p className="empty">승인 기록이 없습니다.</p>
+              <p className="empty">{t("ops.approvalsEmpty")}</p>
             ) : (
-              <table className="usage-table" aria-label="승인 목록">
+              <table className="usage-table" aria-label={t("ops.approvalsAria")}>
                 <thead>
                   <tr>
-                    <th>목적</th>
-                    <th>결정</th>
-                    <th>계획 해시</th>
-                    <th>요청자</th>
-                    <th>결정자</th>
-                    <th>만료</th>
-                    <th>결정 시각</th>
+                    <th>{t("ops.th.purpose")}</th>
+                    <th>{t("ops.th.decision")}</th>
+                    <th>{t("ops.f.planHash")}</th>
+                    <th>{t("ops.th.requester")}</th>
+                    <th>{t("ops.th.decider")}</th>
+                    <th>{t("ops.th.expires")}</th>
+                    <th>{t("ops.th.decidedAt")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -542,16 +540,17 @@ function OperationDetailPanel({
             )}
             {pending.length > 0 ? (
               <p className="empty" style={{ paddingTop: 4 }}>
-                대기 중인 승인 {pending.length}건 — 결정은{" "}
-                <a href="#approvals">승인 센터</a>에서 수행합니다.
+                {t("ops.pendingPre", { n: pending.length })}
+                <a href="#approvals">{t("ops.pendingLink")}</a>
+                {t("ops.pendingPost")}
               </p>
             ) : null}
 
-            <h3 style={{ fontSize: 14, margin: "12px 0 4px" }}>복구</h3>
+            <h3 style={{ fontSize: 14, margin: "12px 0 4px" }}>{t("ops.recoveryTitle")}</h3>
             <p className="empty" style={{ paddingTop: 0 }}>
               {d.recovery?.supported
-                ? "이 상태에서는 롤백 준비(prepare)가 가능합니다. 롤백 실행(execute)은 승인된 롤백 계획이 필요합니다."
-                : "현재 상태에서는 롤백을 지원하지 않습니다."}
+                ? t("ops.recoverySupported")
+                : t("ops.recoveryUnsupported")}
             </p>
 
             <div className="work-controls" style={{ padding: "8px 2px" }}>
@@ -564,9 +563,9 @@ function OperationDetailPanel({
                     onClick={def.run}
                   >
                     {busy === def.key
-                      ? "처리 중…"
+                      ? t("common.busy")
                       : armed === def.key
-                        ? "확인?"
+                        ? t("ops.armed")
                         : def.label}
                   </button>
                   {def.hint ? (
@@ -578,53 +577,51 @@ function OperationDetailPanel({
               ))}
               {actionDefs.length === 0 && !TERMINAL.has(status) ? (
                 <small className="empty" style={{ padding: 0 }}>
-                  현재 상태({STATUS_LABELS[status] ?? status})에서는 수행할 수 있는
-                  작업이 없습니다.
+                  {t("ops.noActions", { status: STATUS_LABELS[status] ?? status })}
                 </small>
               ) : null}
               {actionDefs.length === 0 && TERMINAL.has(status) ? (
                 <small className="empty" style={{ padding: 0 }}>
-                  종결 상태({STATUS_LABELS[status] ?? status})입니다. 재시도가
-                  필요하면 상태에 따라 위 버튼을 사용하세요.
+                  {t("ops.terminalNote", { status: STATUS_LABELS[status] ?? status })}
                 </small>
               ) : null}
             </div>
             {detail.error && detail.data ? (
               <p className="notice" role="status">
-                상세 갱신에 실패했습니다. 마지막으로 불러온 내용이 표시됩니다.
+                {t("common.staleDetail")}
               </p>
             ) : null}
           </>
         ) : null}
 
         <h3 style={{ fontSize: 13, margin: "16px 0 6px" }}>
-          관련 감사 로그{" "}
-          <small>– 이 작업에 연결된 audit-logs (최대 100건)</small>
+          {t("ops.auditTitle")}{" "}
+          <small>{t("ops.auditSub")}</small>
         </h3>
         {audit.loading && !audit.data ? (
           <p className="empty" role="status">
-            감사 로그를 불러오는 중입니다.
+            {t("ops.auditLoading")}
           </p>
         ) : auditDenied ? (
           <p className="empty">
-            감사 로그는 operator 이상 권한이 필요합니다.
+            {t("ops.auditDenied")}
           </p>
         ) : audit.error && !audit.data ? (
           <p className="empty" role="status">
-            감사 로그를 불러오지 못했습니다.
+            {t("ops.auditFail")}
           </p>
         ) : auditItems.length === 0 ? (
-          <p className="empty">이 작업과 연결된 감사 로그가 없습니다.</p>
+          <p className="empty">{t("ops.auditEmpty")}</p>
         ) : (
           <table className="usage-table">
             <thead>
               <tr>
-                <th>기록 시각</th>
-                <th>행위자</th>
-                <th>행위</th>
-                <th>결정</th>
-                <th>사유</th>
-                <th>상세</th>
+                <th>{t("ops.th.recordedAt")}</th>
+                <th>{t("ops.th.actor")}</th>
+                <th>{t("ops.th.action")}</th>
+                <th>{t("ops.th.decision")}</th>
+                <th>{t("ops.th.reason")}</th>
+                <th>{t("ops.th.details")}</th>
               </tr>
             </thead>
             <tbody>
@@ -652,7 +649,7 @@ function OperationDetailPanel({
                     <td>
                       {json ? (
                         <details>
-                          <summary style={{ cursor: "pointer" }}>보기</summary>
+                          <summary style={{ cursor: "pointer" }}>{t("ops.view")}</summary>
                           <pre
                             style={{
                               margin: "6px 0 0",

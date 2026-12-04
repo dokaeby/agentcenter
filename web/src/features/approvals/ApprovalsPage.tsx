@@ -9,6 +9,7 @@ import type {
   RunView,
 } from "../../api/types";
 import { DECISION_LABELS, fmtTime, shortHash } from "../../components/common";
+import { t } from "../../i18n";
 import {
   approvalsApi,
   APPROVALS_POLL_MS,
@@ -55,78 +56,72 @@ export default function ApprovalsPage() {
   return (
     <>
       <div className="page-head">
-        <h1>승인 <em>센터</em></h1>
-        <p>
-          변경 작업의 승인 결정과 커넥터가 보고한 승인 대기 실행을 함께
-          확인합니다. 15초마다 자동 갱신됩니다.
-        </p>
+        <h1>{t("approvals.titlePre")}<em>{t("approvals.titleEm")}</em></h1>
+        <p>{t("approvals.desc")}</p>
       </div>
 
       {authStatus === 401 || authStatus === 403 ? (
         <p className="notice" role="status">
-          승인 정보를 보려면 <a href="/api/v1/auth/oidc/login">로그인</a>하세요.
-          {authStatus === 403 ? " (충분한 역할이 필요합니다)" : ""}
+          {t("approvals.loginPre")}<a href="/api/v1/auth/oidc/login">{t("common.login")}</a>{t("approvals.loginPost")}
+          {authStatus === 403 ? t("common.insufficientRole") : ""}
         </p>
       ) : null}
 
-      <section className="panel" aria-label="승인 대기 작업">
+      <section className="panel" aria-label={t("approvals.sectionOps")}>
         <header className="panel-head">
           <h2>
-            승인 대기 작업 <small>– 스캔 평가를 통과해 승인을 기다리는 변경 계획</small>
+            {t("approvals.sectionOps")} <small>{t("approvals.sectionOpsSub")}</small>
           </h2>
-          <small>{opItems.length ? `총 ${opItems.length}건` : ""}</small>
+          <small>{opItems.length ? t("common.totalCount", { n: opItems.length }) : ""}</small>
         </header>
         <div className="panel-body">
           {(ops.loading || rollbackOps.loading) && !ops.data && !rollbackOps.data ? (
-            <p className="empty" role="status">승인 대기 작업을 불러오는 중입니다.</p>
+            <p className="empty" role="status">{t("approvals.opsLoading")}</p>
           ) : (ops.error || rollbackOps.error) && !ops.data && !rollbackOps.data ? (
-            <p className="empty" role="status">승인 대기 작업을 불러오지 못했습니다.</p>
+            <p className="empty" role="status">{t("approvals.opsFail")}</p>
           ) : opItems.length === 0 ? (
             <p className="empty">
-              현재 승인을 기다리는 변경 작업이 없습니다.
+              {t("approvals.opsEmpty")}
             </p>
           ) : (
             opItems.map((op) => (
               <OperationCard
                 key={op.id}
                 op={op}
-                onChanged={() => setListTick((t) => t + 1)}
+                onChanged={() => setListTick((tick) => tick + 1)}
               />
             ))
           )}
         </div>
       </section>
 
-      <section className="panel" aria-label="관측된 승인 대기 실행">
+      <section className="panel" aria-label={t("approvals.sectionRuns")}>
         <header className="panel-head">
           <h2>
-            관측된 승인 대기 실행{" "}
-            <small>– 커넥터 보고 상태 · 읽기 전용</small>
+            {t("approvals.sectionRuns")}{" "}
+            <small>{t("approvals.sectionRunsSub")}</small>
           </h2>
-          <small>{runItems.length ? `총 ${runItems.length}건` : ""}</small>
+          <small>{runItems.length ? t("common.totalCount", { n: runItems.length }) : ""}</small>
         </header>
         <div className="panel-body">
           <p className="empty" role="note" style={{ paddingTop: 6, paddingBottom: 2 }}>
-            아래 실행은 외부 커넥터가 보고한 waiting_approval 상태입니다.
-            agentcenter에는 이 실행에 대한 로컬 결정 경로가 없으므로 여기서는
-            승인·거절을 제공하지 않습니다. 실제 결정은 해당 커넥터/실행
-            시스템에서 수행하세요.
+            {t("approvals.obsNote")}
           </p>
           {runs.loading && !runs.data ? (
-            <p className="empty" role="status">관측된 실행을 불러오는 중입니다.</p>
+            <p className="empty" role="status">{t("approvals.runsLoading")}</p>
           ) : runs.error && !runs.data ? (
-            <p className="empty" role="status">관측된 실행을 불러오지 못했습니다.</p>
+            <p className="empty" role="status">{t("approvals.runsFail")}</p>
           ) : runItems.length === 0 ? (
-            <p className="empty">승인 대기로 관측된 실행이 없습니다.</p>
+            <p className="empty">{t("approvals.runsEmpty")}</p>
           ) : (
-            <table className="usage-table" aria-label="관측된 승인 대기 실행">
+            <table className="usage-table" aria-label={t("approvals.sectionRuns")}>
               <thead>
                 <tr>
-                  <th>실행</th>
-                  <th>세션</th>
-                  <th>클라이언트</th>
-                  <th>모델</th>
-                  <th>마지막 관측 (UTC)</th>
+                  <th>{t("approvals.th.run")}</th>
+                  <th>{t("approvals.th.session")}</th>
+                  <th>{t("approvals.th.client")}</th>
+                  <th>{t("approvals.th.model")}</th>
+                  <th>{t("approvals.th.lastObservedUtc")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -177,14 +172,14 @@ function OperationCard({
   const { idemKeyFor, release } = useIdempotencyKeys();
 
   const refresh = () => {
-    setTick((t) => t + 1);
+    setTick((tick) => tick + 1);
     onChanged();
   };
 
   const decide = async (approval: Approval, decision: "approve" | "reject") => {
     const rejectReason = reason.trim();
     if (decision === "reject" && !rejectReason) {
-      setNotice({ ok: false, text: "거절 사유를 입력하세요." });
+      setNotice({ ok: false, text: t("approvals.rejectReasonRequired") });
       return;
     }
     setBusyId(approval.id);
@@ -205,7 +200,7 @@ function OperationCard({
       release(`decide-${approval.id}-${decision}`);
       setNotice({
         ok: true,
-        text: decision === "approve" ? "승인했습니다." : "거절했습니다.",
+        text: decision === "approve" ? t("approvals.approved") : t("approvals.rejected"),
       });
       setRejectFor(null);
       setReason("");
@@ -231,14 +226,14 @@ function OperationCard({
         { idempotencyKey: idemKeyFor(`req-${op.id}`, reqBody) },
       );
       release(`req-${op.id}`);
-      setNotice({ ok: true, text: "승인 요청을 생성했습니다." });
+      setNotice({ ok: true, text: t("approvals.requestCreated") });
       refresh();
     } catch (err) {
       const mapped = decisionErrorMessage(err);
       // approval-requests는 operator+ — approver 전용 사용자에게는
       // 결정용 메시지와 다른 안내가 필요하다.
       const text = mapped.kind === "forbidden"
-        ? "승인 요청 생성에는 operator 역할이 필요합니다."
+        ? t("approvals.needOperator")
         : mapped.text;
       setNotice({ ok: false, text });
       if (mapped.kind === "conflict" || mapped.kind === "auth") refresh();
@@ -257,26 +252,29 @@ function OperationCard({
     <article
       className="panel"
       style={{ marginBottom: 10 }}
-      aria-label={`작업 ${op.id}`}
+      aria-label={t("approvals.opAria", { id: op.id })}
     >
       <header className="panel-head">
         <h2 style={{ fontSize: 15 }}>
-          {op.action || "작업"}{" "}
+          {op.action || t("approvals.actionFallback")}{" "}
           <small>
-            {op.id} · 상태 {op.status} · 대상{" "}
-            {op.target_count ?? d?.targets.length ?? "–"}개 · 계획{" "}
-            {shortHash(op.plan_hash)}
+            {t("approvals.opMeta", {
+              id: op.id,
+              status: op.status,
+              n: op.target_count ?? d?.targets.length ?? "–",
+              hash: shortHash(op.plan_hash),
+            })}
           </small>
         </h2>
         <small>{fmtTime(op.created_at)}</small>
       </header>
       <div className="panel-body">
         {detail.loading && !d ? (
-          <p className="empty">승인 상세를 불러오는 중입니다.</p>
+          <p className="empty">{t("approvals.detailLoading")}</p>
         ) : detail.error && !d ? (
           <p className="empty">
-            승인 상세를 불러오지 못했습니다.
-            {authBlocked ? " (로그인 또는 권한을 확인하세요)" : ""}
+            {t("approvals.detailFail")}
+            {authBlocked ? t("common.authHint") : ""}
           </p>
         ) : (
           <>
@@ -296,9 +294,9 @@ function OperationCard({
 
             {actionable.length === 0 && expiredPending.length === 0 ? (
               <p className="empty">
-                이 작업에 대기 중인 승인이 없습니다.
+                {t("approvals.noPending")}
                 {decided.length > 0
-                  ? ` (결정된 승인 ${decided.length}건)`
+                  ? t("approvals.decidedCount", { n: decided.length })
                   : ""}
               </p>
             ) : (
@@ -353,18 +351,17 @@ function OperationCard({
                   disabled={requestBusy}
                   onClick={() => void requestApproval()}
                 >
-                  {requestBusy ? "요청 중…" : "승인 요청 생성"}
+                  {requestBusy ? t("approvals.requestBusy") : t("approvals.requestCreate")}
                 </button>
                 <small className="empty" style={{ padding: 0 }}>
-                  대기 중인 승인이 없으면 새 승인 요청을 만듭니다(기존 동일
-                  요청은 재사용됩니다).
+                  {t("approvals.requestHint")}
                 </small>
               </div>
             )}
 
             {decided.length > 0 ? (
               <p className="empty" style={{ paddingBottom: 2 }}>
-                최근 결정:{" "}
+                {t("approvals.recentDecisions")}
                 {decided
                   .slice(0, 3)
                   .map(
@@ -374,7 +371,7 @@ function OperationCard({
                       }`,
                   )
                   .join(" · ")}
-                {decided.length > 3 ? ` 외 ${decided.length - 3}건` : ""}
+                {decided.length > 3 ? t("approvals.andMore", { n: decided.length - 3 }) : ""}
               </p>
             ) : null}
           </>
@@ -424,26 +421,26 @@ function ApprovalRow({
           fontSize: 13,
         }}
       >
-        <strong>{ACTION_LABEL[a.purpose] ?? (a.purpose || "승인")}</strong>
-        <span className="pill waiting">대기</span>
-        {expired ? <span className="pill end">만료됨</span> : null}
+        <strong>{ACTION_LABEL[a.purpose] ?? (a.purpose || t("approvals.purposeFallback"))}</strong>
+        <span className="pill waiting">{t("decision.pending")}</span>
+        {expired ? <span className="pill end">{t("approvals.expiredPill")}</span> : null}
         <span title={a.plan_hash}>
-          계획 {shortHash(a.plan_hash)}
+          {t("approvals.plan", { hash: shortHash(a.plan_hash) })}
         </span>
         <span>
-          범위 {scopeCount ?? "–"}개 대상
+          {t("approvals.scope", { n: scopeCount ?? "–" })}
         </span>
-        <span>요청자 {a.requested_by || "–"}</span>
+        <span>{t("approvals.requester", { name: a.requested_by || "–" })}</span>
         <span title={a.expires_at || ""}>
-          만료 {a.expires_at ? fmtTime(a.expires_at) : "없음"}
+          {a.expires_at ? t("approvals.expiresAt", { time: fmtTime(a.expires_at) }) : t("approvals.noExpiry")}
         </span>
         {!expired ? (
           <span style={{ marginLeft: "auto" }} className="work-controls" >
             <button type="button" disabled={busy} onClick={onApprove}>
-              {busy ? "처리 중…" : "승인"}
+              {busy ? t("common.busy") : t("approvals.approve")}
             </button>
             <button type="button" disabled={busy} onClick={onRejectToggle}>
-              거절
+              {t("approvals.reject")}
             </button>
           </span>
         ) : null}
@@ -457,16 +454,16 @@ function ApprovalRow({
             <input
               value={reason}
               onChange={(e) => onReasonChange(e.target.value)}
-              placeholder="거절 사유 (필수)"
-              aria-label="거절 사유"
+              placeholder={t("approvals.reasonPlaceholder")}
+              aria-label={t("approvals.reasonAria")}
               maxLength={500}
             />
           </label>
           <button type="button" disabled={busy} onClick={onRejectConfirm}>
-            {busy ? "처리 중…" : "거절 확정"}
+            {busy ? t("common.busy") : t("approvals.rejectConfirm")}
           </button>
           <button type="button" disabled={busy} onClick={onRejectCancel}>
-            취소
+            {t("common.cancel")}
           </button>
         </div>
       ) : null}

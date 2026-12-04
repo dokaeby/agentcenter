@@ -1,4 +1,5 @@
 import { apiErrorInfo } from "../../api/client";
+import { labelMap, t } from "../../i18n";
 import type { Approval } from "../../api/types";
 
 /** OperationsPage 순수 로직 — 상태/액션 라벨·톤 매핑, 전이 게이트,
@@ -19,29 +20,15 @@ export const OPERATION_STATUSES = [
   "cancelled",
 ] as const;
 
-export const STATUS_LABELS: Record<string, string> = {
-  planned: "계획됨",
-  scanning: "검사 중",
-  awaiting_approval: "승인 대기",
-  applying: "적용 중",
-  verifying: "검증 중",
-  completed: "완료",
-  blocked: "차단됨",
-  failed: "실패",
-  rollback_pending: "롤백 대기",
-  rolled_back: "롤백됨",
-  partial: "부분 적용",
-  cancelled: "취소됨",
-};
+export const STATUS_LABELS: Record<string, string> = labelMap(
+  OPERATION_STATUSES,
+  "ops.status",
+);
 
-export const ACTION_LABELS: Record<string, string> = {
-  install: "설치",
-  remove: "제거",
-  enable: "활성화",
-  disable: "비활성화",
-  disconnect: "연결 해제",
-  merge_apply: "병합 적용",
-};
+export const ACTION_LABELS: Record<string, string> = labelMap(
+  ["install", "remove", "enable", "disable", "disconnect", "merge_apply"] as const,
+  "ops.action",
+);
 
 export const ACTIONS = Object.keys(ACTION_LABELS);
 
@@ -113,11 +100,11 @@ export function canApplyOperation(
 
 export function actionErrorMessage(err: unknown) {
   return apiErrorInfo(err, {
-    conflict: "작업 상태가 변경되었거나 전제 조건이 충족되지 않습니다. 최신 상태를 다시 불러옵니다.",
-    forbidden: "이 작업을 수행할 권한이 없습니다. operator 역할이 필요합니다.",
-    auth: "세션이 만료되었습니다. 다시 로그인하세요.",
-    invalid: "요청 형식이 올바르지 않습니다(422).",
-    notFound: "작업을 찾을 수 없습니다(404).",
-    fallback: "요청을 처리하지 못했습니다. 잠시 후 다시 시도하세요.",
+    conflict: t("ops.err.conflict"),
+    forbidden: t("ops.err.forbidden"),
+    auth: t("ops.err.auth"),
+    invalid: t("ops.err.invalid"),
+    notFound: t("ops.err.notFound"),
+    fallback: t("ops.err.fallback"),
   });
 }

@@ -1,5 +1,6 @@
 import type { ObservabilityEvent } from "../hooks/useEventStream";
 import { fmtClock } from "./common";
+import { t } from "../i18n";
 
 export interface EventRow {
   id: string;
@@ -25,8 +26,8 @@ export function toEventRow(event: ObservabilityEvent): EventRow {
 }
 
 export default function EventStream({ events }: { events: EventRow[] }) {
-  return <div className="stream-list" role="log" aria-label="관제 이벤트">
-    {events.length === 0 && <p className="empty">표시할 이벤트가 없습니다.</p>}
+  return <div className="stream-list" role="log" aria-label={t("stream.aria")}>
+    {events.length === 0 && <p className="empty">{t("stream.empty")}</p>}
     {events.map((event) => <div key={event.id} className={`stream-row ${event.level.toLowerCase()}`}>
       <time>{event.time}</time><span className="stream-level">{event.level}</span>
       <span title={event.agent}>{event.agent}</span><span title={event.message}>{event.message}</span>

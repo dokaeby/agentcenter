@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 import type { ProviderDay, ProviderGroup, UsageBucket, UsageDay } from "./api";
 
 /** UsagePage 순수 로직 — 비용/일자 포맷, 차트 시리즈·도넛 세그먼트 계산. */
@@ -105,7 +106,7 @@ export function stackSeries(
     ...(providerDaily.some((d) => d.other > 0)
       ? [{
           id: uniqueId("__other__"),
-          name: "기타",
+          name: t("common.other"),
           color: "#5a7184",
           values: providerDaily.map((d) => d.other),
         }]

@@ -1,11 +1,13 @@
 import { runPillClass } from "../../components/common";
+import { labelMap } from "../../i18n";
 import type { SessionView } from "./api";
 
 /** SessionsPage 순수 로직 — 상태 라벨/톤 매핑과 표시명 결정. */
 
-export const SESSION_STATUS_LABELS: Record<string, string> = {
-  active: "활성", ended: "종료",
-};
+export const SESSION_STATUS_LABELS: Record<string, string> = labelMap(
+  ["active", "ended"] as const,
+  "sessions.status",
+);
 
 /** 세션 상태 → pill 톤. 'ended'는 run 상태에 없는 세션 전용 값이라
  *  runPillClass에 위임하되 여기서만 end로 매핑한다. */

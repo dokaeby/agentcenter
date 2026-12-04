@@ -1,14 +1,15 @@
 import { useState } from "react";
 import { active, terminal, type Run } from "../api/metrics";
+import { labelMap, t } from "../i18n";
 import { Icon } from "./icons";
 
-const columns = ["작업 ID", "작업 명세", "담당", "현재 단계", "상태", "진행률", "경과"];
+const columnKeys = ["work.col.id", "work.col.label", "work.col.agent", "work.col.stage", "work.col.status", "work.col.progress", "work.col.elapsed"] as const;
 
-const labels = { all: "전체", start: "시작", running: "진행", end: "종료" };
-const statuses: Record<string, string> = {
-  queued: "대기열", running: "실행 중", waiting_input: "입력 대기", waiting_approval: "승인 대기",
-  completed: "완료", failed: "실패", cancelled: "취소", idle: "대기", unknown: "미확인",
-};
+const filterKeys = ["all", "start", "running", "end"] as const;
+const filterLabels: Record<string, string> = labelMap(filterKeys, "work.filter");
+
+const statusKeys = ["queued", "running", "waiting_input", "waiting_approval", "completed", "failed", "cancelled", "idle", "unknown"] as const;
+const statuses: Record<string, string> = labelMap(statusKeys, "work.status");
 
 export interface WorkRow {
   id: string;
@@ -42,30 +43,33 @@ export function toWorkRow(run: Run): WorkRow {
 
 export default function WorkTable({ rows, hasMore }: { rows: WorkRow[]; hasMore: boolean }) {
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<keyof typeof labels>("all");
+  const [filter, setFilter] = useState<(typeof filterKeys)[number]>("all");
   const visible = rows.filter((row) => (filter === "all" || filter === row.status) &&
     [row.id, row.label, row.agent, row.stage].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
   const count = (status: WorkRow["status"]) => rows.filter((row) => row.status === status).length;
+  const columns = columnKeys.map((key) => t(key));
+  const statusFilterLabels = filterKeys.map((key) => ({ key, label: filterLabels[key] }));
+  const rowStatusLabels: Record<string, string> = labelMap(["start", "running", "end"] as const, "work.filter");
 
   return <section className="panel work-panel">
-    <header className="panel-head"><h2>실행 중인 작업 명세</h2><small>총 {rows.length}{hasMore ? "+" : ""} · 시작 {count("start")} · 진행 {count("running")} · 종료 {count("end")}</small></header>
+    <header className="panel-head"><h2>{t("work.title")}</h2><small>{t("work.summary", { total: `${rows.length}${hasMore ? "+" : ""}`, start: count("start"), run: count("running"), end: count("end") })}</small></header>
     <div className="work-controls">
-      <label className="search"><Icon name="search" size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="작업 검색" aria-label="작업 검색" /></label>
-      {(Object.keys(labels) as (keyof typeof labels)[]).map((key) => <button key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>{labels[key]}</button>)}
+      <label className="search"><Icon name="search" size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("work.search")} aria-label={t("work.search")} /></label>
+      {statusFilterLabels.map(({ key, label }) => <button key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>{label}</button>)}
     </div>
     <div className="work-scroll">
-      <table aria-label="작업 명세" role="table">
+      <table aria-label={t("work.tableAria")} role="table">
         <thead><tr>{columns.map((heading) => <th key={heading} scope="col">{heading}</th>)}</tr></thead>
         <tbody role="rowgroup">{visible.map((row) => <tr key={row.id} role="row">
           {[row.id, row.label, row.agent, row.stage].map((value, index) =>
             <td key={columns[index]} role="cell" title={value} data-label={columns[index]}>{value}</td>,
           )}
-          <td role="cell" data-label={columns[4]}><span className={`pill ${row.status}`}>{labels[row.status]}</span></td>
-          <td role="cell" data-label={columns[5]}>{row.progress == null ? "–" : <>{row.progress}%<progress aria-label={`${row.label} 진행률`} max={100} value={row.progress} /></>}</td>
+          <td role="cell" data-label={columns[4]}><span className={`pill ${row.status}`}>{rowStatusLabels[row.status]}</span></td>
+          <td role="cell" data-label={columns[5]}>{row.progress == null ? "–" : <>{row.progress}%<progress aria-label={t("work.progressAria", { label: row.label })} max={100} value={row.progress} /></>}</td>
           <td role="cell" data-label={columns[6]}>{row.elapsed}</td>
         </tr>)}</tbody>
       </table>
-      {visible.length === 0 && <p className="empty">표시할 작업이 없습니다.</p>}
+      {visible.length === 0 && <p className="empty">{t("work.empty")}</p>}
     </div>
   </section>;
 }

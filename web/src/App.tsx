@@ -22,7 +22,7 @@ import { active, terminal, useDashboardMetrics, type Agent, type Page } from "./
 import { useApi, useCursorStack } from "./api/hooks";
 import { Pager } from "./components/Pager";
 import { Modal } from "./components/common";
-import { getLang, setLang, type Lang } from "./i18n";
+import { getLang, setLang, t, type Lang } from "./i18n";
 import type { ObservabilityEvent } from "./hooks/useEventStream";
 import type { EventRow } from "./components/EventStream";
 import { MOCK_AGENTS, MOCK_EVENTS, MOCK_WORK } from "./api/mock";
@@ -68,7 +68,7 @@ export default function App() {
   const alerts = events.filter((event) => event.level === "WARN" || event.level === "ERROR");
   const dataError = data.agents.error || data.runs.error || data.history.error;
   const work = demo ? MOCK_WORK : runs.map(toWorkRow);
-  const title = dialog === "agents" ? "전체 에이전트" : dialog === "alerts" ? "알림" : "전체 로그";
+  const title = dialog === "agents" ? t("dash.modalAgents") : dialog === "alerts" ? t("dash.modalAlerts") : t("dash.modalEvents");
 
   useEffect(() => {
     const update = () => setView(viewFromHash());
@@ -87,49 +87,49 @@ export default function App() {
   return (
     <>
       <Header {...{ demo, live, hours, lang }}
-        section={view === "radar" ? "Skill Radar" : view === "skills" ? "스킬 매니저" : view === "usage" ? "토큰 사용량" : view === "runs" ? "실행 내역" : view === "approvals" ? "승인 센터" : view === "monitor" ? "실행 분석" : view === "sessions" ? "세션" : view === "ops" ? "변경 운영" : view === "audit" ? "활동 로그" : view === "infra" ? "인프라" : "관제센터"}
+        section={t(`section.${view === "radar" ? "radar" : view}`)}
         setLive={setLive} setHours={setHours} onMode={changeMode}
         alertCount={alerts.length} onAlerts={() => setDialog("alerts")}
         onLang={(next) => { setLang(next); setLangState(next); }} />
       <aside className="sidebar">
-        <nav aria-label="주요 메뉴">
-          <a href="#" className={view === "dashboard" ? "selected" : ""} aria-current={view === "dashboard" ? "page" : undefined}><Icon name="layers" />관제센터</a>
-          <p className="nav-group">실행 관측</p>
-          <a href="#runs" className={`nav-sub${view === "runs" ? " selected" : ""}`} aria-current={view === "runs" ? "page" : undefined}><Icon name="play" size={18} />실행 내역</a>
-          <a href="#sessions" className={`nav-sub${view === "sessions" ? " selected" : ""}`} aria-current={view === "sessions" ? "page" : undefined}><Icon name="message" size={18} />세션</a>
-          <a href="#monitor" className={`nav-sub${view === "monitor" ? " selected" : ""}`} aria-current={view === "monitor" ? "page" : undefined}><Icon name="latency" size={18} />실행 분석</a>
-          <p className="nav-group">운영 관리</p>
-          <a href="#approvals" className={`nav-sub${view === "approvals" ? " selected" : ""}`} aria-current={view === "approvals" ? "page" : undefined}><Icon name="check" size={18} />승인 센터</a>
-          <a href="#ops" className={`nav-sub${view === "ops" ? " selected" : ""}`} aria-current={view === "ops" ? "page" : undefined}><Icon name="refresh" size={18} />변경 운영</a>
-          <a href="#infra" className={`nav-sub${view === "infra" ? " selected" : ""}`} aria-current={view === "infra" ? "page" : undefined}><Icon name="robot" size={18} />인프라</a>
-          <a href="#audit" className={`nav-sub${view === "audit" ? " selected" : ""}`} aria-current={view === "audit" ? "page" : undefined}><Icon name="code" size={18} />활동 로그</a>
-          <p className="nav-group">자산 · 분석</p>
-          <a href="#usage" className={`nav-sub${view === "usage" ? " selected" : ""}`} aria-current={view === "usage" ? "page" : undefined}><Icon name="dollar" size={18} />토큰 사용량</a>
-          <a href="#skills" className={`nav-sub${view === "skills" ? " selected" : ""}`} aria-current={view === "skills" ? "page" : undefined}><Icon name="box" size={18} />스킬 매니저</a>
-          <a href="#radar" className={`nav-sub${view === "radar" ? " selected" : ""}`} aria-current={view === "radar" ? "page" : undefined}><Icon name="search" size={18} />Skill Radar</a>
+        <nav aria-label={t("nav.aria")}>
+          <a href="#" className={view === "dashboard" ? "selected" : ""} aria-current={view === "dashboard" ? "page" : undefined}><Icon name="layers" />{t("nav.dashboard")}</a>
+          <p className="nav-group">{t("nav.groupObserve")}</p>
+          <a href="#runs" className={`nav-sub${view === "runs" ? " selected" : ""}`} aria-current={view === "runs" ? "page" : undefined}><Icon name="play" size={18} />{t("nav.runs")}</a>
+          <a href="#sessions" className={`nav-sub${view === "sessions" ? " selected" : ""}`} aria-current={view === "sessions" ? "page" : undefined}><Icon name="message" size={18} />{t("nav.sessions")}</a>
+          <a href="#monitor" className={`nav-sub${view === "monitor" ? " selected" : ""}`} aria-current={view === "monitor" ? "page" : undefined}><Icon name="latency" size={18} />{t("nav.monitor")}</a>
+          <p className="nav-group">{t("nav.groupOps")}</p>
+          <a href="#approvals" className={`nav-sub${view === "approvals" ? " selected" : ""}`} aria-current={view === "approvals" ? "page" : undefined}><Icon name="check" size={18} />{t("nav.approvals")}</a>
+          <a href="#ops" className={`nav-sub${view === "ops" ? " selected" : ""}`} aria-current={view === "ops" ? "page" : undefined}><Icon name="refresh" size={18} />{t("nav.ops")}</a>
+          <a href="#infra" className={`nav-sub${view === "infra" ? " selected" : ""}`} aria-current={view === "infra" ? "page" : undefined}><Icon name="robot" size={18} />{t("nav.infra")}</a>
+          <a href="#audit" className={`nav-sub${view === "audit" ? " selected" : ""}`} aria-current={view === "audit" ? "page" : undefined}><Icon name="code" size={18} />{t("nav.audit")}</a>
+          <p className="nav-group">{t("nav.groupAssets")}</p>
+          <a href="#usage" className={`nav-sub${view === "usage" ? " selected" : ""}`} aria-current={view === "usage" ? "page" : undefined}><Icon name="dollar" size={18} />{t("nav.usage")}</a>
+          <a href="#skills" className={`nav-sub${view === "skills" ? " selected" : ""}`} aria-current={view === "skills" ? "page" : undefined}><Icon name="box" size={18} />{t("nav.skills")}</a>
+          <a href="#radar" className={`nav-sub${view === "radar" ? " selected" : ""}`} aria-current={view === "radar" ? "page" : undefined}><Icon name="search" size={18} />{t("nav.radar")}</a>
         </nav>
       </aside>
       <main className="page">
         {view === "skills" ? <SkillManager /> : view === "radar" ? <SkillRadar /> : view === "usage" ? <UsagePage /> : view === "runs" ? <RunsPage /> : view === "approvals" ? <ApprovalsPage /> : view === "monitor" ? <MonitorPage /> : view === "sessions" ? <SessionsPage /> : view === "ops" ? <OperationsPage /> : view === "audit" ? <AuditPage /> : view === "infra" ? <InfraPage /> : <>
           <div className="page-head">
-            <h1>AI 에이전트 실행 현황을 <em>실시간으로 모니터링</em>하고, <em>안전하게 제어</em>합니다.</h1>
-            <p>LLM과 여러 에이전트의 실행 흐름, 성능, 비용, 보안을 한눈에.</p>
+            <h1>{t("dash.titlePre")}<em>{t("dash.titleM1")}</em>{t("dash.titleMid")}<em>{t("dash.titleM2")}</em>{t("dash.titlePost")}</h1>
+            <p>{t("dash.subtitle")}</p>
           </div>
-          {accessError && !demo && <div className="notice" role="status">관제 데이터를 보려면 <a href="/api/v1/auth/oidc/login">로그인</a>하세요. <button onClick={changeMode}>목업 데이터 보기</button></div>}
-          {dataError && !accessError && !demo && <p className="notice" role="status">관제 데이터를 불러오지 못했습니다. 마지막으로 불러온 데이터가 표시될 수 있습니다.</p>}
+          {accessError && !demo && <div className="notice" role="status">{t("dash.loginPre")}<a href="/api/v1/auth/oidc/login">{t("common.login")}</a>{t("dash.loginPost")}<button onClick={changeMode}>{t("header.mockData")}</button></div>}
+          {dataError && !accessError && !demo && <p className="notice" role="status">{t("dash.loadFail")}</p>}
           <KpiCards {...{ demo, success }}
             agentCount={agentCount == null ? null : `${agentCount}${data.agents.data?.next_cursor ? "+" : ""}`}
             sessionCount={sessionCount == null ? null : `${sessionCount}${data.runs.data?.next_cursor ? "+" : ""}`} />
           <div className="main-grid">
             <section className="panel agent-panel">
-              <header className="panel-head"><h2>에이전트 실시간 상태 ({demo ? 24 : data.agents.data ? `${agents.length}${data.agents.data.next_cursor ? "+" : ""}` : "–"})</h2></header>
+              <header className="panel-head"><h2>{t("dash.agentsTitle")} ({demo ? 24 : data.agents.data ? `${agents.length}${data.agents.data.next_cursor ? "+" : ""}` : "–"})</h2></header>
               <div className="panel-body">
                 <AgentStatus demo={demo} agents={agents.slice(0, 5)} />
-                <button className="agent-more" onClick={() => setDialog("agents")}>전체 에이전트 보기 <Icon name="arrow" size={16} /></button>
+                <button className="agent-more" onClick={() => setDialog("agents")}>{t("dash.agentsMore")} <Icon name="arrow" size={16} /></button>
               </div>
             </section>
             <section className="panel swarm-panel">
-              <header className="panel-head"><h2>에이전트 스웜 (Agent Swarm) <small>– 실시간 실행 그래프</small></h2></header>
+              <header className="panel-head"><h2>{t("dash.swarmTitle")} (Agent Swarm) <small>{t("dash.swarmSub")}</small></h2></header>
               <SwarmGraph demo={demo} run={current} />
             </section>
             <WorkTable rows={work} hasMore={!demo && Boolean(data.runs.data?.next_cursor)} />
@@ -142,8 +142,8 @@ export default function App() {
           <div className="bottom-grid">
             <Pipeline demo={demo} run={current} />
             <section className="panel">
-              <header className="panel-head"><h2>실시간 이벤트 스트림 <small>(Live Event Stream)</small></h2>
-                <button className="panel-link" onClick={() => setDialog("events")}>전체 로그 <Icon name="arrow" size={15} /></button>
+              <header className="panel-head"><h2>{t("dash.eventsTitle")} <small>{t("dash.eventsSub")}</small></h2>
+                <button className="panel-link" onClick={() => setDialog("events")}>{t("dash.eventsAll")} <Icon name="arrow" size={15} /></button>
               </header>
               <div className="panel-body"><EventStream events={events.slice(0, 6)} /></div>
             </section>
@@ -173,11 +173,11 @@ function DashboardDetails({ kind, demo, agents, events, hours, firstCursor }: {
     "occurred_at" in item && Date.parse(item.occurred_at || item.received_at) >= cutoff,
   );
   return <>
-    {loading ? <p className="empty" role="status">불러오는 중입니다.</p>
-      : error ? <p className="empty" role="status">이 페이지를 불러오지 못했습니다.</p>
+    {loading ? <p className="empty" role="status">{t("common.loading")}</p>
+      : error ? <p className="empty" role="status">{t("common.pageLoadFail")}</p>
       : kind === "agents" ? <AgentStatus demo={demo} agents={cursor ? page.filter((item): item is Agent => "connection_state" in item) : agents} />
       : <EventStream events={cursor ? oldEvents.map(toEventRow) : events} />}
-    {demo && kind === "agents" && <p className="empty">목업에 포함된 에이전트 {MOCK_AGENTS.length}개</p>}
+    {demo && kind === "agents" && <p className="empty">{t("dash.mockAgents", { n: MOCK_AGENTS.length })}</p>}
     {!demo && (canPrev || next) && <div className="work-controls">
       <Pager canPrev={canPrev} canNext={Boolean(next)} loading={loading} onPrev={pop} onNext={() => push(next)} />
     </div>}

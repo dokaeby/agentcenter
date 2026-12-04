@@ -3,6 +3,7 @@ import { apiPatch, apiPost } from "../../api/client";
 import { useApi, useCursorStack, useIdempotencyKeys } from "../../api/hooks";
 import type { Page } from "../../api/metrics";
 import { dash, fmtTime } from "../../components/common";
+import { t } from "../../i18n";
 import { Pager } from "../../components/Pager";
 import {
   infraApi,
@@ -28,7 +29,7 @@ function WriteNotice({ message }: { message: WriteMessage | null }) {
   if (message.status === 401) {
     return (
       <p className="notice" role="status">
-        로그인이 필요합니다. <a href="/api/v1/auth/oidc/login">로그인</a> 후 다시 시도하세요.
+        {t("infra.loginRequiredPre")}<a href="/api/v1/auth/oidc/login">{t("common.login")}</a>{t("infra.loginRequiredPost")}
       </p>
     );
   }
@@ -61,9 +62,9 @@ export default function InfraPage() {
   if (denied) {
     return (
       <div className="page-head">
-        <h1>인프라 <em>관리</em></h1>
+        <h1>{t("infra.titlePre")}<em>{t("infra.titleEm")}</em></h1>
         <p className="notice" role="status">
-          인프라 정보를 보려면 <a href="/api/v1/auth/oidc/login">로그인</a>하세요.
+          {t("infra.loginPre")}<a href="/api/v1/auth/oidc/login">{t("common.login")}</a>{t("infra.loginPost")}
         </p>
       </div>
     );
@@ -89,7 +90,7 @@ export default function InfraPage() {
     setDraft(next);
     setEditMsg(
       stripped > 0
-        ? { status: 200, text: `비활성 프로젝트 ${stripped}개가 범위에서 제외되었습니다` }
+        ? { status: 200, text: t("infra.strippedInactive", { n: stripped }) }
         : null,
     );
     setCreateMsg(null);
@@ -98,11 +99,11 @@ export default function InfraPage() {
   async function saveMachine() {
     if (!editing) return;
     if (!draft.name.trim()) {
-      setEditMsg({ status: 422, text: "이름은 필수입니다." });
+      setEditMsg({ status: 422, text: t("infra.nameRequired") });
       return;
     }
     if (editing.version == null) {
-      setEditMsg({ status: 0, text: "버전 정보가 없어 저장할 수 없습니다. 목록을 새로 불러온 뒤 다시 시도하세요." });
+      setEditMsg({ status: 0, text: t("infra.noVersion") });
       return;
     }
     setBusy(true);
@@ -123,10 +124,10 @@ export default function InfraPage() {
       );
       release(`machine-patch-${editing.id}`);
       setEditing(null);
-      setCreateMsg({ status: 200, text: "머신 정보를 저장했습니다." });
+      setCreateMsg({ status: 200, text: t("infra.machineSaved") });
       setRefresh((n) => n + 1);
     } catch (error) {
-      const message = writeMessage(error, "머신 저장에 실패했습니다");
+      const message = writeMessage(error, t("infra.machineSaveFallback"));
       setEditMsg(message);
       if (message.status === 409) {
         setEditing(null);
@@ -143,7 +144,7 @@ export default function InfraPage() {
     const data = new FormData(form);
     const name = String(data.get("name") ?? "").trim();
     if (!name) {
-      setCreateMsg({ status: 422, text: "이름은 필수입니다." });
+      setCreateMsg({ status: 422, text: t("infra.nameRequired") });
       return;
     }
     const projectIds = data.getAll("project_ids").filter((v): v is string => typeof v === "string" && v !== "");
@@ -162,10 +163,10 @@ export default function InfraPage() {
       });
       release("machine-create");
       form.reset();
-      setCreateMsg({ status: 201, text: "머신을 등록했습니다." });
+      setCreateMsg({ status: 201, text: t("infra.machineCreated") });
       setRefresh((n) => n + 1);
     } catch (error) {
-      setCreateMsg(writeMessage(error, "머신 등록에 실패했습니다"));
+      setCreateMsg(writeMessage(error, t("infra.machineCreateFallback")));
     } finally {
       setBusy(false);
     }
@@ -175,7 +176,7 @@ export default function InfraPage() {
     event.preventDefault();
     const name = projectName.trim();
     if (!name) {
-      setProjectMsg({ status: 422, text: "이름은 필수입니다." });
+      setProjectMsg({ status: 422, text: t("infra.nameRequired") });
       return;
     }
     setProjectBusy(true);
@@ -187,10 +188,10 @@ export default function InfraPage() {
       });
       release("project-create");
       setProjectName("");
-      setProjectMsg({ status: 201, text: "프로젝트를 등록했습니다." });
+      setProjectMsg({ status: 201, text: t("infra.projectCreated") });
       setRefresh((n) => n + 1);
     } catch (error) {
-      setProjectMsg(writeMessage(error, "프로젝트 등록에 실패했습니다"));
+      setProjectMsg(writeMessage(error, t("infra.projectCreateFallback")));
     } finally {
       setProjectBusy(false);
     }
@@ -199,13 +200,13 @@ export default function InfraPage() {
   return (
     <>
       <div className="page-head">
-        <h1>인프라 <em>관리</em></h1>
-        <p>등록 머신과 프로젝트를 조회·관리합니다. 30초마다 자동 갱신됩니다.</p>
+        <h1>{t("infra.titlePre")}<em>{t("infra.titleEm")}</em></h1>
+        <p>{t("infra.desc")}</p>
       </div>
 
       <section className="panel">
         <header className="panel-head">
-          <h2>머신 목록 <small>– 등록된 실행 머신</small></h2>
+          <h2>{t("infra.machineList")} <small>{t("infra.machineSub")}</small></h2>
         </header>
         <div className="work-controls">
           {(canPrev || machineNext) && (
@@ -220,21 +221,21 @@ export default function InfraPage() {
         </div>
         <div className="panel-body">
           {machines.loading && !machines.data ? (
-            <p className="empty" role="status">불러오는 중입니다.</p>
+            <p className="empty" role="status">{t("common.loading")}</p>
           ) : machines.error && !machines.data ? (
-            <p className="empty" role="status">머신 목록을 불러오지 못했습니다.</p>
+            <p className="empty" role="status">{t("infra.machineListFail")}</p>
           ) : machineItems.length === 0 ? (
-            <p className="empty">등록된 머신이 없습니다.</p>
+            <p className="empty">{t("infra.machineEmpty")}</p>
           ) : (
             <table className="usage-table">
               <thead>
                 <tr>
-                  <th>이름</th>
+                  <th>{t("infra.th.name")}</th>
                   <th>OS</th>
-                  <th>유형</th>
-                  <th>프로젝트</th>
-                  <th>생성</th>
-                  <th>수정</th>
+                  <th>{t("infra.th.type")}</th>
+                  <th>{t("infra.th.project")}</th>
+                  <th>{t("infra.th.created")}</th>
+                  <th>{t("infra.th.updated")}</th>
                   <th></th>
                 </tr>
               </thead>
@@ -245,12 +246,12 @@ export default function InfraPage() {
                     <td>{[machine.os, machine.os_version].filter(Boolean).join(" ") || "–"}</td>
                     <td>{dash(machine.device_type)}</td>
                     <td title={scopeLabel(machine.project_scope, projectNames)} style={{ overflowWrap: "anywhere" }}>
-                      {machine.project_scope.length ? `${machine.project_scope.length}개` : "–"}
+                      {machine.project_scope.length ? t("common.itemCount", { n: machine.project_scope.length }) : "–"}
                     </td>
                     <td style={{ whiteSpace: "nowrap" }}>{fmtTime(machine.created_at)}</td>
                     <td style={{ whiteSpace: "nowrap" }}>{fmtTime(machine.updated_at)}</td>
                     <td>
-                      <button onClick={() => startEdit(machine)}>수정</button>
+                      <button onClick={() => startEdit(machine)}>{t("infra.edit")}</button>
                     </td>
                   </tr>
                 ))}
@@ -258,34 +259,34 @@ export default function InfraPage() {
             </table>
           )}
           {machines.error && machines.data && (
-            <p className="notice" role="status">최신 갱신에 실패했습니다. 마지막으로 불러온 목록이 표시됩니다.</p>
+            <p className="notice" role="status">{t("common.staleList")}</p>
           )}
 
-          <form className="work-controls" onSubmit={createMachine} aria-label="머신 등록">
+          <form className="work-controls" onSubmit={createMachine} aria-label={t("infra.machineFormAria")}>
             <label>
-              이름 <input name="name" required maxLength={200} placeholder="필수" aria-label="머신 이름" />
+              {t("infra.name")} <input name="name" required maxLength={200} placeholder={t("infra.namePlaceholder")} aria-label={t("infra.nameAria")} />
             </label>
             <label>
-              OS <input name="os" maxLength={128} placeholder="예: macOS" aria-label="운영체제" />
+              OS <input name="os" maxLength={128} placeholder={t("infra.osPlaceholder")} aria-label={t("infra.osAria")} />
             </label>
             <label>
-              버전 <input name="os_version" maxLength={128} placeholder="예: 15.1" aria-label="OS 버전" />
+              {t("infra.version")} <input name="os_version" maxLength={128} placeholder={t("infra.versionPlaceholder")} aria-label={t("infra.versionAria")} />
             </label>
             <label>
-              유형{" "}
-              <select name="device_type" defaultValue="desktop" aria-label="기기 유형">
-                {DEVICE_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+              {t("infra.deviceType")}{" "}
+              <select name="device_type" defaultValue="desktop" aria-label={t("infra.deviceAria")}>
+                {DEVICE_TYPES.map((dt) => <option key={dt} value={dt}>{dt}</option>)}
               </select>
             </label>
             <label>
-              프로젝트{" "}
-              <select name="project_ids" multiple size={3} aria-label="프로젝트 범위" style={{ minWidth: 140 }}>
+              {t("infra.project")}{" "}
+              <select name="project_ids" multiple size={3} aria-label={t("infra.projectAria")} style={{ minWidth: 140 }}>
                 {activeProjects.map((p) => (
                   <option key={p.id} value={p.id}>{p.name}</option>
                 ))}
               </select>
             </label>
-            <button type="submit" disabled={busy}>등록</button>
+            <button type="submit" disabled={busy}>{t("infra.register")}</button>
           </form>
           <WriteNotice message={createMsg} />
         </div>
@@ -295,39 +296,39 @@ export default function InfraPage() {
         <section className="panel">
           <header className="panel-head">
             <h2>
-              머신 수정 <small>– {editing.name} (버전 {dash(editing.version)})</small>
+              {t("infra.editTitle")} <small>{t("infra.editSub", { name: editing.name, version: dash(editing.version) })}</small>
             </h2>
-            <button className="panel-link" onClick={() => setEditing(null)}>닫기</button>
+            <button className="panel-link" onClick={() => setEditing(null)}>{t("common.close")}</button>
           </header>
           <div className="panel-body">
             <form
               className="work-controls"
               onSubmit={(event) => { event.preventDefault(); void saveMachine(); }}
-              aria-label="머신 수정"
+              aria-label={t("infra.machineEditAria")}
             >
               <label>
-                이름 <input value={draft.name} maxLength={200} onChange={(e) => setDraft({ ...draft, name: e.target.value })} aria-label="머신 이름" />
+                {t("infra.name")} <input value={draft.name} maxLength={200} onChange={(e) => setDraft({ ...draft, name: e.target.value })} aria-label={t("infra.nameAria")} />
               </label>
               <label>
-                OS <input value={draft.os} maxLength={128} onChange={(e) => setDraft({ ...draft, os: e.target.value })} aria-label="운영체제" />
+                OS <input value={draft.os} maxLength={128} onChange={(e) => setDraft({ ...draft, os: e.target.value })} aria-label={t("infra.osAria")} />
               </label>
               <label>
-                버전 <input value={draft.os_version} maxLength={128} onChange={(e) => setDraft({ ...draft, os_version: e.target.value })} aria-label="OS 버전" />
+                {t("infra.version")} <input value={draft.os_version} maxLength={128} onChange={(e) => setDraft({ ...draft, os_version: e.target.value })} aria-label={t("infra.versionAria")} />
               </label>
               <label>
-                유형{" "}
+                {t("infra.deviceType")}{" "}
                 <select
                   value={draft.device_type}
                   onChange={(e) => setDraft({ ...draft, device_type: e.target.value })}
-                  aria-label="기기 유형"
+                  aria-label={t("infra.deviceAria")}
                 >
-                  {deviceTypeOptions(editing.device_type || draft.device_type).map((t) => (
-                    <option key={t} value={t}>{t}</option>
+                  {deviceTypeOptions(editing.device_type || draft.device_type).map((dt) => (
+                    <option key={dt} value={dt}>{dt}</option>
                   ))}
                 </select>
               </label>
               <label>
-                프로젝트{" "}
+                {t("infra.project")}{" "}
                 <select
                   multiple
                   size={3}
@@ -335,7 +336,7 @@ export default function InfraPage() {
                   onChange={(e) =>
                     setDraft({ ...draft, project_ids: [...e.target.selectedOptions].map((o) => o.value) })
                   }
-                  aria-label="프로젝트 범위"
+                  aria-label={t("infra.projectAria")}
                   style={{ minWidth: 140 }}
                 >
                   {activeProjects.map((p) => (
@@ -343,7 +344,7 @@ export default function InfraPage() {
                   ))}
                 </select>
               </label>
-              <button type="submit" disabled={busy}>저장</button>
+              <button type="submit" disabled={busy}>{t("infra.save")}</button>
             </form>
             <WriteNotice message={editMsg} />
           </div>
@@ -352,23 +353,23 @@ export default function InfraPage() {
 
       <section className="panel">
         <header className="panel-head">
-          <h2>프로젝트 목록 <small>– 최대 {PROJECT_LIMIT}개 표시</small></h2>
+          <h2>{t("infra.projectList")} <small>{t("infra.projectSub", { n: PROJECT_LIMIT })}</small></h2>
         </header>
         <div className="panel-body">
           {projects.loading && !projects.data ? (
-            <p className="empty" role="status">불러오는 중입니다.</p>
+            <p className="empty" role="status">{t("common.loading")}</p>
           ) : projects.error && !projects.data ? (
-            <p className="empty" role="status">프로젝트 목록을 불러오지 못했습니다.</p>
+            <p className="empty" role="status">{t("infra.projectListFail")}</p>
           ) : projectItems.length === 0 ? (
-            <p className="empty">등록된 프로젝트가 없습니다.</p>
+            <p className="empty">{t("infra.projectEmpty")}</p>
           ) : (
             <table className="usage-table">
               <thead>
                 <tr>
-                  <th>이름</th>
-                  <th>상태</th>
-                  <th>생성</th>
-                  <th>수정</th>
+                  <th>{t("infra.th.name")}</th>
+                  <th>{t("infra.th.status")}</th>
+                  <th>{t("infra.th.created")}</th>
+                  <th>{t("infra.th.updated")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -388,14 +389,14 @@ export default function InfraPage() {
             </table>
           )}
           {projects.error && projects.data && (
-            <p className="notice" role="status">최신 갱신에 실패했습니다. 마지막으로 불러온 목록이 표시됩니다.</p>
+            <p className="notice" role="status">{t("common.staleList")}</p>
           )}
 
-          <form className="work-controls" onSubmit={createProject} aria-label="프로젝트 등록">
+          <form className="work-controls" onSubmit={createProject} aria-label={t("infra.projectFormAria")}>
             <label>
-              이름 <input value={projectName} maxLength={200} onChange={(e) => setProjectName(e.target.value)} placeholder="필수" aria-label="프로젝트 이름" />
+              {t("infra.name")} <input value={projectName} maxLength={200} onChange={(e) => setProjectName(e.target.value)} placeholder={t("infra.namePlaceholder")} aria-label={t("infra.projectNameAria")} />
             </label>
-            <button type="submit" disabled={projectBusy}>등록</button>
+            <button type="submit" disabled={projectBusy}>{t("infra.register")}</button>
           </form>
           <WriteNotice message={projectMsg} />
         </div>

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { RunView } from "../api/types";
-import { localeTag } from "../i18n";
+import { labelMap, localeTag, t } from "../i18n";
 
 /** 페이지 컴포넌트들이 공유하는 포맷터·라벨·소형 컴포넌트.
  *  페이지별로 의미가 다른 것(예: AuditPage의 decision pillClass,
@@ -73,20 +73,14 @@ export const RUN_STATUSES = [
   "waiting_approval", "completed", "failed", "cancelled",
 ] as const;
 
-export const RUN_STATUS_LABELS: Record<string, string> = {
-  unknown: "알 수 없음", idle: "유휴", queued: "대기", running: "실행 중",
-  waiting_input: "입력 대기", waiting_approval: "승인 대기",
-  completed: "완료", failed: "실패", cancelled: "취소됨",
-};
+/** run 상태 → 표시 라벨. getter 기반이라 언어 토글에 반응한다. */
+export const RUN_STATUS_LABELS: Record<string, string> = labelMap(RUN_STATUSES, "runStatus");
 
 /** 승인 결정 상태 라벨 — ApprovalsPage/OperationsPage 공용. */
-export const DECISION_LABELS: Record<string, string> = {
-  pending: "대기",
-  approved: "승인됨",
-  rejected: "거절됨",
-  expired: "만료",
-  invalidated: "무효화",
-};
+export const DECISION_LABELS: Record<string, string> = labelMap(
+  ["pending", "approved", "rejected", "expired", "invalidated"] as const,
+  "decision",
+);
 
 export function FieldTable({ rows }: { rows: [string, string][] }) {
   return (
@@ -131,7 +125,7 @@ export function Modal({
         <header className="panel-head">
           <h2>{title}</h2>
           <button className="panel-link" onClick={close}>
-            닫기
+            {t("common.close")}
           </button>
         </header>
         <div className="panel-body">{children}</div>

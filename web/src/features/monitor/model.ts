@@ -1,15 +1,15 @@
 import { active, terminal, type Agent } from "../../api/metrics";
 import type { EventView, RunView } from "../../api/types";
 import { modelOf, RUN_STATUSES } from "../../components/common";
-import { localeTag } from "../../i18n";
+import { localeTag, t } from "../../i18n";
 
 /** MonitorPage 순수 로직 — 기간 필터와 상태/모델/클라이언트/이벤트 집계.
  *  React·fetch 없음. 시간 기준값은 인자로 받아 결정적으로 테스트 가능하다. */
 
 export const PERIODS = {
-  "24h": { hours: 24, label: "24시간" },
-  "7d": { hours: 24 * 7, label: "7일" },
-  "30d": { hours: 24 * 30, label: "30일" },
+  "24h": { hours: 24, get label() { return t("monitor.period.24h"); } },
+  "7d": { hours: 24 * 7, get label() { return t("monitor.period.7d"); } },
+  "30d": { hours: 24 * 30, get label() { return t("monitor.period.30d"); } },
 } as const;
 export type Period = keyof typeof PERIODS;
 
@@ -99,7 +99,7 @@ export interface ClientAgg {
 export function aggregateByModel(runItems: RunView[]): [string, ModelAgg][] {
   const modelMap = new Map<string, ModelAgg>();
   for (const r of runItems) {
-    const key = modelOf(r, "미확인");
+    const key = modelOf(r, t("common.unknown"));
     const agg = modelMap.get(key) ?? { total: 0, completed: 0, terminal: 0, failed: 0, lastSeen: null };
     agg.total += 1;
     if (r.status === "completed") agg.completed += 1;
@@ -115,7 +115,7 @@ export function aggregateByModel(runItems: RunView[]): [string, ModelAgg][] {
 export function aggregateByClient(runItems: RunView[]): [string, ClientAgg][] {
   const clientMap = new Map<string, ClientAgg>();
   for (const r of runItems) {
-    const key = r.client_name || "미확인";
+    const key = r.client_name || t("common.unknown");
     const agg = clientMap.get(key) ?? { total: 0, active: 0, failed: 0 };
     agg.total += 1;
     if (active.has(r.status)) agg.active += 1;
@@ -131,7 +131,10 @@ export function aggregateEventTypes(
   limit = 8,
 ): { rows: [string, number][]; total: number } {
   const typeCounts = new Map<string, number>();
-  for (const e of eventItems) typeCounts.set(e.type || "(유형 없음)", (typeCounts.get(e.type || "(유형 없음)") ?? 0) + 1);
+  for (const e of eventItems) {
+    const type = e.type || t("monitor.noType");
+    typeCounts.set(type, (typeCounts.get(type) ?? 0) + 1);
+  }
   const rows = [...typeCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit);
   return { rows, total: eventItems.length };
 }
@@ -164,7 +167,7 @@ export function hourlyEventCounts(eventItems: EventView[], nowMs = Date.now()): 
 export function aggregateAgentStates(agentItems: Agent[]): [string, number][] {
   const agentStateCounts = new Map<string, number>();
   for (const a of agentItems) {
-    const key = a.connection_state || "미확인";
+    const key = a.connection_state || t("common.unknown");
     agentStateCounts.set(key, (agentStateCounts.get(key) ?? 0) + 1);
   }
   return [...agentStateCounts.entries()].sort((a, b) => b[1] - a[1]);

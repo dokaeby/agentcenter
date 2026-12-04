@@ -11,6 +11,7 @@ import {
   RUN_STATUS_LABELS,
   runPillClass,
 } from "../../components/common";
+import { t } from "../../i18n";
 import { Pager } from "../../components/Pager";
 import { runsApi, RUNS_POLL_MS, type RunDetail } from "./api";
 import { fmtCost, payloadSummary, pick, pickTime, sortHistory } from "./model";
@@ -43,9 +44,9 @@ export default function RunsPage() {
   if (denied) {
     return (
       <div className="page-head">
-        <h1>실행 <em>탐색기</em></h1>
+        <h1>{t("runs.titlePre")}<em>{t("runs.titleEm")}</em></h1>
         <p className="notice" role="status">
-          실행 기록을 보려면 <a href="/api/v1/auth/oidc/login">로그인</a>하세요.
+          {t("runs.loginPre")}<a href="/api/v1/auth/oidc/login">{t("common.login")}</a>{t("runs.loginPost")}
         </p>
       </div>
     );
@@ -59,26 +60,26 @@ export default function RunsPage() {
   return (
     <>
       <div className="page-head">
-        <h1>실행 <em>탐색기</em></h1>
-        <p>에이전트 실행(Run) 이력, 사용량, 이벤트를 조회합니다. 15초마다 자동 갱신됩니다.</p>
+        <h1>{t("runs.titlePre")}<em>{t("runs.titleEm")}</em></h1>
+        <p>{t("runs.desc")}</p>
       </div>
 
       <section className="panel">
         <header className="panel-head">
-          <h2>실행 목록 <small>– 상태 필터 적용</small></h2>
+          <h2>{t("runs.listTitle")} <small>{t("runs.listSub")}</small></h2>
         </header>
         <div className="work-controls">
           <label>
-            상태{" "}
+            {t("runs.f.status")}{" "}
             <select
               value={status}
               onChange={(event) => {
                 setStatus(event.target.value);
                 reset();
               }}
-              aria-label="상태 필터"
+              aria-label={t("runs.statusFilter")}
             >
-              <option value="">전체</option>
+              <option value="">{t("common.all")}</option>
               {RUN_STATUSES.map((key) => (
                 <option key={key} value={key}>{RUN_STATUS_LABELS[key]}</option>
               ))}
@@ -96,23 +97,25 @@ export default function RunsPage() {
         </div>
         <div className="panel-body">
           {list.loading && !list.data ? (
-            <p className="empty" role="status">불러오는 중입니다.</p>
+            <p className="empty" role="status">{t("common.loading")}</p>
           ) : list.error && !list.data ? (
-            <p className="empty" role="status">실행 목록을 불러오지 못했습니다.</p>
+            <p className="empty" role="status">{t("runs.listFail")}</p>
           ) : items.length === 0 ? (
             <p className="empty">
-              {status ? `"${RUN_STATUS_LABELS[status] ?? status}" 상태의 실행 기록이 없습니다.` : "표시할 실행 기록이 없습니다."}
+              {status
+                ? t("runs.emptyStatus", { status: RUN_STATUS_LABELS[status] ?? status })
+                : t("runs.empty")}
             </p>
           ) : (
             <table className="usage-table">
               <thead>
                 <tr>
-                  <th>상태</th>
-                  <th>작업 ID</th>
-                  <th>클라이언트</th>
-                  <th>모델</th>
-                  <th>세션</th>
-                  <th>마지막 관측</th>
+                  <th>{t("runs.f.status")}</th>
+                  <th>{t("runs.th.workId")}</th>
+                  <th>{t("runs.f.client")}</th>
+                  <th>{t("runs.f.model")}</th>
+                  <th>{t("runs.th.session")}</th>
+                  <th>{t("runs.f.lastObserved")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -141,10 +144,10 @@ export default function RunsPage() {
             </table>
           )}
           {list.error && list.data && (
-            <p className="notice" role="status">최신 갱신에 실패했습니다. 마지막으로 불러온 목록이 표시됩니다.</p>
+            <p className="notice" role="status">{t("common.staleList")}</p>
           )}
           {goneNotice && (
-            <p className="notice" role="status">선택한 실행이 삭제되었거나 존재하지 않습니다.</p>
+            <p className="notice" role="status">{t("runs.goneNotice")}</p>
           )}
         </div>
       </section>
@@ -153,74 +156,74 @@ export default function RunsPage() {
         <section className="panel">
           <header className="panel-head">
             <h2>
-              실행 상세 <small>– {run ? (run.external_run_id || run.id) : selectedId}</small>
+              {t("runs.detailTitle")} <small>– {run ? (run.external_run_id || run.id) : selectedId}</small>
             </h2>
-            <button className="panel-link" onClick={() => setSelectedId(null)}>닫기</button>
+            <button className="panel-link" onClick={() => setSelectedId(null)}>{t("common.close")}</button>
           </header>
           <div className="panel-body">
             {detail.loading && !detail.data ? (
-              <p className="empty" role="status">상세 정보를 불러오는 중입니다.</p>
+              <p className="empty" role="status">{t("runs.detailLoading")}</p>
             ) : detail.error && !detail.data ? (
-              <p className="empty" role="status">실행 상세를 불러오지 못했습니다.</p>
+              <p className="empty" role="status">{t("runs.detailFail")}</p>
             ) : run ? (
               <>
-                <h3 style={{ fontSize: 14, margin: "8px 0 4px" }}>실행 정보</h3>
+                <h3 style={{ fontSize: 14, margin: "8px 0 4px" }}>{t("runs.sectionRun")}</h3>
                 <FieldTable rows={[
-                  ["내부 ID", run.id],
-                  ["외부 실행 ID", dash(run.external_run_id)],
-                  ["상태", RUN_STATUS_LABELS[run.status] ?? run.status],
-                  ["모델", modelOf(run)],
-                  ["모델 근거", dash(run.model_evidence)],
-                  ["프로젝트", dash(run.project_id)],
-                  ["머신", dash(run.machine_id)],
-                  ["스냅샷", dash(run.snapshot_id)],
-                  ["버전", dash(run.version)],
-                  ["마지막 소스", run.last_source_epoch || run.last_source_sequence != null
+                  [t("runs.f.internalId"), run.id],
+                  [t("runs.f.externalRunId"), dash(run.external_run_id)],
+                  [t("runs.f.status"), RUN_STATUS_LABELS[run.status] ?? run.status],
+                  [t("runs.f.model"), modelOf(run)],
+                  [t("runs.f.modelEvidence"), dash(run.model_evidence)],
+                  [t("runs.f.project"), dash(run.project_id)],
+                  [t("runs.f.machine"), dash(run.machine_id)],
+                  [t("runs.f.snapshot"), dash(run.snapshot_id)],
+                  [t("runs.f.version"), dash(run.version)],
+                  [t("runs.f.lastSource"), run.last_source_epoch || run.last_source_sequence != null
                     ? `${dash(run.last_source_epoch)}#${dash(run.last_source_sequence)}`
                     : "–"],
-                  ["생성", fmtTime(run.created_at)],
-                  ["수정", fmtTime(run.updated_at)],
-                  ["마지막 관측", fmtTime(run.last_observed_at)],
+                  [t("runs.f.created"), fmtTime(run.created_at)],
+                  [t("runs.f.updated"), fmtTime(run.updated_at)],
+                  [t("runs.f.lastObserved"), fmtTime(run.last_observed_at)],
                 ]} />
 
-                <h3 style={{ fontSize: 14, margin: "12px 0 4px" }}>세션 / 에이전트</h3>
+                <h3 style={{ fontSize: 14, margin: "12px 0 4px" }}>{t("runs.sectionSession")}</h3>
                 <FieldTable rows={[
-                  ["세션 ID", dash(run.session_id)],
-                  ["외부 세션 ID", dash(run.session_external_id)],
-                  ["세션 프로젝트", pick(detail.data!.session, "project_id")],
-                  ["세션 시작", pickTime(detail.data!.session, "started_at")],
-                  ["세션 종료", pickTime(detail.data!.session, "ended_at")],
-                  ["에이전트", pick(detail.data!.agent, "display_name") !== "–" ? pick(detail.data!.agent, "display_name") : pick(detail.data!.agent, "client_name")],
-                  ["클라이언트", pick(detail.data!.agent, "client_name")],
-                  ["제공자", pick(detail.data!.agent, "provider_family")],
-                  ["모델 라벨", pick(detail.data!.agent, "model_label")],
-                  ["등록 방식", pick(detail.data!.agent, "registration_mode")],
-                  ["마지막 확인", pickTime(detail.data!.agent, "last_confirmed_at")],
+                  [t("runs.f.sessionId"), dash(run.session_id)],
+                  [t("runs.f.externalSessionId"), dash(run.session_external_id)],
+                  [t("runs.f.sessionProject"), pick(detail.data!.session, "project_id")],
+                  [t("runs.f.sessionStart"), pickTime(detail.data!.session, "started_at")],
+                  [t("runs.f.sessionEnd"), pickTime(detail.data!.session, "ended_at")],
+                  [t("runs.f.agent"), pick(detail.data!.agent, "display_name") !== "–" ? pick(detail.data!.agent, "display_name") : pick(detail.data!.agent, "client_name")],
+                  [t("runs.f.client"), pick(detail.data!.agent, "client_name")],
+                  [t("runs.f.provider"), pick(detail.data!.agent, "provider_family")],
+                  [t("runs.f.modelLabel"), pick(detail.data!.agent, "model_label")],
+                  [t("runs.f.registration"), pick(detail.data!.agent, "registration_mode")],
+                  [t("runs.f.lastConfirmed"), pickTime(detail.data!.agent, "last_confirmed_at")],
                 ]} />
 
-                <h3 style={{ fontSize: 14, margin: "12px 0 4px" }}>실행 구성 스냅샷</h3>
+                <h3 style={{ fontSize: 14, margin: "12px 0 4px" }}>{t("runs.sectionSnapshot")}</h3>
                 <FieldTable rows={[
-                  ["스냅샷 ID", dash(detail.data!.configuration.snapshot_id)],
-                  ["구성 해시", dash(detail.data!.configuration.configuration_hash)],
-                  ["머신", dash(detail.data!.configuration.machine_id)],
-                  ["관측 시각", fmtTime(detail.data!.configuration.observed_at)],
+                  [t("runs.f.snapshotId"), dash(detail.data!.configuration.snapshot_id)],
+                  [t("runs.f.configHash"), dash(detail.data!.configuration.configuration_hash)],
+                  [t("runs.f.machine"), dash(detail.data!.configuration.machine_id)],
+                  [t("runs.f.observedAt"), fmtTime(detail.data!.configuration.observed_at)],
                 ]} />
 
                 <h3 style={{ fontSize: 14, margin: "12px 0 4px" }}>
-                  사용량 <small>– {detail.data!.usage.length}건</small>
+                  {t("runs.usageTitle")} <small>{t("runs.usageSub", { n: detail.data!.usage.length })}</small>
                 </h3>
                 {detail.data!.usage.length === 0 ? (
-                  <p className="empty">기록된 사용량이 없습니다.</p>
+                  <p className="empty">{t("runs.usageEmpty")}</p>
                 ) : (
                   <table className="usage-table">
                     <thead>
                       <tr>
-                        <th>시각 (UTC)</th>
-                        <th className="num">입력</th>
-                        <th className="num">출력</th>
-                        <th className="num">캐시</th>
-                        <th>비용</th>
-                        <th>근거</th>
+                        <th>{t("runs.th.timeUtc")}</th>
+                        <th className="num">{t("runs.th.input")}</th>
+                        <th className="num">{t("runs.th.output")}</th>
+                        <th className="num">{t("runs.th.cache")}</th>
+                        <th>{t("runs.th.cost")}</th>
+                        <th>{t("runs.th.evidence")}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -239,17 +242,17 @@ export default function RunsPage() {
                 )}
 
                 <h3 style={{ fontSize: 14, margin: "12px 0 4px" }}>
-                  이벤트 이력 <small>– 시간순 {history.length}건</small>
+                  {t("runs.eventsTitle")} <small>{t("runs.eventsSub", { n: history.length })}</small>
                 </h3>
                 {history.length === 0 ? (
-                  <p className="empty">기록된 이벤트가 없습니다.</p>
+                  <p className="empty">{t("runs.eventsEmpty")}</p>
                 ) : (
                   <table className="usage-table">
                     <thead>
                       <tr>
-                        <th>시각 (UTC)</th>
-                        <th>유형</th>
-                        <th>페이로드</th>
+                        <th>{t("runs.th.timeUtc")}</th>
+                        <th>{t("runs.th.type")}</th>
+                        <th>{t("runs.th.payload")}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -266,7 +269,7 @@ export default function RunsPage() {
                   </table>
                 )}
                 {detail.error && (
-                  <p className="notice" role="status">상세 갱신에 실패했습니다. 마지막으로 불러온 내용이 표시됩니다.</p>
+                  <p className="notice" role="status">{t("common.staleDetail")}</p>
                 )}
               </>
             ) : null}

@@ -1,12 +1,13 @@
 import { apiErrorInfo } from "../../api/client";
+import { labelMap, t } from "../../i18n";
 import type { Approval, OperationListItem } from "../../api/types";
 
 /** ApprovalsPage 순수 로직 — 승인 만료 판정, 승인 분할, 에러 문구 매핑. */
 
-export const ACTION_LABEL: Record<string, string> = {
-  apply: "적용",
-  rollback: "롤백",
-};
+export const ACTION_LABEL: Record<string, string> = labelMap(
+  ["apply", "rollback"] as const,
+  "approvals.action",
+);
 
 export function approvalExpired(a: Approval): boolean {
   if (!a.expires_at) return false;
@@ -48,10 +49,10 @@ export function partitionApprovals(approvals: Approval[]): ApprovalPartition {
 
 export function decisionErrorMessage(err: unknown) {
   return apiErrorInfo(err, {
-    conflict: "계획이 변경되었거나 이미 결정된 승인입니다. 최신 상태를 다시 불러옵니다.",
-    forbidden: "승인 권한이 없습니다. approver 역할이 필요합니다.",
-    auth: "세션이 만료되었습니다. 다시 로그인하세요.",
-    invalid: "요청 형식이 올바르지 않습니다(422).",
-    fallback: "결정 요청을 처리하지 못했습니다. 잠시 후 다시 시도하세요.",
+    conflict: t("approvals.err.conflict"),
+    forbidden: t("approvals.err.forbidden"),
+    auth: t("approvals.err.auth"),
+    invalid: t("approvals.err.invalid"),
+    fallback: t("approvals.err.fallback"),
   });
 }

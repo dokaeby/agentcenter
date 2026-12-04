@@ -1,3 +1,5 @@
+import { t } from "../i18n";
+
 interface PagerProps {
   canPrev: boolean;
   canNext: boolean;
@@ -12,10 +14,10 @@ export function Pager({ canPrev, canNext, onPrev, onNext, loading = false }: Pag
   return (
     <>
       <button disabled={!canPrev || loading} onClick={onPrev}>
-        이전
+        {t("pager.prev")}
       </button>
       <button disabled={!canNext || loading} onClick={onNext}>
-        다음
+        {t("pager.next")}
       </button>
     </>
   );

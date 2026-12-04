@@ -11,6 +11,7 @@ import {
 } from "../../components/common";
 import { StackedBars } from "../../components/charts";
 import { Icon } from "../../components/icons";
+import { t } from "../../i18n";
 import { monitorApi, MONITOR_POLL_MS } from "./api";
 import {
   aggregateAgentStates,
@@ -37,9 +38,9 @@ export default function MonitorPage() {
   if (denied) {
     return (
       <div className="page-head">
-        <h1>실행 <em>분석</em></h1>
+        <h1>{t("monitor.titlePre")}<em>{t("monitor.titleEm")}</em></h1>
         <p className="notice" role="status">
-          실행 분석을 보려면 <a href="/api/v1/auth/oidc/login">로그인</a>하세요.
+          {t("monitor.loginPre")}<a href="/api/v1/auth/oidc/login">{t("common.login")}</a>{t("monitor.loginPost")}
         </p>
       </div>
     );
@@ -72,19 +73,19 @@ export default function MonitorPage() {
 
   const bootLoading = runs.loading && !runs.data;
   const bootError = runs.error && !runs.data;
+  const periodLabel = PERIODS[period].label;
 
   return (
     <>
       <div className="page-head">
-        <h1>실행 <em>분석</em></h1>
+        <h1>{t("monitor.titlePre")}<em>{t("monitor.titleEm")}</em></h1>
         <p>
-          실행·이벤트 데이터를 상태·모델·클라이언트·시간대별로 집계합니다. 30초마다 자동 갱신됩니다.
-          토큰 사용량은 <a href="#usage">토큰 사용량</a> 페이지에서 확인하세요.
+          {t("monitor.descPre")}<a href="#usage">{t("monitor.descLink")}</a>{t("monitor.descPost")}
         </p>
       </div>
 
       <div className="usage-controls">
-        <div className="work-controls" role="tablist" aria-label="집계 기간">
+        <div className="work-controls" role="tablist" aria-label={t("monitor.periodAria")}>
           {(Object.keys(PERIODS) as Period[]).map((key) => (
             <button
               key={key}
@@ -97,53 +98,53 @@ export default function MonitorPage() {
           ))}
         </div>
         <small className="usage-since">
-          최근 수집된 최대 200건 기준 · {PERIODS[period].label} 필터 적용 · 클라이언트 측 집계
+          {t("monitor.summaryNote", { period: periodLabel })}
         </small>
       </div>
 
       {bootLoading ? (
-        <p className="empty" role="status">불러오는 중입니다.</p>
+        <p className="empty" role="status">{t("common.loading")}</p>
       ) : bootError ? (
-        <p className="empty" role="status">실행 분석 데이터를 불러오지 못했습니다.</p>
+        <p className="empty" role="status">{t("monitor.bootFail")}</p>
       ) : (
         <>
           {refreshFailed && (
-            <p className="notice" role="status">일부 데이터의 최신 갱신에 실패했습니다. 마지막으로 불러온 내용이 표시됩니다.</p>
+            <p className="notice" role="status">{t("monitor.staleSome")}</p>
           )}
 
-          <section className="kpi-grid" aria-label="실행 분석 핵심 지표">
-            <KpiCard icon="play" tone="blue" label={`총 실행 (${PERIODS[period].label})`} value={String(totalRuns)} />
-            <KpiCard icon="ring" tone="green" label="활성 실행" value={String(activeCount)} />
+          <section className="kpi-grid" aria-label={t("monitor.kpiAria")}>
+            <KpiCard icon="play" tone="blue" label={t("monitor.kpiTotalRuns", { period: periodLabel })} value={String(totalRuns)} />
+            <KpiCard icon="ring" tone="green" label={t("monitor.kpiActive")} value={String(activeCount)} />
             <KpiCard
               icon="bell"
               tone="purple"
-              label="실패·취소"
+              label={t("monitor.kpiFailCancel")}
               value={`${failedCount + cancelledCount} (${pct(failedCount + cancelledCount, terminalCount)})`}
             />
             <KpiCard
               icon="shield"
               tone="green"
-              label="실패율 (종료 기준)"
+              label={t("monitor.kpiFailRate")}
               value={failureRate != null ? `${(failureRate * 100).toFixed(1)}%` : "–"}
             />
-            <KpiCard icon="message" tone="blue" label={`이벤트 (${PERIODS[period].label})`} value={String(eventItems.length)} />
-            <KpiCard icon="user" tone="purple" label="클라이언트" value={String(clientRows.length)} />
+            <KpiCard icon="message" tone="blue" label={t("monitor.kpiEvents", { period: periodLabel })} value={String(eventItems.length)} />
+            <KpiCard icon="user" tone="purple" label={t("monitor.kpiClients")} value={String(clientRows.length)} />
           </section>
 
           <section className="panel">
             <header className="panel-head">
-              <h2>상태 분포 <small>– {PERIODS[period].label} 내 실행 {totalRuns}건</small></h2>
+              <h2>{t("monitor.statusDist")} <small>{t("monitor.statusDistSub", { period: periodLabel, n: totalRuns })}</small></h2>
             </header>
             <div className="panel-body">
               {totalRuns === 0 ? (
-                <p className="empty">선택한 기간에 집계할 실행 기록이 없습니다.</p>
+                <p className="empty">{t("monitor.emptyRuns")}</p>
               ) : (
                 <table className="usage-table">
                   <thead>
                     <tr>
-                      <th>상태</th>
-                      <th className="num">건수</th>
-                      <th className="num">비중</th>
+                      <th>{t("runs.f.status")}</th>
+                      <th className="num">{t("monitor.th.count")}</th>
+                      <th className="num">{t("monitor.th.share")}</th>
                       <th style={{ width: "30%" }} />
                     </tr>
                   </thead>
@@ -176,26 +177,26 @@ export default function MonitorPage() {
           <div className="usage-grid">
             <section className="panel">
               <header className="panel-head">
-                <h2>실패·주의 현황 <small>– 최근 실패·취소 {recentFailed.length}건</small></h2>
+                <h2>{t("monitor.failTitle")} <small>{t("monitor.failSub", { n: recentFailed.length })}</small></h2>
               </header>
               <div className="panel-body">
                 <div className="usage-pace" style={{ marginBottom: 10 }}>
-                  <div><span>실패</span><strong>{failedCount}</strong></div>
-                  <div><span>취소됨</span><strong>{cancelledCount}</strong></div>
-                  <div><span>종료 실행</span><strong>{terminalCount}</strong></div>
-                  <div><span>실패율</span><strong>{failureRate != null ? `${(failureRate * 100).toFixed(1)}%` : "–"}</strong></div>
+                  <div><span>{t("monitor.stat.failed")}</span><strong>{failedCount}</strong></div>
+                  <div><span>{t("monitor.stat.cancelled")}</span><strong>{cancelledCount}</strong></div>
+                  <div><span>{t("monitor.stat.terminal")}</span><strong>{terminalCount}</strong></div>
+                  <div><span>{t("monitor.stat.failRate")}</span><strong>{failureRate != null ? `${(failureRate * 100).toFixed(1)}%` : "–"}</strong></div>
                 </div>
                 {recentFailed.length === 0 ? (
-                  <p className="empty">선택한 기간에 실패·취소된 실행이 없습니다.</p>
+                  <p className="empty">{t("monitor.emptyFail")}</p>
                 ) : (
                   <table className="usage-table">
                     <thead>
                       <tr>
-                        <th>상태</th>
-                        <th>작업</th>
-                        <th>클라이언트</th>
-                        <th>모델</th>
-                        <th>마지막 관측</th>
+                        <th>{t("runs.f.status")}</th>
+                        <th>{t("monitor.th.work")}</th>
+                        <th>{t("monitor.th.client")}</th>
+                        <th>{t("monitor.th.model")}</th>
+                        <th>{t("runs.f.lastObserved")}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -210,7 +211,7 @@ export default function MonitorPage() {
                             {dash(r.external_run_id) !== "–" ? r.external_run_id : r.id}
                           </td>
                           <td>{dash(r.client_name)}</td>
-                          <td title={modelOf(r, "미확인")}>{modelOf(r, "미확인")}</td>
+                          <td title={modelOf(r, t("common.unknown"))}>{modelOf(r, t("common.unknown"))}</td>
                           <td style={{ whiteSpace: "nowrap" }}>{fmtTime(r.last_observed_at || r.updated_at)}</td>
                         </tr>
                       ))}
@@ -222,20 +223,20 @@ export default function MonitorPage() {
 
             <section className="panel">
               <header className="panel-head">
-                <h2>모델별 실행 <small>– {modelRows.length}개 모델</small></h2>
+                <h2>{t("monitor.modelTitle")} <small>{t("monitor.modelSub", { n: modelRows.length })}</small></h2>
               </header>
               <div className="panel-body">
                 {modelRows.length === 0 ? (
-                  <p className="empty">선택한 기간에 집계할 실행이 없습니다.</p>
+                  <p className="empty">{t("monitor.emptyAgg")}</p>
                 ) : (
                   <table className="usage-table">
                     <thead>
                       <tr>
-                        <th>모델</th>
-                        <th className="num">실행</th>
-                        <th className="num">성공률</th>
-                        <th className="num">실패</th>
-                        <th>마지막 관측</th>
+                        <th>{t("monitor.th.model")}</th>
+                        <th className="num">{t("monitor.th.runs")}</th>
+                        <th className="num">{t("monitor.th.successRate")}</th>
+                        <th className="num">{t("monitor.stat.failed")}</th>
+                        <th>{t("runs.f.lastObserved")}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -260,20 +261,20 @@ export default function MonitorPage() {
           <div className="usage-grid">
             <section className="panel">
               <header className="panel-head">
-                <h2>클라이언트별 활동 <small>– {clientRows.length}개 클라이언트</small></h2>
+                <h2>{t("monitor.clientTitle")} <small>{t("monitor.clientSub", { n: clientRows.length })}</small></h2>
               </header>
               <div className="panel-body">
                 {clientRows.length === 0 ? (
-                  <p className="empty">선택한 기간에 집계할 실행이 없습니다.</p>
+                  <p className="empty">{t("monitor.emptyAgg")}</p>
                 ) : (
                   <table className="usage-table">
                     <thead>
                       <tr>
-                        <th>클라이언트</th>
-                        <th className="num">실행</th>
-                        <th className="num">활성</th>
-                        <th className="num">실패</th>
-                        <th className="num">비중</th>
+                        <th>{t("monitor.th.client")}</th>
+                        <th className="num">{t("monitor.th.runs")}</th>
+                        <th className="num">{t("monitor.th.active")}</th>
+                        <th className="num">{t("monitor.stat.failed")}</th>
+                        <th className="num">{t("monitor.th.share")}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -301,21 +302,21 @@ export default function MonitorPage() {
 
             <section className="panel">
               <header className="panel-head">
-                <h2>에이전트 연결 상태 <small>– {agents.data ? `${agents.data.items.length}개 등록` : "–"}</small></h2>
+                <h2>{t("monitor.agentTitle")} <small>{t("monitor.agentSub", { n: agents.data ? agents.data.items.length : "–" })}</small></h2>
               </header>
               <div className="panel-body">
                 {agents.loading && !agents.data ? (
-                  <p className="empty" role="status">불러오는 중입니다.</p>
+                  <p className="empty" role="status">{t("common.loading")}</p>
                 ) : agents.error && !agents.data ? (
-                  <p className="empty" role="status">에이전트 목록을 불러오지 못했습니다.</p>
+                  <p className="empty" role="status">{t("monitor.agentListFail")}</p>
                 ) : agentStateRows.length === 0 ? (
-                  <p className="empty">등록된 에이전트가 없습니다.</p>
+                  <p className="empty">{t("monitor.agentEmpty")}</p>
                 ) : (
                   <table className="usage-table">
                     <thead>
                       <tr>
-                        <th>연결 상태</th>
-                        <th className="num">에이전트 수</th>
+                        <th>{t("monitor.th.connState")}</th>
+                        <th className="num">{t("monitor.th.agentCount")}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -335,18 +336,18 @@ export default function MonitorPage() {
           <div className="usage-grid">
             <section className="panel">
               <header className="panel-head">
-                <h2>이벤트 유형 <small>– 상위 {typeRows.length}개 · {PERIODS[period].label}</small></h2>
+                <h2>{t("monitor.eventTypes")} <small>{t("monitor.eventSub", { n: typeRows.length, period: periodLabel })}</small></h2>
               </header>
               <div className="panel-body">
                 {typeRows.length === 0 ? (
-                  <p className="empty">선택한 기간에 집계할 이벤트가 없습니다.</p>
+                  <p className="empty">{t("monitor.emptyEvents")}</p>
                 ) : (
                   <table className="usage-table">
                     <thead>
                       <tr>
-                        <th>유형</th>
-                        <th className="num">건수</th>
-                        <th className="num">비중</th>
+                        <th>{t("monitor.th.type")}</th>
+                        <th className="num">{t("monitor.th.count")}</th>
+                        <th className="num">{t("monitor.th.share")}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -377,15 +378,15 @@ export default function MonitorPage() {
 
             <section className="panel">
               <header className="panel-head">
-                <h2>이벤트 흐름 <small>– 최근 24시간 · 시간당 건수</small></h2>
+                <h2>{t("monitor.eventFlow")} <small>{t("monitor.eventFlowSub")}</small></h2>
               </header>
               <div className="panel-body">
                 {hourCounts.every((c) => c === 0) ? (
-                  <p className="empty">최근 24시간에 수집된 이벤트가 없습니다.</p>
+                  <p className="empty">{t("monitor.emptyFlow")}</p>
                 ) : (
                   <StackedBars
                     labels={hourLabels}
-                    series={[{ id: "events", name: "이벤트", color: "#099fff", values: hourCounts }]}
+                    series={[{ id: "events", name: t("monitor.seriesEvents"), color: "#099fff", values: hourCounts }]}
                   />
                 )}
               </div>

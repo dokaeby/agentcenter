@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 import type { Asset } from "./api";
 
 /** SkillManager 순수 로직 — 카탈로그 행 표시값 결정. */
@@ -8,7 +9,7 @@ export function assetRow(asset: Asset): string[] {
     asset.name,
     asset.provider || "–",
     asset.latest_version?.source_ref || "–",
-    asset.license || "미확인",
+    asset.license || t("common.unknown"),
     asset.description_ko || "–",
   ];
 }

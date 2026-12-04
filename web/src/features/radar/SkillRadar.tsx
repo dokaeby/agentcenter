@@ -13,6 +13,7 @@ import {
   type StatusResponse,
   type TopicsResponse,
 } from "./api";
+import { t } from "../../i18n";
 import {
   FALLBACK_PLATFORMS,
   filterItems,
@@ -121,17 +122,17 @@ export default function SkillRadar() {
 
   const refresh = async () => {
     setRefreshing(true);
-    setRefreshMsg("수집 run 등록 중…");
+    setRefreshMsg(t("radar.collecting"));
     try {
       const r = await apiPost<RunResponse>(
         radarApi.run(),
         { platforms },
         { idempotencyKey: newIdempotencyKey() },
       );
-      setRefreshMsg(`수집 작업 등록됨 — job ${(r.job_ids ?? []).join(", ") || "-"}`);
+      setRefreshMsg(t("radar.runRegistered", { jobs: (r.job_ids ?? []).join(", ") || "-" }));
       setRefreshTick((t) => t + 1);
     } catch (e) {
-      setRefreshMsg(e instanceof ApiError ? `수집 실패 (HTTP ${e.status})` : "수집 실패");
+      setRefreshMsg(e instanceof ApiError ? t("radar.collectFailHttp", { status: e.status }) : t("radar.collectFail"));
     } finally {
       setRefreshing(false);
     }
@@ -144,12 +145,12 @@ export default function SkillRadar() {
     <>
       <div className="page-head">
         <h1>Skill Radar</h1>
-        <p>AI skill · plugin trending — GitHub Search · 일일 Top · LLM 요약</p>
+        <p>{t("radar.desc")}</p>
       </div>
       {refreshMsg && <p className="notice" role="status">{refreshMsg}</p>}
       {authNeeded ? (
         <section className="panel"><div className="panel-body">
-          <p className="notice"><a href="/api/v1/auth/oidc/login">로그인</a>하면 Skill Radar를 조회할 수 있습니다.</p>
+          <p className="notice"><a href="/api/v1/auth/oidc/login">{t("common.login")}</a>{t("radar.loginPost")}</p>
         </div></section>
       ) : (
         <>
@@ -162,49 +163,49 @@ export default function SkillRadar() {
             <div className="work-controls">
               {(["daily", "week", "month"] as Period[]).map((p) => (
                 <button key={p} aria-pressed={period === p} onClick={() => setPeriod(p)}>
-                  {p === "daily" ? "일간" : p === "week" ? "주간" : "월간"}
+                  {p === "daily" ? t("radar.daily") : p === "week" ? t("radar.weekly") : t("radar.monthly")}
                 </button>
               ))}
             </div>
             {period === "daily" && (
               <label className="search">
-                기준일
-                <select value={date} onChange={(e) => setDate(e.target.value)} aria-label="기준일">
+                {t("radar.date")}
+                <select value={date} onChange={(e) => setDate(e.target.value)} aria-label={t("radar.dateAria")}>
                   {!dates.length && <option value="">—</option>}
                   {dates.map((d) => <option key={d} value={d}>{d}</option>)}
                 </select>
               </label>
             )}
             <label className="search">
-              언어
-              <select value={lang} onChange={(e) => setLang(e.target.value as Lang)} aria-label="요약 언어">
+              {t("radar.lang")}
+              <select value={lang} onChange={(e) => setLang(e.target.value as Lang)} aria-label={t("radar.langAria")}>
                 {LANGS.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}
               </select>
             </label>
-            <button onClick={refresh} disabled={refreshing}>수집</button>
+            <button onClick={refresh} disabled={refreshing}>{t("radar.collect")}</button>
           </div>
 
           <div className="work-controls">
             <label className="search">
-              분류
-              <select value={taxFilter} onChange={(e) => setTaxFilter(e.target.value)} aria-label="분류 필터">
-                {TAXONOMIES.map((x) => <option key={x} value={x}>{x === "all" ? "전체" : x}</option>)}
+              {t("radar.taxonomy")}
+              <select value={taxFilter} onChange={(e) => setTaxFilter(e.target.value)} aria-label={t("radar.taxonomyAria")}>
+                {TAXONOMIES.map((x) => <option key={x} value={x}>{x === "all" ? t("common.all") : x}</option>)}
               </select>
             </label>
             <label className="search">
-              최소 스타 <span className="num">{fmtStars(minStars)}</span>
+              {t("radar.minStars")} <span className="num">{fmtStars(minStars)}</span>
               <input type="range" min={0} max={50000} step={500} value={minStars}
-                onChange={(e) => setMinStars(Number(e.target.value))} aria-label="최소 스타" />
+                onChange={(e) => setMinStars(Number(e.target.value))} aria-label={t("radar.minStarsAria")} />
             </label>
           </div>
 
           <div className="radar-layout">
             <section className="panel radar-topics">
-              <header className="panel-head"><h2>관심 주제</h2><span className="panel-sub">최근 30일</span></header>
+              <header className="panel-head"><h2>{t("radar.topicsTitle")}</h2><span className="panel-sub">{t("radar.topicsSub")}</span></header>
               <div className="panel-body">
-                {topicsQ.loading ? <p className="empty">불러오는 중…</p>
-                  : topicsQ.error ? <p className="empty">주제를 불러오지 못했습니다.</p>
-                  : allTopics.length === 0 ? <p className="empty">주제 데이터가 없습니다</p>
+                {topicsQ.loading ? <p className="empty">{t("radar.loading")}</p>
+                  : topicsQ.error ? <p className="empty">{t("radar.topicsFail")}</p>
+                  : allTopics.length === 0 ? <p className="empty">{t("radar.topicsEmpty")}</p>
                   : allTopics.map((tp) => (
                     <button key={tp.topic} className={`topic-item${topic === tp.topic ? " selected" : ""}`}
                       onClick={() => selectTopic(tp.topic)}>
@@ -218,9 +219,9 @@ export default function SkillRadar() {
             <div className="radar-main">
               {topic && !repoName && (
                 <div className="work-controls">
-                  <button onClick={clearTopic}>← 트렌딩으로</button>
+                  <button onClick={clearTopic}>{t("radar.backToTrending")}</button>
                   <strong>#{topic}</strong>
-                  <span className="panel-sub">최근 30일 {topicTotal}개 저장소</span>
+                  <span className="panel-sub">{t("radar.topicReposSub", { n: topicTotal })}</span>
                   <div className="work-controls">
                     {["all", ...platforms].map((p) => (
                       <button key={p} aria-pressed={topicPlatform === p} onClick={() => setTopicPlatform(p)}>{p}</button>
@@ -230,7 +231,7 @@ export default function SkillRadar() {
               )}
               {related.length > 0 && topic && !repoName && (
                 <div className="work-controls">
-                  <span className="panel-sub">관련 주제</span>
+                  <span className="panel-sub">{t("radar.relatedTopics")}</span>
                   {related.map((r) => (
                     <button key={r.topic} className="topic-chip" onClick={() => selectTopic(r.topic)}>#{r.topic}</button>
                   ))}
@@ -238,28 +239,28 @@ export default function SkillRadar() {
               )}
 
               {repoName ? (
-                repoQ.loading ? <section className="panel"><div className="panel-body"><p className="empty">불러오는 중…</p></div></section>
+                repoQ.loading ? <section className="panel"><div className="panel-body"><p className="empty">{t("radar.loading")}</p></div></section>
                   : repoQ.error || !repoQ.data?.item ? (
                     <section className="panel"><div className="panel-body">
-                      <p className="empty">수집된 저장소가 아닙니다.</p>
-                      <button onClick={() => setRepoName(null)}>← 트렌딩으로</button>
+                      <p className="empty">{t("radar.repoNotCollected")}</p>
+                      <button onClick={() => setRepoName(null)}>{t("radar.backToTrending")}</button>
                     </div></section>
                   ) : (
                     <RepoDetail key={`${repoName}:${lang}`} item={repoQ.data.item} lang={lang}
                       onBack={() => setRepoName(null)} onTopic={selectTopic} />
                   )
               ) : listLoading ? (
-                <section className="panel"><div className="panel-body"><p className="empty">불러오는 중…</p></div></section>
+                <section className="panel"><div className="panel-body"><p className="empty">{t("radar.loading")}</p></div></section>
               ) : listError ? (
-                <section className="panel"><div className="panel-body"><p className="empty">데이터를 불러오지 못했습니다.</p></div></section>
+                <section className="panel"><div className="panel-body"><p className="empty">{t("radar.listFail")}</p></div></section>
               ) : raw.length === 0 || items.length === 0 ? (
                 <section className="panel"><div className="panel-body">
                   <p className="empty">
                     {raw.length > 0
-                      ? "현재 필터(분류/최소 스타) 조건에 맞는 저장소가 없습니다."
+                      ? t("radar.emptyFiltered")
                       : topic
-                        ? "이 주제의 저장소가 없습니다."
-                        : "아직 수집된 데이터가 없습니다. 수집 버튼으로 시작하세요."}
+                        ? t("radar.emptyTopic")
+                        : t("radar.emptyNone")}
                   </p>
                 </div></section>
               ) : (
@@ -271,18 +272,18 @@ export default function SkillRadar() {
                       <article className="panel radar-card" key={`${n}:${i}`}>
                         <div className="radar-card-head">
                           <span className="radar-rank num">{it.rank ?? ""}</span>
-                          <button className="radar-repo" onClick={() => n && setRepoName(n)}>{n || "(unknown)"}</button>
+                          <button className="radar-repo" onClick={() => n && setRepoName(n)}>{n || t("common.unknown")}</button>
                         </div>
                         {it.description && <p className="radar-desc">{it.description}</p>}
                         <div className="work-controls">
                           {it.platform && <span className="pill online">{it.platform}</span>}
                           {it.taxonomy && <span className="pill stale">{it.taxonomy}</span>}
-                          {(it.appearances ?? 1) > 1 && <span className="pill stale">{it.appearances}회</span>}
+                          {(it.appearances ?? 1) > 1 && <span className="pill stale">{t("radar.appearances", { n: it.appearances ?? 0 })}</span>}
                         </div>
                         <div className="work-controls">
                           {it.license
-                            ? <span className="pill stale" title={`License: ${it.license}`}>{licenseShort(it.license)}</span>
-                            : <span className="pill stale">라이선스 없음</span>}
+                            ? <span className="pill stale" title={t("radar.licenseTitle", { license: it.license })}>{licenseShort(it.license)}</span>
+                            : <span className="pill stale">{t("radar.noLicense")}</span>}
                           {it.language && <span className="pill stale">{it.language}</span>}
                           <span className="num">★ {fmtStars(it.stars)}</span>
                           {it.stars_today == null ? <span className="num">—</span>
@@ -327,7 +328,7 @@ function RepoDetail({ item, lang, onBack, onTopic }: {
   return (
     <section className="panel">
       <header className="panel-head">
-        <button className="panel-link" onClick={onBack}>← 트렌딩으로</button>
+        <button className="panel-link" onClick={onBack}>{t("radar.backToTrending")}</button>
         <h2>{repoName_}</h2>
         <span className="spacer" />
         {repoUrl && <a className="panel-link" href={repoUrl} target="_blank" rel="noopener noreferrer">GitHub ↗</a>}
@@ -336,17 +337,17 @@ function RepoDetail({ item, lang, onBack, onTopic }: {
         {item.description && <p>{item.description}</p>}
         <div className="work-controls">
           {item.snapshot_platform && <span className="pill online">{item.snapshot_platform}</span>}
-          {item.collected_date && <span className="panel-sub">수집일 {item.collected_date}</span>}
+          {item.collected_date && <span className="panel-sub">{t("radar.collectedDate", { date: item.collected_date })}</span>}
           {item.taxonomy && <span className="pill stale">{item.taxonomy}</span>}
           {item.language && <span className="pill stale">{item.language}</span>}
           <span className="num">★ {fmtStars(item.stars)}</span>
           {item.license
-            ? <span className="pill stale" title={`License: ${item.license}`}>{licenseShort(item.license)}</span>
-            : <span className="pill stale">라이선스 없음</span>}
-          {(item.appearances ?? 1) > 1 && <span className="pill stale">{item.appearances}회</span>}
+            ? <span className="pill stale" title={t("radar.licenseTitle", { license: item.license })}>{licenseShort(item.license)}</span>
+            : <span className="pill stale">{t("radar.noLicense")}</span>}
+          {(item.appearances ?? 1) > 1 && <span className="pill stale">{t("radar.appearances", { n: item.appearances ?? 0 })}</span>}
         </div>
 
-        <h3 className="radar-h">요약</h3>
+        <h3 className="radar-h">{t("radar.summaryTitle")}</h3>
         {langs.length > 1 && (
           <div className="work-controls">
             {langs.map((lg) => (
@@ -370,7 +371,7 @@ function RepoDetail({ item, lang, onBack, onTopic }: {
 
         {(item.related_topics ?? []).length > 0 && (
           <>
-            <h3 className="radar-h">관련 주제</h3>
+            <h3 className="radar-h">{t("radar.relatedTopics")}</h3>
             <div className="work-controls">
               {(item.related_topics ?? []).map((tp) => (
                 <button key={tp} className="topic-chip" onClick={() => onTopic(tp)}>#{tp}</button>
