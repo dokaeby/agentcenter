@@ -1,0 +1,1006 @@
+"""커넥터 컬렉터 공통 기반 — scan 헬퍼, HTTP, 영속 상태, diff 엔진.
+
+workmateboard `bridge_common.py`의 스캔 의미론과 `agent_bridge.py`의
+Bridge diff/push 의미론을 agentcenter 수집 계약(POST /api/v1/events/batch,
+POST /api/v1/heartbeats)으로 포팅한 공통 모듈이다. devin_collector를
+포함한 각 도구 커넥터는 이 모듈의 `CollectorEngine`을 상속해 scan 함수와
+식별자(provider_family/surface/evidence/client_name)만 제공한다.
+
+실행 계약(모든 커넥터 동일):
+
+- scan 로컬 소스 → 영속 상태와 diff → events/batch 배치 emit.
+- session_started/session_ended/run_state_changed/usage_reported만
+  emit한다 — 종결 상태(completed/failed/cancelled)는 매핑하지 않는다
+  (로컬 CLI 세션은 재개 가능).
+- POST 실패 시 사이클 중간 상태(seq 증가·스냅샷·ended 플래그)를 전부
+  롤백한다 — 다음 사이클이 동일 seq로 이벤트를 재생성하므로 이벤트 id도
+  동일해 서버에서 duplicate로 판정된다(conflict 아님).
+
+로그에는 토큰·프롬프트·페이로드 원문을 남기지 않는다.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import re
+import time
+import urllib.error
+import urllib.request
+import uuid
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, BinaryIO
+
+logger = logging.getLogger("agentcenter.collector_common")
+
+# ---------------------------------------------------------------------------
+# 상수 — bridge_common.py에서 포팅
+# ---------------------------------------------------------------------------
+
+IDLE_SECONDS = 45.0
+ENDED_SECONDS = 600.0
+SUBAGENT_BUSY_SECONDS = 180.0
+HTTP_TIMEOUT = 10.0
+
+_CLAUDE_HEAD_BYTES = 128 * 1024
+_CLAUDE_TAIL_BYTES = 512 * 1024
+_CODEX_HEAD_BYTES = 64 * 1024
+_CODEX_TAIL_BYTES = 256 * 1024
+
+_STATUS_VALUES = ("working", "decision", "rest", "ended")
+
+# 스캔 상태(working|decision|rest) → 서버 run status.
+# 종결 상태는 의도적으로 매핑하지 않는다 — 로컬 CLI 세션은 재개된다.
+_RUN_STATUS = {
+    "working": "running",
+    "decision": "waiting_input",
+    "rest": "idle",
+}
+
+_DECISION_TOOLS = frozenset({"ask_user_question", "request_user_input"})
+
+
+def run_status_for(scan_status: str) -> str:
+    """스캔 상태 → 서버 run status. 미지는 'unknown'(비종결)."""
+    return _RUN_STATUS.get(scan_status, "unknown")
+
+
+# ---------------------------------------------------------------------------
+# 공통 헬퍼 (bridge_common.py 포팅)
+# ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# 비밀값 마스킹 — 프롬프트/툴 텍스트/ protobuf blob 에 섞여 들어온
+# api key·token·password 류가 doing/title 등 이벤트 payload로 새지 않게
+# 한다. _clip이 모든 사용자 텍스트의 단일 통과 지점(choke point)이다.
+# ---------------------------------------------------------------------------
+
+_REDACTED = "***"
+
+_PEM_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+    re.DOTALL,
+)
+_AUTH_RE = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}")
+# JWT (eyJ...header.payload.signature)
+_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b")
+# 알려진 서비스 토큰 접두사 — sk-..., sk_live_..., ghp_..., glpat-... 등
+_TOKEN_PREFIX_RE = re.compile(
+    r"\b(?:sk|rk|pk)[-_][A-Za-z0-9][A-Za-z0-9_-]{7,}"
+    r"|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{15,}"
+    r"|\bgithub_pat_[A-Za-z0-9_]{15,}"
+    r"|\bglpat-[A-Za-z0-9_-]{15,}"
+    r"|\bxox[baprs]-[A-Za-z0-9-]{8,}"
+    r"|\bAKIA[0-9A-Z]{16}"
+    r"|\bASIA[0-9A-Z]{16}"
+    r"|\bAIza[0-9A-Za-z_-]{30,}"
+    r"|\bya29\.[0-9A-Za-z_-]{20,}"
+)
+# URL userinfo — scheme://user:pass@host 형태. DATABASE_URL 같이
+# 비밀 키워드가 이름에 없는 연결 문자열로 들어와도 자격증명이
+# doing/title payload로 새지 않게 한다. userinfo는 authority 구간
+# 안에서만 존재하므로 '/', '?', '#', '@'를 포함할 수 없다.
+_URL_USERINFO_RE = re.compile(r"\b([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s/?#@]+@")
+# NAME=VALUE / "name": "value" 형태 — 이름이 민감 키워드를 포함할 때만 마스킹.
+# `input_tokens=5`·`token_count` 같은 비밀이 아닌 이름은 걸리지 않는다.
+_KV_RE = re.compile(r"\b([A-Za-z][A-Za-z0-9_.\-]{0,63})\"?(\s*[:=]\s*)\"?([^\s\"',;)\]}]+)")
+# token_count/input_token_total 같은 사용량 지표는 비밀이 아니므로
+# keyword 뒤에 계량 접미사가 붙은 이름은 제외한다.
+_SECRET_NAME_RE = re.compile(
+    r"(?i)(^|[_\-])(key|token|secret|password|passwd|credential|apikey|authkey)"
+    r"(?![_\-]?(?:count|total|used|remaining|limit|budget|cost|price)s?\b)($|[_\-])"
+)
+_SECRET_NAME_CAMEL_RE = re.compile(r"[a-z](Key|Token|Secret|Password|Passwd|Credential)")
+
+
+def _kv_repl(m: re.Match[str]) -> str:
+    name = m.group(1)
+    if _SECRET_NAME_RE.search(name) or _SECRET_NAME_CAMEL_RE.search(name):
+        return f"{name}{m.group(2)}{_REDACTED}"
+    return m.group(0)
+
+
+def _redact_secrets(text: str) -> str:
+    """텍스트에서 명백한 비밀값을 마스킹한다 — 관측 payload 안전 경계."""
+    if not text:
+        return text
+    out = _PEM_RE.sub(_REDACTED, text)
+    out = _AUTH_RE.sub(lambda m: f"{m.group(1)} {_REDACTED}", out)
+    out = _JWT_RE.sub(_REDACTED, out)
+    out = _TOKEN_PREFIX_RE.sub(_REDACTED, out)
+    out = _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{_REDACTED}@", out)
+    return _KV_RE.sub(_kv_repl, out)
+
+
+def _clip(text: str | None, limit: int) -> str:
+    if not text:
+        return ""
+    # 모든 관측 텍스트(title/doing/ask)가 이 함수를 통과한다 — 여기서
+    # 비밀값을 마스킹하면 payload 유출 경로가 단일 지점으로 모인다.
+    return " ".join(_redact_secrets(text).split())[:limit].strip()
+
+
+def _iso(ts: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ts)) + f".{int((ts % 1) * 1000):03d}Z"
+
+
+def _now_iso() -> str:
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
+def _mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _alive(mtime: float, now: float) -> bool:
+    """ENDED_SECONDS 이내 파일만 세션으로 취급."""
+    return 0.0 < mtime and (now - mtime) <= ENDED_SECONDS
+
+
+def _base_status(mtime: float, now: float) -> str:
+    return "working" if (now - mtime) < IDLE_SECONDS else "rest"
+
+
+def _is_decision_tool(name: str) -> bool:
+    return name.rsplit(".", 1)[-1].lower() in _DECISION_TOOLS
+
+
+def _usage_int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _read_edges(path: Path, head_bytes: int, tail_bytes: int) -> tuple[bytes, bytes]:
+    """파일 앞/뒤 일부만 읽는다. 작은 파일은 전체를 head로 반환."""
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as f:
+            head = f.read(min(head_bytes, size))
+            if size <= head_bytes:
+                return head, b""
+            if size <= head_bytes + tail_bytes:
+                # 중간 크기 파일 — head 이후~EOF를 tail로 읽어 중간 구간 유실 방지
+                f.seek(head_bytes)
+                return head, f.read()
+            f.seek(size - tail_bytes)
+            tail = f.read(tail_bytes)
+            return head, tail
+    except OSError as e:
+        logger.debug("read failed %s: %s", path, e)
+        return b"", b""
+
+
+def _iter_jsonl(data: bytes) -> Iterable[dict]:
+    for line in data.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            continue
+        if isinstance(obj, dict):
+            yield obj
+
+
+def _text_of_content(content: object) -> str:
+    """message.content(str | list[block])에서 텍스트를 추출."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "text" and isinstance(block.get("text"), str):
+                parts.append(block["text"])
+            elif block.get("type") == "output_text" and isinstance(block.get("text"), str):
+                parts.append(block["text"])
+        return "\n".join(parts)
+    return ""
+
+
+def _blocks(content: object) -> list[dict]:
+    if isinstance(content, list):
+        return [b for b in content if isinstance(b, dict)]
+    return []
+
+
+def _tool_use_names(content: object) -> list[str]:
+    return [
+        str(b.get("name") or "tool")
+        for b in _blocks(content)
+        if b.get("type") in ("tool_use", "tool_call", "function_call")
+    ]
+
+
+def _has_tool_result(content: object) -> bool:
+    return any(b.get("type") == "tool_result" for b in _blocks(content))
+
+
+# ---------------------------------------------------------------------------
+# 세션 스냅샷 — 스캐너 출력 계약 (SessionState 대응)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class SessionSnapshot:
+    """스캔 1회 결과 — 세션 1개의 관측 스냅샷.
+
+    devin_collector의 DevinSessionState와 동일 필드 계약을 가진다 —
+    엔진이 attribute 접근만 하므로 어느 스냅샷 타입이든 호환된다."""
+
+    session_key: str
+    title: str = ""
+    status: str = "rest"  # working | decision | rest
+    doing: str = ""
+    model: str = ""  # 응답 모델 (response_model)
+    requested_model: str = ""  # 요청 모델 (선택 출처)
+    tokens_in: int | None = None  # 누적 입력 토큰 (수집 불가 시 None)
+    tokens_out: int | None = None
+    requests: int | None = None
+    tool_calls: int | None = None
+    event_at: str = ""  # ISO timestamp (파일 mtime/last_activity_at 기준)
+    project: str = ""
+    path: str = ""
+
+
+# ---------------------------------------------------------------------------
+# 영속 상태 — 세션별 seq/토탈/마지막 시그니처 (Bridge._last/_last_push/
+# _ended_sent에 대응)
+# ---------------------------------------------------------------------------
+
+_ENDED_KEEP_SECONDS = 30 * 24 * 3600.0  # ended 항목은 델타 기준 유지를 위해 보존
+_STATE_VERSION = 1
+
+
+@dataclass
+class SessionTrack:
+    """세션별 영속 추적 상태."""
+
+    seq: int = 0  # 이 세션의 다음 source_sequence
+    last_push: float = 0.0
+    sig: str = ""  # 마지막 emit 시그니처 (status|doing|title|project|model)
+    ended: bool = False
+    # 마지막으로 관측/emit된 누적값 — usage_reported 델타 계산 기준
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+    requests: int | None = None
+    tool_calls: int | None = None
+    # ended 이벤트 재구성용 마지막 스냅샷
+    title: str = ""
+    status: str = ""
+    doing: str = ""
+    project: str = ""
+    model: str = ""
+    requested_model: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "seq": self.seq,
+            "last_push": self.last_push,
+            "sig": self.sig,
+            "ended": self.ended,
+            "tokens_in": self.tokens_in,
+            "tokens_out": self.tokens_out,
+            "requests": self.requests,
+            "tool_calls": self.tool_calls,
+            "title": self.title,
+            "status": self.status,
+            "doing": self.doing,
+            "project": self.project,
+            "model": self.model,
+            "requested_model": self.requested_model,
+        }
+
+    @staticmethod
+    def from_dict(d: dict[str, Any]) -> SessionTrack:
+        def _i(v: Any) -> int | None:
+            return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+        return SessionTrack(
+            seq=_i(d.get("seq")) or 0,
+            last_push=float(d.get("last_push") or 0.0),
+            sig=str(d.get("sig") or ""),
+            ended=bool(d.get("ended")),
+            tokens_in=_i(d.get("tokens_in")),
+            tokens_out=_i(d.get("tokens_out")),
+            requests=_i(d.get("requests")),
+            tool_calls=_i(d.get("tool_calls")),
+            title=str(d.get("title") or ""),
+            status=str(d.get("status") or ""),
+            doing=str(d.get("doing") or ""),
+            project=str(d.get("project") or ""),
+            model=str(d.get("model") or ""),
+            requested_model=str(d.get("requested_model") or ""),
+        )
+
+
+@dataclass
+class CollectorState:
+    sessions: dict[str, SessionTrack] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": _STATE_VERSION,
+            "sessions": {k: v.to_dict() for k, v in self.sessions.items()},
+        }
+
+    @staticmethod
+    def from_dict(d: dict[str, Any]) -> CollectorState:
+        st = CollectorState()
+        raw = d.get("sessions") if isinstance(d, dict) else None
+        if isinstance(raw, dict):
+            for k, v in raw.items():
+                if isinstance(v, dict):
+                    st.sessions[str(k)] = SessionTrack.from_dict(v)
+        return st
+
+
+def load_state(path: Path) -> CollectorState:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return CollectorState()
+    return CollectorState.from_dict(data if isinstance(data, dict) else {})
+
+
+def save_state(path: Path, state: CollectorState, *, now: float) -> None:
+    """tmp+rename 원자적 저장. ended 장기 항목은 프루닝한다."""
+    # ended 세션은 재등장 시 seq/델타 기준이 필요해 보존하되, 너무 오래된
+    # 것은 버린다 — 재등장하면 새 세션처럼 session_started부터 다시 시작.
+    cutoff = now - _ENDED_KEEP_SECONDS
+    state.sessions = {
+        k: v for k, v in state.sessions.items() if not v.ended or v.last_push >= cutoff
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # pid 포함 tmp명 — 동시 실행 인스턴스가 서로의 임시 파일을 rename으로
+    # 훔치거나 혼합 JSON을 쓰는 것을 막는다(인스턴스 락과 이중 방어).
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(state.to_dict(), ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _signature(state: Any) -> str:
+    """변경 감지용 시그니처 — 토큰/시각은 제외(usage/heartbeat이 담당)."""
+    return "|".join(
+        [
+            str(state.status),
+            str(state.doing),
+            str(state.title),
+            str(state.project),
+            str(state.model),
+            str(state.requested_model),
+        ]
+    )
+
+
+def _event_id(session_key: str, etype: str, status: str, seq: int, tag: str, *, prefix: str) -> str:
+    """결정적 이벤트 id — 내용 태그를 포함해 "같은 seq + 다른 payload"가
+    서버 conflict가 아닌 신규 이벤트로 수용되게 한다. 동일 내용 재전송은
+    동일 id+동일 payload라 duplicate로 판정된다."""
+    raw = f"{session_key}|{etype}|{status}|{seq}|{tag}"
+    # sha1은 보안 용도가 아니라 결정적 dedupe id 생성 — 충돌 저항이면 충분.
+    return prefix + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:32]  # noqa: S324
+
+
+# ---------------------------------------------------------------------------
+# HTTP — urllib stdlib, 타임아웃 10s, 네트워크 오류 지수 백오프 재시도
+# ---------------------------------------------------------------------------
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """리디렉션 거부 — urllib 기본 핸들러는 301/302/303에서 Authorization
+    헤더를 새 호스트로 그대로 전달해 Bearer token이 유출될 수 있다.
+    AgentCenter API는 리디렉션을 반환하지 않으므로 3xx는 오류로 처리한다."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001, ANN202
+        return None
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirect)
+
+# 응답 본문 상한 — 서버가 계속 데이터를 흘려도 read()가 무기한 블록되지
+# 않도록 총량을 제한한다(초과 시 잘린 본문은 JSON 파싱 실패로 수렴).
+MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+
+
+class CollectorHTTP:
+    """events/batch + heartbeats POST 클라이언트."""
+
+    def __init__(
+        self,
+        base_url: str,
+        token: str,
+        *,
+        timeout: float = HTTP_TIMEOUT,
+        user_agent: str = "agentcenter-collector/0.1",
+    ):
+        base = base_url.rstrip("/")
+        if not base.startswith(("http://", "https://")):
+            raise ValueError("AGENTCENTER_BASE_URL must be http(s)")
+        self.base_url = base
+        self._token = token
+        self._timeout = timeout
+        self._user_agent = user_agent
+
+    def _post_json(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> tuple[int, bytes]:
+        """POST JSON 1회 — (status, body). 네트워크 오류는 호출자에게 전파."""
+        url = f"{self.base_url}{path}"
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers = {
+            "Authorization": f"Bearer {self._token}",
+            "Content-Type": "application/json",
+            "User-Agent": self._user_agent,
+        }
+        if idempotency_key:
+            headers["Idempotency-Key"] = idempotency_key
+        # noqa: S310 — base_url은 운영자가 지정한 커넥터 엔드포인트이며
+        # http/https 스킴만 허용한다(__init__에서 검증).
+        req = urllib.request.Request(url, data=body, method="POST", headers=headers)  # noqa: S310
+        try:
+            with _NO_REDIRECT_OPENER.open(req, timeout=self._timeout) as resp:  # noqa: S310
+                return resp.status, resp.read(MAX_RESPONSE_BYTES + 1)
+        except urllib.error.HTTPError as e:
+            raw = b""
+            try:
+                raw = e.read(MAX_RESPONSE_BYTES + 1) if e.fp else b""
+            except Exception as read_err:
+                logger.debug("error body read failed: %s", read_err)
+            return e.code, raw
+
+    def post_batch(self, events: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """POST /api/v1/events/batch — 결과 dict 또는 None(전송 실패).
+
+        재시도 시 새 Idempotency-Key를 쓰지만 이벤트 id는 동일하므로
+        서버 측 이벤트 dedupe가 중복 수용을 보장한다."""
+        payload = {"events": events}
+        last_err: Exception | None = None
+        for attempt in range(3):
+            try:
+                status, raw = self._post_json(
+                    "/api/v1/events/batch",
+                    payload,
+                    idempotency_key=uuid.uuid4().hex,
+                )
+            except (urllib.error.URLError, TimeoutError, OSError) as e:
+                last_err = e
+                logger.warning("events/batch network error (attempt %d/3): %s", attempt + 1, e)
+                time.sleep(min(2.0**attempt, 8.0))
+                continue
+            if status == 200:
+                if len(raw) > MAX_RESPONSE_BYTES:
+                    logger.warning("events/batch response exceeds %d bytes", MAX_RESPONSE_BYTES)
+                    return None
+                try:
+                    data = json.loads(raw.decode("utf-8") or "{}")
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    logger.warning("events/batch returned non-JSON 200")
+                    return None
+                return data if isinstance(data, dict) else {"results": []}
+            if 500 <= status < 600 or status == 429:
+                logger.warning("events/batch HTTP %d (attempt %d/3)", status, attempt + 1)
+                time.sleep(min(2.0**attempt, 8.0))
+                continue
+            # 4xx — 재시도 무의미. 본문은 로깅하지 않는다(내용물 불명).
+            logger.warning("events/batch HTTP %d — batch rejected", status)
+            return None
+        logger.warning("events/batch failed after retries: %s", last_err)
+        return None
+
+    def post_heartbeat(self) -> bool:
+        """POST /api/v1/heartbeats — 성공 여부."""
+        try:
+            status, _ = self._post_json("/api/v1/heartbeats", {})
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            logger.warning("heartbeats network error: %s", e)
+            return False
+        if not (200 <= status < 300):
+            logger.warning("heartbeats HTTP %d", status)
+            return False
+        return True
+
+
+# ---------------------------------------------------------------------------
+# env 파일 / 인스턴스 락 헬퍼
+# ---------------------------------------------------------------------------
+
+
+def load_env_file(path: Path) -> int:
+    """KEY=VALUE 형태 env 파일을 읽어 os.environ에 채운다.
+
+    이미 설정된 변수는 덮어쓰지 않는다(실제 환경변수가 우선). '#' 주석과
+    빈 줄은 무시한다. 반환값은 새로 설정된 키 수."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return 0
+    loaded = 0
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if not key or key in os.environ:
+            continue
+        os.environ[key] = value
+        loaded += 1
+    return loaded
+
+
+def acquire_instance_lock(lock_path: Path, tool: str) -> BinaryIO | None:
+    """state 파일 옆 .lock에 fcntl 배타 락 — 이미 잡혀 있으면 None.
+
+    반환된 파일 핸들은 프로세스 수명 동안 열어둬야 한다(닫으면 락 해제).
+    fcntl이 없는 플랫폼에서는 경고만 남기고 핸들을 반환한다."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(lock_path, "a+b")  # noqa: SIM115 — 프로세스 수명 동안 유지
+    try:
+        import fcntl
+
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            logger.error("another %s collector instance holds %s — exiting", tool, lock_path)
+            fh.close()
+            return None
+    except ImportError:
+        logger.warning("fcntl unavailable — running without instance lock")
+    return fh
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        logger.warning("invalid %s=%r — using default %s", name, raw, default)
+        return default
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        logger.warning("invalid %s=%r — using default %s", name, raw, default)
+        return default
+
+
+# ---------------------------------------------------------------------------
+# CollectorEngine — Bridge.push 의미론을 이벤트 배치로 포팅
+# ---------------------------------------------------------------------------
+
+
+class CollectorEngine:
+    """scan 결과를 diff해 events/batch로 emit하는 공통 엔진.
+
+    서브클래스는 클래스 속성(tool 식별자)과 `_scan_sessions()`만 구현한다.
+
+    - 변경(상태/doing/title/project/model) 또는 heartbeat 주기마다
+      run_state_changed emit.
+    - 세션 소멸 시 session_ended를 1회 emit 후 추적 중단(토탈은 ended
+      기준선으로 보존). 재등장 시 ended 추적을 리셋하고 session_started부터
+      다시 시작한다.
+    - usage_reported는 누적 토큰이 마지막 emit 대비 증가했을 때만,
+      델타 값으로 emit한다.
+
+    POST 실패 시 사이클 중간 상태(seq 증가·스냅샷·ended 플래그)를 전부
+    롤백한다 — 다음 사이클이 동일 seq로 이벤트를 재생성하므로 이벤트 id도
+    동일해 서버에서 duplicate로 판정된다(conflict 아님)."""
+
+    # 서브클래스가 지정하는 식별자
+    tool: str = ""
+    client_name: str = ""
+    provider_family: str = ""
+    surface: str = ""
+    evidence: str = ""
+    event_prefix: str = "event-"
+    session_cls: type = SessionSnapshot
+    adapter_cls: type | None = None  # client_name kwarg를 받는 어댑터 클래스
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        token: str,
+        data_dir: Path,
+        state_path: Path,
+        poll_seconds: float = 30.0,
+        heartbeat_seconds: float = 60.0,
+        max_sessions: int = 50,
+        adapter: Any = None,
+        http: Any = None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.data_dir = data_dir
+        self.poll_seconds = poll_seconds
+        self.heartbeat_seconds = heartbeat_seconds
+        self.max_sessions = max_sessions
+        if adapter is not None:
+            self.adapter = adapter
+        elif self.adapter_cls is not None:
+            self.adapter = self.adapter_cls(client_name=self.client_name)
+        else:
+            raise ValueError(f"{type(self).__name__} requires adapter or adapter_cls")
+        self.http = http or CollectorHTTP(
+            base_url,
+            token,
+            user_agent=f"agentcenter-{self.tool}-collector/0.1",
+        )
+        self._clock = clock
+        self._log = logging.getLogger(f"agentcenter.{self.tool}_collector")
+        self.state = load_state(state_path)
+        self._state_path = state_path
+        self._last_heartbeat = 0.0
+        # 사이클 단위 임시 상태 — __init__에서 초기화하고 cycle 시작 시 리셋.
+        self._pending: dict[str, dict[str, Any]] = {}
+        self._backup: dict[str, tuple[int, bool]] = {}
+        self._ended_keys: set[str] = set()
+
+    # -- 서브클래스 구현 ---------------------------------------------------
+
+    def _scan_sessions(self, now: float) -> list[Any]:
+        """로컬 소스 스캔 → SessionSnapshot 호환 객체 리스트."""
+        raise NotImplementedError
+
+    # -- 세션 트랙 접근 ---------------------------------------------------
+
+    def _track(self, key: str) -> SessionTrack:
+        """세션 트랙 조회/생성. 첫 접근 시 (seq, ended)를 백업해 롤백에 쓴다."""
+        tr = self.state.sessions.get(key)
+        if tr is None:
+            tr = SessionTrack()
+            self.state.sessions[key] = tr
+        if key not in self._backup:
+            self._backup[key] = (tr.seq, tr.ended)
+        return tr
+
+    def _alloc_seq(self, key: str) -> int:
+        tr = self._track(key)
+        tr.seq += 1
+        return tr.seq
+
+    # -- 레코드 생성 -------------------------------------------------------
+
+    def _record(
+        self,
+        state: Any,
+        *,
+        kind: str,
+        occurred_at: str,
+        status: str = "",
+        usage: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """세션 상태 → 입력 레코드. seq는 emit 성공 시에만 커밋된다."""
+        key = state.session_key
+        seq = self._alloc_seq(key)
+        # 내용 태그 — 상태 이벤트는 signature, usage는 토큰 델타 내용.
+        # seq 롤백 후 내용이 바뀐 재emit이 conflict로 유실되지 않게 한다.
+        if usage is not None:
+            tag = "u:" + json.dumps(usage, sort_keys=True, separators=(",", ":"))
+        else:
+            tag = _signature(state)
+        record: dict[str, Any] = {
+            "id": _event_id(key, kind, status, seq, tag, prefix=self.event_prefix),
+            "kind": kind,
+            "occurred_at": occurred_at,
+            "session_id": key,
+            "run_id": key,
+            "source_sequence": seq,
+            "title": _clip(state.title, 60),
+            "doing": _clip(state.doing, 80),
+            "project": state.project,
+            "response_model": state.model or None,
+            "requested_model": state.requested_model or None,
+            "provider_family": self.provider_family,
+            "surface": self.surface,
+            "evidence": self.evidence,
+        }
+        if status:
+            record["status"] = status
+        if usage is not None:
+            record["usage"] = usage
+        return record
+
+    # -- 사이클 -----------------------------------------------------------
+
+    def cycle(self) -> dict[str, int]:
+        """스캔 → diff → 배치 emit 1회. 반환: 카운트 dict."""
+        now = self._clock()
+        counts = {
+            "sessions": 0,
+            "emitted": 0,
+            "ended": 0,
+            "usage": 0,
+            "accepted": 0,
+            "rejected": 0,
+            "skipped": 0,
+        }
+        # 사이클 임시 상태 리셋 — 이전 사이클 예외 잔여물이 남지 않게.
+        self._pending = {}
+        self._backup = {}
+        self._ended_keys = set()
+        try:
+            states = self._scan_sessions(now)
+        except Exception as e:  # 스캐너 실패가 루프를 죽이지 않게
+            self._log.warning("scan failed: %s", e)
+            return counts
+        counts["sessions"] = len(states)
+        current = {s.session_key: s for s in states}
+
+        records: list[tuple[dict[str, Any], str]] = []
+        # (record, session_key)
+
+        # 1) 사라진 세션 → session_ended 1회 (Bridge._ended_sent 의미론)
+        for key, tr in list(self.state.sessions.items()):
+            if key in current or tr.ended:
+                continue
+            pseudo = self.session_cls(
+                session_key=key,
+                title=tr.title,
+                status=tr.status or "rest",
+                model=tr.model,
+                requested_model=tr.requested_model,
+                project=tr.project,
+                event_at=_iso(now),
+            )
+            records.append(
+                (
+                    self._record(pseudo, kind="session_ended", occurred_at=_now_iso()),
+                    key,
+                )
+            )
+            self._ended_keys.add(key)
+            counts["ended"] += 1
+
+        # 2) 현재 세션 diff — emit이 1건이라도 있는 세션만 스냅샷 보류
+        for key, st in current.items():
+            tr = self._track(key)
+            reappeared = tr.ended
+            is_new = tr.seq == 0 or reappeared
+            sig = _signature(st)
+            changed = is_new or tr.sig != sig
+            heartbeat_due = (now - tr.last_push) >= self.heartbeat_seconds
+            touched = False
+
+            if is_new:
+                records.append(
+                    (
+                        self._record(
+                            st,
+                            kind="session_started",
+                            occurred_at=st.event_at or _now_iso(),
+                        ),
+                        key,
+                    )
+                )
+                touched = True
+            if changed or heartbeat_due:
+                records.append(
+                    (
+                        self._record(
+                            st,
+                            kind="run_state_changed",
+                            occurred_at=st.event_at or _now_iso(),
+                            status=run_status_for(st.status),
+                        ),
+                        key,
+                    )
+                )
+                counts["emitted"] += 1
+                touched = True
+            else:
+                counts["skipped"] += 1
+
+            # usage_reported — 누적 토큰 증가 시 델타만
+            if st.tokens_in is not None and st.tokens_out is not None:
+                prev_in = tr.tokens_in if tr.tokens_in is not None else 0
+                prev_out = tr.tokens_out if tr.tokens_out is not None else 0
+                cur_in = st.tokens_in or 0
+                cur_out = st.tokens_out or 0
+                if cur_in > prev_in or cur_out > prev_out:
+                    usage: dict[str, Any] = {}
+                    if cur_in > prev_in:
+                        usage["input_tokens"] = cur_in - prev_in
+                    if cur_out > prev_out:
+                        usage["output_tokens"] = cur_out - prev_out
+                    if (
+                        st.requests is not None
+                        and tr.requests is not None
+                        and st.requests > tr.requests
+                    ):
+                        usage["requests"] = st.requests - tr.requests
+                    if (
+                        st.tool_calls is not None
+                        and tr.tool_calls is not None
+                        and st.tool_calls > tr.tool_calls
+                    ):
+                        usage["tool_calls"] = st.tool_calls - tr.tool_calls
+                    records.append(
+                        (
+                            self._record(
+                                st,
+                                kind="usage_reported",
+                                occurred_at=_now_iso(),
+                                usage=usage,
+                            ),
+                            key,
+                        )
+                    )
+                    counts["usage"] += 1
+                    touched = True
+
+            if touched:
+                self._pending[key] = {
+                    "last_push": now,
+                    "sig": sig,
+                    "ended": False,  # 재등장 세션의 ended 추적 리셋
+                    "tokens_in": st.tokens_in,
+                    "tokens_out": st.tokens_out,
+                    "requests": st.requests,
+                    "tool_calls": st.tool_calls,
+                    "title": st.title,
+                    "status": st.status,
+                    "doing": st.doing,
+                    "project": st.project,
+                    "model": st.model,
+                    "requested_model": st.requested_model,
+                }
+
+        if not records:
+            return counts
+
+        # 3) 배치 emit
+        events = [self.adapter.normalize(rec) for rec, _ in records]
+        resp = self.http.post_batch(events)
+        if resp is None:
+            # 전송 실패 — seq/스냅샷/ended 플래그를 롤백해 다음 사이클이
+            # 동일 이벤트를 재생성한다(동일 id → 서버 duplicate 안전).
+            self._rollback()
+            return counts
+
+        results = resp.get("results") if isinstance(resp, dict) else None
+        rejected = 0
+        if isinstance(results, list):
+            for r in results:
+                if isinstance(r, dict) and r.get("status") in (
+                    "rejected",
+                    "conflict",
+                    "unresolved",
+                ):
+                    rejected += 1
+                    self._log.warning(
+                        "event %s status=%s reason=%s",
+                        str(r.get("event_id") or "?")[:80],
+                        r.get("status"),
+                        str(r.get("reason") or "")[:120],
+                    )
+        counts["accepted"] = len(events) - rejected
+        counts["rejected"] = rejected
+        self._log.info(
+            "batch: sessions=%d emitted=%d ended=%d usage=%d accepted=%d rejected=%d skipped=%d",
+            counts["sessions"],
+            counts["emitted"],
+            counts["ended"],
+            counts["usage"],
+            counts["accepted"],
+            counts["rejected"],
+            counts["skipped"],
+        )
+
+        # 성공 — 보류 스냅샷 커밋 + ended 마킹
+        for key, snap in self._pending.items():
+            tr = self.state.sessions[key]
+            for k, v in snap.items():
+                setattr(tr, k, v)
+        for key in self._ended_keys:
+            ended_tr = self.state.sessions.get(key)
+            if ended_tr is not None:
+                ended_tr.ended = True
+        self._pending = {}
+        self._backup = {}
+        self._ended_keys = set()
+        self._maybe_save()
+        return counts
+
+    def _rollback(self) -> None:
+        """POST 실패 — 사이클 중 seq/ended 변경을 백업으로 되돌린다."""
+        for key, (seq0, ended0) in self._backup.items():
+            tr = self.state.sessions.get(key)
+            if tr is not None:
+                tr.seq = seq0
+                tr.ended = ended0
+        # 신규 세션 트랙은 백업값 (seq=0, ended=False)으로 복원됐으므로
+        # 다음 사이클이 처음부터 다시 emit한다 — 제거 불필요.
+        self._pending = {}
+        self._backup = {}
+        self._ended_keys = set()
+
+    def _maybe_save(self) -> None:
+        try:
+            save_state(self._state_path, self.state, now=self._clock())
+        except OSError as e:
+            self._log.warning("state save failed: %s", e)
+
+    # -- heartbeat / run -------------------------------------------------
+
+    def maybe_heartbeat(self) -> None:
+        now = self._clock()
+        if (now - self._last_heartbeat) >= self.heartbeat_seconds:
+            if self.http.post_heartbeat():
+                self._last_heartbeat = now
+
+    def run(self) -> None:
+        self._log.info(
+            "%s collector starting: base=%s data_dir=%s poll=%ss heartbeat=%ss max_sessions=%d",
+            self.tool,
+            self.http.base_url,
+            self.data_dir,
+            self.poll_seconds,
+            self.heartbeat_seconds,
+            self.max_sessions,
+        )
+        stop = False
+
+        def _sig(_signum: int, _frame: Any) -> None:
+            nonlocal stop
+            stop = True
+
+        import signal
+
+        signal.signal(signal.SIGINT, _sig)
+        signal.signal(signal.SIGTERM, _sig)
+        while not stop:
+            try:
+                self.cycle()
+            except Exception as e:  # 루프는 절대 죽지 않는다
+                self._log.warning("cycle failed: %s", e)
+            self.maybe_heartbeat()
+            # poll 간격 sleep — signal은 sleep을 깨운다
+            for _ in range(max(1, int(self.poll_seconds))):
+                if stop:
+                    break
+                time.sleep(1)
+        self._maybe_save()
+        self._log.info("%s collector stopped", self.tool)

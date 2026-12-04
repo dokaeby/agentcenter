@@ -1,0 +1,535 @@
+"""claude_code_collector 단위 테스트 — scan_claude 픽스처, 상태 매핑,
+delta 계산, ended 감지, seq 롤백, HTTP 목킹."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+from connector.claude_code_collector import (
+    ClaudeCodeCollector,
+    _claude_entries,
+    _claude_slug_project,
+    _claude_title,
+    _claude_tokens,
+    scan_claude,
+)
+
+NOW = time.time()
+
+
+def _write_jsonl(
+    root: Path, slug: str, stem: str, entries: list, *, mtime: float | None = None
+) -> Path:
+    pdir = root / slug
+    pdir.mkdir(parents=True, exist_ok=True)
+    path = pdir / f"{stem}.jsonl"
+    path.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
+    ts = mtime if mtime is not None else NOW - 10
+    os.utime(path, (ts, ts))
+    return path
+
+
+def _user(text: str, *, cwd: str = "/repo/proj", **kw) -> dict:
+    e = {
+        "type": "user",
+        "isMeta": False,
+        "isSidechain": False,
+        "cwd": cwd,
+        "message": {"role": "user", "content": text},
+    }
+    e.update(kw)
+    return e
+
+
+def _assistant(
+    text: str = "",
+    *,
+    model: str = "claude-x",
+    usage: dict | None = None,
+    tools: list[str] | None = None,
+    cwd: str = "/repo/proj",
+) -> dict:
+    content: list[dict] = []
+    if text:
+        content.append({"type": "text", "text": text})
+    for name in tools or []:
+        content.append({"type": "tool_use", "id": "tu1", "name": name, "input": {}})
+    return {
+        "type": "assistant",
+        "isSidechain": False,
+        "cwd": cwd,
+        "message": {
+            "role": "assistant",
+            "model": model,
+            "content": content,
+            "usage": usage or {},
+        },
+    }
+
+
+def _tool_result() -> dict:
+    return {
+        "type": "user",
+        "isSidechain": False,
+        "message": {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "tu1", "content": "ok"}],
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# scan_claude
+# ---------------------------------------------------------------------------
+
+
+def test_scan_basic(tmp_path):
+    root = tmp_path / "projects"
+    _write_jsonl(
+        root,
+        "-repo-proj",
+        "sess1",
+        [
+            _user("fix the flaky test"),
+            _assistant(
+                "looking at it",
+                model="claude-opus",
+                usage={"input_tokens": 100, "output_tokens": 40},
+            ),
+            _assistant(
+                "more",
+                model="claude-opus",
+                usage={"input_tokens": 50, "output_tokens": 10},
+            ),
+        ],
+    )
+    states = scan_claude(root, NOW)
+    assert len(states) == 1
+    s = states[0]
+    assert s.session_key == "sess1"
+    assert s.title == "fix the flaky test"
+    assert s.status == "working"  # mtime 10s 전 → IDLE_SECONDS 이내
+    assert s.model == "claude-opus"
+    assert s.project == "proj"  # cwd basename 우선
+    assert s.tokens_in == 150
+    assert s.tokens_out == 50
+    assert s.requests == 2
+
+
+def test_scan_stale_skipped(tmp_path):
+    root = tmp_path / "projects"
+    _write_jsonl(root, "-repo-proj", "old1", [_user("hi")], mtime=NOW - 700)
+    assert scan_claude(root, NOW) == []
+
+
+def test_scan_missing_root(tmp_path):
+    assert scan_claude(tmp_path / "nope", NOW) == []
+
+
+def test_memory_jsonl_skipped(tmp_path):
+    root = tmp_path / "projects"
+    # memory.jsonl은 transcript가 아니므로 스킵된다.
+    _write_jsonl(root, "-repo-proj", "memory", [_user("hi")])
+    states = scan_claude(root, NOW)
+    assert all(s.session_key != "memory" for s in states)
+
+
+def test_decision_pending_tool_use(tmp_path):
+    root = tmp_path / "projects"
+    _write_jsonl(
+        root,
+        "-repo-proj",
+        "sessd",
+        [
+            _user("deploy it?"),
+            _assistant("", tools=["AskUserQuestion"]),
+        ],
+    )
+    states = scan_claude(root, NOW)
+    assert len(states) == 1
+    assert states[0].status == "decision"
+    # 텍스트가 없으면 doing은 pending tool 이름으로 폴백
+    assert states[0].doing == "AskUserQuestion"
+
+
+def test_tool_result_clears_decision(tmp_path):
+    root = tmp_path / "projects"
+    _write_jsonl(
+        root,
+        "-repo-proj",
+        "sessd2",
+        [
+            _user("go"),
+            _assistant("", tools=["AskUserQuestion"]),
+            _tool_result(),
+        ],
+    )
+    states = scan_claude(root, NOW)
+    assert states[0].status == "working"
+
+
+def test_sidechain_ignored(tmp_path):
+    root = tmp_path / "projects"
+    _write_jsonl(
+        root,
+        "-repo-proj",
+        "sesss",
+        [
+            _user("hi"),
+            _assistant("main text", model="m1"),
+            {**_assistant("subagent text", model="m2", cwd="/other"), "isSidechain": True},
+        ],
+    )
+    states = scan_claude(root, NOW)
+    s = states[0]
+    # sidechain assistant는 model/doing 집계에서 제외 — 마지막 model은 m1
+    assert s.model == "m1"
+    assert s.doing == "main text"
+    assert s.requests == 1
+
+
+def test_project_slug_fallback(tmp_path):
+    root = tmp_path / "projects"
+    # cwd 없는 엔트리만 → slug에서 project 복원
+    entries = [
+        {"type": "user", "isMeta": False, "message": {"role": "user", "content": "hi"}},
+    ]
+    _write_jsonl(root, "-tmp-myproj", "sessp", entries)
+    states = scan_claude(root, NOW)
+    assert states[0].project == "myproj"
+    assert _claude_slug_project("-Users-sec-Documents-foo") == "foo"
+
+
+def test_meta_user_prompt_skipped_for_title(tmp_path):
+    root = tmp_path / "projects"
+    _write_jsonl(
+        root,
+        "-repo-proj",
+        "sessm",
+        [
+            _user("<command-foo>meta</command-foo>"),
+            _user("<local-command-stuff>"),
+            {**_user("real question"), "isMeta": True},
+            _user("actual title"),
+        ],
+    )
+    states = scan_claude(root, NOW)
+    assert states[0].title == "actual title"
+
+
+def test_sessions_json_boosts_recency(tmp_path):
+    root = tmp_path / "projects"
+    sdir = tmp_path / "sessions"
+    sdir.mkdir()
+    # transcript는 100초 전 → rest. sessions/*.json이 5초 전 → working으로 끌어올림
+    _write_jsonl(root, "-repo-proj", "sessr", [_user("hi")], mtime=NOW - 100)
+    sf = sdir / "sessr.json"
+    sf.write_text(json.dumps({"sessionId": "sessr"}), encoding="utf-8")
+    os.utime(sf, (NOW - 5, NOW - 5))
+    states = scan_claude(root, NOW)
+    assert len(states) == 1
+    assert states[0].status == "working"
+
+
+def test_sessions_json_does_not_downgrade_decision(tmp_path):
+    root = tmp_path / "projects"
+    sdir = tmp_path / "sessions"
+    sdir.mkdir()
+    _write_jsonl(
+        root,
+        "-repo-proj",
+        "sessd3",
+        [_user("q"), _assistant("", tools=["AskUserQuestion"])],
+        mtime=NOW - 10,
+    )
+    sf = sdir / "sessd3.json"
+    sf.write_text(json.dumps({"session_id": "sessd3"}), encoding="utf-8")
+    os.utime(sf, (NOW - 5, NOW - 5))
+    states = scan_claude(root, NOW)
+    assert states[0].status == "decision"  # decision은 더 강한 신호
+
+
+def test_noninteractive_pending_tool_not_decision(tmp_path):
+    """일반 tool_use(Bash 등) 미해결은 waiting_input이 아니다 — 계속 working."""
+    root = tmp_path / "projects"
+    _write_jsonl(
+        root,
+        "-repo-proj",
+        "sessb",
+        [_user("run ls"), _assistant("", tools=["Bash"])],
+    )
+    states = scan_claude(root, NOW)
+    assert len(states) == 1
+    assert states[0].status == "working"
+    # doing은 pending tool 이름으로 폴백
+    assert states[0].doing == "Bash"
+
+
+def test_exit_plan_mode_is_decision(tmp_path):
+    root = tmp_path / "projects"
+    _write_jsonl(
+        root,
+        "-repo-proj",
+        "sesse",
+        [_user("plan?"), _assistant("", tools=["ExitPlanMode"])],
+    )
+    states = scan_claude(root, NOW)
+    assert states[0].status == "decision"
+
+
+def test_usage_scan_covers_middle_gap(tmp_path, monkeypatch):
+    """head/tail 윈도우 밖 중간 구간의 usage도 합산된다 (회귀)."""
+    import connector.claude_code_collector as m
+
+    monkeypatch.setattr(m, "_CLAUDE_HEAD_BYTES", 300)
+    monkeypatch.setattr(m, "_CLAUDE_TAIL_BYTES", 300)
+    root = tmp_path / "projects"
+    entries = [
+        _user("start task"),
+        _assistant("a1", usage={"input_tokens": 10, "output_tokens": 5}),
+    ]
+    entries += [_user("p" * 200) for _ in range(10)]
+    entries.append(_assistant("a2", usage={"input_tokens": 20, "output_tokens": 10}))
+    entries += [_user("q" * 200) for _ in range(10)]
+    entries.append(_assistant("a3", usage={"input_tokens": 30, "output_tokens": 15}))
+    _write_jsonl(root, "-repo-proj", "sessu", entries)
+    states = scan_claude(root, NOW)
+    s = states[0]
+    # 윈도우 합산이면 중간 a2(20/10)가 누락돼 40/25 — 전체 스캔은 60/30
+    assert s.tokens_in == 60
+    assert s.tokens_out == 30
+
+
+def test_secret_redacted_in_title_and_doing(tmp_path):
+    root = tmp_path / "projects"
+    secret = "sk-abc123def456ghi"
+    _write_jsonl(
+        root,
+        "-repo-proj",
+        "secs",
+        [
+            _user(f"deploy with OPENAI_API_KEY={secret} please"),
+            _assistant(f"using {secret} for auth"),
+        ],
+    )
+    states = scan_claude(root, NOW)
+    s = states[0]
+    assert secret not in s.title
+    assert secret not in s.doing
+    assert "OPENAI_API_KEY" in s.title
+
+
+def test_helpers_title_tokens_entries():
+    entries = [
+        _user("hello"),
+        _assistant("ans", usage={"input_tokens": 3, "output_tokens": 2}),
+    ]
+    assert _claude_title(entries) == "hello"
+    assert _claude_tokens(entries) == (3, 2)
+    head, tail = _claude_entries(b'{"a":1}\n', b"")
+    assert head == [{"a": 1}] and tail == []
+    # usage 없는 assistant만 있으면 (None, None)
+    assert _claude_tokens([_assistant("x")]) == (None, None)
+
+
+# ---------------------------------------------------------------------------
+# Collector.cycle — HTTP 목킹
+# ---------------------------------------------------------------------------
+
+
+class FakeHTTP:
+    def __init__(self, fail: bool = False):
+        self.batches: list[list[dict]] = []
+        self.fail = fail
+        self.heartbeats = 0
+
+    def post_batch(self, events):
+        if self.fail:
+            return None
+        self.batches.append(events)
+        return {
+            "summary": {"accepted": len(events)},
+            "results": [{"event_id": e["id"], "status": "accepted"} for e in events],
+        }
+
+    def post_heartbeat(self):
+        self.heartbeats += 1
+        return True
+
+
+def _collector(tmp_path, http, *, heartbeat_seconds=3600.0, now=None):
+    root = tmp_path / "projects"
+    root.mkdir(parents=True, exist_ok=True)
+    state_path = tmp_path / "state.json"
+    t = {"now": now if now is not None else NOW}
+    c = ClaudeCodeCollector(
+        base_url="http://localhost:9",
+        token="tok",
+        data_dir=root,
+        state_path=state_path,
+        heartbeat_seconds=heartbeat_seconds,
+        max_sessions=50,
+        http=http,
+        clock=lambda: t["now"],
+    )
+    return c, root, t
+
+
+def _types(events):
+    return [e["type"] for e in events]
+
+
+def _sess_entries(text="working", usage=None):
+    return [
+        _user("hello task"),
+        _assistant(text, usage=usage or {"input_tokens": 100, "output_tokens": 40}),
+    ]
+
+
+def test_cycle_first_emit(tmp_path):
+    http = FakeHTTP()
+    c, root, _ = _collector(tmp_path, http)
+    _write_jsonl(root, "-repo-proj", "s1", _sess_entries())
+
+    counts = c.cycle()
+    assert counts["sessions"] == 1
+    assert len(http.batches) == 1
+    events = http.batches[0]
+    types = _types(events)
+    assert "session_started" in types
+    assert "run_state_changed" in types
+    assert "usage_reported" in types
+    rsc = next(e for e in events if e["type"] == "run_state_changed")
+    assert rsc["payload"]["status"] == "running"
+    assert rsc["session_id"] == "s1" and rsc["run_id"] == "s1"
+    assert rsc["payload"]["client_name"] == "claude-code"
+    assert rsc["payload"]["provider_family"] == "anthropic"
+    assert rsc["payload"]["surface"] == "claude-code"
+    assert rsc["project_id"] == "proj"
+    assert rsc["payload"]["response_model"] == "claude-x"
+    usage = next(e for e in events if e["type"] == "usage_reported")
+    assert usage["payload"]["usage"]["input_tokens"] == 100
+    assert usage["payload"]["usage"]["output_tokens"] == 40
+    assert all(e["id"].startswith("claude-") for e in events)
+    assert c.state.sessions["s1"].seq >= 3
+
+
+def test_cycle_no_change_skips(tmp_path):
+    http = FakeHTTP()
+    c, root, t = _collector(tmp_path, http)
+    _write_jsonl(root, "-repo-proj", "s1", _sess_entries())
+    c.cycle()
+    n_batches = len(http.batches)
+    t["now"] += 5
+    counts = c.cycle()
+    assert counts["skipped"] == 1
+    assert len(http.batches) == n_batches
+
+
+def test_cycle_heartbeat_reemits(tmp_path):
+    http = FakeHTTP()
+    c, root, t = _collector(tmp_path, http, heartbeat_seconds=10.0)
+    _write_jsonl(root, "-repo-proj", "s1", [_user("hi")])
+    c.cycle()
+    t["now"] += 20
+    counts = c.cycle()
+    assert counts["emitted"] == 1
+    last = http.batches[-1]
+    assert _types(last) == ["run_state_changed"]
+
+
+def test_cycle_usage_delta_only(tmp_path):
+    http = FakeHTTP()
+    c, root, t = _collector(tmp_path, http)
+    _write_jsonl(
+        root,
+        "-repo-proj",
+        "s1",
+        [
+            _user("hi"),
+            _assistant("a", usage={"input_tokens": 100, "output_tokens": 50}),
+        ],
+    )
+    c.cycle()
+    # assistant 엔트리 추가 — 합산 토큰 증가
+    _write_jsonl(
+        root,
+        "-repo-proj",
+        "s1",
+        [
+            _user("hi"),
+            _assistant("a", usage={"input_tokens": 100, "output_tokens": 50}),
+            _assistant("b", usage={"input_tokens": 30, "output_tokens": 20}),
+        ],
+    )
+    t["now"] = NOW
+    counts = c.cycle()
+    assert counts["usage"] == 1
+    last = http.batches[-1]
+    usage_events = [e for e in last if e["type"] == "usage_reported"]
+    assert len(usage_events) == 1
+    u = usage_events[0]["payload"]["usage"]
+    # 델타만 — 130-100=30, 70-50=20
+    assert u["input_tokens"] == 30
+    assert u["output_tokens"] == 20
+
+
+def test_cycle_session_ended_once_and_reappear(tmp_path):
+    http = FakeHTTP()
+    c, root, t = _collector(tmp_path, http)
+    path = _write_jsonl(root, "-repo-proj", "s1", [_user("hi")])
+    c.cycle()
+    base_batches = len(http.batches)
+
+    # jsonl 삭제 → 세션 소멸
+    path.unlink()
+    t["now"] += 5
+    counts = c.cycle()
+    assert counts["ended"] == 1
+    last = http.batches[-1]
+    assert _types(last) == ["session_ended"]
+    assert c.state.sessions["s1"].ended is True
+
+    # 계속 absent → 재emit 없음
+    t["now"] += 5
+    c.cycle()
+    assert len(http.batches) == base_batches + 1
+
+    # 재등장 → session_started 다시
+    _write_jsonl(root, "-repo-proj", "s1", [_user("hi again")])
+    t["now"] += 5
+    c.cycle()
+    last = http.batches[-1]
+    assert "session_started" in _types(last)
+    assert c.state.sessions["s1"].ended is False
+
+
+def test_cycle_post_failure_rolls_back(tmp_path):
+    http = FakeHTTP(fail=True)
+    c, root, _ = _collector(tmp_path, http)
+    _write_jsonl(root, "-repo-proj", "s1", [_user("hi")])
+    c.cycle()
+    assert http.batches == []
+    assert c.state.sessions["s1"].seq == 0
+    http.fail = False
+    c.cycle()
+    events = http.batches[0]
+    ids = [e["id"] for e in events]
+    assert len(ids) == len(set(ids))
+    assert all(i.startswith("claude-") for i in ids)
+
+
+def test_cycle_multiple_sessions_isolated(tmp_path):
+    http = FakeHTTP()
+    c, root, _ = _collector(tmp_path, http)
+    for stem in ("a", "b"):
+        _write_jsonl(root, "-repo-proj", stem, [_user(f"task {stem}")])
+    c.cycle()
+    events = http.batches[0]
+    sessions = {e["session_id"] for e in events}
+    assert sessions == {"a", "b"}
+    assert c.state.sessions["a"].seq > 0
+    assert c.state.sessions["b"].seq > 0

@@ -1,0 +1,435 @@
+"""gemini_collector 단위 테스트 — scan_gemini 픽스처(conversations/*.db +
+conversation_summaries.db + presence/*.lock), 상태 매핑, ended 감지,
+seq 롤백, HTTP 목킹."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import time
+from pathlib import Path
+
+import pytest
+from connector.collector_common import _clip, _redact_secrets
+from connector.gemini_collector import (
+    GeminiCollector,
+    _blob_snippet,
+    _gemini_db_mtime,
+    scan_gemini,
+)
+
+NOW = time.time()
+
+
+def _make_conv_db(path: Path, payloads: list[bytes]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_payload BLOB)")
+    for i, p in enumerate(payloads):
+        con.execute("INSERT INTO steps (idx, step_payload) VALUES (?,?)", (i, p))
+    con.commit()
+    con.close()
+    ts = NOW - 10
+    os.utime(path, (ts, ts))
+    return path
+
+
+def _write_summaries(root: Path, rows: list[tuple]) -> Path:
+    """root = conversations dir → summaries db는 root.parent에 둔다."""
+    db = root.parent / "conversation_summaries.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE conversation_summaries"
+        " (conversation_id TEXT, title TEXT, workspace_uris TEXT)"
+    )
+    con.executemany("INSERT INTO conversation_summaries VALUES (?,?,?)", rows)
+    con.commit()
+    con.close()
+    return db
+
+
+def _write_lock(root: Path, stem: str, *, mtime: float | None = None) -> Path:
+    pdir = root.parent / "presence"
+    pdir.mkdir(parents=True, exist_ok=True)
+    path = pdir / f"{stem}.lock"
+    path.write_bytes(b"")
+    ts = mtime if mtime is not None else NOW - 5
+    os.utime(path, (ts, ts))
+    return path
+
+
+# ---------------------------------------------------------------------------
+# scan_gemini
+# ---------------------------------------------------------------------------
+
+
+def test_scan_db_with_summary(tmp_path):
+    root = tmp_path / "conversations"
+    stem = "14659217-c72c-4edb-a1fb-6820e0eb441a"
+    _make_conv_db(root / f"{stem}.db", [b"\x00\x01implement the feature\x00\x02"])
+    _write_summaries(
+        root,
+        [(stem, "Fix flaky tests", '["file:///repo/myproj"]')],
+    )
+    states = scan_gemini(root, NOW)
+    assert len(states) == 1
+    s = states[0]
+    assert s.session_key == stem
+    assert s.title == "Fix flaky tests"
+    assert s.project == "myproj"
+    assert s.status == "working"  # db mtime 10s 전 → IDLE_SECONDS 이내
+    assert "implement the feature" in s.doing
+
+
+def test_scan_db_without_summary(tmp_path):
+    root = tmp_path / "conversations"
+    _make_conv_db(root / "abc.db", [b"\x00some readable text here\x00"])
+    states = scan_gemini(root, NOW)
+    assert len(states) == 1
+    assert states[0].title == ""
+    assert states[0].project == ""
+    # doing은 blob 스니펫 또는 fallback
+    assert states[0].doing
+
+
+def test_scan_no_steps_table_degrades(tmp_path):
+    root = tmp_path / "conversations"
+    db = root / "plain.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE other (x INTEGER)")
+    con.commit()
+    con.close()
+    os.utime(db, (NOW - 10, NOW - 10))
+    states = scan_gemini(root, NOW)
+    assert len(states) == 1
+    assert states[0].doing == "gemini session"
+    assert states[0].status == "working"
+
+
+def test_scan_corrupt_db_degrades(tmp_path):
+    root = tmp_path / "conversations"
+    db = root / "bad.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    db.write_bytes(b"not a sqlite db")
+    os.utime(db, (NOW - 10, NOW - 10))
+    states = scan_gemini(root, NOW)
+    assert len(states) == 1
+    assert states[0].doing == "gemini session"
+
+
+def test_scan_stale_db_skipped(tmp_path):
+    root = tmp_path / "conversations"
+    db = _make_conv_db(root / "old.db", [b"payload"])
+    os.utime(db, (NOW - 700, NOW - 700))
+    assert scan_gemini(root, NOW) == []
+
+
+def test_scan_missing_root(tmp_path):
+    assert scan_gemini(tmp_path / "nope", NOW) == []
+
+
+def test_presence_lock_only_session(tmp_path):
+    root = tmp_path / "conversations"
+    root.mkdir(parents=True)
+    stem = "lockonly-1234"
+    _write_lock(root, stem, mtime=NOW - 5)
+    _write_summaries(root, [(stem, "Locked conv", '["file:///repo/lockproj"]')])
+    states = scan_gemini(root, NOW)
+    assert len(states) == 1
+    s = states[0]
+    assert s.session_key == stem
+    assert s.title == "Locked conv"
+    assert s.project == "lockproj"
+    assert s.status == "working"
+    assert s.doing == "gemini session"
+
+
+def test_presence_lock_stale_skipped(tmp_path):
+    root = tmp_path / "conversations"
+    root.mkdir(parents=True)
+    _write_lock(root, "old-lock", mtime=NOW - 700)
+    assert scan_gemini(root, NOW) == []
+
+
+def test_lock_does_not_downgrade_fresh_db(tmp_path):
+    root = tmp_path / "conversations"
+    stem = "conv1"
+    _make_conv_db(
+        root / f"{stem}.db",
+        [b"\x00fresh db content\x00"],
+    )
+    # db는 100초 전(rest), lock은 5초 전 — lock이 더 최신이면 working 유지
+    db = root / f"{stem}.db"
+    os.utime(db, (NOW - 100, NOW - 100))
+    _write_lock(root, stem, mtime=NOW - 5)
+    states = scan_gemini(root, NOW)
+    assert len(states) == 1
+    assert states[0].status == "working"
+
+
+def test_old_lock_does_not_downgrade(tmp_path):
+    root = tmp_path / "conversations"
+    stem = "conv2"
+    _make_conv_db(root / f"{stem}.db", [b"\x00content\x00"])
+    # db 5초 전(working), lock 100초 전 — 오래된 lock이 다운그레이드하면 안 됨
+    db = root / f"{stem}.db"
+    os.utime(db, (NOW - 5, NOW - 5))
+    _write_lock(root, stem, mtime=NOW - 100)
+    states = scan_gemini(root, NOW)
+    assert states[0].status == "working"
+
+
+def test_blob_snippet():
+    assert _blob_snippet(None) == ""
+    assert _blob_snippet(b"") == ""
+    assert _blob_snippet(b"\x00\x01hello world foo\x00") == "hello world foo"
+    # printable run이 없으면 빈 문자열
+    assert _blob_snippet(b"\x00\x01\x02\x03") == ""
+
+
+def test_wal_mtime_keeps_active_session(tmp_path):
+    """WAL 모드 — 본체 .db는 오래됐지만 -wal이 최신이면 활성 세션."""
+    root = tmp_path / "conversations"
+    db = _make_conv_db(root / "walconv.db", [b"\x00\x01wal session work\x00"])
+    # 본체는 100초 전(rest) — -wal만 5초 전
+    os.utime(db, (NOW - 100, NOW - 100))
+    wal = root / "walconv.db-wal"
+    wal.write_bytes(b"")
+    os.utime(wal, (NOW - 5, NOW - 5))
+    assert _gemini_db_mtime(db) == pytest.approx(NOW - 5, abs=1.0)
+    states = scan_gemini(root, NOW)
+    assert len(states) == 1
+    assert states[0].session_key == "walconv"
+    assert states[0].status == "working"  # -wal mtime 기준
+
+
+def test_shm_mtime_alone_is_not_activity(tmp_path):
+    """-shm은 wal-index라 reader의 read-mark 갱신으로도 최신화된다 —
+    활동 근거에서 제외해 유휴 세션이 영구 '활성'으로 남지 않게 한다."""
+    root = tmp_path / "conversations"
+    db = _make_conv_db(root / "shmconv.db", [b"\x00\x01old work\x00"])
+    # 본체는 100초 전(rest) — -shm만 5초 전이어도 working이 되면 안 된다
+    os.utime(db, (NOW - 100, NOW - 100))
+    shm = root / "shmconv.db-shm"
+    shm.write_bytes(b"")
+    os.utime(shm, (NOW - 5, NOW - 5))
+    states = scan_gemini(root, NOW)
+    assert len(states) == 1
+    assert states[0].status == "rest"
+
+
+def test_wal_mtime_all_stale_skipped(tmp_path):
+    root = tmp_path / "conversations"
+    db = _make_conv_db(root / "stale.db", [b"\x00\x01old\x00"])
+    wal = root / "stale.db-wal"
+    wal.write_bytes(b"")
+    for p in (db, wal):
+        os.utime(p, (NOW - 700, NOW - 700))
+    assert scan_gemini(root, NOW) == []
+
+
+def test_blob_secret_redacted_in_doing(tmp_path):
+    """protobuf blob 안의 KEY=secret 이 doing payload로 새지 않는다."""
+    root = tmp_path / "conversations"
+    secret = "sk-abc123def456ghi789"
+    _make_conv_db(
+        root / "sec1.db",
+        [b"\x00\x01set OPENAI_API_KEY=" + secret.encode() + b" now\x00"],
+    )
+    states = scan_gemini(root, NOW)
+    assert len(states) == 1
+    doing = states[0].doing
+    assert secret not in doing
+    assert "OPENAI_API_KEY" in doing  # 키 이름은 남기고 값만 마스킹
+
+
+def test_redact_secrets_unit():
+    # KEY=value / "key": "value" / Bearer / JWT / sk- / PEM
+    assert "sk-abc123def456" not in _redact_secrets("use OPENAI_API_KEY=sk-abc123def456 now")
+    assert "sk-abc123def456" not in _clip("token: sk-abc123def456 end", 200)
+    out = _redact_secrets('config {"db_password": "hunter2"}')
+    assert "hunter2" not in out and "db_password" in out
+    assert "abc.def.ghi" not in _redact_secrets("auth Bearer abc.def.ghi.jkl more")
+    jwt = (
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0."
+        "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJVadQssw5c"
+    )
+    assert jwt not in _redact_secrets(f"token {jwt}")
+    pem = "-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----"
+    assert "MIIB" not in _redact_secrets(f"key {pem} end")
+    # 비밀이 아닌 이름은 그대로 — input_tokens=5, token_count, monkey=1
+    plain = "input_tokens=5 token_count=9 monkey=1"
+    assert _clip(plain, 200) == plain
+    # URL userinfo 자격증명 — DATABASE_URL 같이 비밀 키워드 없는 이름으로
+    # 들어와도 scheme://user:pass@ 의 password가 마스킹된다.
+    url = "postgres://admin:s3cretpw@db.internal:5432/app"
+    out = _redact_secrets(f"connect {url} now")
+    assert "s3cretpw" not in out
+    assert "admin" not in out.split("postgres://", 1)[-1].split("@", 1)[0]
+    assert out.startswith("connect postgres://***@db.internal")
+    # userinfo 없는 일반 URL은 그대로
+    plain_url = "see https://example.com/path for details"
+    assert _clip(plain_url, 200) == plain_url
+    # 비밀번호 없는 user@host 도 마스킹 (보수적)
+    assert "***@" in _redact_secrets("open https://user@example.com now")
+
+
+# ---------------------------------------------------------------------------
+# Collector.cycle — HTTP 목킹
+# ---------------------------------------------------------------------------
+
+
+class FakeHTTP:
+    def __init__(self, fail: bool = False):
+        self.batches: list[list[dict]] = []
+        self.fail = fail
+        self.heartbeats = 0
+
+    def post_batch(self, events):
+        if self.fail:
+            return None
+        self.batches.append(events)
+        return {
+            "summary": {"accepted": len(events)},
+            "results": [{"event_id": e["id"], "status": "accepted"} for e in events],
+        }
+
+    def post_heartbeat(self):
+        self.heartbeats += 1
+        return True
+
+
+def _collector(tmp_path, http, *, heartbeat_seconds=3600.0, now=None):
+    root = tmp_path / "conversations"
+    root.mkdir(parents=True, exist_ok=True)
+    state_path = tmp_path / "state.json"
+    t = {"now": now if now is not None else NOW}
+    c = GeminiCollector(
+        base_url="http://localhost:9",
+        token="tok",
+        data_dir=root,
+        state_path=state_path,
+        heartbeat_seconds=heartbeat_seconds,
+        max_sessions=50,
+        http=http,
+        clock=lambda: t["now"],
+    )
+    return c, root, t
+
+
+def _types(events):
+    return [e["type"] for e in events]
+
+
+def _make_session(root: Path, stem: str = "conv-1") -> Path:
+    return _make_conv_db(
+        root / f"{stem}.db",
+        [b"\x00\x01working on the task\x00"],
+    )
+
+
+def test_cycle_first_emit(tmp_path):
+    http = FakeHTTP()
+    c, root, _ = _collector(tmp_path, http)
+    _make_session(root)
+    _write_summaries(root, [("conv-1", "My conv", '["file:///repo/gemproj"]')])
+
+    counts = c.cycle()
+    assert counts["sessions"] == 1
+    assert len(http.batches) == 1
+    events = http.batches[0]
+    types = _types(events)
+    assert "session_started" in types
+    assert "run_state_changed" in types
+    # gemini 스캔은 토큰을 수집하지 않으므로 usage_reported는 emit되지 않는다
+    assert "usage_reported" not in types
+    rsc = next(e for e in events if e["type"] == "run_state_changed")
+    assert rsc["payload"]["status"] == "running"
+    assert rsc["session_id"] == "conv-1" and rsc["run_id"] == "conv-1"
+    assert rsc["payload"]["client_name"] == "antigravity"
+    assert rsc["payload"]["provider_family"] == "google"
+    assert rsc["payload"]["surface"] == "antigravity-cli"
+    assert rsc["project_id"] == "gemproj"
+    assert "working on the task" in (rsc["payload"]["doing"] or "")
+    assert all(e["id"].startswith("gemini-") for e in events)
+    assert c.state.sessions["conv-1"].seq >= 2
+
+
+def test_cycle_no_change_skips(tmp_path):
+    http = FakeHTTP()
+    c, root, t = _collector(tmp_path, http)
+    _make_session(root)
+    c.cycle()
+    n_batches = len(http.batches)
+    t["now"] += 5
+    counts = c.cycle()
+    assert counts["skipped"] == 1
+    assert len(http.batches) == n_batches
+
+
+def test_cycle_heartbeat_reemits(tmp_path):
+    http = FakeHTTP()
+    c, root, t = _collector(tmp_path, http, heartbeat_seconds=10.0)
+    _make_session(root)
+    c.cycle()
+    t["now"] += 20
+    counts = c.cycle()
+    assert counts["emitted"] == 1
+    assert _types(http.batches[-1]) == ["run_state_changed"]
+
+
+def test_cycle_session_ended_once_and_reappear(tmp_path):
+    http = FakeHTTP()
+    c, root, t = _collector(tmp_path, http)
+    path = _make_session(root)
+    c.cycle()
+    base_batches = len(http.batches)
+
+    path.unlink()
+    t["now"] += 5
+    counts = c.cycle()
+    assert counts["ended"] == 1
+    last = http.batches[-1]
+    assert _types(last) == ["session_ended"]
+    assert c.state.sessions["conv-1"].ended is True
+
+    t["now"] += 5
+    c.cycle()
+    assert len(http.batches) == base_batches + 1
+
+    _make_session(root)
+    t["now"] += 5
+    c.cycle()
+    last = http.batches[-1]
+    assert "session_started" in _types(last)
+    assert c.state.sessions["conv-1"].ended is False
+
+
+def test_cycle_post_failure_rolls_back(tmp_path):
+    http = FakeHTTP(fail=True)
+    c, root, _ = _collector(tmp_path, http)
+    _make_session(root)
+    c.cycle()
+    assert http.batches == []
+    assert c.state.sessions["conv-1"].seq == 0
+    http.fail = False
+    c.cycle()
+    events = http.batches[0]
+    ids = [e["id"] for e in events]
+    assert len(ids) == len(set(ids))
+    assert all(i.startswith("gemini-") for i in ids)
+
+
+def test_cycle_multiple_sessions_isolated(tmp_path):
+    http = FakeHTTP()
+    c, root, _ = _collector(tmp_path, http)
+    _make_conv_db(root / "a.db", [b"\x00aaa task\x00"])
+    _make_conv_db(root / "b.db", [b"\x00bbb task\x00"])
+    c.cycle()
+    events = http.batches[0]
+    sessions = {e["session_id"] for e in events}
+    assert sessions == {"a", "b"}
+    assert c.state.sessions["a"].seq > 0
+    assert c.state.sessions["b"].seq > 0

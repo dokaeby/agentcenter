@@ -505,3 +505,24 @@ def test_cycle_multiple_sessions_isolated(tmp_path):
     # 각 세션 독립 seq
     assert c.state.sessions["a"].seq > 0
     assert c.state.sessions["b"].seq > 0
+
+
+def test_cycle_ended_event_has_empty_doing(tmp_path):
+    """session_ended 페이로드의 doing은 빈 문자열 — 최종 텍스트 누출 없음."""
+    http = FakeHTTP()
+    c, root, t = _collector(tmp_path, http)
+    _write_transcript(
+        root,
+        "s1",
+        [_user_step("deploy task"), _agent_step("running the deploy now")],
+    )
+    _write_lock(root, "s1")
+    c.cycle()
+    _remove_lock(root, "s1")
+    t["now"] += 5
+    c.cycle()
+    events = [e for b in http.batches for e in b]
+    ended = [e for e in events if e["type"] == "session_ended"]
+    assert ended
+    assert ended[0]["payload"].get("doing", "x") == ""
+    assert "running the deploy now" not in str(ended[0]["payload"])
