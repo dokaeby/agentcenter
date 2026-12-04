@@ -1,0 +1,45 @@
+import { describe, expect, it } from "vitest";
+import { classifyTopic, OTHER_TOPIC, TOPICS, TOPIC_COUNT } from "./topics";
+
+describe("classifyTopic", () => {
+  it("첫 매칭 주제를 반환한다", () => {
+    expect(classifyTopic("aws-deploy-helper")).toBe("cloud");
+    expect(classifyTopic("pentest-toolkit", "취약점 스캐너")).toBe("security");
+    expect(classifyTopic("speckit-runner")).toBe("spec");
+  });
+
+  it("매칭 없으면 other", () => {
+    expect(classifyTopic("zzz-nothing", "")).toBe(OTHER_TOPIC);
+  });
+
+  it("짧은 키워드는 단어 경계 매칭 — git이 digital에 오탐하지 않는다", () => {
+    expect(classifyTopic("digital-garden", "legitimate notes")).not.toBe("devtools");
+    expect(classifyTopic("git-helper", "버전 관리")).toBe("devtools");
+  });
+
+  it("description도 매칭 대상이며 300자로 절단된다", () => {
+    expect(classifyTopic("misc", "aws 관련 설명")).toBe("cloud");
+    const long = `x${"a".repeat(400)}aws`;
+    expect(classifyTopic("misc", long)).toBe(OTHER_TOPIC);
+  });
+
+  it("대소문자를 무시한다", () => {
+    expect(classifyTopic("DockerBuild")).toBe("cloud");
+  });
+});
+
+describe("TOPICS", () => {
+  it("모든 주제 키가 유일하고 other를 포함한 카운트가 맞다", () => {
+    const keys = TOPICS.map((tp) => tp.key);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(TOPIC_COUNT).toBe(TOPICS.length + 1);
+  });
+
+  it("각 주제는 ko/en 라벨과 키워드를 가진다", () => {
+    for (const tp of TOPICS) {
+      expect(tp.ko.length).toBeGreaterThan(0);
+      expect(tp.en.length).toBeGreaterThan(0);
+      expect(tp.kw.length).toBeGreaterThan(0);
+    }
+  });
+});
