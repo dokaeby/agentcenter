@@ -42,19 +42,39 @@ heartbeat 주기마다 run_state_changed가 emit되어, 서버에서 "이 머신
     uv run python connector/local_agent_collector.py
     # 또는
     python -m connector.local_agent_collector
+    # 일회성 상태 리포트(루프·락·이벤트 emit 없이 종료, env 불필요):
+    python -m connector.local_agent_collector --status
 
 필요 env: AGENTCENTER_BASE_URL, AGENTCENTER_CONNECTOR_TOKEN.
 선택 env: AGENTCENTER_LOCAL_AGENT_ENV(env 파일 경로),
 AGENTCENTER_LOCAL_STATE_PATH, AGENTCENTER_LOCAL_POLL_SECONDS(기본 30),
 AGENTCENTER_LOCAL_HEARTBEAT_SECONDS(기본 60), AGENTCENTER_LOCAL_MAX_SESSIONS,
 AGENTCENTER_LOCAL_SOURCES(쉼표 목록: claude,codex,gemini,devin),
-AGENTCENTER_LOCAL_PROCESS_NAMES(쉼표 목록, "none"이면 프로세스 스캔 해제).
+AGENTCENTER_LOCAL_PROCESS_NAMES(쉼표 목록, "none"이면 프로세스 스캔 해제),
+AGENTCENTER_LOCAL_HOST_LABEL(호스트 세션 제목에 붙는 사람용 머신 라벨),
+AGENTCENTER_LOCAL_NOTIFY(off면 로컬 장애 알림 해제),
+AGENTCENTER_LOCAL_NOTIFY_AFTER(연속 POST 실패 알림 임계, 기본 5),
+AGENTCENTER_LOCAL_LOG_PATH(기동 시 로테이션 대상 로그, 기본 <state_dir>/collector.log),
+AGENTCENTER_LOCAL_LOG_MAX_MB(로그 로테이션 상한 MB, 기본 10).
+
+운영 기능:
+
+- ``--status``: 감지 소스·소스별 세션 수·에이전트 프로세스·호스트 세션 키·
+  state 파일 요약·설정(base_url은 호스트명만, 토큰은 절대 출력 안 함)을
+  출력하고 종료한다. 인스턴스 락을 잡지 않고 이벤트도 emit하지 않는다.
+- 로컬 장애 알림: events/batch·heartbeats POST가 연속
+  AGENTCENTER_LOCAL_NOTIFY_AFTER회 실패하면 streak당 1회만 알린다.
+  macOS는 osascript notification, 그 외/실패 시 logger.warning.
+  문구는 호스트명+오류 유형만 포함(토큰·URL 자격증명 금지).
+- 로그 로테이션: 기동 시 collector.log가 AGENTCENTER_LOCAL_LOG_MAX_MB를
+  넘으면 ``collector.log.1``로 rename하고 새 파일을 만든다(1세대).
 
 로그에는 토큰·프롬프트·페이로드 원문을 남기지 않는다.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import platform
@@ -62,6 +82,8 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
+import urllib.parse
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -275,6 +297,20 @@ def _hostname() -> str:
     return cleaned[:128] or "localhost"
 
 
+def _host_label() -> str:
+    """AGENTCENTER_LOCAL_HOST_LABEL — 호스트 세션 제목용 사람용 머신 라벨.
+
+    _hostname과 같은 문자 집합(alnum + ._-)만 남기고, 나머지는 "-"로
+    치환한 뒤 연속 "-"를 접는다. 공백·괄호가 들어간 라벨("Mac Studio
+    (main)")도 제목에 안전하게 실을 수 있다. 미설정/전부 무효면 ""."""
+    raw = os.environ.get("AGENTCENTER_LOCAL_HOST_LABEL", "").strip()
+    if not raw:
+        return ""
+    cleaned = "".join(c if c.isalnum() or c in "._-" else "-" for c in raw)
+    collapsed = "-".join(seg for seg in cleaned.split("-") if seg)
+    return collapsed[:64]
+
+
 # ---------------------------------------------------------------------------
 # 소스 해석
 # ---------------------------------------------------------------------------
@@ -362,6 +398,293 @@ class _ChunkedHTTP:
 
 
 # ---------------------------------------------------------------------------
+# 로컬 장애 알림 — 연속 POST 실패가 임계를 넘으면 streak당 1회만 알린다.
+# 서버가 죽어도 운영자가 로컬에서 알아챌 수 있게 하는 last-resort 채널.
+# ---------------------------------------------------------------------------
+
+_NOTIFY_ENV = "AGENTCENTER_LOCAL_NOTIFY"
+_NOTIFY_AFTER_ENV = "AGENTCENTER_LOCAL_NOTIFY_AFTER"
+_NOTIFY_AFTER_DEFAULT = 5
+_OSASCRIPT_TIMEOUT_SECONDS = 5.0
+
+
+def _notify_enabled() -> bool:
+    """AGENTCENTER_LOCAL_NOTIFY=off(0/false/no)면 알림 전체 해제."""
+    return os.environ.get(_NOTIFY_ENV, "").strip().lower() not in ("off", "0", "false", "no")
+
+
+def _notify_after() -> int:
+    """연속 실패 알림 임계 — 0 이하로 설정해도 최소 1(첫 실패부터 알림)."""
+    return max(1, _env_int(_NOTIFY_AFTER_ENV, _NOTIFY_AFTER_DEFAULT))
+
+
+def _os_notify(text: str) -> None:
+    """로컬 OS 알림 — macOS는 osascript, 그 외/실패 시 logger.warning.
+
+    best-effort: 알림 실패가 수집 루프를 죽이지 않는다. 문구에는 호스트명과
+    오류 유형만 넣는다 — 토큰·URL 자격증명·페이로드는 절대 포함하지 않는다."""
+    if not _notify_enabled():
+        return
+    # osascript 문자열 리터럴 안전화 — 문구는 우리가 만든 고정 형식이지만
+    # 호스트명/오류 유형에 따옴표가 섞여도 깨지지 않게 한다.
+    safe = text.replace("\\", " ").replace('"', "'")[:200]
+    if sys.platform == "darwin":
+        osascript = shutil.which("osascript")
+        if osascript:
+            try:
+                subprocess.run(  # noqa: S603 - 고정 argv, 사용자 알림 1회
+                    [
+                        osascript,
+                        "-e",
+                        f'display notification "{safe}" with title "agentcenter-collector"',
+                    ],
+                    capture_output=True,
+                    timeout=_OSASCRIPT_TIMEOUT_SECONDS,
+                    check=False,
+                )
+                return
+            except (OSError, subprocess.SubprocessError) as e:
+                logger.debug("osascript notification failed: %s", e)
+    logger.warning("collector POST failing: %s", safe)
+
+
+class _FailureNotifier:
+    """연속 POST 실패 카운터 — 임계 도달 시 streak당 1회만 알림.
+
+    성공 1회면 카운터와 notified 플래그가 리셋돼 다음 장애 streak은
+    다시 1회 알린다. threshold/notify_fn은 테스트 주입용."""
+
+    def __init__(
+        self,
+        *,
+        threshold: int | None = None,
+        notify_fn: Callable[[str], None] | None = None,
+    ) -> None:
+        self._threshold = _notify_after() if threshold is None else max(1, threshold)
+        self._notify_fn = notify_fn or _os_notify
+        self.consecutive = 0
+        self._notified = False
+
+    def record(self, ok: bool, *, reason: str = "") -> None:
+        if ok:
+            self.consecutive = 0
+            self._notified = False
+            return
+        self.consecutive += 1
+        if self.consecutive < self._threshold or self._notified:
+            return
+        self._notified = True
+        # 문구는 호스트명+오류 유형+연속 횟수만 — URL/토큰/응답 본문 금지.
+        self._notify_fn(
+            f"{reason or 'POST'} failing on {_hostname()} ({self.consecutive} consecutive failures)"
+        )
+
+
+class _FailureTrackingHTTP:
+    """post_batch/post_heartbeat 결과를 _FailureNotifier에 기록하는 래퍼.
+
+    _ChunkedHTTP 바깥에 씌운다 — 청크 분할과 무관하게 "사이클의 배치
+    POST가 실패했는가"를 1회로 집계한다."""
+
+    def __init__(self, inner: Any, notifier: _FailureNotifier) -> None:
+        self._inner = inner
+        self._notifier = notifier
+
+    @property
+    def base_url(self) -> str:
+        return str(getattr(self._inner, "base_url", ""))
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def post_batch(self, events: list[dict[str, Any]]) -> dict[str, Any] | None:
+        resp = self._inner.post_batch(events)
+        self._notifier.record(resp is not None, reason="events/batch POST failed")
+        return resp
+
+    def post_heartbeat(self) -> bool:
+        ok = bool(self._inner.post_heartbeat())
+        self._notifier.record(ok, reason="heartbeats POST failed")
+        return ok
+
+
+# ---------------------------------------------------------------------------
+# 로그 로테이션 — launchd plist는 stdout/stderr를 collector.log에 계속
+# append하므로 상한 초과 시 1세대 로테이션한다(기동 시 1회, best-effort).
+# ---------------------------------------------------------------------------
+
+_LOG_PATH_ENV = "AGENTCENTER_LOCAL_LOG_PATH"
+_LOG_MAX_MB_ENV = "AGENTCENTER_LOCAL_LOG_MAX_MB"
+_LOG_MAX_MB_DEFAULT = 10
+
+
+def _state_path() -> Path:
+    """영속 상태 파일 경로 — --status와 main이 공유하는 단일 기준."""
+    return Path(
+        os.environ.get("AGENTCENTER_LOCAL_STATE_PATH")
+        or (Path.home() / ".agentcenter-local-collector" / "state.json")
+    )
+
+
+def _collector_log_path() -> Path:
+    """로테이션 대상 로그 — env override, 기본은 <state_dir>/collector.log."""
+    raw = os.environ.get(_LOG_PATH_ENV, "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return _state_path().expanduser().parent / "collector.log"
+
+
+def _log_max_bytes() -> int:
+    return max(1, _env_int(_LOG_MAX_MB_ENV, _LOG_MAX_MB_DEFAULT)) * 1024 * 1024
+
+
+def _log_needs_rotation(path: Path, max_bytes: int) -> bool:
+    """파일이 존재하고 상한을 초과하는지만 판단 — 읽기/쓰기 없음."""
+    try:
+        return path.stat().st_size > max_bytes
+    except OSError:
+        return False
+
+
+def _rotate_collector_log(
+    path: Path | None = None,
+    max_bytes: int | None = None,
+) -> bool:
+    """collector.log가 상한 초과면 ``<name>.1``로 rename 후 새 빈 파일 생성.
+
+    크기를 먼저 확인하고, rename은 원자적 os.replace로 수행한다 — 다른
+    프로세스가 쓰는 중인 파일을 truncate하지 않는다(rename은 기존 fd가
+    계속 옛 inode를 가리키게 해 진행 중 쓰기를 보존한다). 1세대만 유지."""
+    log_path = path or _collector_log_path()
+    limit = _log_max_bytes() if max_bytes is None else max_bytes
+    if not _log_needs_rotation(log_path, limit):
+        return False
+    rotated = log_path.with_name(log_path.name + ".1")
+    try:
+        os.replace(log_path, rotated)
+    except OSError as e:
+        logger.warning("collector log rotation failed for %s: %s", log_path, e)
+        return False
+    try:
+        log_path.touch()
+    except OSError as e:
+        # launchd가 다음 write 때 새로 만들므로 실패해도 계속 진행한다.
+        logger.warning("collector log recreate failed for %s: %s", log_path, e)
+    logger.warning(
+        "rotated oversized collector log %s (> %d bytes) -> %s",
+        log_path,
+        limit,
+        rotated,
+    )
+    return True
+
+
+# ---------------------------------------------------------------------------
+# --status — 일회성 상태 리포트
+# ---------------------------------------------------------------------------
+
+
+def _base_url_host() -> str:
+    """설정된 base_url의 호스트명만 — 자격증명·경로·토큰은 절대 반환 안 함."""
+    raw = os.environ.get("AGENTCENTER_BASE_URL", "").strip()
+    if not raw:
+        return ""
+    try:
+        host = urllib.parse.urlsplit(raw).hostname or ""
+    except ValueError:
+        return ""
+    return host
+
+
+def _status_state_summary(state_path: Path) -> list[str]:
+    """state 파일 요약 — 읽기 전용. 락을 잡지 않고 내용을 파싱만 한다."""
+    if not state_path.exists():
+        return [f"  state: {state_path} (not found — collector never ran?)"]
+    try:
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
+        return [f"  state: {state_path} (unreadable: {e})"]
+    sessions = data.get("sessions") if isinstance(data, dict) else None
+    if not isinstance(sessions, dict):
+        return [f"  state: {state_path} (no sessions)"]
+    last_push = 0.0
+    for v in sessions.values():
+        if isinstance(v, dict):
+            try:
+                last_push = max(last_push, float(v.get("last_push") or 0.0))
+            except (TypeError, ValueError):
+                continue
+    lines = [f"  state: {state_path}", f"    tracked sessions: {len(sessions)}"]
+    if last_push:
+        lines.append(f"    last emit: {_iso(last_push)}")
+    return lines
+
+
+def _status_source_counts(now: float, max_sessions: int) -> list[str]:
+    """소스별 감지 디렉터리 + 살아있는 세션 수 — best-effort 스캔."""
+    lines: list[str] = []
+    for src in default_sources():
+        exists = src.root.exists()
+        count_txt = "?"
+        try:
+            found = src.scanner(src.root, now, max_sessions=max_sessions) or []
+            count_txt = str(len(list(found)))
+        except Exception as e:
+            count_txt = f"scan failed: {e}"
+        mark = "" if exists else " (missing)"
+        lines.append(f"  {src.name}: {src.root}{mark} — sessions: {count_txt}")
+    return lines
+
+
+def _print_status() -> int:
+    """--status 본체 — env 없이도 동작, 토큰은 절대 출력하지 않는다."""
+    now = time.time()
+    hostname = _hostname()
+    label = _host_label()
+    state_path = _state_path()
+    max_sessions = _env_int("AGENTCENTER_LOCAL_MAX_SESSIONS", 50)
+
+    print(f"host: {hostname}" + (f" ({label})" if label else ""))
+    print(f"host session key: local:host:{hostname}")
+    print("sources:")
+    print("\n".join(_status_source_counts(now, max_sessions)))
+    try:
+        procs = sorted(scan_agent_processes())
+        print(f"agent processes: {', '.join(procs) if procs else '(none detected)'}")
+    except Exception as e:
+        print(f"agent processes: scan failed: {e}")
+    print("state:")
+    print("\n".join(_status_state_summary(state_path)))
+    print("config:")
+    host = _base_url_host()
+    print(f"  base_url: {host if host else '(unset)'}")
+    print(
+        "  token: "
+        + ("(set)" if os.environ.get("AGENTCENTER_CONNECTOR_TOKEN", "").strip() else "(unset)")
+    )
+    print(
+        "  poll_seconds:"
+        f" {_env_float('AGENTCENTER_LOCAL_POLL_SECONDS', 30.0)}"
+        f"  heartbeat_seconds:"
+        f" {_env_float('AGENTCENTER_LOCAL_HEARTBEAT_SECONDS', 60.0)}"
+        f"  max_sessions: {max_sessions}"
+    )
+    print(
+        "  sources:"
+        f" {','.join(sorted(_enabled_source_names()))}"
+        f"  process_names: {','.join(sorted(_process_names())) or '(disabled)'}"
+    )
+    print(
+        "  notify:"
+        f" {'off' if not _notify_enabled() else 'on'}"
+        f" after {_notify_after()} consecutive failures"
+    )
+    print(f"  log_path: {_collector_log_path()}")
+    print(f"  log_max_mb: {_env_int(_LOG_MAX_MB_ENV, _LOG_MAX_MB_DEFAULT)}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # Collector — CollectorEngine 상속
 # ---------------------------------------------------------------------------
 
@@ -389,15 +712,20 @@ class LocalAgentCollector(CollectorEngine):
         sources: list[LocalSource] | None = None,
         process_scanner: Callable[[], set[str]] | None = None,
         hostname: str | None = None,
+        host_label: str | None = None,
+        notifier: _FailureNotifier | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
         self._sources = tuple(sources) if sources is not None else tuple(default_sources())
         self._process_scanner = process_scanner or scan_agent_processes
         self._hostname = hostname or _hostname()
+        self._host_label = _host_label() if host_label is None else host_label
         # 서버 배치 상한 대응 — 소스×max_sessions 합산 세션 수가 커도
         # events/batch 422 거부로 롤백 루프에 빠지지 않게 청크 분할한다.
         self.http = _ChunkedHTTP(self.http)
+        # 연속 POST 실패 추적 — 임계 도달 시 로컬 OS 알림/경고 1회/streak.
+        self.http = _FailureTrackingHTTP(self.http, notifier or _FailureNotifier())
 
     # -- 스캔 -------------------------------------------------------------
 
@@ -469,9 +797,12 @@ class LocalAgentCollector(CollectorEngine):
             80,
         )
         status = "decision" if any_decision else ("working" if any_working else "rest")
+        # 세션키는 hostname만으로 안정적으로 유지하고, 사람용 라벨은
+        # 제목에만 붙인다 — 라벨 변경이 ended/started 재생을 유발하지 않게.
+        title = f"{self._hostname} ({self._host_label})" if self._host_label else self._hostname
         return SessionSnapshot(
             session_key=f"local:host:{self._hostname}",
-            title=self._hostname,
+            title=title,
             status=status,
             doing=doing,
             project=platform.system() or sys.platform,
@@ -511,23 +842,32 @@ class LocalAgentCollector(CollectorEngine):
         return rec
 
 
+def _load_local_env() -> None:
+    env_file = os.environ.get("AGENTCENTER_LOCAL_AGENT_ENV")
+    if env_file:
+        load_env_file(Path(env_file))
+
+
 def main() -> int:
+    # --status는 env 검증·인스턴스 락·이벤트 emit 없이 즉시 리포트하고
+    # 종료한다 — 실행 중 데몬과 무관하게 진단용으로 쓸 수 있어야 한다.
+    if "--status" in sys.argv[1:]:
+        _load_local_env()
+        return _print_status()
+    # launchd가 무한 append하는 stdout/stderr 로그의 크기 상한 가드 —
+    # logging 설정 전에 수행해 회전 사실도 로그에 남길 수 있게 한다.
+    _rotate_collector_log()
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
-    env_file = os.environ.get("AGENTCENTER_LOCAL_AGENT_ENV")
-    if env_file:
-        load_env_file(Path(env_file))
+    _load_local_env()
     base_url = os.environ.get("AGENTCENTER_BASE_URL", "").strip()
     token = os.environ.get("AGENTCENTER_CONNECTOR_TOKEN", "").strip()
     if not base_url or not token:
         logger.error("AGENTCENTER_BASE_URL and AGENTCENTER_CONNECTOR_TOKEN are required")
         return 2
-    state_path = Path(
-        os.environ.get("AGENTCENTER_LOCAL_STATE_PATH")
-        or (Path.home() / ".agentcenter-local-collector" / "state.json")
-    )
+    state_path = _state_path()
     # 단일 인스턴스 보장 — launchd/cron 중복 기동 시 seq 기준선이
     # 서로를 덮어쓰지 않게 state 파일 옆 락을 잡는다.
     lock_fh = acquire_instance_lock(state_path.with_name(state_path.name + ".lock"), "local-agent")
