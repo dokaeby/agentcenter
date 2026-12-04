@@ -35,15 +35,21 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlparse
 
-from connector.skill_actions import _check_tree_limits
+from connector.skill_actions import _TREE_MAX_BYTES, _check_tree_limits
 from connector.skill_inventory import parse_skill_dirs_env
 
 logger = logging.getLogger("agentcenter.skill_ops")
 
 GIT_TIMEOUT = 120.0
-READ_MAX_BYTES = 512 * 1024
 WRITE_MAX_BYTES = 512 * 1024
+# read_file이 result에 싣는 content 상한 — 서버 result 본문 상한
+# (1MB) 안에 JSON 이스케이프 확장(제어문자 \uXXXX 최대 6배)을 감안한
+# 안전 마진. 초과분은 truncated 플래그와 함께 잘라 보고한다 —
+# 상한 초과 파일이 result POST 413으로 op를 영구 queued에 묶는
+# poison-pill을 방지한다.
+RESULT_CONTENT_MAX_BYTES = 128 * 1024
 UPLOAD_MAX_FILES = 200
+UPLOAD_MAX_BYTES = 512 * 1024
 # 스킬 디렉터리명 — 단일 경로 세그먼트만 허용(name 경로 탈출 차단).
 _SKILL_NAME_RE = re.compile(r"[A-Za-z0-9._-]+")
 # install_git 기본 허용 호스트 — 서버와 동일하게 env로 확장 가능.
@@ -86,6 +92,34 @@ def _child_dir(parent: Path, name: str) -> Path | None:
 
 def _looks_binary(data: bytes) -> bool:
     return b"\x00" in data[:8192]
+
+
+def _check_dir_size(root: Path) -> None:
+    """디렉터리 트리의 총 바이트 상한 검사 — .git 팩 등 worktree
+    검사(_check_tree_limits)가 제외하는 영역에 사용한다.
+    심볼릭 링크는 따라가지 않고 lstat 크기만 더한다."""
+    if not root.is_dir():
+        return
+    total = 0
+    for dirpath, _dirnames, filenames in os.walk(root, followlinks=False):
+        for name in filenames:
+            try:
+                total += os.lstat(os.path.join(dirpath, name)).st_size
+            except OSError:
+                continue
+            if total > _TREE_MAX_BYTES:
+                raise ValueError("repo .git exceeds size limit")
+
+
+def _tree_has_symlink(root: Path) -> bool:
+    """트리 안에 심볼릭 링크가 하나라도 있으면 True — followlinks=False로
+    링크 자체는 탐색하되 대상은 따라가지 않는다."""
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = [d for d in dirnames if d != ".git"]
+        for name in dirnames + filenames:
+            if os.path.islink(os.path.join(dirpath, name)):
+                return True
+    return False
 
 
 def _allowed_git_hosts() -> set[str]:
@@ -132,6 +166,9 @@ class SkillOpsEngine:
         env = dict(os.environ)
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["GIT_ASKPASS"] = ""
+        # LFS 포인터 파일의 대용량 smudge 다운로드를 막는다 — 스킬은
+        # 코드/문서 트리이지 LFS 오브젝트 저장소가 아니다.
+        env["GIT_LFS_SKIP_SMUDGE"] = "1"
         try:
             proc = subprocess.run(  # noqa: S603 - 고정 argv, url/ref는 서버 검증
                 [git, *args],
@@ -179,16 +216,35 @@ class SkillOpsEngine:
         target = self._resolve_in_skill(skill, str(p.get("path") or ""))
         if target is None or not target.is_file():
             raise ValueError("invalid path or not a file")
-        data = target.read_bytes()[: READ_MAX_BYTES + 1]
-        if len(data) > READ_MAX_BYTES:
-            raise ValueError("file exceeds 512KB")
+        size = target.stat().st_size
+        truncated = size > RESULT_CONTENT_MAX_BYTES
+        # 상한까지만 읽는다 — 대형 파일을 통째로 메모리에 올리지 않는다.
+        with target.open("rb") as f:
+            data = f.read(RESULT_CONTENT_MAX_BYTES)
         if _looks_binary(data):
             raise ValueError("binary file")
         try:
             content = data.decode("utf-8")
         except UnicodeDecodeError:
-            raise ValueError("file is not utf-8 text") from None
-        return {"content": content, "path": str(p.get("path"))}
+            if not truncated:
+                raise ValueError("file is not utf-8 text") from None
+            # 잘린 꼬리가 멀티바이트 경계에 걸렸을 수 있다 — 마지막
+            # 최대 3바이트를 줄여가며 재시도하고, 그래도 실패하면
+            # 파일 자체가 utf-8이 아닌 것으로 본다.
+            content = ""
+            for cut in range(1, 4):
+                try:
+                    content = data[:-cut].decode("utf-8")
+                    break
+                except UnicodeDecodeError:
+                    continue
+            else:
+                raise ValueError("file is not utf-8 text") from None
+        out: dict[str, Any] = {"content": content, "path": str(p.get("path"))}
+        if truncated:
+            out["truncated"] = True
+            out["size_bytes"] = size
+        return out
 
     def _op_write_file(self, p: dict[str, Any]) -> dict[str, Any]:
         skill = self._find_skill_dir(str(p.get("source_id") or ""), str(p.get("name") or ""))
@@ -203,8 +259,16 @@ class SkillOpsEngine:
             raise ValueError("content exceeds 512KB")
         backup = False
         if target.exists():
+            # .bak가 심볼릭 링크면 copy2가 링크 대상을 따라가 임의
+            # 파일을 덮어쓴다(설치된 git 스킬이 심링크를 심을 수 있음).
+            # 링크 자체를 먼저 제거하고 일반 파일로 백업한다.
+            bak = target.with_suffix(target.suffix + ".bak")
+            # 심볼릭 링크·하드링크(nlink>1)는 copy2가 공유 inode/링크
+            # 대상을 통해 의도하지 않은 파일을 변경한다 — 링크만 제거.
+            if bak.is_symlink() or (bak.exists() and os.stat(bak).st_nlink > 1):
+                bak.unlink()
             try:
-                shutil.copy2(target, target.with_suffix(target.suffix + ".bak"))
+                shutil.copy2(target, bak)
                 backup = True
             except OSError as e:
                 raise ValueError(f"backup failed: {type(e).__name__}") from e
@@ -235,7 +299,7 @@ class SkillOpsEngine:
         root.mkdir(parents=True, exist_ok=True)
         tmp = Path(tempfile.mkdtemp(prefix="agentcenter-skill-"))
         try:
-            args = ["clone", "--depth", "1"]
+            args = ["clone", "--depth", "1", "--no-checkout"]
             if ref:
                 args += ["--branch", ref]
             args += [url, str(tmp / "repo")]
@@ -243,9 +307,21 @@ class SkillOpsEngine:
             if code != 0:
                 raise ValueError(f"git clone failed: {out or f'exit {code}'}")
             repo_dir = tmp / "repo"
+            # .git 팩 크기를 checkout 전에 실측 — worktree 구체화 전에
+            # 과대 repo를 차단한다. (clone 다운로드 자체는 이미 발생했
+            # 으므로 잔여 위험은 GIT_TIMEOUT×대역폭 — tmp는 finally에서
+            # 항상 삭제된다.)
+            _check_dir_size(repo_dir / ".git")
+            code, out = self._git("checkout", cwd=repo_dir)
+            if code != 0:
+                raise ValueError(f"git checkout failed: {out or f'exit {code}'}")
             # 압축 해제/clone 트리 상한 — 대형 레포의 디스크 고갈 방지
             # (skill_actions._check_tree_limits와 동일 상한 공유).
             _check_tree_limits(repo_dir)
+            # 심볼릭 링크가 포함된 트리는 설치하지 않는다 — 이후
+            # write_file 등의 경로 해석을 우회할 통로가 될 수 있다.
+            if _tree_has_symlink(repo_dir):
+                raise ValueError("repo contains symbolic links")
             # SKILL.md 위치 탐색 — repo 루트 또는 단일 최상위 하위 디렉터리.
             skill_root = repo_dir if (repo_dir / "SKILL.md").is_file() else None
             if skill_root is None:
@@ -316,7 +392,7 @@ class SkillOpsEngine:
                 raise ValueError(f"unsafe path: {rel[:80]}")
             data = content.encode("utf-8")
             total += len(data)
-            if total > READ_MAX_BYTES:
+            if total > UPLOAD_MAX_BYTES:
                 raise ValueError("upload exceeds 512KB")
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
@@ -365,11 +441,13 @@ class SkillOpsEngine:
 
 
 class SkillOpsRunner:
-    """서버 ops 큐 폴링 → 실행 → result 보고.
+    """서버 ops 큐 폴링 → claim → 실행 → result 보고.
 
     http는 CollectorHTTP(또는 get_json/post_json을 제공하는 호환 객체).
-    ops는 머신 스코프라 claim_token CAS가 없다 — 서버가 queued→running
-    전이를 result 보고 시점에 처리한다. 한 사이클에 최대
+    ops는 머신 스코프다 — 실행 전에 POST .../claim으로 원자 선점하고
+    발급된 claim_token을 result에 포함해야 한다. claim 없이 실행하면
+    result POST가 422/409로 거부되고, 비멱등 op(install_git 등)가
+    결과 유실 시 무한 재실행될 수 있기 때문이다. 한 사이클에 최대
     _MAX_PENDING_PER_CYCLE건만 처리한다."""
 
     def __init__(
@@ -419,8 +497,20 @@ class SkillOpsRunner:
             op_id = str(row.get("id") or "")
             if not op_id:
                 continue
+            # 실행 전 선점 — claim_token fencing. 다른 커넥터가 이미
+            # 잡았거나(409) 종료된 op는 건너뛴다.
+            code, resp = self._post(f"/api/v1/connectors/self/skill-ops/{op_id}/claim", {})
+            if code != 200 or not isinstance(resp, dict):
+                logger.warning("skill op claim failed id=%s http=%s", op_id, code)
+                continue
+            if str(resp.get("status") or "") in ("done", "failed"):
+                continue
+            token = str(resp.get("claim_token") or "")
+            if not token:
+                logger.warning("skill op claim missing token id=%s", op_id)
+                continue
             status, result, error = self._engine.run_op(row)
-            body: dict[str, Any] = {"status": status}
+            body: dict[str, Any] = {"status": status, "claim_token": token}
             if result is not None:
                 body["result"] = result
             if error:

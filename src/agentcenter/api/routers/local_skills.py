@@ -11,9 +11,13 @@ contracts/local-skills.md:
   마지막 sync 시각은 skill_sources.synced_at이 기록한다.
 - GET  /api/v1/connectors/self/skill-ops/pending — 이 커넥터의 머신에
   큐잉된 op 목록 {ops:[{id,op,payload}]} (payload 파싱본).
+- POST /api/v1/connectors/self/skill-ops/{op_id}/claim — 실행 전
+  선점. queued/stale-running → running CAS로 claim_token(uuid)을
+  발급한다. 이미 다른 커넥터가 잡은 신선한 running은 409.
 - POST /api/v1/connectors/self/skill-ops/{op_id}/result — 실행 결과
-  보고 {status: done|failed, result?, error?} 본문 ≤256KB.
-  queued→running claim CAS 후 running→done|failed finish CAS —
+  보고 {status: done|failed, claim_token, result?, error?}
+  본문 ≤256KB. claim_token이 일치하는 running만 finish CAS
+  (running→done|failed)로 전이된다 — 토큰 불일치·미claim은 409/422.
   재보고는 현재 상태를 그대로 반환해 멱등 수렴한다. finish는 감사
   로그를 남긴다(로컬 FS 변경 결과는 추적 대상).
 
@@ -40,7 +44,10 @@ from .observability_ingest import _rate_limit_ingest
 # contracts/local-skills.md — sync 본문 상한(전역 미들웨어 상한과 동일
 # 값이지만 계약상 엔드포인트 전용 상한으로 명시한다).
 _SYNC_BODY_MAX_BYTES = 1024 * 1024
-_RESULT_BODY_MAX_BYTES = 256 * 1024
+# result 본문 상한 — read_file 결과의 content가 들어가므로 sync와
+# 동일한 1MB를 허용한다. 커넥터는 결과 JSON이 이 한도를 넘지 않도록
+# content를 절단해 보고한다(truncated 플래그).
+_RESULT_BODY_MAX_BYTES = 1024 * 1024
 
 
 def _connector_scope(conn: dict[str, Any]) -> OrgScope:
@@ -183,6 +190,53 @@ def register(app: FastAPI, ctx: Any) -> None:
         )
         return {"ops": [_op_json(r) for r in rows]}
 
+    @app.post("/api/v1/connectors/self/skill-ops/{op_id}/claim")
+    def connector_claim_skill_op(request: Request, op_id: str) -> Any:
+        """op 선점 — queued/stale-running → running CAS + claim_token 발급.
+
+        커넥터는 pending 조회 후 실행 전에 반드시 claim해야 한다.
+        claim_token은 result 보고의 fencing 토큰이며, 실행 중 크래시로
+        stale이 되면 재claim 시 새 토큰이 발급돼 이전 토큰의 result는
+        거부된다."""
+        store = request.app.state.store
+        conn, denied = _connector_caller(request, ctx, store)
+        if denied is not None:
+            return denied
+        assert conn is not None
+        scope = _connector_scope(conn)
+        limited = _rate_limit_ingest(request, ctx, scope)
+        if limited is not None:
+            return limited
+
+        org_id = scope.org_id
+        row = store.get_skill_op(op_id)
+        if row is None or str(row.get("organization_id") or "") != org_id:
+            return ctx.err(404, "not_found", "skill op not found", request)
+        op_machine = str(row.get("machine_id") or "")
+        op_connector = str(row.get("connector_id") or "")
+        if op_machine != scope.machine_id and op_connector != scope.connector_id:
+            return ctx.err(404, "not_found", "skill op not found", request)
+
+        cur_status = str(row.get("status") or "")
+        if cur_status in ("done", "failed"):
+            # 이미 종료 — claim 없이 현재 상태만 반환(멱등).
+            return _op_json(row)
+        claimed = store.claim_skill_op(op_id, organization_id=org_id, machine_id=op_machine)
+        if claimed is None:
+            cur = store.get_skill_op(op_id) or {}
+            if str(cur.get("status") or "") in ("done", "failed"):
+                return _op_json(cur)
+            return ctx.err(
+                409,
+                "conflict",
+                "skill op is already claimed",
+                request,
+                details={"status": cur.get("status")},
+            )
+        out = _op_json(claimed)
+        out["claim_token"] = str(claimed.get("claim_token") or "")
+        return out
+
     @app.post("/api/v1/connectors/self/skill-ops/{op_id}/result")
     async def connector_skill_op_result(request: Request, op_id: str) -> Any:
         store = request.app.state.store
@@ -221,6 +275,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 details={"field": "result"},
             )
         error = str(payload.get("error") or "")[:2000]
+        claim_token = str(payload.get("claim_token") or "")
 
         org_id = scope.org_id
         row = store.get_skill_op(op_id)
@@ -237,26 +292,24 @@ def register(app: FastAPI, ctx: Any) -> None:
         if cur_status in ("done", "failed"):
             # 이미 종료 — 재보고는 현재 상태를 그대로 반환(멱등).
             return _op_json(row)
-        if cur_status == "queued":
-            claimed = store.claim_skill_op(op_id, organization_id=org_id, machine_id=op_machine)
-            if claimed is None:
-                cur = store.get_skill_op(op_id) or {}
-                if str(cur.get("status") or "") in ("done", "failed"):
-                    return _op_json(cur)
-                return ctx.err(
-                    409,
-                    "conflict",
-                    "skill op could not be claimed",
-                    request,
-                    details={"status": cur.get("status")},
-                )
-        elif cur_status != "running":
+        if cur_status != "running":
+            # queued 상태로의 result는 받지 않는다 — 실행 전 claim이
+            # 선행돼야 하며, claim 없이 보고하면 비멱등 op가 재실행될
+            # 수 있다.
             return ctx.err(
                 409,
                 "conflict",
-                "skill op is not runnable",
+                "skill op has not been claimed",
                 request,
                 details={"status": cur_status},
+            )
+        if not claim_token:
+            return ctx.err(
+                422,
+                "validation_failed",
+                "claim_token is required — claim the op before reporting",
+                request,
+                details={"field": "claim_token"},
             )
 
         fresh = store.finish_skill_op(
@@ -264,6 +317,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             organization_id=org_id,
             machine_id=op_machine,
             status=status,
+            claim_token=claim_token,
             result=result if isinstance(result, dict) else {},
             error=error,
         )
@@ -418,9 +472,7 @@ def register(app: FastAPI, ctx: Any) -> None:
         try:
             norm_payload = svc.validate_op_payload(op, op_payload)
         except svc.SkillValidationError as e:
-            return ctx.err(
-                422, "validation_failed", str(e), request, details={"field": "payload"}
-            )
+            return ctx.err(422, "validation_failed", str(e), request, details={"field": "payload"})
 
         row = store.create_skill_op(
             scope.org_id,

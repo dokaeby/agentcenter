@@ -17,11 +17,18 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import timedelta
 from typing import Any
 
 from .util import _clamp_limit, _iso, _now
 
 _OP_STATUSES = ("done", "failed")
+
+# claim 후 이 시간이 지나도 finish가 없으면 running을 stale로 보고
+# 재claim을 허용한다 — 커넥터 크래시/네트워크 유실로 op가 영구 running에
+# 갇히는 것을 막는다. 재claim은 새 claim_token을 발급해 이전 토큰의
+# result 보고를 무효화한다(fencing).
+_CLAIM_STALE_SECONDS = 900
 
 
 def _j(value: Any, default: str) -> str:
@@ -272,45 +279,60 @@ class SkillInventoryStoreMixin:
         machine_id: str = "",
         connector_id: str = "",
     ) -> list[dict[str, Any]]:
-        """커넥터 폴링 대상 — queued만, 발행 순(ASC).
+        """커넥터 폴링 대상 — queued + stale running, 발행 순(ASC).
+
+        claim 후 finish 없이 _CLAIM_STALE_SECONDS가 지난 running 행도
+        포함한다 — 크래시한 커넥터의 op를 다른 커넥터가 재claim할 수
+        있게 하기 위함이다(재claim 시 새 claim_token이 발급돼 이전
+        토큰의 result는 거부된다).
 
         machine_id·connector_id 둘 다 비어 있으면 전체를 반환하지 않고
         빈 목록을 돌려준다(fail-closed — org 전체 큐가 한 커넥터에
         새지 않게). 둘 다 주어지면 machine 일치 OR connector 일치를
         대상으로 한다(세션 생성 op는 machine_id만, 커넥터 결합 op는
         둘 다 가질 수 있다)."""
-        base = (
-            "SELECT * FROM skill_ops WHERE organization_id=? AND status='queued'"
-            " ORDER BY created_at ASC, id ASC"
-        )
-        if machine_id and connector_id:
-            sql = base.replace(
-                "status='queued'",
-                "status='queued' AND (machine_id=? OR connector_id=?)",
-            )
-            params: list[Any] = [organization_id, machine_id, connector_id]
-        elif machine_id:
-            sql = base.replace("status='queued'", "status='queued' AND machine_id=?")
-            params = [organization_id, machine_id]
-        elif connector_id:
-            sql = base.replace("status='queued'", "status='queued' AND connector_id=?")
-            params = [organization_id, connector_id]
-        else:
+        if not (machine_id or connector_id):
             return []
+        stale_before = _iso(_now() - timedelta(seconds=_CLAIM_STALE_SECONDS))
+        sql = (
+            "SELECT * FROM skill_ops WHERE organization_id=?"
+            " AND (status='queued'"
+            "      OR (status='running'"
+            "          AND (claimed_at IS NULL OR claimed_at < ?)))"
+        )
+        params: list[Any] = [organization_id, stale_before]
+        if machine_id and connector_id:
+            sql += " AND (machine_id=? OR connector_id=?)"
+            params += [machine_id, connector_id]
+        elif machine_id:
+            sql += " AND machine_id=?"
+            params.append(machine_id)
+        else:
+            sql += " AND connector_id=?"
+            params.append(connector_id)
+        sql += " ORDER BY created_at ASC, id ASC"
         return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
 
     def claim_skill_op(
         self, op_id: str, *, organization_id: str, machine_id: str
     ) -> dict[str, Any] | None:
-        """queued → running 원자 CAS. 조직·머신 불일치나 이미
-        running/종료된 행은 None."""
+        """queued → running 원자 CAS. claim_token(uuid)을 발급해
+        result 보고의 fencing 토큰으로 쓴다.
+
+        stale running(claim 후 _CLAIM_STALE_SECONDS 경과, finish 없음)도
+        재claim을 허용한다 — 새 토큰 발급으로 이전 claim의 result를
+        무효화한다. 조직·머신 불일치, 신선한 running, 종료된 행은 None."""
         now = _iso(_now())
+        stale_before = _iso(_now() - timedelta(seconds=_CLAIM_STALE_SECONDS))
+        token = uuid.uuid4().hex
         with self.tx(immediate=True) as c:
             cur = c.execute(
-                "UPDATE skill_ops SET status='running', claimed_at=?"
+                "UPDATE skill_ops SET status='running', claimed_at=?, claim_token=?"
                 " WHERE id=? AND organization_id=? AND machine_id=?"
-                " AND status='queued'",
-                (now, op_id, organization_id, machine_id),
+                " AND (status='queued'"
+                "      OR (status='running'"
+                "          AND (claimed_at IS NULL OR claimed_at < ?)))",
+                (now, token, op_id, organization_id, machine_id, stale_before),
             )
             if int(getattr(cur, "rowcount", 0) or 0) == 0:
                 return None
@@ -323,12 +345,15 @@ class SkillInventoryStoreMixin:
         organization_id: str,
         machine_id: str,
         status: str,
+        claim_token: str,
         result: dict[str, Any] | None = None,
         error: str = "",
     ) -> dict[str, Any] | None:
-        """running → done|failed 원자 CAS. result는 JSON으로 직렬화해
-        result_json에 저장한다. 이미 종료됐거나 claim되지 않은 행은
-        None(호출부가 현재 상태를 반환해 멱등 수렴)."""
+        """running → done|failed 원자 CAS. claim_token이 claim 시 발급된
+        값과 일치해야 한다 — 토큰 없는/불일치 result는 무시된다.
+        result는 JSON으로 직렬화해 result_json에 저장한다. 이미
+        종료됐거나 claim되지 않은 행은 None(호출부가 현재 상태를
+        반환해 멱등 수렴)."""
         if status not in _OP_STATUSES:
             raise ValueError(f"invalid finish status: {status}")
         now = _iso(_now())
@@ -337,7 +362,7 @@ class SkillInventoryStoreMixin:
             cur = c.execute(
                 "UPDATE skill_ops SET status=?, result_json=?, error=?,"
                 " finished_at=? WHERE id=? AND organization_id=?"
-                " AND machine_id=? AND status='running'",
+                " AND machine_id=? AND status='running' AND claim_token=?",
                 (
                     status,
                     result_json,
@@ -346,6 +371,7 @@ class SkillInventoryStoreMixin:
                     op_id,
                     organization_id,
                     machine_id,
+                    claim_token,
                 ),
             )
             if int(getattr(cur, "rowcount", 0) or 0) == 0:

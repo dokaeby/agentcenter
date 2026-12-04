@@ -842,6 +842,7 @@ CREATE TABLE IF NOT EXISTS skill_ops (
   created_by TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   claimed_at TEXT,
+  claim_token TEXT NOT NULL DEFAULT '',
   finished_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_skill_ops_pending

@@ -225,6 +225,7 @@ def test_ops_pending_claim_result_cas(api_env) -> None:
     oid, mid, cid, cred, _op, _vw = _seed(store)
     op = _create_op(store, oid, mid, enabled=True)
     op_id = str(op["id"])
+    claim_url = f"/api/v1/connectors/self/skill-ops/{op_id}/claim"
     result_url = f"/api/v1/connectors/self/skill-ops/{op_id}/result"
 
     with TestClient(app) as c:
@@ -238,10 +239,35 @@ def test_ops_pending_claim_result_cas(api_env) -> None:
         assert ops[0]["payload"]["name"] == "alpha"
         assert ops[0]["status"] == "queued"
 
-        # result 보고 — queued→running claim 후 running→done finish.
+        # 미claim result 보고 → 409 (실행 전 선점 필수).
+        r0 = c.post(result_url, json={"status": "done"}, headers=_bearer(cred))
+        assert r0.status_code == 409
+
+        # claim — queued→running CAS + claim_token 발급.
+        r_claim = c.post(claim_url, json={}, headers=_bearer(cred))
+        assert r_claim.status_code == 200, r_claim.text
+        body = r_claim.json()
+        assert body["status"] == "running"
+        token = body["claim_token"]
+        assert token
+
+        # 재claim은 신선한 running이라 409.
+        r_claim2 = c.post(claim_url, json={}, headers=_bearer(cred))
+        assert r_claim2.status_code == 409
+
+        # 토큰 불일치 result → 409, op는 running 유지.
+        r_bad = c.post(
+            result_url,
+            json={"status": "done", "claim_token": "wrong-token"},
+            headers=_bearer(cred),
+        )
+        assert r_bad.status_code == 409
+        assert store.get_skill_op(op_id)["status"] == "running"
+
+        # result 보고 — running→done finish CAS.
         r2 = c.post(
             result_url,
-            json={"status": "done", "result": {"enabled": True}},
+            json={"status": "done", "claim_token": token, "result": {"enabled": True}},
             headers=_bearer(cred),
         )
         assert r2.status_code == 200, r2.text
@@ -257,8 +283,59 @@ def test_ops_pending_claim_result_cas(api_env) -> None:
         assert r3.json()["status"] == "done"
         assert store.get_skill_op(op_id)["status"] == "done"
 
+        # 종료된 op의 claim은 현재 상태만 반환(토큰 없음).
+        r_claim3 = c.post(claim_url, json={}, headers=_bearer(cred))
+        assert r_claim3.status_code == 200
+        assert r_claim3.json()["status"] == "done"
+        assert "claim_token" not in r_claim3.json()
+
         # pending은 비어 있다.
         assert c.get(PENDING_URL, headers=_bearer(cred)).json()["ops"] == []
+
+
+def test_ops_stale_claim_reclaim_fences_old_token(api_env) -> None:
+    """claim 후 stale 시간이 지나면 재claim 가능 — 이전 토큰의 result는 거부."""
+    store, app = api_env
+    oid, mid, _cid, cred, _op, _vw = _seed(store)
+    op = _create_op(store, oid, mid)
+    op_id = str(op["id"])
+    claim_url = f"/api/v1/connectors/self/skill-ops/{op_id}/claim"
+    result_url = f"/api/v1/connectors/self/skill-ops/{op_id}/result"
+
+    with TestClient(app) as c:
+        r1 = c.post(claim_url, json={}, headers=_bearer(cred))
+        token1 = r1.json()["claim_token"]
+
+        # claimed_at을 stale 임계(15분) 이전으로 되돌린다.
+        old = "2000-01-01T00:00:00+00:00"
+        with store.tx() as conn:
+            conn.execute("UPDATE skill_ops SET claimed_at=? WHERE id=?", (old, op_id))
+
+        # stale running은 pending에 다시 나타나고 재claim된다.
+        ops = c.get(PENDING_URL, headers=_bearer(cred)).json()["ops"]
+        assert any(o["id"] == op_id for o in ops)
+        r2 = c.post(claim_url, json={}, headers=_bearer(cred))
+        assert r2.status_code == 200, r2.text
+        token2 = r2.json()["claim_token"]
+        assert token2 != token1
+
+        # 이전 토큰의 result는 fencing으로 거부된다.
+        r_old = c.post(
+            result_url,
+            json={"status": "done", "claim_token": token1},
+            headers=_bearer(cred),
+        )
+        assert r_old.status_code == 409
+        assert store.get_skill_op(op_id)["status"] == "running"
+
+        # 새 토큰은 정상 finish.
+        r_new = c.post(
+            result_url,
+            json={"status": "done", "claim_token": token2},
+            headers=_bearer(cred),
+        )
+        assert r_new.status_code == 200
+        assert store.get_skill_op(op_id)["status"] == "done"
 
 
 def test_ops_claim_cas_blocks_double_claim(api_env) -> None:
@@ -267,15 +344,27 @@ def test_ops_claim_cas_blocks_double_claim(api_env) -> None:
     op = _create_op(store, oid, mid)
     op_id = str(op["id"])
 
-    # store 레벨 CAS — 첫 claim만 성공.
-    assert store.claim_skill_op(op_id, organization_id=oid, machine_id=mid) is not None
+    # store 레벨 CAS — 첫 claim만 성공, 두 번째는 None.
+    claimed = store.claim_skill_op(op_id, organization_id=oid, machine_id=mid)
+    assert claimed is not None
+    token = str(claimed["claim_token"])
+    assert token
     assert store.claim_skill_op(op_id, organization_id=oid, machine_id=mid) is None
 
     with TestClient(app) as c:
-        # running 상태에서 result 보고는 finish CAS로 바로 전이된다.
+        # running 상태에서 잘못된 토큰의 result는 409 — op 유지.
+        r_bad = c.post(
+            f"/api/v1/connectors/self/skill-ops/{op_id}/result",
+            json={"status": "failed", "error": "boom", "claim_token": "nope"},
+            headers=_bearer(cred),
+        )
+        assert r_bad.status_code == 409
+        assert store.get_skill_op(op_id)["status"] == "running"
+
+        # 올바른 토큰의 result는 finish CAS로 전이된다.
         r = c.post(
             f"/api/v1/connectors/self/skill-ops/{op_id}/result",
-            json={"status": "failed", "error": "boom"},
+            json={"status": "failed", "error": "boom", "claim_token": token},
             headers=_bearer(cred),
         )
         assert r.status_code == 200, r.text
@@ -344,12 +433,25 @@ def test_ops_result_requires_connector_credential(api_env) -> None:
     store, app = api_env
     oid, mid, _cid, cred, op_token, _vw = _seed(store)
     op = _create_op(store, oid, mid)
-    url = f"/api/v1/connectors/self/skill-ops/{op['id']}/result"
+    base = f"/api/v1/connectors/self/skill-ops/{op['id']}"
+    url = f"{base}/result"
     with TestClient(app) as c:
         assert c.get(PENDING_URL).status_code == 401
+        assert c.post(f"{base}/claim", json={}).status_code == 401
         assert c.post(url, json={"status": "done"}).status_code == 401
         assert c.post(url, json={"status": "done"}, headers=_cookie(op_token)).status_code == 401
-        assert c.post(url, json={"status": "done"}, headers=_bearer(cred)).status_code == 200
+        # claim 없이 result → 409.
+        assert c.post(url, json={"status": "done"}, headers=_bearer(cred)).status_code == 409
+        # claim → token → result 정상.
+        r_claim = c.post(f"{base}/claim", json={}, headers=_bearer(cred))
+        assert r_claim.status_code == 200
+        token = r_claim.json()["claim_token"]
+        r = c.post(
+            url,
+            json={"status": "done", "claim_token": token},
+            headers=_bearer(cred),
+        )
+        assert r.status_code == 200
 
 
 # ---------------- GET /api/v1/skills ----------------

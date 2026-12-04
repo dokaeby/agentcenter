@@ -367,6 +367,7 @@ class MigrationStoreMixin:
   created_by TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   claimed_at TEXT,
+  claim_token TEXT NOT NULL DEFAULT '',
   finished_at TEXT
 )""",
         "CREATE INDEX IF NOT EXISTS idx_skill_ops_pending"
@@ -384,6 +385,9 @@ class MigrationStoreMixin:
         try:
             for stmt in self._SKILL_INVENTORY_DDL:
                 self._conn.execute(stmt)
+            # CREATE IF NOT EXISTS는 기존 테이블에 컬럼을 추가하지
+            # 않는다 — claim fencing용 claim_token을 별도 보강한다.
+            self._ensure_columns("skill_ops", {"claim_token": "TEXT NOT NULL DEFAULT ''"})
         except Exception as e:
             logger.warning("skill_inventory tables ensure failed: %s", e)
             return False
