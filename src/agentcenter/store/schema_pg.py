@@ -89,7 +89,12 @@ CREATE TABLE IF NOT EXISTS connectors (
   revoked_at TEXT,
   last_seen_at TEXT,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  -- spec 009 — 수집기 자기보고 상태 스냅샷(실시간 관측 아님).
+  -- collector_status는 최신 상태 JSON, collector_status_at은 서버 수신 시각.
+  agent_version TEXT,
+  collector_status TEXT,
+  collector_status_at TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_connectors_credential ON connectors(credential_hash);
 CREATE INDEX IF NOT EXISTS idx_connectors_machine ON connectors(machine_id);
@@ -98,7 +103,8 @@ CREATE INDEX IF NOT EXISTS idx_connectors_org ON connectors(organization_id);
 CREATE TABLE IF NOT EXISTS connector_enrollments (
   id TEXT PRIMARY KEY,
   organization_id TEXT NOT NULL,
-  machine_id TEXT NOT NULL,
+  -- spec 009 — NULL 허용: 미바인딩 토큰은 enroll 시 머신을 자동 생성한다.
+  machine_id TEXT,
   token_hash TEXT NOT NULL,
   expires_at TEXT NOT NULL,
   consumed_at TEXT,
@@ -708,6 +714,16 @@ CREATE INDEX IF NOT EXISTS idx_skill_actions_connector
   ON skill_actions(connector_id, status, created_at);
 CREATE INDEX IF NOT EXISTS idx_skill_actions_org
   ON skill_actions(organization_id, created_at);
+
+-- collector_configs — 조직 단위 로컬 수집기 설정 문서(spec 009,
+-- schema_sqlite.py와 동일 정의). version은 서버 발급 단조 증가 값.
+CREATE TABLE IF NOT EXISTS collector_configs (
+  organization_id TEXT PRIMARY KEY,
+  config_json TEXT NOT NULL DEFAULT '{}',
+  version INTEGER NOT NULL DEFAULT 1,
+  updated_by TEXT,
+  updated_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,

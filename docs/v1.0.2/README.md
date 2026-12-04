@@ -12,12 +12,13 @@
 
 이 문서 세트는 v1.0.1 설계를 현재 저장소의 실제 구현에 맞춰 갱신한 개발 기준이다.
 v1.0.2의 주요 변경: 단일 컨테이너 Coolify 배포(Dockerfile bash supervisor),
-로컬 도구 수집기 5종(`connector/`), 화면 11개 뷰 확장·i18n·사용량 대시보드,
-커넥터 바인딩 클레임 거부·멱등 claim 자동 해제·감사 마스킹 등 보안 통제 보강,
-백엔드 pytest 809건 + 웹 vitest 223건.
+로컬 도구 수집기 5종(`connector/`) + 통합 수집기 `pc_collector`(spec 009 —
+원클릭 self-enroll·서버 주도 config·상태 보고 채널), 화면 11개 뷰 확장·i18n·
+사용량 대시보드, 커넥터 바인딩 클레임 거부·멱등 claim 자동 해제·감사
+마스킹 등 보안 통제 보강, 백엔드 pytest 809건 + 웹 vitest 223건.
 
 구현 근거는 `src/agentcenter/`, `connector/`, `web/`, `deploy/`, `scripts/`, `tests/`와
-`specs/001`~`008`의 spec·plan·tasks다.
+`specs/001`~`009`의 spec·plan·tasks다.
 
 권장 순서는 기본기획서 → 시스템 상세설계서 → 개발 로드맵 → 기능별 상세설계서 → 상세기획서다.
 코드가 있는 기능은 `구현완료`, 외부 서비스·OS·클라이언트에서 재현하지 않은 조합은 `미검증`으로 쓴다.
@@ -52,7 +53,7 @@ API와 DB의 최종 사실은 현재 코드와 스키마가 우선한다.
 ## 3. 기준 계약과 우선순위
 
 1. 실행 계약은 FastAPI 라우터와 서비스·스토어 구현을 기준으로 한다.
-2. 요구 의도와 추적 ID는 `specs/001`~`008`을 기준으로 한다.
+2. 요구 의도와 추적 ID는 `specs/001`~`009`를 기준으로 한다.
 3. tasks 체크박스가 코드와 다르면 둘을 함께 기록한다.
 4. 실제 플랫폼 지원은 실측 증거가 있을 때만 검증 완료로 승격한다.
 5. 변경 API는 조직 scope, 역할(viewer < approver < operator), CSRF 또는 Bearer 인증과 `Idempotency-Key` 계약을 따른다.
@@ -70,7 +71,7 @@ API와 DB의 최종 사실은 현재 코드와 스키마가 우선한다.
 | 변경 작업 | operations, approvals, commands, write grants | 구현완료 |
 | 충돌·병합 | conflicts 라우터와 conflict/merge 서비스 | 구현완료, tasks 미정리 |
 | 관측 | agents/runs/events/sessions/usage/SSE/ingest 라우터 | 구현완료 |
-| 로컬 수집기 | `connector/{devin,claude_code,codex,gemini,local_agent}_collector.py` + `collector_common.py` + `adapters/` | 구현완료(필드 대조 UNVERIFIED), 쓰기 capability와 무관 |
+| 로컬 수집기 | `connector/{devin,claude_code,codex,gemini,local_agent}_collector.py` + `collector_common.py` + `adapters/` + 통합 수집기 `pc_collector.py`/`pc_config.py`(spec 009: 미바인딩 self-enroll·`collector_configs`·self config/status 채널) | 구현완료(필드 대조 UNVERIFIED), 쓰기 capability와 무관 |
 | 파일럿 운영 | ops, deploy, scripts, runbook | 구현완료, 실환경 일부 미검증 |
 | Skill Radar | radar 수집·분석 API + `features/radar/` + worker 일일 자동 큐잉(06:00 KST) | 구현완료 |
 | 웹 UI | `web/` 11개 뷰 + vitest model 223건 | 구현완료(브라우저 e2e 미구축) |

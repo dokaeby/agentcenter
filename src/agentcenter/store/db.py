@@ -22,7 +22,9 @@ import psycopg
 
 from .catalog import CatalogStoreMixin
 from .catalog_domain import CatalogDomainStoreMixin
+from .collector_config import CollectorConfigStoreMixin
 from .conflict_domain import ConflictDomainStoreMixin
+from .connector_status import ConnectorStatusStoreMixin
 from .identity import IdentityStoreMixin
 from .migrations import MigrationStoreMixin
 from .observability import ObservabilityStoreMixin
@@ -56,6 +58,8 @@ class Store(
     ConflictDomainStoreMixin,
     RadarStoreMixin,
     SkillActionsStoreMixin,
+    CollectorConfigStoreMixin,
+    ConnectorStatusStoreMixin,
 ):
     """동기 store. path가 postgres(ql):// DSN이면 PostgreSQL, 아니면 SQLite 파일."""
 
@@ -151,6 +155,11 @@ class Store(
             2,
             "skill_actions_queue_guards",
             self._migrate_skill_actions_queue_guards,
+        )
+        self._run_migration(
+            3,
+            "collector_foundation",
+            self._migrate_collector_foundation,
         )
 
     @property

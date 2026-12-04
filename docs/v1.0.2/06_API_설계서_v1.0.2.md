@@ -9,6 +9,8 @@
 
 v1.0.1 문서는 spec 006까지의 API 기준이었다. 이 문서는 현재 코드에 존재하는 엔드포인트만 기술한다. spec 007·008 이후 관측 라우터는 `routers/observability/` 패키지(agents·events·manual_agents·runs·sessions·usage), 변경 라우터는 `routers/operations/` 패키지(operations·actions·common)로 분할됐고, 커서·limit 파싱은 `api/pagination.py`의 정규 헬퍼로 통일됐다. `app.py`의 idempotency release middleware는 핸들러 오류 경로에서 `request.state.idempotency_guards`의 pending 멱등 claim을 자동 해제한다.
 
+spec 009 이후 §8에 로컬 PC 수집기 채널(`GET /connectors/self/config`, `GET`·`PUT /collector-config`, `POST /connectors/self/status`, self-enroll)이 추가됐다.
+
 `app.py`의 `security_middleware`가 `/api/*` 전체에 인증을 강제하고(예외: `/api/v1/health`, `/api/v1/auth/*`, `/api/v1/connectors/enroll`), 세션 인증 상태변경 요청에는 Origin/Referer CSRF 검증을 적용한다. 전역 요청 본문 상한은 1MiB, 초과 시 413 `payload_too_large`다.
 
 ## 1. 공통 규약
@@ -43,13 +45,13 @@ v1.0.1 문서는 spec 006까지의 API 기준이었다. 이 문서는 현재 코
 | GET | `/me` | 세션 | `{user:{id,display_name,email}, current_org_id, organizations:[{id,name,role,status}]}` |
 | GET | `/projects` | viewer+ | `?cursor&limit` → `{items:[{id,organization_id,name,status,version,created_at,updated_at}], next_cursor}` |
 | POST | `/projects` | operator+ + Idempotency-Key | `{name}` → 201 프로젝트. 조직은 scope에서 결정 |
-| GET | `/machines` | viewer+ | cursor 페이지 → `{items:[{id,organization_id,name,os,os_version,device_type,project_scope,version,...}]}` |
+| GET | `/machines` | viewer+ | cursor 페이지 → `{items:[{id,organization_id,name,os,os_version,device_type,project_scope,version,...,collector_status_at,staleness}]}` — `collector_status_at`·`staleness`는 spec 009 수집기 상태 요약(§8) |
 | POST | `/machines` | operator+ + Idempotency-Key | `{name,os,os_version,device_type,project_ids[]}` → 201. `project_ids`는 같은 조직 active 프로젝트만 허용, 타 조직 id는 404 |
-| GET | `/machines/{machine_id}` | viewer+ | 머신 상세(조직 밖 404) |
+| GET | `/machines/{machine_id}` | viewer+ | 머신 상세(조직 밖 404) + `collector_status` 스냅샷·`staleness`(spec 009 — §8). connector 없는 머신은 `collector_status: null` |
 | PATCH | `/machines/{machine_id}` | operator+ + Idempotency-Key | `{expected_version, name?, os?, os_version?, device_type?, project_ids?}` → 200. CAS 충돌 409 |
 | GET | `/capabilities` | viewer+ | `?client_family&os&asset_type&action&support_level` → `{items}`. 조직 레코드가 전역(`organization_id=''`) 레코드를 자연키로 덮어씀 |
-| POST | `/connector-enrollments` 발급 | operator+ | `{machine_id}` → 201 `{enrollment_id, machine_id, token, expires_at}`. 토큰 원문은 응답 1회만, DB는 SHA-256 해시. 10분 만료 |
-| POST | `/connectors/enroll` | 등록 토큰(자체 인증) | `{token}` → 200 `{connector_id, machine_id, organization_id, credential, recovery_epoch}`. 토큰 원자 1회 소비 |
+| POST | `/connector-enrollments` 발급 | operator+ | `{machine_id?}` → 201 `{enrollment_id, machine_id\|null, token, expires_at}`. `machine_id` 생략 시 **미바인딩 토큰** — enroll 시 `machine{name,os}`로 머신 자동 생성(spec 009 self-enroll). 토큰 원문은 응답 1회만, DB는 SHA-256 해시. 10분 만료 |
+| POST | `/connectors/enroll` | 등록 토큰(자체 인증) | `{token, machine?:{name,os}}` → 201 `{connector_id, machine_id, organization_id, credential, recovery_epoch}`. 토큰 원자 1회 소비. 미바인딩 토큰은 `machine.name`(1~128자)·`machine.os`(≤64자) 필수 — 누락 시 422 `validation_failed`; 바인딩 토큰은 `machine` 무시 |
 | POST | `/connectors/{connector_id}/revoke` | operator+ + Idempotency-Key | credential 철회 → `{connector_id, revoked, revoked_at}`. 재호출 200 수렴 |
 
 `project_scope`는 검증된 프로젝트 ID 집합(JSON 배열)이다. capability의 `support_level`은 `verified_auto`/`guided`/`manual`/`investigating`/`unsupported` — `verified_auto` 외 자동 쓰기 불가.
@@ -184,7 +186,27 @@ radar 데이터는 전역 큐레이션 데이터로 조직별로 나누지 않�
 | GET | `/radar/repo/{full_name:path}` | `?lang` → `{item}` — `_radar_item_json` 전체 필드 + `readme_excerpt,summaries{ko,en,zh},related_topics,collected_date,snapshot_platform`. 최신 스냅샷 1건만 반환(이력 없음) |
 | POST | `/radar/run` | operator+ + Idempotency-Key. `{platforms?[]}`(생략 시 설정 전체) → 202 `{job_ids[], platforms[]}`. 플랫폼당 `kind='radar_collect'` job 1건 |
 
-## 8. 비기능·검수 메모
+## 8. 로컬 PC 수집기 채널 (spec 009)
+
+구현 위치: `routers/collector_config.py`, `routers/collector_status.py`,
+`services/collector_config.py`, `store/collector_config.py`·
+`store/connector_status.py`. 개인PC 통합 수집기(`connector/pc_collector.py`)가
+사용하는 서버↔수집기 전용 채널이다. self-enroll 확장은 §2 표를 참조한다.
+
+| Method | 경로 | 권한 | 계약 |
+|---|---|---|---|
+| GET | `/connectors/self/config` | connector Bearer(자기 조직) | org collector_config 문서 + version 반환. org 행이 없으면 기본 config(version=1, 전부 enabled)를 반환 — 404가 아님. `_rate_limit_ingest`와 동일 정책 |
+| GET | `/collector-config` | viewer+ | `{version, config, updated_by, updated_at}` — 조직 스코프 조회 |
+| PUT | `/collector-config` | operator+ + Idempotency-Key | `{config}` → 서버가 스키마 검증·정규화 후 저장, version 단조 +1. 범위 클램프(poll/heartbeat 10~3600초, 알 수 없는 소스 키 무시). 감사 `collector_config_updated`(version, changed_keys). 응답 `{version, config, updated_at}` |
+| POST | `/connectors/self/status` | connector Bearer | 상태 스냅샷 본문 ≤64KB → `connectors.collector_status`에 최신본 덮어쓰기(멱등, Idempotency-Key 불요). 응답 `{"ok":true,"received_at"}` |
+
+config 문서 스키마: `{min_agent_version, sources:{claude,codex,gemini,devin,local_agent}, poll_seconds, heartbeat_seconds, skill_actions:{enabled}}` — 알 수 없는 최상위·소스 키는 무시(전방 호환). `sources.<tool>=false`면 해당 소스 엔진 스레드 정지, `skill_actions.enabled=false`면 skill-actions 폴링 중단(큐는 서버에 유지).
+
+status 본문 스키마: `{agent_version, sources:{<tool>:{state,sessions,last_error}}, skill_actions:{pending,running,last_error}, host_label}`. sources 키는 알려진 5종만 저장, `state`는 `active|disabled|error|unknown` 외 값 `unknown` 정규화, `sessions`는 int≥0 또는 null(null 유지 — 0 변환 금지), 문자열 필드 ≤256자. `reported_at`은 서버 수신 시각으로 기록 — 클라이언트 주장 시각은 무시(heartbeat와 동일 원칙). 머신 상세/목록의 `collector_status`·`staleness`(fresh <10분, stale <1시간, 그 외/미보고 none)는 `collector_status_at` 기준으로 계산된다.
+
+수집기 측(`connector/pc_config.py`의 `PcConfigClient`)은 `AGENTCENTER_PC_CONFIG_SECONDS`(기본 300초)마다 self/config를 폴링하고 로컬 스키마로 재검증한 뒤 `state/pc-config.json`에 영속화한다 — 서버 불능 시 마지막 정상본으로 계속 동작(fail-safe)하고, version 증가 감지 시 소스 스레드·주기를 hot-reload한다. `AGENTCENTER_CONFIG_DISABLED=1`이면 채널을 완전히 비활성화한다.
+
+## 9. 비기능·검수 메모
 
 - 권한·테넌트 필터는 목록·상세·SSE·artifact 다운로드·job 결과에 동일 적용. `GET /artifacts/{artifact_id}`와 `/artifacts/{artifact_id}/content`는 viewer+ 조직 scope 하에 sha256 검증된 blob만 반환(공개 직접 URL 없음).
 - 커넥터 credential은 `revoked_at IS NULL` 조건으로 조회 — revoke 즉시 인증 차단. 쓰기 경로(claim/authorize-write/results)는 철회 시 409 `connector_revoked`.

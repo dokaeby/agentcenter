@@ -1423,6 +1423,7 @@ class LocalAgentCollector(CollectorEngine):
         health_seconds: float | None = None,
         activity_enabled: bool | None = None,
         health_probe: Callable[[], dict[str, Any]] | None = None,
+        skill_action_interval: float | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -1464,7 +1465,14 @@ class LocalAgentCollector(CollectorEngine):
         # 실행한다(레포 코드는 절대 실행하지 않음 — connector/skill_actions).
         # AGENTCENTER_SKILL_ACTION_SECONDS 간격(0/none이면 해제), 기본 60s.
         self._skill_action_runner = SkillActionRunner(self.http)
-        self._skill_action_interval = _env_float("AGENTCENTER_SKILL_ACTION_SECONDS", 60.0)
+        # skill_action_interval 명시 시 env(AGENTCENTER_SKILL_ACTION_SECONDS)를
+        # 무시 — 통합 수집기(pc_collector)가 자체 SkillActionLoop로 폴링을
+        # 소유할 때 0을 넘겨 이중 폴링을 끈다(spec 009 US4 T032).
+        self._skill_action_interval = (
+            _env_float("AGENTCENTER_SKILL_ACTION_SECONDS", 60.0)
+            if skill_action_interval is None
+            else skill_action_interval
+        )
         self._last_skill_action_poll = 0.0
         # git clone 최대 120s×대기 액션 수만큼 스캔 루프가 블록되는 것을
         # 막기 위해 실행은 단일 워커 스레드에서 — 이전 폴링이 진행 중이면

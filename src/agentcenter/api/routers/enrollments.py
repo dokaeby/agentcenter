@@ -2,10 +2,14 @@
 
 - POST /api/v1/connector-enrollments: operator+(session/api_key).
   대상 머신을 조직 스코프에서 확인한 뒤 10분 일회용 등록 토큰을 발급한다.
-  토큰 원문은 이 응답 1회에만 포함 — DB에는 SHA-256 해시만 저장된다.
+  machine_id를 생략하면 미바인딩 토큰 — enroll 시 머신이 자동 생성된다
+  (spec 009, contracts/self-enroll.md). 토큰 원문은 이 응답 1회에만
+  포함 — DB에는 SHA-256 해시만 저장된다.
 - POST /api/v1/connectors/enroll: 등록 토큰 자체가 인증 수단 —
   security_middleware와 csrf가 이 경로를 면제한다(app.py·csrf.py).
   토큰은 원자적으로 1회만 소비되고 커넥터 credential 원문도 1회만 반환.
+  미바인딩 토큰은 {token, machine:{name,os}}를 요구한다 — machine.name/os는
+  표시용 메타데이터이며 조직은 토큰의 organization_id만 사용한다.
 
 멱등성 예외(06_API §1.2): 두 엔드포인트 모두 비밀(등록 토큰·자격증명)
 원문을 발급한다. "비밀 발급은 일반 멱등 응답 재생의 예외"이므로
@@ -21,7 +25,11 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from ...services.connectors import enroll_with_token, issue_enrollment
+from ...services.connectors import (
+    EnrollMachineError,
+    enroll_with_token,
+    issue_enrollment,
+)
 from ..deps import org_resource, principal_id, require_org
 
 
@@ -44,7 +52,11 @@ def _parse_json_object(
 def register(app: FastAPI, ctx: Any) -> None:
     @app.post("/api/v1/connector-enrollments")
     async def create_connector_enrollment(request: Request) -> Any:
-        """운영자가 대상 머신에 묶인 일회용 등록 토큰 발급 (10분 만료)."""
+        """운영자가 일회용 등록 토큰 발급 (10분 만료).
+
+        machine_id 제공 시 바인딩 토큰, 생략/null이면 미바인딩 토큰 —
+        enroll 시 클라이언트 보고 machine{name,os}로 머신이 자동 생성된다
+        (contracts/self-enroll.md)."""
         store = request.app.state.store
         scope, denied = require_org(request, ctx, store, min_role="operator")
         if denied is not None:
@@ -56,22 +68,15 @@ def register(app: FastAPI, ctx: Any) -> None:
             return err
         assert payload is not None
         machine_id = str(payload.get("machine_id") or "").strip()
-        if not machine_id:
-            return ctx.err(
-                422,
-                "validation_failed",
-                "machine_id is required",
-                request,
-                details={"field": "machine_id"},
-            )
-        # 대상 머신은 같은 조직 스코프 — 다른 조직 머신은 404.
-        machine = org_resource(store, scope.org_id, "machine", machine_id)
-        if machine is None:
-            return ctx.err(404, "not_found", "machine not found", request)
+        if machine_id:
+            # 대상 머신은 같은 조직 스코프 — 다른 조직 머신은 404.
+            machine = org_resource(store, scope.org_id, "machine", machine_id)
+            if machine is None:
+                return ctx.err(404, "not_found", "machine not found", request)
         token, row = issue_enrollment(
             store,
             scope.org_id,
-            machine_id,
+            machine_id or None,
             created_by=principal_id(scope),
         )
         # 감사 로그에 토큰 원문을 남기지 않는다 — enrollment_id만 기록.
@@ -83,7 +88,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             actor_id=principal_id(scope),
             details={
                 "enrollment_id": row.get("id"),
-                "machine_id": machine_id,
+                "machine_id": row.get("machine_id"),
                 "expires_at": row.get("expires_at"),
             },
         )
@@ -91,7 +96,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             status_code=201,
             content={
                 "enrollment_id": row.get("id"),
-                "machine_id": machine_id,
+                "machine_id": row.get("machine_id"),
                 "token": token,
                 "expires_at": row.get("expires_at"),
             },
@@ -115,9 +120,23 @@ def register(app: FastAPI, ctx: Any) -> None:
                 request,
                 details={"field": "token"},
             )
-        result = enroll_with_token(
-            store, token, settings=request.app.state.settings
-        )
+        # machine 페이로드는 미바인딩 토큰에서만 의미가 있다 — 바인딩
+        # 토큰이면 서비스가 무시한다(계약). 검증 실패는 422 + field.
+        try:
+            result = enroll_with_token(
+                store,
+                token,
+                settings=request.app.state.settings,
+                machine=payload.get("machine"),
+            )
+        except EnrollMachineError as exc:
+            return ctx.err(
+                422,
+                "validation_failed",
+                exc.message,
+                request,
+                details={"field": exc.field},
+            )
         if result is None:
             # 미존재·만료·이미 소비를 구분하지 않는다 — 토큰 오라클 방지.
             return ctx.err(

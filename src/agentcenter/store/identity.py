@@ -326,6 +326,21 @@ class IdentityStoreMixin:
             out.append(d)
         return out
 
+    def get_machine_by_name(self, organization_id: str, name: str) -> dict[str, Any] | None:
+        """조직 내 같은 이름의 머신 조회 — 자동 등록 이름 충돌 접미 판정용.
+
+        machines.name에는 UNIQUE 제약이 없다(표시명일 뿐 식별자는 id) —
+        이 조회는 "같은 표시명이 이미 있는가"만 답한다."""
+        r = self._conn.execute(
+            "SELECT * FROM machines WHERE organization_id=? AND name=?",
+            (organization_id, name),
+        ).fetchone()
+        if not r:
+            return None
+        out = dict(r)
+        out["project_scope"] = _loads_list(out.get("project_scope") or "[]")
+        return out
+
     def update_machine(
         self,
         machine_id: str,
@@ -370,12 +385,15 @@ class IdentityStoreMixin:
     def create_connector_enrollment(
         self,
         organization_id: str,
-        machine_id: str,
+        machine_id: str | None,
         token_hash: str,
         ttl_minutes: int = 10,
         created_by: str = "",
     ) -> dict[str, Any]:
-        """일회용 등록 토큰 행 생성 — token_hash만 저장(원문 미보관)."""
+        """일회용 등록 토큰 행 생성 — token_hash만 저장(원문 미보관).
+
+        machine_id=None이면 미바인딩 토큰 — enroll 시 서버가 머신 행을
+        자동 생성한다(spec 009, contracts/self-enroll.md)."""
         eid = _new_id()
         now = _now()
         exp = now + timedelta(minutes=ttl_minutes)
