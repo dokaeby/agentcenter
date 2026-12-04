@@ -872,7 +872,10 @@ class CustomSource:
                 name=entry.get("name") if isinstance(entry.get("name"), str) else None,
                 color_hex=entry.get("color") if isinstance(entry.get("color"), str) else None,
             )
-            out += single(info, lambda c=cmd: self._run(c))
+            def _body(c: str = cmd) -> tuple[list[UsageWindow], str | None]:
+                return self._run(c)
+
+            out += single(info, _body)
         return out
 
     def _entries(self) -> list[Any]:

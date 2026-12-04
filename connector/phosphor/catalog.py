@@ -365,7 +365,11 @@ class Detector:
             f"{self.home}/bin",
         ]
         seen: set[str] = set()
-        self.search_path = [d for d in dirs if d and not (d in seen or seen.add(d))]
+        self.search_path = []
+        for d in dirs:
+            if d and d not in seen:
+                seen.add(d)
+                self.search_path.append(d)
         self.app_dirs = ["/Applications", f"{self.home}/Applications", "/Applications/Setapp"]
 
     def evidence(self, provider_spec: ProviderSpec) -> str | None:
