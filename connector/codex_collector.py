@@ -73,7 +73,7 @@ from connector.collector_common import (
 
 logger = logging.getLogger("agentcenter.codex_collector")
 
-_CODEX_HEAD_BYTES = 64 * 1024
+_CODEX_HEAD_BYTES = 256 * 1024
 _CODEX_TAIL_BYTES = 256 * 1024
 
 _CODEX_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -208,11 +208,11 @@ def _codex_title_entry(entry: dict) -> str:
     return ""
 
 
-def _codex_tokens(entries: Iterable[dict]) -> tuple[int | None, int | None]:
+def _codex_tokens(entries: Iterable[dict]) -> tuple[int | None, int | None, int | None]:
     """event_msg/token_count의 total_token_usage — 누적값이라 마지막 것을 취한다.
 
     head+tail을 시간순으로 넘기면 tail의 최신 이벤트가 마지막에 온다."""
-    tokens_in = tokens_out = None
+    tokens_in = tokens_out = tokens_cached = None
     for e in entries:
         if e.get("type") != "event_msg":
             continue
@@ -225,17 +225,178 @@ def _codex_tokens(entries: Iterable[dict]) -> tuple[int | None, int | None]:
             continue
         i = _usage_int(total.get("input_tokens"))
         o = _usage_int(total.get("output_tokens"))
+        cached = _usage_int(total.get("cached_input_tokens"))
         if i is not None:
             tokens_in = i
         if o is not None:
             tokens_out = o
-    return tokens_in, tokens_out
+        if cached is not None:
+            tokens_cached = cached
+    return tokens_in, tokens_out, tokens_cached
+
+
+def _scan_rollout(
+    path: Path, now: float, *, check_alive: bool = True
+) -> tuple[SessionSnapshot | None, float]:
+    """rollout jsonl/.zst 1개를 파싱해 (snapshot|None, mtime) 반환.
+
+    None은 스킵 대상(생존 창 밖·AgentCenter probe·판독 불가)이다.
+    check_alive=False면 catalog 조인용으로 mtime과 무관하게 파싱한다."""
+    mtime = _mtime(path)
+    if check_alive and not _alive(mtime, now):
+        return None, mtime
+    if path.name.endswith(".zst"):
+        head, tail = _zstd_edges(path, _CODEX_HEAD_BYTES, _CODEX_TAIL_BYTES)
+    else:
+        head, tail = _read_edges(path, _CODEX_HEAD_BYTES, _CODEX_TAIL_BYTES)
+    head_entries, tail_entries = _codex_entries(head, tail)
+    # claude와 동일 — head+tail 모두 사용해 중간 구간 엔트리 누락 방지.
+    entries = head_entries + tail_entries
+
+    project = ""
+    title = ""
+    model = ""
+    requested_model = ""
+    is_agentcenter_probe = any(
+        _codex_title_entry(entry).startswith("AgentCenter demo health check.")
+        for entry in head_entries + tail_entries
+    )
+    for e in head_entries:
+        p = _payload(e)
+        if e.get("type") == "session_meta":
+            cwd = p.get("cwd")
+            if isinstance(cwd, str) and cwd:
+                project = Path(cwd).name
+        # 모델은 turn_context/world_state/session_meta 어느 엔트리에든 올 수 있다
+        for container in (p, p.get("state") if isinstance(p.get("state"), dict) else {}):
+            mv = container.get("model") if isinstance(container, dict) else None
+            if isinstance(mv, str) and mv:
+                model = mv
+        candidate_title = _codex_title_entry(e)
+        if not title:
+            title = candidate_title
+    if is_agentcenter_probe:
+        # App Server 전용 점검 수집기가 같은 턴의 사용량을 보고한다.
+        # 파일 수집기가 다시 투영하면 별도 Run으로 이중 집계된다.
+        return None, mtime
+    if not project:
+        # sessions/YYYY/MM/DD 구조 — 날짜 디렉터리를 건너뛰고
+        # 프로젝트명에 가까운 조상을 사용 (없으면 "")
+        for anc in path.parents:
+            n = anc.name
+            if not n or n.startswith(".") or n == "sessions":
+                break
+            if re.fullmatch(r"\d{4}|\d{2}", n):
+                continue
+            project = n
+            break
+
+    # 마지막 의미 payload 기준 상태 판정
+    # (name, call_id) — output은 call_id가 일치하는 call만 제거한다.
+    # call_id 없는 output은 가장 최근 call과 짝지어 제거 (FIFO 가정).
+    pending_calls: list[tuple[str, str]] = []
+    doing = ""
+    saw_task_complete = False
+    last_signal = ""  # assistant | call | output | task_complete
+    requests = 0
+    tool_calls = 0
+    for e in entries:
+        etype = e.get("type")
+        p = _payload(e)
+        ptype = p.get("type")
+        # 모델/요청/도구 집계 — head+tail 스캔 범위 내 best-effort
+        if not model:
+            for container in (
+                p,
+                p.get("state") if isinstance(p.get("state"), dict) else {},
+            ):
+                mv = container.get("model") if isinstance(container, dict) else None
+                if isinstance(mv, str) and mv:
+                    model = mv
+        if etype == "event_msg":
+            if ptype == "token_count":
+                requests += 1
+            elif ptype == "thread_settings_applied":
+                # 요청 모델 — thread_settings.model은 -m/설정값이 반영된
+                # 적용값이다(turn_context의 model은 관측/해석 모델).
+                # 세션 중 /model 변경이 있으면 마지막 값을 취한다.
+                ts = p.get("thread_settings")
+                if isinstance(ts, dict):
+                    rm = ts.get("model")
+                    if isinstance(rm, str) and rm:
+                        requested_model = rm
+        elif etype == "response_item" and ptype in (
+            "function_call",
+            "custom_tool_call",
+            "local_shell_call",
+        ):
+            tool_calls += 1
+        if etype == "event_msg" and ptype == "task_complete":
+            saw_task_complete = True
+            last_signal = "task_complete"
+            continue
+        if etype != "response_item":
+            continue
+        if ptype == "message":
+            role = p.get("role")
+            text = _clip(_codex_text(p), 80)
+            if role == "assistant" and text:
+                doing = text
+                last_signal = "assistant"
+            elif role == "user" and not title:
+                title = _clip(text, 60)
+        elif ptype in ("function_call", "custom_tool_call", "local_shell_call"):
+            pending_calls.append((str(p.get("name") or "tool"), str(p.get("call_id") or "")))
+            last_signal = "call"
+        elif isinstance(ptype, str) and ptype.endswith("_output"):
+            cid = str(p.get("call_id") or "")
+            if cid:
+                pending_calls = [c for c in pending_calls if c[1] != cid]
+            elif pending_calls:
+                pending_calls.pop()
+            last_signal = "output"
+
+    pending_call = pending_calls[-1][0] if pending_calls else ""
+    decision = bool(pending_call) and _is_decision_tool(pending_call) and last_signal == "call"
+    if decision:
+        status = "decision"
+    elif saw_task_complete and last_signal == "task_complete":
+        status = "rest"
+    else:
+        status = _base_status(mtime, now)
+
+    tokens_in = tokens_out = tokens_cached = None
+    try:
+        tokens_in, tokens_out, tokens_cached = _codex_tokens(head_entries + tail_entries)
+    except Exception as e:
+        logger.debug("codex token scan failed %s: %s", path, e)
+
+    return (
+        SessionSnapshot(
+            session_key=_codex_session_key(path.name),
+            project=project,
+            title=title,
+            status=status,
+            doing=doing or pending_call,
+            model=model,
+            requested_model=requested_model,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            tokens_cached=tokens_cached,
+            event_at=_iso(mtime),
+            path=str(path),
+            requests=requests or None,
+            tool_calls=tool_calls or None,
+        ),
+        mtime,
+    )
 
 
 def scan_codex(root: Path, now: float, *, max_sessions: int = 50) -> list[SessionSnapshot]:
     """root = ~/.codex/sessions 디렉터리."""
     states: list[SessionSnapshot] = []
     key_mtimes: dict[str, float] = {}  # session_key → 파일 mtime (catalog 병합용)
+    rollout_by_key: dict[str, Path] = {}  # session_key → rollout 경로 (catalog 조인용)
     if not root.is_dir():
         return states
     paths = sorted(
@@ -244,140 +405,18 @@ def scan_codex(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessio
         if p.is_file() and (p.name.endswith(".jsonl") or p.name.endswith(".jsonl.zst"))
     )
     for path in paths:
-        mtime = _mtime(path)
-        if not _alive(mtime, now):
-            continue
-        if path.name.endswith(".zst"):
-            head, tail = _zstd_edges(path, _CODEX_HEAD_BYTES, _CODEX_TAIL_BYTES)
-        else:
-            head, tail = _read_edges(path, _CODEX_HEAD_BYTES, _CODEX_TAIL_BYTES)
-        head_entries, tail_entries = _codex_entries(head, tail)
-        # claude와 동일 — head+tail 모두 사용해 중간 구간 엔트리 누락 방지.
-        entries = head_entries + tail_entries
-
-        project = ""
-        title = ""
-        model = ""
-        for e in head_entries:
-            p = _payload(e)
-            if e.get("type") == "session_meta":
-                cwd = p.get("cwd")
-                if isinstance(cwd, str) and cwd:
-                    project = Path(cwd).name
-            # 모델은 turn_context/world_state/session_meta 어느 엔트리에든 올 수 있다
-            for container in (p, p.get("state") if isinstance(p.get("state"), dict) else {}):
-                mv = container.get("model") if isinstance(container, dict) else None
-                if isinstance(mv, str) and mv:
-                    model = mv
-            if not title:
-                title = _codex_title_entry(e)
-        if not project:
-            # sessions/YYYY/MM/DD 구조 — 날짜 디렉터리를 건너뛰고
-            # 프로젝트명에 가까운 조상을 사용 (없으면 "")
-            for anc in path.parents:
-                n = anc.name
-                if not n or n.startswith(".") or n == "sessions":
-                    break
-                if re.fullmatch(r"\d{4}|\d{2}", n):
-                    continue
-                project = n
-                break
-
-        # 마지막 의미 payload 기준 상태 판정
-        # (name, call_id) — output은 call_id가 일치하는 call만 제거한다.
-        # call_id 없는 output은 가장 최근 call과 짝지어 제거 (FIFO 가정).
-        pending_calls: list[tuple[str, str]] = []
-        doing = ""
-        saw_task_complete = False
-        last_signal = ""  # assistant | call | output | task_complete
-        requests = 0
-        tool_calls = 0
-        for e in entries:
-            etype = e.get("type")
-            p = _payload(e)
-            ptype = p.get("type")
-            # 모델/요청/도구 집계 — head+tail 스캔 범위 내 best-effort
-            if not model:
-                for container in (
-                    p,
-                    p.get("state") if isinstance(p.get("state"), dict) else {},
-                ):
-                    mv = container.get("model") if isinstance(container, dict) else None
-                    if isinstance(mv, str) and mv:
-                        model = mv
-            if etype == "event_msg":
-                if ptype == "token_count":
-                    requests += 1
-            elif etype == "response_item" and ptype in (
-                "function_call",
-                "custom_tool_call",
-                "local_shell_call",
-            ):
-                tool_calls += 1
-            if etype == "event_msg" and ptype == "task_complete":
-                saw_task_complete = True
-                last_signal = "task_complete"
-                continue
-            if etype != "response_item":
-                continue
-            if ptype == "message":
-                role = p.get("role")
-                text = _clip(_codex_text(p), 80)
-                if role == "assistant" and text:
-                    doing = text
-                    last_signal = "assistant"
-                elif role == "user" and not title:
-                    title = _clip(text, 60)
-            elif ptype in ("function_call", "custom_tool_call", "local_shell_call"):
-                pending_calls.append((str(p.get("name") or "tool"), str(p.get("call_id") or "")))
-                last_signal = "call"
-            elif isinstance(ptype, str) and ptype.endswith("_output"):
-                cid = str(p.get("call_id") or "")
-                if cid:
-                    pending_calls = [c for c in pending_calls if c[1] != cid]
-                elif pending_calls:
-                    pending_calls.pop()
-                last_signal = "output"
-
-        pending_call = pending_calls[-1][0] if pending_calls else ""
-        decision = bool(pending_call) and _is_decision_tool(pending_call) and last_signal == "call"
-        if decision:
-            status = "decision"
-        elif saw_task_complete and last_signal == "task_complete":
-            status = "rest"
-        else:
-            status = _base_status(mtime, now)
-
-        tokens_in = tokens_out = None
-        try:
-            tokens_in, tokens_out = _codex_tokens(head_entries + tail_entries)
-        except Exception as e:
-            logger.debug("codex token scan failed %s: %s", path, e)
-
         skey = _codex_session_key(path.name)
+        rollout_by_key.setdefault(skey, path)
+        snap, mtime = _scan_rollout(path, now)
         key_mtimes[skey] = mtime
-        states.append(
-            SessionSnapshot(
-                session_key=skey,
-                project=project,
-                title=title,
-                status=status,
-                doing=doing or pending_call,
-                model=model,
-                tokens_in=tokens_in,
-                tokens_out=tokens_out,
-                event_at=_iso(mtime),
-                path=str(path),
-                requests=requests or None,
-                tool_calls=tool_calls or None,
-            )
-        )
+        if snap is not None:
+            states.append(snap)
 
     # 데스크톱/앱 서버 스레드 — ~/.codex/sqlite/codex.db (local_thread_catalog)
     # rollout jsonl과 thread_id가 같으면 rollout 쪽을 우선한다.
     by_key = {s.session_key: s for s in states}
     db_path = root.parent / "sqlite" / "codex.db"
-    states.extend(_codex_catalog_sessions(db_path, by_key, key_mtimes, now))
+    states.extend(_codex_catalog_sessions(db_path, by_key, key_mtimes, now, rollout_by_key))
 
     # 최근 활동순 상한 — rollout 다수 + catalog 합산 결과를 자른다.
     if max_sessions > 0 and len(states) > max_sessions:
@@ -397,12 +436,15 @@ def _codex_catalog_sessions(
     by_key: dict[str, SessionSnapshot],
     key_mtimes: dict[str, float],
     now: float,
+    rollout_by_key: dict[str, Path] | None = None,
 ) -> list[SessionSnapshot]:
     """codex.db local_thread_catalog — Codex 데스크톱/IDE(chatgpt, vscode) 스레드.
 
     rollout과 thread_id가 겹치면 상태만 갱신한다 — catalog의
     source_recency_at이 rollout mtime보다 최신이면 recency를 끌어올려
-    긴 도구 실행 중 rest로 떨어지는 것을 막는다."""
+    긴 도구 실행 중 rest로 떨어지는 것을 막는다.
+    catalog에 대응 rollout이 없으면 thread_id로 rollout 파일을 찾아
+    모델·토큰·상태를 보강한다(catalog 스키마에는 해당 컬럼이 없다)."""
     states: list[SessionSnapshot] = []
     if not db_path.is_file():
         return states
@@ -446,6 +488,23 @@ def _codex_catalog_sessions(
         if recency_f <= 0 or (now - recency_f) > ENDED_SECONDS:
             continue
         project = Path(cwd).name if isinstance(cwd, str) and cwd else str(source_kind or "")
+        # catalog 행은 모델·토큰이 없다 — thread_id로 rollout을 찾아 보강.
+        # rollout이 없거나 probe/판독 불가면 기존처럼 제목·프로젝트만 보낸다.
+        rollout_path = (rollout_by_key or {}).get(thread_id)
+        if rollout_path is not None:
+            snap, rmtime = _scan_rollout(rollout_path, now, check_alive=False)
+            if snap is not None:
+                eff = max(rmtime, recency_f)
+                if snap.status != "decision":
+                    snap.status = _base_status(eff, now)
+                snap.event_at = _iso(eff)
+                if not snap.title:
+                    snap.title = _clip(str(title or ""), 60)
+                if not snap.project:
+                    snap.project = project
+                key_mtimes[thread_id] = eff
+                states.append(snap)
+                continue
         states.append(
             SessionSnapshot(
                 session_key=thread_id,

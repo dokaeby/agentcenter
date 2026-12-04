@@ -12,7 +12,10 @@
 
 from __future__ import annotations
 
+import json
+import os
 import secrets
+from pathlib import Path
 from typing import Any
 
 import pytest  # noqa: E402
@@ -242,6 +245,106 @@ def test_events_batch_run_projection_end_to_end(env) -> None:
         evs = re_.json()["items"]
         assert len(evs) == 2
         assert evs[0]["event_id"] == "p2"  # receive_cursor DESC
+
+
+def test_codex_verified_turn_replay_preserves_observed_fields(env) -> None:
+    """실제 Codex 검증 기록의 계량값을 수신 API와 Run 조회에 대조한다."""
+    store, app, _ = env
+    org, user = _org_user(store, org_name="Codex verification", role="viewer", sub="codex-check")
+    machine = store.create_machine(str(org["id"]), "windows-demo", os="windows")
+    _connector(store, str(org["id"]), str(machine["id"]))
+    token = _session_token(store, str(user["id"]), str(org["id"]))
+    source_time = "2026-12-03T03:44:19Z"
+    external_run_id = "20261203T034419Z-fd281df6"
+    common = {"session_id": external_run_id, "run_id": external_run_id,
+              "occurred_at": source_time, "source_epoch": "codex-verification"}
+    state = _event("codex-state", source_sequence=1, **common,
+                   payload={"client_name": "codex", "status": "completed",
+                            "requested_model": "gpt-6.2-sol",
+                            "response_model": "gpt-6.2-sol", "evidence": "observed"})
+    usage = _event("codex-usage", etype="usage_reported", source_sequence=2,
+                   **common, payload={"client_name": "codex", "usage": {
+                       "input_tokens": 19205, "output_tokens": 5,
+                       "cached_tokens": 15488}})
+
+    with TestClient(app) as client:
+        result = client.post("/api/v1/events/batch", json=_batch([state, usage]),
+                             headers={**_auth(), "Idempotency-Key": "codex-replay-1"})
+        assert result.status_code == 200, result.text
+        assert [item["status"] for item in result.json()["results"]] == ["accepted", "accepted"]
+        runs = client.get("/api/v1/runs", headers={"Cookie": f"{SESSION_COOKIE}={token}"})
+        assert runs.status_code == 200, runs.text
+        assert len(runs.json()["items"]) == 1
+        run_id = runs.json()["items"][0]["id"]
+        detail = client.get(f"/api/v1/runs/{run_id}",
+                            headers={"Cookie": f"{SESSION_COOKIE}={token}"})
+        assert detail.status_code == 200, detail.text
+        body = detail.json()
+        assert body["run"]["requested_model"] == body["run"]["response_model"] == "gpt-6.2-sol"
+        assert body["run"]["status"] == "completed"
+        assert body["agent"]["client_name"] == "codex"
+        assert body["agent"]["machine_id"] == str(machine["id"])
+        assert len(body["usage"]) == 1
+        assert (body["usage"][0]["input_tokens"], body["usage"][0]["output_tokens"],
+                body["usage"][0]["cached_tokens"]) == (19205, 5, 15488)
+        assert all(event["occurred_at"].startswith("2026-12-03T03:44:19")
+                   for event in body["history"])
+
+
+def test_codex_live_turn_evidence_reaches_run_view(env) -> None:
+    """실제 App Server 턴 증거 파일을 API에 전송해 모델·토큰을 대조한다."""
+    evidence_path = os.environ.get("AGENTCENTER_CODEX_EVIDENCE_PATH")
+    if not evidence_path:
+        pytest.skip("live Codex evidence path is not configured")
+    evidence = json.loads(Path(evidence_path).read_text(encoding="utf-8"))
+    assert evidence["status"] == "completed"
+    assert evidence["requested_model"] == evidence["observed_model"]
+    usage = evidence["usage"]["last"]
+    assert usage["inputTokens"] + usage["outputTokens"] == usage["totalTokens"]
+
+    store, app, _ = env
+    org, user = _org_user(
+        store, org_name="Live Codex verification", role="viewer", sub="live-codex"
+    )
+    machine = store.create_machine(str(org["id"]), "windows-demo", os="windows")
+    _connector(store, str(org["id"]), str(machine["id"]))
+    token = _session_token(store, str(user["id"]), str(org["id"]))
+    source_at = evidence.get("source_at") or evidence["observed_at"]
+    common = {"session_id": evidence["thread_id"], "run_id": evidence["turn_id"],
+              "occurred_at": source_at, "source_epoch": evidence["thread_id"]}
+    state = _event(f"{evidence['turn_id']}-state", source_sequence=1, **common,
+                   payload={"client_name": "codex", "status": evidence["status"],
+                            "requested_model": evidence["requested_model"],
+                            "response_model": evidence["observed_model"],
+                            "evidence": "observed"})
+    usage_event = _event(f"{evidence['turn_id']}-usage", etype="usage_reported",
+                         source_sequence=2, **common,
+                         payload={"client_name": "codex", "usage": {
+                             "input_tokens": usage["inputTokens"],
+                             "output_tokens": usage["outputTokens"],
+                             "cached_tokens": usage["cachedInputTokens"]}})
+    with TestClient(app) as client:
+        accepted = client.post("/api/v1/events/batch", json=_batch([state, usage_event]),
+                               headers={**_auth(), "Idempotency-Key": evidence["turn_id"]})
+        assert accepted.status_code == 200, accepted.text
+        assert [row["status"] for row in accepted.json()["results"]] == ["accepted", "accepted"]
+        runs = client.get("/api/v1/runs", headers={"Cookie": f"{SESSION_COOKIE}={token}"})
+        assert len(runs.json()["items"]) == 1
+        run_id = runs.json()["items"][0]["id"]
+        detail = client.get(f"/api/v1/runs/{run_id}",
+                            headers={"Cookie": f"{SESSION_COOKIE}={token}"})
+        assert detail.status_code == 200, detail.text
+        body = detail.json()
+        assert body["run"]["status"] == evidence["status"]
+        assert body["run"]["requested_model"] == evidence["requested_model"]
+        assert body["run"]["response_model"] == evidence["observed_model"]
+        assert body["usage"][0]["input_tokens"] == usage["inputTokens"]
+        assert body["usage"][0]["output_tokens"] == usage["outputTokens"]
+        assert body["usage"][0]["cached_tokens"] == usage["cachedInputTokens"]
+        assert body["history"][0]["occurred_at"].startswith(source_at[:19])
+        assert all(event["received_at"] for event in body["history"])
+        assert all(event["received_at"] != event["occurred_at"]
+                   for event in body["history"])
 
 
 def test_sessions_list_viewer_scoped(env) -> None:

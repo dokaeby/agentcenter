@@ -266,6 +266,7 @@ class SessionSnapshot:
     requested_model: str = ""  # 요청 모델 (선택 출처)
     tokens_in: int | None = None  # 누적 입력 토큰 (수집 불가 시 None)
     tokens_out: int | None = None
+    tokens_cached: int | None = None
     requests: int | None = None
     tool_calls: int | None = None
     event_at: str = ""  # ISO timestamp (파일 mtime/last_activity_at 기준)
@@ -293,6 +294,7 @@ class SessionTrack:
     # 마지막으로 관측/emit된 누적값 — usage_reported 델타 계산 기준
     tokens_in: int | None = None
     tokens_out: int | None = None
+    tokens_cached: int | None = None
     requests: int | None = None
     tool_calls: int | None = None
     # ended 이벤트 재구성용 마지막 스냅샷
@@ -311,6 +313,7 @@ class SessionTrack:
             "ended": self.ended,
             "tokens_in": self.tokens_in,
             "tokens_out": self.tokens_out,
+            "tokens_cached": self.tokens_cached,
             "requests": self.requests,
             "tool_calls": self.tool_calls,
             "title": self.title,
@@ -333,6 +336,7 @@ class SessionTrack:
             ended=bool(d.get("ended")),
             tokens_in=_i(d.get("tokens_in")),
             tokens_out=_i(d.get("tokens_out")),
+            tokens_cached=_i(d.get("tokens_cached")),
             requests=_i(d.get("requests")),
             tool_calls=_i(d.get("tool_calls")),
             title=str(d.get("title") or ""),
@@ -913,14 +917,18 @@ class CollectorEngine:
             if st.tokens_in is not None and st.tokens_out is not None:
                 prev_in = tr.tokens_in if tr.tokens_in is not None else 0
                 prev_out = tr.tokens_out if tr.tokens_out is not None else 0
+                prev_cached = tr.tokens_cached if tr.tokens_cached is not None else 0
                 cur_in = st.tokens_in or 0
                 cur_out = st.tokens_out or 0
-                if cur_in > prev_in or cur_out > prev_out:
+                cur_cached = st.tokens_cached if st.tokens_cached is not None else 0
+                if cur_in > prev_in or cur_out > prev_out or cur_cached > prev_cached:
                     usage: dict[str, Any] = {}
                     if cur_in > prev_in:
                         usage["input_tokens"] = cur_in - prev_in
                     if cur_out > prev_out:
                         usage["output_tokens"] = cur_out - prev_out
+                    if st.tokens_cached is not None and cur_cached > prev_cached:
+                        usage["cached_tokens"] = cur_cached - prev_cached
                     if (
                         st.requests is not None
                         and tr.requests is not None
@@ -954,6 +962,7 @@ class CollectorEngine:
                     "ended": False,  # 재등장 세션의 ended 추적 리셋
                     "tokens_in": st.tokens_in,
                     "tokens_out": st.tokens_out,
+                    "tokens_cached": st.tokens_cached,
                     "requests": st.requests,
                     "tool_calls": st.tool_calls,
                     "title": st.title,

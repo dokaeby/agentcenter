@@ -76,18 +76,31 @@ def _output(call_id: str = "call_1") -> dict:
     }
 
 
-def _token_count(i: int, o: int) -> dict:
+def _token_count(i: int, o: int, cached: int | None = None) -> dict:
+    usage = {"input_tokens": i, "output_tokens": o}
+    if cached is not None:
+        usage["cached_input_tokens"] = cached
     return {
         "type": "event_msg",
         "payload": {
             "type": "token_count",
-            "info": {"total_token_usage": {"input_tokens": i, "output_tokens": o}},
+            "info": {"total_token_usage": usage},
         },
     }
 
 
 def _task_complete() -> dict:
     return {"type": "event_msg", "payload": {"type": "task_complete"}}
+
+
+def _thread_settings(model: str) -> dict:
+    return {
+        "type": "event_msg",
+        "payload": {
+            "type": "thread_settings_applied",
+            "thread_settings": {"model": model},
+        },
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -119,6 +132,43 @@ def test_scan_basic(tmp_path):
     assert s.tokens_in == 130  # 누적 마지막 값
     assert s.tokens_out == 55
     assert s.requests == 2
+
+
+def test_scan_requested_model_from_thread_settings(tmp_path):
+    """thread_settings_applied.thread_settings.model이 requested_model이 된다.
+    turn_context의 model(관측)과 구분되며 세션 중 변경 시 마지막 값을 취한다."""
+    root = tmp_path / "sessions"
+    _write_rollout(
+        root,
+        [
+            _meta(model="gpt-6.2-sol"),  # 관측 모델
+            _thread_settings("gpt-6.1-sol"),
+            _thread_settings("gpt-6-luna"),  # /model 변경 — 마지막 값
+            _msg("user", "hi"),
+        ],
+    )
+    states = scan_codex(root, NOW)
+    s = states[0]
+    assert s.requested_model == "gpt-6-luna"
+    assert s.model == "gpt-6.2-sol"
+
+
+def test_scan_requested_model_empty_without_settings(tmp_path):
+    root = tmp_path / "sessions"
+    _write_rollout(root, [_meta(), _msg("user", "hi")])
+    states = scan_codex(root, NOW)
+    assert states[0].requested_model == ""
+
+
+def test_scan_skips_agentcenter_probe_to_avoid_double_count(tmp_path):
+    root = tmp_path / "sessions"
+    _write_rollout(
+        root,
+        [_meta(), _msg("user", "# AGENTS.md instructions"),
+         _msg("user", "AgentCenter demo health check. Reply with OK."),
+         _token_count(100, 5)],
+    )
+    assert scan_codex(root, NOW) == []
 
 
 def test_scan_stale_skipped(tmp_path):
@@ -253,6 +303,79 @@ def test_catalog_merge_and_recency_boost(tmp_path):
     assert "thread-old" not in by_key
 
 
+def test_catalog_join_fills_fields_from_stale_rollout(tmp_path):
+    """catalog 행에 대응하는 rollout이 생존 창 밖이어도 thread_id로 조인해
+    모델·토큰·상태를 보강한다 (catalog 스키마에는 해당 컬럼이 없다)."""
+    root = tmp_path / "sessions"
+    # rollout mtime이 ENDED_SECONDS 밖 — scan_codex 본루프에서는 제외된다
+    _write_rollout(
+        root,
+        [
+            _meta(model="gpt-6.2-sol"),
+            _msg("user", "joined task"),
+            _msg("assistant", "working on it"),
+            _token_count(500, 60, 400),
+        ],
+        mtime=NOW - 700,
+    )
+    dbdir = tmp_path / "sqlite"
+    dbdir.mkdir()
+    db = dbdir / "codex.db"
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE local_thread_catalog (thread_id TEXT, display_title TEXT,"
+        " cwd TEXT, source_kind TEXT, source_recency_at REAL, missing_candidate INTEGER)"
+    )
+    con.execute(
+        "INSERT INTO local_thread_catalog VALUES (?,?,?,?,?,0)",
+        (UUID, "catalog title", "/repo/other", "vscode", NOW - 5),
+    )
+    con.commit()
+    con.close()
+
+    states = scan_codex(root, NOW)
+    assert len(states) == 1
+    s = states[0]
+    assert s.session_key == UUID
+    assert s.model == "gpt-6.2-sol"
+    assert s.tokens_in == 500
+    assert s.tokens_out == 60
+    assert s.tokens_cached == 400
+    assert s.title == "joined task"
+    assert s.project == "proj"
+    assert s.doing == "working on it"
+    # catalog recency(NOW-5)가 rollout mtime(NOW-700)보다 최신 → working
+    assert s.status == "working"
+
+
+def test_catalog_row_without_rollout_stays_bare(tmp_path):
+    """rollout이 없는 catalog 행은 기존처럼 제목·프로젝트만 보낸다."""
+    root = tmp_path / "sessions"
+    root.mkdir(parents=True)
+    dbdir = tmp_path / "sqlite"
+    dbdir.mkdir()
+    db = dbdir / "codex.db"
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE local_thread_catalog (thread_id TEXT, display_title TEXT,"
+        " cwd TEXT, source_kind TEXT, source_recency_at REAL, missing_candidate INTEGER)"
+    )
+    con.execute(
+        "INSERT INTO local_thread_catalog VALUES (?,?,?,?,?,0)",
+        ("thread-orphan", "orphan", "/repo/orphan", "chatgpt", NOW - 3),
+    )
+    con.commit()
+    con.close()
+
+    states = scan_codex(root, NOW)
+    assert len(states) == 1
+    s = states[0]
+    assert s.session_key == "thread-orphan"
+    assert s.title == "orphan"
+    assert s.model == ""
+    assert s.tokens_in is None
+
+
 def test_catalog_corrupt_db_degrades(tmp_path):
     root = tmp_path / "sessions"
     root.mkdir(parents=True)
@@ -270,9 +393,9 @@ def test_helpers():
     assert _codex_text({}) == ""
     assert _codex_title_entry(_msg("user", "title here")) == "title here"
     assert _codex_title_entry(_msg("assistant", "no")) == ""
-    entries = [_token_count(1, 1), _token_count(5, 9)]
-    assert _codex_tokens(entries) == (5, 9)
-    assert _codex_tokens([_meta()]) == (None, None)
+    entries = [_token_count(1, 1, 0), _token_count(5, 9, 3)]
+    assert _codex_tokens(entries) == (5, 9, 3)
+    assert _codex_tokens([_meta()]) == (None, None, None)
 
 
 # ---------------------------------------------------------------------------
@@ -322,12 +445,12 @@ def _types(events):
     return [e["type"] for e in events]
 
 
-def _sess_entries(i: int = 100, o: int = 40):
+def _sess_entries(i: int = 100, o: int = 40, cached: int | None = None):
     return [
         _meta(),
         _msg("user", "hello task"),
         _msg("assistant", "working"),
-        _token_count(i, o),
+        _token_count(i, o, cached),
     ]
 
 
@@ -399,6 +522,18 @@ def test_cycle_usage_delta_only(tmp_path):
     # 델타만 — 130-100=30, 70-50=20
     assert u["input_tokens"] == 30
     assert u["output_tokens"] == 20
+
+
+def test_cycle_reports_cached_tokens_after_existing_state(tmp_path):
+    http = FakeHTTP()
+    collector, root, _ = _collector(tmp_path, http)
+    _write_rollout(root, _sess_entries(100, 5))
+    collector.cycle()
+    _write_rollout(root, _sess_entries(100, 5, 40))
+    counts = collector.cycle()
+    assert counts["usage"] == 1
+    usage_events = [event for event in http.batches[-1] if event["type"] == "usage_reported"]
+    assert usage_events[0]["payload"]["usage"] == {"cached_tokens": 40}
 
 
 def test_cycle_session_ended_once_and_reappear(tmp_path):
