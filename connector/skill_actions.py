@@ -26,6 +26,7 @@ import subprocess
 import tarfile
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
@@ -52,6 +53,13 @@ _REPO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 _GIT_TIMEOUT = 120.0
 _HTTP_TIMEOUT = 30.0
 _TARBALL_MAX_BYTES = 64 * 1024 * 1024
+_TARBALL_MAX_MEMBERS = 20_000
+# 압축 해제 후/clone 후 트리 상한 — gzip bomb·거대 레포로 인한 디스크
+# 고갈 방지. _check_tree_limits(clone/tarball)와 _copy_tree(설치 복사)가
+# 같은 상한을 공유한다. .git은 카운트에서 제외한다(설치 대상이 아니며
+# depth-1 clone의 객체는 작업 트리와 크기가 비례한다).
+_TREE_MAX_FILES = 20_000
+_TREE_MAX_BYTES = 256 * 1024 * 1024
 _FILE_MAX_BYTES = 256 * 1024
 _SCAN_MAX_FILES = 500
 _FINDINGS_MAX = 200
@@ -100,13 +108,14 @@ def default_skills_dir() -> Path:
 
 
 def resolve_skills_dir(action: dict[str, Any]) -> Path:
-    """액션의 skills_dir(없으면 기본값) → 절대 경로. 상대 경로·'..'는 거부.
+    """스킬 설치 루트 — AGENTCENTER_SKILLS_DIR 또는 기본값만 사용한다.
 
-    반환값은 resolve()된 정규 경로 — '..' 세그먼트는 resolve 전에 문자열
-    단계에서 차단한다(경로 정규화로 조용히 collapse되는 것을 허용하지 않기
-    위해)."""
-    raw = str(action.get("skills_dir") or "").strip()
-    base = Path(raw).expanduser() if raw else default_skills_dir()
+    구형 서버가 액션 dict에 실어 보낼 수 있는 ``skills_dir`` 키는 완전히
+    무시한다 — 설치 경로는 서버 요청이 아니라 이 머신의 환경 설정만이
+    결정해야 임의 경로 쓰기를 막을 수 있다. '..' 세그먼트는 resolve 전에
+    문자열 단계에서 차단하고, 반환값은 resolve()된 정규 경로다."""
+    del action  # skills_dir 등 액션 필드는 경로 결정에 사용하지 않는다
+    base = default_skills_dir()
     if ".." in str(base).split("/"):
         raise SkillActionError("skills_dir must not contain '..'")
     resolved = base.resolve()
@@ -137,11 +146,55 @@ def _git_available() -> str | None:
     return shutil.which("git")
 
 
-def _fetch_via_git(repo: str, dest: Path) -> Path | None:
-    """git clone --depth 1 → clone 루트 반환. 실패 시 None."""
+def _check_tree_limits(root: Path) -> None:
+    """압축 해제/clone 결과 트리의 파일 수·총 바이트 상한 검사.
+
+    스트리밍 os.walk로 순회해 전체 목록을 메모리에 올리지 않는다.
+    심볼릭 링크는 따라가지 않고 lstat 크기만 더한다. .git 디렉터리는
+    설치 대상이 아니므로 제외한다. 상한 초과 시 SkillActionError."""
+    files = 0
+    total = 0
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = [d for d in dirnames if d != ".git"]
+        for name in filenames:
+            files += 1
+            if files > _TREE_MAX_FILES:
+                raise SkillActionError("repo tree exceeds file count limit")
+            try:
+                total += os.lstat(os.path.join(dirpath, name)).st_size
+            except OSError:
+                continue
+            if total > _TREE_MAX_BYTES:
+                raise SkillActionError("repo tree exceeds size limit")
+
+
+def _git_head_sha(git: str, root: Path) -> str | None:
+    """clone된 트리의 HEAD 커밋 sha — best-effort, 실패 시 None."""
+    try:
+        proc = subprocess.run(  # noqa: S603 - 고정 argv, 경로는 내부 생성
+            [git, "-C", str(root), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=_GIT_TIMEOUT,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    sha = proc.stdout.strip().lower()
+    return sha if re.fullmatch(r"[0-9a-f]{4,64}", sha) else None
+
+
+def _fetch_via_git(repo: str, dest: Path) -> tuple[Path | None, str | None]:
+    """git clone --depth 1 → (clone 루트, HEAD sha). 실패 시 (None, None).
+
+    clone 성공 후 _check_tree_limits로 디스크 고갈을 차단한다 —
+    상한 초과는 폴백 사유가 아니라 즉시 실패(같은 내용의 tarball도
+    같은 상한에 걸린다)."""
     git = _git_available()
     if not git:
-        return None
+        return None, None
     url = f"{_GITHUB_BASE}/{repo}.git"
     env = dict(os.environ)
     env["GIT_TERMINAL_PROMPT"] = "0"  # 자격증명 프롬프트 hang 방지
@@ -157,11 +210,16 @@ def _fetch_via_git(repo: str, dest: Path) -> Path | None:
         )
     except (OSError, subprocess.SubprocessError) as e:
         logger.info("git clone failed for %s: %s", repo, type(e).__name__)
-        return None
+        return None, None
     if proc.returncode != 0:
         logger.info("git clone exited %d for %s", proc.returncode, repo)
-        return None
-    return dest
+        return None, None
+    try:
+        _check_tree_limits(dest)
+    except SkillActionError:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise
+    return dest, _git_head_sha(git, dest)
 
 
 def _http_get(url: str, *, max_bytes: int) -> tuple[int, bytes] | None:
@@ -198,45 +256,99 @@ def _default_branch(repo: str) -> str | None:
     return branch if re.match(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$", branch) else None
 
 
-def _fetch_via_tarball(repo: str, dest: Path) -> Path | None:
-    """codeload tar.gz 다운로드 → 안전 해제(filter='data')."""
-    branch = _default_branch(repo)
-    if branch is None:
-        return None
-    url = f"https://codeload.github.com/{repo}/tar.gz/refs/heads/{branch}"
-    got = _http_get(url, max_bytes=_TARBALL_MAX_BYTES)
-    if got is None or got[0] != 200 or not got[1]:
+def _branch_commit_sha(repo: str, branch: str) -> str | None:
+    """api.github.com 브랜치 엔드포인트에서 commit.sha 조회 — best-effort.
+
+    tarball 경로는 .git이 없으므로 fetch 시점에 sha를 미리 확보해야
+    commit_sha 검증이 가능하다. 브랜치명은 _default_branch의 문자셋
+    검증을 통과한 값만 들어오지만 URL 경로에는 어차피 인용한다."""
+    encoded = urllib.parse.quote(branch, safe="")
+    got = _http_get(
+        f"https://api.github.com/repos/{repo}/branches/{encoded}",
+        max_bytes=256 * 1024,
+    )
+    if got is None or got[0] != 200:
         return None
     try:
+        meta = json.loads(got[1].decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    sha = str((meta.get("commit") or {}).get("sha") or "").strip().lower()
+    return sha if re.fullmatch(r"[0-9a-f]{4,64}", sha) else None
+
+
+def _fetch_via_tarball(repo: str, dest: Path) -> tuple[Path | None, str | None]:
+    """codeload tar.gz 다운로드 → 안전 해제(filter='data').
+
+    멤버 수·압축 해제 크기를 추출 전에 검사해 gzip bomb를 차단하고,
+    추출 후 _check_tree_limits로 실측 상한을 한 번 더 확인한다.
+    반환은 (스킬 루트 후보, 브랜치 commit sha) — sha는 추출 전에
+    api.github.com에서 확보한다(.git이 없으므로 사후 조회 불가)."""
+    branch = _default_branch(repo)
+    if branch is None:
+        return None, None
+    sha = _branch_commit_sha(repo, branch)
+    branch_enc = urllib.parse.quote(branch, safe="")
+    url = f"https://codeload.github.com/{repo}/tar.gz/refs/heads/{branch_enc}"
+    got = _http_get(url, max_bytes=_TARBALL_MAX_BYTES)
+    if got is None or got[0] != 200 or not got[1]:
+        return None, None
+    try:
         with tarfile.open(fileobj=io.BytesIO(got[1]), mode="r:gz") as tf:
+            # 멤버를 상한까지만 모은다 — 초과 시 추출 없이 실패.
+            members: list[tarfile.TarInfo] = []
+            total_size = 0
+            for m in tf:
+                members.append(m)
+                total_size += m.size
+                if len(members) > _TARBALL_MAX_MEMBERS or total_size > _TREE_MAX_BYTES:
+                    raise SkillActionError("tarball exceeds member/size limits")
             # filter='data' — 심볼릭 링크/절대경로/.. 멤버를 거부하는
             # Python 3.12+ 안전 해제기.
-            tf.extractall(dest, filter="data")
-    except (tarfile.TarError, OSError):
-        return None
+            tf.extractall(dest, members=members, filter="data")
+    except SkillActionError:
+        raise
+    except (tarfile.TarError, OSError) as e:
+        logger.info("tarball extract failed for %s: %s", repo, type(e).__name__)
+        return None, None
     # tarball은 repo-branch/ 단일 최상위 디렉터리로 풀린다.
     children = [p for p in dest.iterdir() if p.is_dir()]
-    if len(children) == 1:
-        return children[0]
-    return dest
+    root = children[0] if len(children) == 1 else dest
+    try:
+        _check_tree_limits(root)
+    except SkillActionError:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise
+    return root, sha
 
 
-def fetch_repo(repo: str, dest: Path) -> Path:
-    """레포를 dest 아래에 가져와다 — 반환은 스킬 루트 후보 디렉터리.
+def fetch_repo_with_sha(repo: str, dest: Path) -> tuple[Path, str | None]:
+    """레포를 dest 아래에 가져와다 — 반환은 (스킬 루트 후보, commit sha).
 
-    git clone 우선, 실패 시 tarball 폴백. 어느 쪽도 없으면 SkillActionError."""
+    git clone 우선, 실패 시 tarball 폴백. 어느 쪽도 없으면 SkillActionError.
+    sha는 clone이면 HEAD rev-parse, tarball이면 fetch 시점의 브랜치
+    commit.sha — 둘 다 best-effort라 None일 수 있다."""
     dest.mkdir(parents=True, exist_ok=True)
-    root = _fetch_via_git(repo, dest / "repo")
+    root, sha = _fetch_via_git(repo, dest / "repo")
     if root is not None:
-        return root
-    root = _fetch_via_tarball(repo, dest)
+        return root, sha
+    root, sha = _fetch_via_tarball(repo, dest)
     if root is not None:
-        return root
+        return root, sha
     raise SkillActionError("failed to fetch repo (git clone and tarball both failed)")
 
 
+def fetch_repo(repo: str, dest: Path) -> Path:
+    """fetch_repo_with_sha의 경로만 반환하는 호환 래퍼."""
+    return fetch_repo_with_sha(repo, dest)[0]
+
+
 def find_skill_root(repo_root: Path) -> Path:
-    """SKILL.md를 포함하는 디렉터리 — 없으면 스킬 구조가 아니라고 실패."""
+    """SKILL.md를 포함하는 디렉터리 — 없으면 스킬 구조가 아니라고 실패.
+
+    심볼릭 링크 디렉터리는 절대 따라가지 않는다 — 레포가 ``x -> /home/...``
+    링크를 심어 로컬 파일이 스킬로 선택·복사되는 경로 이탈을 차단한다.
+    SKILL.md 자체가 심볼릭 링크인 경우도 인정하지 않는다."""
     candidates: list[tuple[int, Path]] = []
 
     def _walk(d: Path, depth: int) -> None:
@@ -246,39 +358,88 @@ def find_skill_root(repo_root: Path) -> Path:
             children = list(d.iterdir())
         except OSError:
             return
-        if any(c.name == "SKILL.md" and c.is_file() for c in children):
+        if any(c.name == "SKILL.md" and c.is_file() and not c.is_symlink() for c in children):
             candidates.append((depth, d))
             return  # 가장 얕은 SKILL.md만 — 하위 중복 탐색 불필요
         for c in children:
-            if c.is_dir() and c.name not in (".git", "node_modules"):
+            if c.is_dir() and not c.is_symlink() and c.name not in (".git", "node_modules"):
                 _walk(c, depth + 1)
 
     _walk(repo_root, 0)
     if not candidates:
         raise SkillActionError("repo does not contain SKILL.md — not a skill repo")
     candidates.sort(key=lambda t: t[0])
-    return candidates[0][1]
+    skill_root = candidates[0][1]
+    # 최종 방어선 — 선택된 루트의 실경로가 repo 루트 밖이면 거부한다.
+    try:
+        inside = skill_root.resolve().is_relative_to(repo_root.resolve())
+    except OSError:
+        inside = False
+    if not inside:
+        raise SkillActionError("skill root escapes repo root")
+    return skill_root
 
 
-def _copy_tree(src: Path, dst: Path) -> int:
+def _copy_tree(
+    src: Path,
+    dst: Path,
+    *,
+    max_files: int | None = None,
+    max_bytes: int | None = None,
+) -> int:
     """디렉터리 복사 — 심볼릭 링크는 링크 자체를 복사하지 않고 건너뛴다
-    (설치 대상에 외부 경로 링크가 심어지는 것을 방지)."""
+    (설치 대상에 외부 경로 링크가 심어지는 것을 방지).
+
+    src 루트 자체가 심볼릭 링크면 거부하고, 파일 수·바이트가 상한을
+    넘는 순간 중단한다(스테이징 디렉터리는 호출부 TemporaryDirectory가
+    정리한다). 상한 기본값은 호출 시점의 모듈 상수를 읽는다."""
+    if src.is_symlink():
+        raise SkillActionError("skill root must not be a symlink")
+    file_cap = _TREE_MAX_FILES if max_files is None else max_files
+    byte_cap = _TREE_MAX_BYTES if max_bytes is None else max_bytes
     count = 0
+    total = 0
     dst.mkdir(parents=True, exist_ok=True)
-    for item in src.rglob("*"):
-        rel = item.relative_to(src)
-        if ".git" in rel.parts:
-            continue
-        target = dst / rel
-        if item.is_symlink():
-            continue
-        if item.is_dir():
-            target.mkdir(parents=True, exist_ok=True)
-        elif item.is_file():
+    for dirpath, dirnames, filenames in os.walk(src, followlinks=False):
+        dirnames[:] = [d for d in dirnames if d != ".git"]
+        rel_dir = Path(dirpath).relative_to(src)
+        for name in filenames:
+            item = Path(dirpath) / name
+            rel = rel_dir / name
+            if name == ".git":  # 서브모듈 gitfile도 제외(기존 동작 유지)
+                continue
+            if item.is_symlink() or not item.is_file():
+                continue
+            try:
+                size = item.stat().st_size
+            except OSError:
+                continue
+            if count + 1 > file_cap or total + size > byte_cap:
+                raise SkillActionError("skill tree exceeds copy limits")
+            target = dst / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(item, target)
             count += 1
+            total += size
     return count
+
+
+_SHA_RE = re.compile(r"[0-9a-f]{4,64}")
+
+
+def _verify_commit_sha(action: dict[str, Any], resolved_sha: str | None) -> None:
+    """액션의 commit_sha(단축 sha 허용)와 fetch 시점 sha의 prefix 일치 검증.
+
+    scan↔install TOCTOU 방지 — 서버가 스캔한 커밋과 다른 코드가
+    설치/재스캔되지 않게 한다. sha를 확인할 수 없으면 검증 불가로 실패."""
+    expected = str(action.get("commit_sha") or "").strip().lower()
+    if not expected:
+        return
+    if resolved_sha is None or not _SHA_RE.fullmatch(resolved_sha.lower()):
+        raise SkillActionError("could not resolve commit sha for verification")
+    resolved = resolved_sha.lower()
+    if not (resolved.startswith(expected) or expected.startswith(resolved)):
+        raise SkillActionError("commit sha mismatch")
 
 
 def install_skill(action: dict[str, Any]) -> dict[str, Any]:
@@ -286,16 +447,17 @@ def install_skill(action: dict[str, Any]) -> dict[str, Any]:
 
     스테이징은 skills_dir 안의 임시 디렉터리에서 하고 os.replace로
     원자 교체한다 — 같은 파일시스템이 보장되고, 실패 시 기존 설치를
-    건드리지 않는다."""
+    건드리지 않는다. 결과의 경로 필드는 skills_dir 기준 상대 경로만
+    보고한다(로컬 절대 경로 비노출)."""
     repo = sanitize_repo_name(str(action.get("repo_full_name") or ""))
     skills_dir = resolve_skills_dir(action)
     skills_dir.mkdir(parents=True, exist_ok=True)
     target = _skills_target(skills_dir, repo)
-    skill_root = Path("")
     files = 0
     with tempfile.TemporaryDirectory(prefix=".skill-install-", dir=skills_dir) as td:
         tdp = Path(td)
-        fetched = fetch_repo(repo, tdp / "src")
+        fetched, commit_sha = fetch_repo_with_sha(repo, tdp / "src")
+        _verify_commit_sha(action, commit_sha)
         skill_root = find_skill_root(fetched)
         staging = tdp / "staged"
         files = _copy_tree(skill_root, staging)
@@ -307,11 +469,16 @@ def install_skill(action: dict[str, Any]) -> dict[str, Any]:
             else:
                 shutil.rmtree(target)
         os.replace(staging, target)
+    try:
+        skill_root_rel = skill_root.relative_to(fetched).as_posix()
+    except (ValueError, OSError):
+        skill_root_rel = "."
     return {
         "repo": repo,
-        "installed_to": str(target),
+        "installed_to": target.name,  # skills_dir 기준 상대 경로
         "files": files,
-        "skill_root": str(skill_root),
+        "skill_root": skill_root_rel,
+        "commit_sha": commit_sha,
     }
 
 
@@ -326,12 +493,12 @@ def delete_skill(action: dict[str, Any]) -> dict[str, Any]:
     if resolved_target.parent != skills_dir:
         raise SkillActionError("delete target escapes skills_dir")
     if not target.exists() and not target.is_symlink():
-        return {"repo": repo, "deleted": False, "path": str(target)}
+        return {"repo": repo, "deleted": False, "path": target.name}
     if target.is_symlink() or target.is_file():
         target.unlink()
     else:
         shutil.rmtree(target)
-    return {"repo": repo, "deleted": True, "path": str(target)}
+    return {"repo": repo, "deleted": True, "path": target.name}
 
 
 # ---------------------------------------------------------------------------
@@ -441,29 +608,36 @@ _SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "b
 
 
 def _iter_scan_files(root: Path) -> list[Path]:
-    """스캔 대상 텍스트 파일 — 크기·개수 상한, 바이너리/심볼릭링크 제외."""
+    """스캔 대상 텍스트 파일 — 크기·개수 상한, 바이너리/심볼릭링크 제외.
+
+    os.walk 스트리밍으로 순회한다 — rglob+sorted는 상한 도달 전 전체
+    트리를 메모리에 materialize하므로 대형 레포에서 메모리 고갈이
+    가능했다. 반환 리스트 자체는 _SCAN_MAX_FILES로 bound된다."""
     out: list[Path] = []
-    for p in sorted(root.rglob("*")):
-        if len(out) >= _SCAN_MAX_FILES:
-            break
-        if not p.is_file() or p.is_symlink():
-            continue
-        if any(part in _SKIP_DIRS for part in p.relative_to(root).parts[:-1]):
-            continue
-        if p.suffix.lower() not in _TEXT_EXTS and p.name.lower() not in (
-            "skill.md",
-            "dockerfile",
-            "makefile",
-            ".env",
-            ".gitignore",
-        ):
-            continue
-        try:
-            if p.stat().st_size > _FILE_MAX_BYTES:
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        # 건너뛸 디렉터리는 탐색 자체를 prune한다(심볼릭 링크 디렉터리는
+        # followlinks=False로 이미 미추적).
+        dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
+        for name in sorted(filenames):
+            if len(out) >= _SCAN_MAX_FILES:
+                return out
+            p = Path(dirpath) / name
+            if p.is_symlink() or not p.is_file():
                 continue
-        except OSError:
-            continue
-        out.append(p)
+            if p.suffix.lower() not in _TEXT_EXTS and p.name.lower() not in (
+                "skill.md",
+                "dockerfile",
+                "makefile",
+                ".env",
+                ".gitignore",
+            ):
+                continue
+            try:
+                if p.stat().st_size > _FILE_MAX_BYTES:
+                    continue
+            except OSError:
+                continue
+            out.append(p)
     return out
 
 
@@ -574,7 +748,11 @@ def scan_text_files(root: Path) -> dict[str, Any]:
 
 
 def scan_skill(action: dict[str, Any]) -> dict[str, Any]:
-    """설치본이 있으면 그것을, 없으면 임시 fetch본을 스캔한다(실행 없음)."""
+    """설치본이 있으면 그것을, 없으면 임시 fetch본을 스캔한다(실행 없음).
+
+    fetch 경로는 commit sha를 함께 확보해 결과 details에 기록하고,
+    액션이 commit_sha를 요구하면 fetch 시점 sha와 prefix 일치 검증한다
+    (scan↔install TOCTOU 방지)."""
     repo = sanitize_repo_name(str(action.get("repo_full_name") or ""))
     skills_dir = resolve_skills_dir(action)
     installed = _skills_target(skills_dir, repo)
@@ -582,14 +760,17 @@ def scan_skill(action: dict[str, Any]) -> dict[str, Any]:
         result = scan_text_files(installed)
         result["source"] = "installed"
         result["repo"] = repo
+        result["commit_sha"] = None  # 설치본에는 .git이 없어 sha를 알 수 없다
         return result
     # 미설치 — 스테이징 fetch 후 스캔하고 즉시 폐기.
     with tempfile.TemporaryDirectory(prefix="skill-scan-") as td:
-        fetched = fetch_repo(repo, Path(td))
+        fetched, commit_sha = fetch_repo_with_sha(repo, Path(td))
+        _verify_commit_sha(action, commit_sha)
         skill_root = find_skill_root(fetched)
         result = scan_text_files(skill_root)
         result["source"] = "fetched"
         result["repo"] = repo
+        result["commit_sha"] = commit_sha
         return result
 
 
@@ -615,12 +796,13 @@ class SkillActionRunner:
         self,
         http: Any,
         *,
-        skills_dir: Path | None = None,
         executors: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] | None = None,
     ) -> None:
         self._http = http
-        self._skills_dir = skills_dir
         self._executors = executors if executors is not None else _EXECUTORS
+        # claim_token 미제공 경고는 러너당 1회만 — 구형 서버와의 폴링
+        # 스팸을 막는다.
+        self._warned_missing_claim_token = False
 
     def _post(self, path: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any] | None]:
         post = getattr(self._http, "post_json", None)
@@ -664,12 +846,18 @@ class SkillActionRunner:
 
     def _run_one(self, item: dict[str, Any], action_id: str) -> bool:
         action = dict(item)
-        if self._skills_dir is not None and not str(action.get("skills_dir") or ""):
-            action["skills_dir"] = str(self._skills_dir)
+        # claim_token — pending 아이템 또는 claim 응답에 실려 오는
+        # 일회성 토큰. result POST에 그대로 되돌려 서버가 claim과
+        # 결과 보고의 결합을 검증한다. 구형 서버는 보내지 않을 수
+        # 있으므로 없으면 생략하고 경고는 1회만 남긴다.
+        claim_token = str(item.get("claim_token") or "").strip()
         # claim — CAS. 이미 다른 실행자가 잡았으면 건너뛴다.
         status, body = self._post(f"/api/v1/connectors/self/skill-actions/{action_id}/claim", {})
         if status != 200 or not isinstance(body, dict):
             return False
+        token = str(body.get("claim_token") or "").strip()
+        if token:
+            claim_token = token
         kind = str(action.get("action") or "")
         logger.info(
             "skill action claimed id=%s action=%s repo=%s",
@@ -690,6 +878,15 @@ class SkillActionRunner:
                 logger.warning("skill action %s crashed: %s", kind, type(e).__name__)
                 fin_status, result, error = "failed", {}, f"execution error: {type(e).__name__}"
         payload = {"status": fin_status, "result": result}
+        if claim_token:
+            payload["claim_token"] = claim_token
+        elif not self._warned_missing_claim_token:
+            self._warned_missing_claim_token = True
+            logger.warning(
+                "skill action claim_token missing — server may be running an "
+                "old version; result will be posted without it (id=%s)",
+                action_id,
+            )
         if error:
             payload["error"] = _clip(error, 500)
         status, _body = self._post(
