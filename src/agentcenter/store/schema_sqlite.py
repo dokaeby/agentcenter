@@ -104,17 +104,23 @@ CREATE TABLE IF NOT EXISTS connectors (
   revoked_at TEXT,
   last_seen_at TEXT,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  -- spec 009 — 수집기 자기보고 상태 스냅샷(실시간 관측 아님).
+  -- collector_status는 최신 상태 JSON, collector_status_at은 서버 수신 시각.
+  agent_version TEXT,
+  collector_status TEXT,
+  collector_status_at TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_connectors_credential ON connectors(credential_hash);
 CREATE INDEX IF NOT EXISTS idx_connectors_machine ON connectors(machine_id);
 CREATE INDEX IF NOT EXISTS idx_connectors_org ON connectors(organization_id);
 
 -- 커넥터 등록 — 일회 소비 CAS, 만료 기본안 10분(07 §3)
+-- machine_id NULL = 미바인딩 토큰 — enroll 시 머신을 자동 생성한다(spec 009).
 CREATE TABLE IF NOT EXISTS connector_enrollments (
   id TEXT PRIMARY KEY,
   organization_id TEXT NOT NULL,
-  machine_id TEXT NOT NULL,
+  machine_id TEXT,
   token_hash TEXT NOT NULL,
   expires_at TEXT NOT NULL,
   consumed_at TEXT,
@@ -758,6 +764,18 @@ CREATE INDEX IF NOT EXISTS idx_skill_actions_connector
   ON skill_actions(connector_id, status, created_at);
 CREATE INDEX IF NOT EXISTS idx_skill_actions_org
   ON skill_actions(organization_id, created_at);
+
+-- collector_configs — 조직 단위 로컬 수집기 설정 문서(spec 009).
+-- config_json 스키마는 services/collector_config.py가 검증·기본값을 채운다.
+-- version은 서버가 발급하는 단조 증가 값(매 PUT마다 +1), updated_by는
+-- 마지막 수정자 principal_id다.
+CREATE TABLE IF NOT EXISTS collector_configs (
+  organization_id TEXT PRIMARY KEY,
+  config_json TEXT NOT NULL DEFAULT '{}',
+  version INTEGER NOT NULL DEFAULT 1,
+  updated_by TEXT,
+  updated_at TEXT NOT NULL
+);
 
 -- 마이그레이션 bookkeeping — jobMate와 동일 패턴
 CREATE TABLE IF NOT EXISTS schema_migrations (

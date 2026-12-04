@@ -143,9 +143,7 @@ class MigrationStoreMixin:
                         " WHERE id=? AND rollback_source_target_id=''",
                         (source, target_id),
                     )
-            logger.info(
-                "rollback_source_target_id backfilled rows=%d", len(best)
-            )
+            logger.info("rollback_source_target_id backfilled rows=%d", len(best))
         except Exception as e:
             logger.warning("rollback_source_target_id backfill failed: %s", e)
 
@@ -212,6 +210,102 @@ class MigrationStoreMixin:
             )
         except Exception as e:
             logger.warning("skill_actions active dedupe index failed: %s", e)
+            return False
+        return True
+
+    def _migrate_collector_foundation(self) -> bool:
+        """spec 009 — connectors 상태 컬럼 3종 + enrollments.machine_id NULL 허용.
+
+        connectors.agent_version/collector_status/collector_status_at은
+        _ensure_columns로 보강한다(신규 DB는 SCHEMA가 전체 컬럼을 만든다).
+
+        connector_enrollments.machine_id의 NOT NULL 완화는 방언별로 다르다:
+        - PostgreSQL은 ALTER COLUMN ... DROP NOT NULL 한 문장으로 충분하다.
+        - SQLite는 컬럼 nullability를 ALTER할 수 없어 테이블 리빌드
+          (신규 테이블 생성 → 복사 → 구 테이블 drop → rename → 인덱스 재생성)가
+          필요하다. 단일 tx로 묶어 중간 실패 시 롤백되게 하고, notnull 플래그가
+          이미 0이면 재실행하지 않는다(멱등)."""
+        tables = self._existing_tables()
+        if "connectors" in tables:
+            self._ensure_columns(
+                "connectors",
+                {
+                    "agent_version": "TEXT",
+                    "collector_status": "TEXT",
+                    "collector_status_at": "TEXT",
+                },
+            )
+        if "connector_enrollments" not in tables:
+            return True
+        if self._pg:
+            try:
+                row = self._conn.execute(
+                    "SELECT is_nullable FROM information_schema.columns"
+                    " WHERE table_name='connector_enrollments'"
+                    " AND column_name='machine_id'"
+                    " AND table_schema = current_schema()",
+                ).fetchone()
+            except Exception as e:
+                logger.warning("enrollments machine_id nullability check failed: %s", e)
+                return False
+            if row is None or str(row["is_nullable"]).upper() == "YES":
+                return True
+            try:
+                self._conn.execute(
+                    "ALTER TABLE connector_enrollments ALTER COLUMN machine_id DROP NOT NULL"
+                )
+                logger.info("connector_enrollments.machine_id set nullable (pg)")
+            except Exception as e:
+                logger.warning("enrollments machine_id DROP NOT NULL failed: %s", e)
+                return False
+            return True
+        # SQLite — PRAGMA table_info의 notnull 플래그로 완화 필요 여부를 판정.
+        try:
+            info = self._conn.execute("PRAGMA table_info(connector_enrollments)").fetchall()
+        except Exception as e:
+            logger.warning("enrollments table_info failed: %s", e)
+            return False
+        col = next((r for r in info if r["name"] == "machine_id"), None)
+        if col is None or not col["notnull"]:
+            return True
+        try:
+            with self.tx() as c:
+                # 리빌드 대상 컬럼 순서는 SCHEMA의 connector_enrollments와
+                # 동일하게 유지한다 — machine_id만 NULL 허용으로 바뀐다.
+                c.execute(
+                    "CREATE TABLE connector_enrollments_new ("
+                    "id TEXT PRIMARY KEY,"
+                    "organization_id TEXT NOT NULL,"
+                    "machine_id TEXT,"
+                    "token_hash TEXT NOT NULL,"
+                    "expires_at TEXT NOT NULL,"
+                    "consumed_at TEXT,"
+                    "created_by TEXT NOT NULL DEFAULT '',"
+                    "created_at TEXT NOT NULL)"
+                )
+                c.execute(
+                    "INSERT INTO connector_enrollments_new"
+                    "(id,organization_id,machine_id,token_hash,expires_at,"
+                    "consumed_at,created_by,created_at)"
+                    " SELECT id,organization_id,machine_id,token_hash,expires_at,"
+                    "consumed_at,created_by,created_at"
+                    " FROM connector_enrollments"
+                )
+                # 구 테이블 drop이 부속 인덱스(idx_connector_enrollments_*)도
+                # 함께 지우므로, rename 후 동일 이름으로 재생성한다.
+                c.execute("DROP TABLE connector_enrollments")
+                c.execute("ALTER TABLE connector_enrollments_new RENAME TO connector_enrollments")
+                c.execute(
+                    "CREATE UNIQUE INDEX idx_connector_enrollments_token"
+                    " ON connector_enrollments(token_hash)"
+                )
+                c.execute(
+                    "CREATE INDEX idx_connector_enrollments_machine"
+                    " ON connector_enrollments(machine_id)"
+                )
+            logger.info("connector_enrollments.machine_id set nullable (sqlite rebuild)")
+        except Exception as e:
+            logger.warning("enrollments machine_id rebuild failed: %s", e)
             return False
         return True
 
