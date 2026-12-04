@@ -1,0 +1,211 @@
+#!/bin/sh
+# agentcenter pc_collector 원클릭 설치 스크립트 (macOS/Linux).
+#
+# 사용:
+#   scripts/install-collector.sh --server https://agentcenter.example.com --token <enrollment-token>
+#   scripts/install-collector.sh --server URL --token TOK --dir ~/.agentcenter/pc-collector
+#   scripts/install-collector.sh --uninstall
+#   scripts/install-collector.sh --status
+#
+# 동작: 저장소 shallow clone → python3.12+ 확인 → POST /connectors/enroll로
+# credential 발급 → ~/.agentcenter/pc-collector/{collector.env,run.sh,state/}
+# 생성 → OS별 백그라운드 데몬 등록(launchd/systemd --user) → 기동.
+#
+# 토큰은 enrollment token(10분·일회용) — 관리자가 관제센터에서 발급.
+# 자격증명 원문은 collector.env(0600)에만 저장되고 로그에 남지 않는다.
+
+set -eu
+
+SERVER=""
+TOKEN=""
+DIR=""
+UNINSTALL=0
+STATUS=0
+REPO_URL="${AGENTCENTER_REPO_URL:-https://github.com/dokaeby/agentcenter.git}"
+BRANCH="${AGENTCENTER_REPO_BRANCH:-develop}"
+
+die() { echo "error: $*" >&2; exit 1; }
+info() { echo "==> $*"; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --server) SERVER="$2"; shift 2 ;;
+    --token) TOKEN="$2"; shift 2 ;;
+    --dir) DIR="$2"; shift 2 ;;
+    --repo) REPO_URL="$2"; shift 2 ;;
+    --branch) BRANCH="$2"; shift 2 ;;
+    --uninstall) UNINSTALL=1; shift ;;
+    --status) STATUS=1; shift ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    *) die "unknown arg: $1" ;;
+  esac
+done
+
+if [ "$UNINSTALL" = 1 ]; then
+  [ -n "$DIR" ] || DIR="$HOME/.agentcenter/pc-collector"
+  case "$(uname -s)" in
+    Darwin)
+      launchctl bootout "gui/$(id -u)/com.agentcenter.pc-collector" 2>/dev/null || true
+      rm -f "$HOME/Library/LaunchAgents/com.agentcenter.pc-collector.plist"
+      ;;
+    Linux)
+      systemctl --user disable --now agentcenter-pc-collector.service 2>/dev/null || true
+      rm -f "$HOME/.config/systemd/user/agentcenter-pc-collector.service"
+      ;;
+  esac
+  info "uninstalled (files kept: $DIR — remove manually to purge)"
+  exit 0
+fi
+
+if [ "$STATUS" = 1 ]; then
+  [ -n "$DIR" ] || DIR="$HOME/.agentcenter/pc-collector"
+  ENV_FILE="$DIR/collector.env"
+  [ -f "$ENV_FILE" ] || die "not installed (no $ENV_FILE)"
+  set -a; . "$ENV_FILE"; set +a
+  PY=""
+  for c in python3.13 python3.12 python3; do
+    command -v "$c" >/dev/null 2>&1 && PY="$c" && break
+  done
+  [ -n "$PY" ] || die "python3.12+ not found"
+  REPO_DIR="$(sed -n 's/^AGENTCENTER_REPO_DIR=//p' "$ENV_FILE" | head -1)"
+  [ -n "$REPO_DIR" ] || REPO_DIR="$DIR/repo"
+  cd "$REPO_DIR"
+  exec "$PY" connector/pc_collector.py --status
+fi
+
+[ -n "$SERVER" ] || die "--server required"
+[ -n "$TOKEN" ] || die "--token required"
+[ -n "$DIR" ] || DIR="$HOME/.agentcenter/pc-collector"
+SERVER="${SERVER%/}"
+
+# --- python3.12+ 확인 -------------------------------------------------------
+PY=""
+for c in python3.13 python3.12 python3; do
+  command -v "$c" >/dev/null 2>&1 || continue
+  if "$c" -c 'import sys; sys.exit(0 if sys.version_info >= (3,12) else 1)' 2>/dev/null; then
+    PY="$c"; break
+  fi
+done
+[ -n "$PY" ] || die "python3.12+ required (brew install python@3.12)"
+info "python: $($PY --version 2>&1)"
+
+# --- 저장소 확보 -------------------------------------------------------------
+mkdir -p "$DIR"
+if [ -d "$DIR/repo/.git" ]; then
+  info "repo exists: $DIR/repo — git pull"
+  git -C "$DIR/repo" fetch --depth 1 origin "$BRANCH" && git -C "$DIR/repo" reset --hard FETCH_HEAD
+else
+  info "cloning $REPO_URL ($BRANCH)"
+  git clone --depth 1 --branch "$BRANCH" "$REPO_URL" "$DIR/repo"
+fi
+
+# --- enroll → credential ----------------------------------------------------
+HOST_NAME="$(hostname -s 2>/dev/null || hostname)"
+OS_NAME="$(uname -s)-$(uname -m)"
+info "enrolling machine: $HOST_NAME ($OS_NAME)"
+
+RESP="$("$PY" - "$SERVER" "$TOKEN" "$HOST_NAME" "$OS_NAME" <<'PYEOF'
+import json, sys, urllib.request
+server, token, name, os_name = sys.argv[1:5]
+body = json.dumps({
+    "token": token,
+    "machine": {"name": name[:128], "os": os_name[:64]},
+}).encode()
+req = urllib.request.Request(
+    server.rstrip("/") + "/api/v1/connectors/enroll",
+    data=body, method="POST",
+    headers={"Content-Type": "application/json", "User-Agent": "agentcenter-install/0.1"},
+)
+try:
+    with urllib.request.urlopen(req, timeout=30) as r:
+        print(r.read().decode())
+except urllib.error.HTTPError as e:
+    sys.stderr.write(f"enroll failed: HTTP {e.code} {e.read().decode()[:300]}\n")
+    sys.exit(1)
+PYEOF
+)" || die "enrollment failed — token may be expired/used; request a new one"
+
+CRED="$(printf '%s' "$RESP" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["credential"])')"
+CONN_ID="$(printf '%s' "$RESP" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["connector_id"])')"
+MACH_ID="$(printf '%s' "$RESP" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["machine_id"])')"
+[ -n "$CRED" ] || die "empty credential in enroll response"
+
+# --- env 파일 (0600) ---------------------------------------------------------
+umask 077
+cat > "$DIR/collector.env" <<EOF
+AGENTCENTER_BASE_URL=$SERVER
+AGENTCENTER_CONNECTOR_TOKEN=$CRED
+AGENTCENTER_PC_STATE_DIR=$DIR/state
+AGENTCENTER_PC_CONFIG_DIR=$DIR/config
+EOF
+chmod 600 "$DIR/collector.env"
+
+# --- run.sh ------------------------------------------------------------------
+cat > "$DIR/run.sh" <<EOF
+#!/bin/sh
+export PATH="\$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:\$PATH"
+set -a
+. "$DIR/collector.env"
+set +a
+cd "$DIR/repo"
+exec $PY connector/pc_collector.py
+EOF
+chmod 700 "$DIR/run.sh"
+mkdir -p "$DIR/state" "$DIR/config"
+
+# --- 데몬 등록 ---------------------------------------------------------------
+OS="$(uname -s)"
+case "$OS" in
+  Darwin)
+    PLIST="$HOME/Library/LaunchAgents/com.agentcenter.pc-collector.plist"
+    mkdir -p "$HOME/Library/LaunchAgents"
+    cat > "$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.agentcenter.pc-collector</string>
+  <key>ProgramArguments</key>
+  <array><string>$DIR/run.sh</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>$DIR/collector.log</string>
+  <key>StandardErrorPath</key><string>$DIR/collector.log</string>
+  <key>ThrottleInterval</key><integer>30</integer>
+</dict>
+</plist>
+EOF
+    launchctl bootout "gui/$(id -u)/com.agentcenter.pc-collector" 2>/dev/null || true
+    launchctl bootstrap "gui/$(id -u)" "$PLIST"
+    info "launchd: com.agentcenter.pc-collector registered"
+    ;;
+  Linux)
+    UNIT_DIR="$HOME/.config/systemd/user"
+    mkdir -p "$UNIT_DIR"
+    cat > "$UNIT_DIR/agentcenter-pc-collector.service" <<EOF
+[Unit]
+Description=agentcenter pc collector
+After=network-online.target
+
+[Service]
+ExecStart=$DIR/run.sh
+Restart=always
+RestartSec=30
+StandardOutput=append:$DIR/collector.log
+StandardError=append:$DIR/collector.log
+
+[Install]
+WantedBy=default.target
+EOF
+    systemctl --user daemon-reload
+    systemctl --user enable --now agentcenter-pc-collector.service
+    info "systemd --user: agentcenter-pc-collector.service enabled"
+    ;;
+  *)
+    info "unsupported OS '$OS' — run manually: $DIR/run.sh"
+    ;;
+esac
+
+info "installed: machine=$MACH_ID connector=$CONN_ID dir=$DIR"
+info "status: $DIR/../.. check with: scripts/install-collector.sh --status --dir $DIR"
+info "logs: $DIR/collector.log"
