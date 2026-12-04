@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -26,10 +27,90 @@ from ..pagination import parse_limit as _parse_limit
 _NAME_MAX = 200
 _FIELD_MAX = 128  # os/os_version/device_type 상한
 
+# spec 009 US3 — collector_status_at 기준 신선도 계약(contracts/
+# collector-status.md): <10분 fresh, <1시간 stale, 그 외·미보고 none.
+_COLLECTOR_FRESH_SECONDS = 10 * 60
+_COLLECTOR_STALE_SECONDS = 60 * 60
 
-def _machine_json(row: dict[str, Any]) -> dict[str, Any]:
+
+def _parse_ts(value: Any) -> datetime | None:
+    """ISO8601 문자열 → aware datetime. 파싱 불가·None이면 None."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt
+
+
+def _collector_staleness(status_at: Any, now: datetime) -> str:
+    """collector_status_at → fresh|stale|none (계약 임계값)."""
+    dt = _parse_ts(status_at)
+    if dt is None:
+        return "none"
+    age = (now - dt).total_seconds()
+    if age < 0:
+        # 미래 시각(시계 오차)은 가장 신선한 상태로 본다.
+        return "fresh"
+    if age < _COLLECTOR_FRESH_SECONDS:
+        return "fresh"
+    if age < _COLLECTOR_STALE_SECONDS:
+        return "stale"
+    return "none"
+
+
+def _collector_status_for(
+    store: Any, organization_id: str, machine_id: str, now: datetime
+) -> tuple[str | None, str, dict[str, Any] | None]:
+    """머신의 최신 수집기 상태 조회 → (collector_status_at, staleness,
+    collector_status 상세|None).
+
+    복수 connector가 같은 머신에 있으면 get_latest_connector_status_for_
+    machine이 가장 최근 보고분을 고른다. 커넥터가 없거나 아직 보고한 적
+    없으면 (None, "none", None) — machines 응답의 collector_status는
+    null(수동 등록 머신과 동일 취급)."""
+    row = store.get_latest_connector_status_for_machine(organization_id, machine_id)
+    if row is None:
+        return None, "none", None
+    status_at = row.get("collector_status_at")
+    staleness = _collector_staleness(status_at, now)
+    raw = row.get("collector_status")
+    detail: dict[str, Any] | None = None
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            detail = dict(parsed)
+            detail["staleness"] = staleness
+            # 계약 응답은 agent_version을 최상위에 둔다 — 저장 문서에
+            # 없으면 connectors 행의 컬럼 값으로 보강한다.
+            if not detail.get("agent_version") and row.get("agent_version"):
+                detail["agent_version"] = row.get("agent_version")
+            # reported_at은 서버 수신 시각 — 저장 문서 값이 없으면
+            # collector_status_at으로 대체한다.
+            if not detail.get("reported_at") and status_at:
+                detail["reported_at"] = status_at
+    return (
+        str(status_at) if isinstance(status_at, str) else None,
+        staleness,
+        detail,
+    )
+
+
+def _machine_json(
+    row: dict[str, Any],
+    *,
+    collector_status_at: str | None = None,
+    staleness: str = "none",
+    collector_status: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     scope = row.get("project_scope")
-    return {
+    out = {
         "id": row["id"],
         "organization_id": row.get("organization_id") or "",
         "name": row.get("name") or "",
@@ -40,7 +121,13 @@ def _machine_json(row: dict[str, Any]) -> dict[str, Any]:
         "version": row.get("version"),
         "created_at": row.get("created_at"),
         "updated_at": row.get("updated_at"),
+        # spec 009 US3 — 목록 요약: 보고 시각 + 신선도(상세는 collector_status).
+        "collector_status_at": collector_status_at,
+        "staleness": staleness,
     }
+    if collector_status is not None:
+        out["collector_status"] = collector_status
+    return out
 
 
 def _parse_body(
@@ -138,7 +225,16 @@ def register(app: FastAPI, ctx: Any) -> None:
             limit,
             key=lambda r: (str(r.get("created_at") or ""), str(r.get("id") or "")),
         )
-        return {"items": [_machine_json(r) for r in page], "next_cursor": nc}
+        # spec 009 US3 — 목록 항목마다 최신 수집기 보고 시각·신선도 요약을
+        # 붙인다(상세 스냅샷은 GET /machines/{id}의 collector_status).
+        now = datetime.now(UTC)
+        items = []
+        for r in page:
+            status_at, staleness, _ = _collector_status_for(
+                store, scope.org_id, str(r.get("id") or ""), now
+            )
+            items.append(_machine_json(r, collector_status_at=status_at, staleness=staleness))
+        return {"items": items, "next_cursor": nc}
 
     @app.post("/api/v1/machines")
     async def create_machine(request: Request) -> Any:
@@ -243,7 +339,13 @@ def register(app: FastAPI, ctx: Any) -> None:
         row = org_resource(store, scope.org_id, "machine", machine_id)
         if row is None:
             return ctx.err(404, "not_found", "machine not found", request)
-        return _machine_json(row)
+        # spec 009 US3 — 수집기 상태 스냅샷 + 신선도. 수동 등록 머신(커넥터
+        # 없음·미보고)은 collector_status=null, staleness="none".
+        now = datetime.now(UTC)
+        status_at, staleness, detail = _collector_status_for(store, scope.org_id, machine_id, now)
+        resp = _machine_json(row, collector_status_at=status_at, staleness=staleness)
+        resp["collector_status"] = detail
+        return resp
 
     @app.patch("/api/v1/machines/{machine_id}")
     async def update_machine(request: Request, machine_id: str) -> Any:

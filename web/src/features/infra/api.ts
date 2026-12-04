@@ -1,5 +1,29 @@
 /** InfraPage 전용 API 경로 빌더와 요청/응답 타입. */
 
+/** spec 009 US3 — 수집기 상태 스냅샷의 소스 1종 상태. */
+export interface CollectorSourceStatus {
+  state?: string | null;
+  sessions?: number | null;
+  last_error?: string | null;
+}
+
+/** spec 009 US3 — skill_actions 큐 요약. */
+export interface CollectorSkillActions {
+  pending?: number | null;
+  running?: number | null;
+  last_error?: string | null;
+}
+
+/** GET /api/v1/machines/{id}의 collector_status — staleness는 서버 계산값. */
+export interface CollectorStatus {
+  agent_version?: string | null;
+  reported_at?: string | null;
+  sources?: Record<string, CollectorSourceStatus> | null;
+  skill_actions?: CollectorSkillActions | null;
+  host_label?: string | null;
+  staleness?: string | null;
+}
+
 export interface Machine {
   id: string;
   organization_id: string;
@@ -11,6 +35,10 @@ export interface Machine {
   version: number | null;
   created_at: string;
   updated_at: string;
+  /** 목록 요약 — 상세 스냅샷은 collector_status(상세 GET에만 존재). */
+  collector_status_at?: string | null;
+  staleness?: string;
+  collector_status?: CollectorStatus | null;
 }
 
 export interface Project {

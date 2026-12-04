@@ -361,10 +361,13 @@ def create_app(
     _r_commands.register(app, ctx)
     _r_skill_actions.register(app, ctx)
     # spec 005 — 관제·이력: 커넥터 수집(heartbeat/events) + 조회·수동 등록·SSE.
+    # spec 009 US3 — 수집기 상태 보고(self/status)도 같은 커넥터 전용 채널.
+    from .routers import collector_status as _r_collector_status
     from .routers import observability as _r_observability
     from .routers import observability_ingest as _r_observability_ingest
 
     _r_observability_ingest.register(app, ctx)
+    _r_collector_status.register(app, ctx)
     _r_observability.register(app, ctx)
 
     # 관제센터 프론트엔드(web/dist, Vite React SPA) — 빌드 산출물이 있을
