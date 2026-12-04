@@ -373,6 +373,9 @@ def register(app: FastAPI, ctx: Any) -> None:
         if denied is not None:
             return denied
         assert conn is not None
+        # 실행 머신이 죽어 running에 갇힌 액션 회수 — 폴링 시점에
+        # claimed_at 임계(30분) 초과 행을 queued로 되돌린다.
+        store.requeue_stale_skill_actions(str(conn["id"]), older_than_seconds=1800)
         rows = store.list_pending_skill_actions(str(conn["id"]))
         return {"items": [_action_json(r) for r in rows]}
 

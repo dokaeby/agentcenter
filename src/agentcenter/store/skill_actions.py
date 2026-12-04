@@ -103,6 +103,23 @@ class SkillActionsStoreMixin:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    def requeue_stale_skill_actions(self, connector_id: str, *, older_than_seconds: float) -> int:
+        """running 상태로 claimed_at이 임계보다 오래된 행을 queued로
+        되돌린다 — 실행 머신 크래시/네트워크 단절로 result 보고를 못 한
+        액션이 영구 running에 갇혀 중복 큐잉을 막는 것을 방지한다.
+        반환값은 되돌린 행 수."""
+        from datetime import timedelta
+
+        cutoff = _iso(_now() - timedelta(seconds=older_than_seconds))
+        with self.tx(immediate=True) as c:
+            cur = c.execute(
+                "UPDATE skill_actions SET status='queued', claimed_at=NULL,"
+                " updated_at=? WHERE connector_id=? AND status='running'"
+                " AND claimed_at IS NOT NULL AND claimed_at < ?",
+                (_iso(_now()), connector_id, cutoff),
+            )
+            return int(getattr(cur, "rowcount", 0) or 0)
+
     def find_active_skill_action(
         self, connector_id: str, repo_full_name: str, action: str
     ) -> dict[str, Any] | None:

@@ -64,6 +64,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -407,6 +408,11 @@ class LocalAgentCollector(CollectorEngine):
         self._skill_action_runner = SkillActionRunner(self.http)
         self._skill_action_interval = _env_float("AGENTCENTER_SKILL_ACTION_SECONDS", 60.0)
         self._last_skill_action_poll = 0.0
+        # git clone 최대 120s×대기 액션 수만큼 스캔 루프가 블록되는 것을
+        # 막기 위해 실행은 단일 워커 스레드에서 — 이전 폴링이 진행 중이면
+        # 건너뛴다(락은 스레드 간 중복 실행만 막고, claim CAS가 액션
+        # 중복 실행은 서버 측에서 이미 차단한다).
+        self._skill_action_lock = threading.Lock()
 
     # -- 스킬 액션 폴링 ---------------------------------------------------
 
@@ -419,10 +425,17 @@ class LocalAgentCollector(CollectorEngine):
         if (now - self._last_skill_action_poll) < interval:
             return
         self._last_skill_action_poll = now
+        if not self._skill_action_lock.acquire(blocking=False):
+            return  # 이전 폴링 스레드가 아직 실행 중
+        threading.Thread(target=self._run_skill_actions, daemon=True).start()
+
+    def _run_skill_actions(self) -> None:
         try:
             self._skill_action_runner.poll_once()
         except Exception as e:  # noqa: BLE001 — 액션 폴링 실패가 수집을 죽이지 않게
             self._log.warning("skill action poll failed: %s", e)
+        finally:
+            self._skill_action_lock.release()
 
     def cycle(self) -> dict[str, int]:
         counts = super().cycle()
