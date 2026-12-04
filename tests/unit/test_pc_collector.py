@@ -510,3 +510,107 @@ def test_status_cli_shows_runtime_snapshot(tmp_path, monkeypatch, capsys):
     assert "codex" in out and "disabled" in out
     assert "pending=2" in out
     assert "tok" not in out and "Bearer" not in out
+
+
+# ---------------------------------------------------------------------------
+# codex 리뷰 수정 회귀 — min_agent_version 게이트 / 종료 지연 재기동
+# ---------------------------------------------------------------------------
+
+
+class _StubSources:
+    def __init__(self) -> None:
+        self.applied: list[dict] = []
+
+    def apply_config(self, document: dict) -> None:
+        self.applied.append(document)
+
+
+class _StubSkill:
+    def __init__(self) -> None:
+        self.enabled: list[bool] = []
+
+    def set_enabled(self, value: bool) -> None:
+        self.enabled.append(value)
+
+
+class _StubReporter:
+    def start(self) -> None:
+        pass
+
+    def stop(self) -> None:
+        pass
+
+
+def _bare_collector(tmp_path, sources, skill) -> pc_col.PcCollector:
+    return pc_col.PcCollector(
+        base_url="http://127.0.0.1:9",
+        token="t",
+        state_dir=tmp_path,
+        sources=sources,
+        skill_loop=skill,
+        status_reporter=_StubReporter(),
+    )
+
+
+def test_min_agent_version_gate_blocks_sources(tmp_path, monkeypatch):
+    """config.min_agent_version 미달 시 소스/스킬 적용을 건너뛴다."""
+    monkeypatch.setenv("AGENTCENTER_PC_AGENT_VERSION", "0.1.0")
+    sources, skill = _StubSources(), _StubSkill()
+    c = _bare_collector(tmp_path, sources, skill)
+    # min이 현재 버전보다 높으면 미적용
+    c._on_config_change(_doc({"claude": True}, min_agent_version="99.0.0"))
+    assert sources.applied == []
+    assert skill.enabled == []
+    # min 이하이면 정상 적용
+    c._on_config_change(_doc({"claude": True}, min_agent_version="0.0.1"))
+    assert len(sources.applied) == 1
+    # 파싱 불가 min은 fail-open
+    c._on_config_change(_doc({"claude": True}, min_agent_version="not-a-version"))
+    assert len(sources.applied) == 2
+
+
+class _StubbornEngine(FakeEngine):
+    """stop_event를 무시하고 자체 release까지 기다리는 엔진."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self._release = threading.Event()
+
+    def run(self, stop_event=None):
+        self._release.wait(5)
+
+
+def test_source_manager_defers_restart_until_old_engine_stops(tmp_path, monkeypatch):
+    """이전 엔진이 안 멈추면 새 엔진을 띄우지 않고 error 표시 + 지연 재기동."""
+    monkeypatch.setattr(pc_col, "STOP_JOIN_SECONDS", 0.2)
+    specs = [
+        pc_col.EngineSpec(name="claude", factory=lambda **kw: _StubbornEngine(**kw)),
+        pc_col.EngineSpec(name="codex", factory=_fake_factory),
+    ]
+    monkeypatch.setattr(pc_col, "ENGINE_REGISTRY", specs)
+    mgr = pc_col.SourceManager(http=None, state_root=tmp_path)
+    try:
+        mgr.apply_config(_doc({"claude": True, "codex": False}))
+        deadline = time.time() + 2
+        while time.time() < deadline and "claude" not in mgr._sources:
+            time.sleep(0.01)
+        old_engine = mgr._sources["claude"].engine
+        # poll 변경 → 재기동 시도 — stubborn 엔진은 stop을 무시한다.
+        mgr.apply_config(_doc({"claude": True, "codex": False}, poll_seconds=45))
+        entry = mgr._sources["claude"]
+        assert entry.state == "error"
+        assert "did not stop" in entry.last_error
+        assert entry.engine is old_engine  # 새 엔진 미생성 — 이중 state 쓰기 없음
+        # 이전 엔진 해제 → watcher가 apply_config 재호출 → 새 엔진 기동.
+        old_engine._release.set()
+        deadline = time.time() + 3
+        while time.time() < deadline:
+            eng = mgr._sources.get("claude")
+            if eng is not None and eng.engine is not old_engine and eng.state == "active":
+                break
+            time.sleep(0.02)
+        eng = mgr._sources.get("claude")
+        assert eng is not None and eng.engine is not old_engine
+        assert eng.state == "active"
+    finally:
+        mgr.stop_all()

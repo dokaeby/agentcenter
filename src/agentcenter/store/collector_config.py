@@ -35,10 +35,11 @@ class CollectorConfigStoreMixin:
     ) -> dict[str, Any]:
         """config 문서 upsert — (organization_id) PK 충돌 시 덮어쓴다.
 
-        version은 호출부(서비스)가 발급하는 단조 증가 값이다 — 이 메서드는
-        저장만 하고 증가 규칙은 강제하지 않는다. config_json은 이미
-        직렬화된 JSON 문자열을 받는다(서비스 계층이 스키마 검증·정규화 후
-        전달). 반환은 갱신된 행 dict."""
+        version은 INSERT(첫 행 생성) 시에만 사용된다 — 기존 행이 있으면
+        ON CONFLICT 경로가 DB 행 잠금 아래에서 version=기존+1로 원자
+        증가시키므로 동시 PUT이 같은 version을 계산할 수 없다. 반환 row의
+        version이 실제 저장값이다. config_json은 이미 직렬화된 JSON
+        문자열을 받는다(서비스 계층이 스키마 검증·정규화 후 전달)."""
         now = _iso(_now())
         with self.tx(immediate=True) as c:
             c.execute(
@@ -47,7 +48,11 @@ class CollectorConfigStoreMixin:
                 " VALUES(?,?,?,?,?)"
                 " ON CONFLICT(organization_id) DO UPDATE SET"
                 " config_json=excluded.config_json,"
-                " version=excluded.version,"
+                # 충돌(기존 행) 경로는 DB가 직렬화한 행 잠금 아래에서
+                # version=기존+1로 원자 증가시킨다 — 동시 PUT이 같은
+                # version을 계산해 한쪽 변경을 덮어쓰는 것을 막는다.
+                # INSERT 경로는 호출부가 발급한 version을 그대로 쓴다.
+                " version=collector_configs.version+1,"
                 " updated_by=excluded.updated_by,"
                 " updated_at=excluded.updated_at",
                 (organization_id, config_json, version, updated_by, now),

@@ -321,3 +321,13 @@ def test_run_without_stop_event_unchanged_signature(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
     assert callable(engine.run)
     # 실제 루프 진입은 위 stop_event 테스트가 커버 — 여기서는 생성만.
+
+
+def test_collector_config_version_atomic_increment(store: Store) -> None:
+    """충돌 upsert는 호출부 version과 무관하게 기존+1로 원자 증가한다 —
+    동시 PUT이 같은 version을 계산하는 race를 DB가 차단."""
+    store.upsert_collector_config("org1", "{}", version=1)
+    row = store.upsert_collector_config("org1", "{}", version=99)
+    assert row["version"] == 2
+    row = store.upsert_collector_config("org1", "{}", version=1)
+    assert row["version"] == 3

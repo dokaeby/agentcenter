@@ -327,3 +327,17 @@ def test_machine_latest_connector_wins(api_env) -> None:
         assert _report(c, cred1).status_code == 200
         body2 = _machine_detail(c, token, mid).json()
         assert body2["collector_status"]["agent_version"] == "0.2.0"
+
+
+def test_status_audit_only_on_first_report(api_env) -> None:
+    """60초 주기 스냅샷마다 감사 행이 쌓이지 않는다 — 첫 보고시에만 기록."""
+    store, app = api_env
+    oid, _mid, _cid, cred, _token = _seed(store)
+    with TestClient(app) as c:
+        assert _report(c, cred).status_code == 200
+        assert _report(c, cred).status_code == 200
+        assert _report(c, cred, _payload(agent_version="0.3.0")).status_code == 200
+        # lifespan이 TestClient 종료 시 store를 닫으므로 with 블록 안에서 조회
+        rows = store.list_audit_logs(oid, limit=50)
+    hits = [r for r in rows if r.get("action") == "collector_status_reported"]
+    assert len(hits) == 1

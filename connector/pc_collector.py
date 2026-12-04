@@ -129,6 +129,9 @@ STATUS_FILE_SECONDS = 30.0
 # 해당 소스를 error 상태로 보고하고 스레드를 종료한다(T030).
 MAX_CRASH_RESTARTS = 5
 CRASH_BACKOFF_CAP_SECONDS = 30.0
+# hot-reload 시 이전 엔진 스레드의 종료 대기 상한(초) — 초과하면 새 엔진을
+# 띄우지 않고 지연 재기동 watcher에 맡긴다(상태 파일 이중 쓰기 방지).
+STOP_JOIN_SECONDS = 10.0
 
 
 # ---------------------------------------------------------------------------
@@ -355,8 +358,12 @@ class SourceManager:
         self._state_root = Path(state_root)
         self._sources: dict[str, _SourceThread] = {}
         self._lock = threading.Lock()
+        # 마지막으로 적용한 config 문서 — 종료 실패 엔진의 지연 재기동이
+        # 같은 설정으로 apply_config를 재호출할 때 사용한다.
+        self._last_document: dict[str, Any] = {}
 
     def apply_config(self, document: dict[str, Any]) -> None:
+        self._last_document = document if isinstance(document, dict) else {}
         config = document.get("config") if isinstance(document, dict) else None
         config = config if isinstance(config, dict) else default_config()
         normalized = normalize_config(config)
@@ -414,10 +421,25 @@ class SourceManager:
         return engine, state_path
 
     def _restart(self, spec: EngineSpec, *, poll: float, heartbeat: float) -> None:
-        """기존 스레드 정지 후 새 설정으로 재기동 — 호출부가 lock 보유."""
+        """기존 스레드 정지 후 새 설정으로 재기동 — 호출부가 lock 보유.
+
+        이전 엔진이 정지 시간 내에 끝나지 않으면 새 엔진을 시작하지 않는다
+        — 두 엔진이 같은 state 파일을 동시에 갱신하는 것을 막기 위함이다.
+        이 경우 entry를 error로 표시해 _sources에 남기고, 이전 스레드가
+        실제로 죽은 뒤 watcher가 apply_config를 재호출해 재기동한다."""
         old = self._sources.pop(spec.name, None)
         if old is not None:
             self._stop_entry(old)
+            if old.thread is not None and old.thread.is_alive():
+                old.state = "error"
+                old.last_error = "previous engine did not stop in time"
+                self._sources[spec.name] = old
+                logger.error(
+                    "source %s previous engine still running — restart deferred",
+                    spec.name,
+                )
+                self._watch_and_reapply(old)
+                return
         made = self._make_engine(spec, poll=poll, heartbeat=heartbeat)
         if made is None:
             return
@@ -501,9 +523,32 @@ class SourceManager:
     def _stop_entry(entry: _SourceThread) -> None:
         entry.stop_event.set()
         if entry.thread is not None:
-            entry.thread.join(timeout=10)
+            entry.thread.join(timeout=STOP_JOIN_SECONDS)
             if entry.thread.is_alive():
                 logger.warning("source %s did not stop within 10s", entry.name)
+
+    def _watch_and_reapply(self, entry: _SourceThread) -> None:
+        """종료 지연 엔진의 사후 재기동 — 이전 스레드가 죽으면 마지막
+        적용 config로 apply_config를 재호출한다(새 스레드, daemon).
+
+        stop_event는 이미 설정돼 있으므로 이전 엔진은 자연 종료한다.
+        재호출 시 needs_restart가 dead thread를 감지해 새 엔진을 띄운다.
+        이전 스레드가 죽지 않으면(데몬 행) watcher도 영구 대기 — 프로세스
+        종료 시 daemon 스레드라 함께 정리된다."""
+        thread = entry.thread
+        if thread is None:
+            return
+
+        def _wait_then_reapply() -> None:
+            thread.join()
+            try:
+                self.apply_config(self._last_document)
+            except Exception as e:  # 재기동 실패가 watcher를 죽이지 않게
+                logger.error("source %s deferred restart failed: %s", entry.name, e)
+
+        threading.Thread(
+            target=_wait_then_reapply, name=f"pc-watch-{entry.name}", daemon=True
+        ).start()
 
     def stop_all(self) -> None:
         with self._lock:
@@ -781,6 +826,8 @@ class PcCollector:
         self._config_poll = (
             config_poll_seconds if config_poll_seconds is not None else env_config_poll_seconds()
         )
+        # StatusReporter와 동일 규칙 — min_agent_version 게이트 비교용.
+        self._agent_version = os.environ.get(AGENT_VERSION_ENV, "").strip() or AGENT_VERSION
         self._heartbeat_seconds = float(default_config()["heartbeat_seconds"])
         self._last_heartbeat = 0.0
         self._last_status_write = 0.0
@@ -792,10 +839,42 @@ class PcCollector:
     def stop(self) -> None:
         self._stop.set()
 
+    @staticmethod
+    def _version_tuple(value: str) -> tuple[int, ...] | None:
+        """ "x.y.z" 형태 버전 문자열 → 비교용 int 튜플. 파싱 불가면 None."""
+        parts = value.strip().lstrip("v").split(".")
+        try:
+            return tuple(int(p) for p in parts[:3])
+        except (TypeError, ValueError):
+            return None
+
+    def _agent_version_supported(self, config: dict[str, Any]) -> bool:
+        """config.min_agent_version 게이트 — 구버전 에이전트는 소스 수집과
+        스킬 액션을 적용하지 않는다(서버가 내려보낸 최소 버전 미달 시).
+
+        heartbeat는 계속해 서버가 "구버전으로 살아있음"을 볼 수 있게 한다.
+        비교 불가 버전 문자열은 게이트를 적용하지 않는다(fail-open —
+        잘못된 설정 하나로 전 수집이 멈추는 것보다 낫다)."""
+        min_ver = str(config.get("min_agent_version") or "").strip()
+        want = self._version_tuple(min_ver)
+        have = self._version_tuple(self._agent_version)
+        if want is None or have is None:
+            return True
+        n = max(len(want), len(have))
+        return have + (0,) * (n - len(have)) >= want + (0,) * (n - len(want))
+
     def _on_config_change(self, document: dict[str, Any]) -> None:
         """config 변경 콜백 — 소스 스레드·스킬 루프·heartbeat 주기 재적용."""
         config = document.get("config") or {}
         self._heartbeat_seconds = float(config.get("heartbeat_seconds") or 60)
+        if not self._agent_version_supported(config):
+            logger.error(
+                "agent version %s below config min_agent_version %s — "
+                "sources and skill actions stay unapplied",
+                self._agent_version,
+                config.get("min_agent_version"),
+            )
+            return
         skill_cfg = config.get("skill_actions") or {}
         self.skill.set_enabled(bool(skill_cfg.get("enabled", True)))
         self.sources.apply_config(document)

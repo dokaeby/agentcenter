@@ -16,8 +16,10 @@
 
 set -eu
 
-SERVER=""
-TOKEN=""
+# env 기본값 — quickstart의 `AGENTCENTER_SERVER_URL=$BASE ... --token <tok>`
+# 형태를 지원한다(명시 플래그가 우선).
+SERVER="${AGENTCENTER_SERVER_URL:-}"
+TOKEN="${AGENTCENTER_ENROLL_TOKEN:-${AGENTCENTER_ENROLLMENT_TOKEN:-}}"
 DIR=""
 UNINSTALL=0
 STATUS=0
@@ -73,10 +75,25 @@ if [ "$STATUS" = 1 ]; then
   exec "$PY" connector/pc_collector.py --status
 fi
 
-[ -n "$SERVER" ] || die "--server required"
-[ -n "$TOKEN" ] || die "--token required"
+[ -n "$SERVER" ] || die "--server or AGENTCENTER_SERVER_URL required"
+[ -n "$TOKEN" ] || die "--token or AGENTCENTER_ENROLL_TOKEN required"
 [ -n "$DIR" ] || DIR="$HOME/.agentcenter/pc-collector"
 SERVER="${SERVER%/}"
+
+# --- 값 검증: collector.env는 셸이 source하므로 메타문자 차단 -----------------
+# 서버 URL은 스킴+호스트+경로에 필요한 문자만 허용한다(공백·인용·$·`·; 등 금지).
+case "$SERVER" in
+  http://*|https://*) ;;
+  *) die "server must be http(s) URL: $SERVER" ;;
+esac
+case "$SERVER" in
+  *[[:space:]\"\'\$\`\\\;\|\&\<\>\(\)\{\}\*\?\[\]\!]*)
+    die "server URL contains unsafe characters" ;;
+esac
+# DIR은 env 파일에 그대로 기록되므로 공백·인용부호를 허용하지 않는다.
+case "$DIR" in
+  *[[:space:]\"\'\$\`\\]*) die "install dir contains unsafe characters: $DIR" ;;
+esac
 
 # --- python3.12+ 확인 -------------------------------------------------------
 PY=""
@@ -104,9 +121,13 @@ HOST_NAME="$(hostname -s 2>/dev/null || hostname)"
 OS_NAME="$(uname -s)-$(uname -m)"
 info "enrolling machine: $HOST_NAME ($OS_NAME)"
 
-RESP="$("$PY" - "$SERVER" "$TOKEN" "$HOST_NAME" "$OS_NAME" <<'PYEOF'
-import json, sys, urllib.request
-server, token, name, os_name = sys.argv[1:5]
+# 토큰은 argv가 아니라 환경변수로 전달 — 같은 PC의 다른 사용자가 ps로
+# enroll 토큰을 읽어 선점하는 것을 막는다(10분·일회용이라도 credential
+# 탈취로 이어질 수 있다).
+RESP="$(ENROLL_TOKEN="$TOKEN" "$PY" - "$SERVER" "$HOST_NAME" "$OS_NAME" <<'PYEOF'
+import json, os, sys, urllib.request
+server, name, os_name = sys.argv[1:4]
+token = os.environ["ENROLL_TOKEN"]
 body = json.dumps({
     "token": token,
     "machine": {"name": name[:128], "os": os_name[:64]},
@@ -129,6 +150,13 @@ CRED="$(printf '%s' "$RESP" | "$PY" -c 'import json,sys; print(json.load(sys.std
 CONN_ID="$(printf '%s' "$RESP" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["connector_id"])')"
 MACH_ID="$(printf '%s' "$RESP" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["machine_id"])')"
 [ -n "$CRED" ] || die "empty credential in enroll response"
+
+# enroll 응답값도 collector.env에 기록되므로 셸 메타문자를 차단한다 —
+# 변조된 서버가 credential에 개행+명령을 심어도 source 시 실행되지 않는다.
+for v in "$CRED" "$CONN_ID" "$MACH_ID"; do
+  printf '%s' "$v" | grep -Eq '^[A-Za-z0-9._~+/=-]+$' \
+    || die "enroll response contains unsafe characters"
+done
 
 # --- env 파일 (0600) ---------------------------------------------------------
 umask 077

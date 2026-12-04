@@ -156,18 +156,18 @@ def update_config(
     new_config = normalize_config(raw_config)
     old_doc = config_document(store, organization_id)
     old_version = int(old_doc["version"])
-    # 행이 없으면 가상 version=1이므로 첫 PUT은 2가 된다 — 단조 증가 규칙을
-    # "항상 이전+1"로 유지하기 위함(기본 문서 version=1과 충돌하지 않게).
-    version = old_version + 1
+    # version은 저장 시 DB가 원자적으로 +1 한다(store upsert의
+    # ON CONFLICT 경로) — 여기서는 INSERT용 초기값과 changed_keys
+    # 계산에만 old_version을 쓴다. 실제 version은 반환 row에서 읽는다.
     changed = _changed_keys(old_doc["config"], new_config)
     row = store.upsert_collector_config(
         organization_id,
         json.dumps(new_config, ensure_ascii=False),
-        version=version,
+        version=old_version + 1,
         updated_by=updated_by,
     )
     return {
-        "version": version,
+        "version": int(row.get("version") or old_version + 1),
         "config": new_config,
         "updated_at": row.get("updated_at"),
         "changed_keys": changed,

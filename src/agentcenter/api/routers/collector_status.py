@@ -174,6 +174,10 @@ def register(app: FastAPI, ctx: Any) -> None:
             "host_label": _clean_str(payload.get("host_label")),
         }
         agent_version = status_json.get("agent_version")
+        # 감사 로그는 첫 보고시에만 남긴다 — 60초 주기 스냅샷마다 감사 행을
+        # 추가하면 append-only 감사 DB가 지속적으로 팽창한다(감사 대상은
+        # 상태 전이가 아니라 "수집기가 처음 보고를 시작했다"는 사실).
+        first_report = not conn.get("collector_status_at")
         row = store.update_connector_status(
             str(conn["id"]),
             str(agent_version) if isinstance(agent_version, str) else None,
@@ -184,16 +188,17 @@ def register(app: FastAPI, ctx: Any) -> None:
             # credential 조회 이후 철회된 경우 — 최신 스냅샷을 남길 수 없다.
             return ctx.err(401, "unauthorized", "connector credential revoked", request)
 
-        ctx._audit(
-            request,
-            "collector_status_reported",
-            organization_id=scope.org_id,
-            actor_type="connector",
-            actor_id=principal_id(scope),
-            details={
-                "machine_id": scope.machine_id,
-                "connector_id": scope.connector_id,
-                "agent_version": agent_version,
-            },
-        )
+        if first_report:
+            ctx._audit(
+                request,
+                "collector_status_reported",
+                organization_id=scope.org_id,
+                actor_type="connector",
+                actor_id=principal_id(scope),
+                details={
+                    "machine_id": scope.machine_id,
+                    "connector_id": scope.connector_id,
+                    "agent_version": agent_version,
+                },
+            )
         return {"ok": True, "received_at": received_at}
