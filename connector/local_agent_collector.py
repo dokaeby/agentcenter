@@ -95,7 +95,12 @@ AGENTCENTER_LOCAL_CRUSH_DIR(각 소스 데이터 디렉터리 override),
 AGENTCENTER_LOCAL_HEALTH_SECONDS(기본 300, 0 이하이면 host_metric 해제),
 AGENTCENTER_LOCAL_ACTIVITY("off"이면 세션 활동 집계 해제),
 AGENTCENTER_SKILL_ACTION_SECONDS(스킬 액션 폴링 간격, 기본 60, 0이면 해제),
-AGENTCENTER_SKILLS_DIR(스킬 install 대상 기본 디렉터리, 기본 ~/.agents/skills).
+AGENTCENTER_SKILLS_DIR(스킬 install 대상 기본 디렉터리, 기본 ~/.agents/skills),
+AGENTCENTER_SKILL_SYNC_SECONDS(로컬 스킬 인벤토리 sync 주기, 기본 300, 0이면 해제),
+AGENTCENTER_SKILL_OPS_SECONDS(로컬 스킬 관리 op 폴링 주기, 기본 60, 0이면 해제),
+AGENTCENTER_SKILL_DIRS(스킬 스캔 디렉터리 override, os.pathsep 구분,
+`id=/path` 또는 bare path — 미설정 시 ~/.agents·~/.claude·~/.codex·
+~/.config/devin skills + <cwd>/.devin/skills).
 
 운영 기능:
 
@@ -155,6 +160,8 @@ from connector.devin_collector import scan_devin
 from connector.gemini_collector import scan_gemini
 from connector.local_session_sources import scan_crush, scan_goose, scan_opencode
 from connector.skill_actions import SkillActionRunner
+from connector.skill_inventory import SkillInventorySync
+from connector.skill_ops import SkillOpsRunner
 
 logger = logging.getLogger("agentcenter.local_agent_collector")
 
@@ -1479,6 +1486,56 @@ class LocalAgentCollector(CollectorEngine):
         # 건너뛴다(락은 스레드 간 중복 실행만 막고, claim CAS가 액션
         # 중복 실행은 서버 측에서 이미 차단한다).
         self._skill_action_lock = threading.Lock()
+        # 로컬 스킬 인벤토리 sync + 관리 ops — workmateboard skill_bridge
+        # 포팅(connector/skill_inventory, connector/skill_ops). sync는
+        # 변경 해시 스로틀이 있어 주기를 길게(기본 300s), ops는 서버 큐
+        # 지연을 줄이기 위해 짧게(기본 60s) 둔다. 0/none이면 각각 해제.
+        self._skill_sync = SkillInventorySync(self.http)
+        self._skill_sync_interval = _env_float("AGENTCENTER_SKILL_SYNC_SECONDS", 300.0)
+        self._last_skill_sync = 0.0
+        self._skill_ops_runner = SkillOpsRunner(self.http)
+        self._skill_ops_interval = _env_float("AGENTCENTER_SKILL_OPS_SECONDS", 60.0)
+        self._last_skill_ops_poll = 0.0
+        self._skill_ops_lock = threading.Lock()
+
+    # -- 스킬 인벤토리 sync ------------------------------------------------
+
+    def _maybe_poll_skill_sync(self) -> None:
+        """스킬 인벤토리 sync — 지정 간격마다, 실패해도 수집 루프는 계속."""
+        interval = self._skill_sync_interval
+        if interval <= 0:
+            return
+        now = self._clock()
+        if (now - self._last_skill_sync) < interval:
+            return
+        self._last_skill_sync = now
+        try:
+            self._skill_sync.sync_once()
+        except Exception as e:  # noqa: BLE001 — sync 실패가 수집을 죽이지 않게
+            self._log.warning("skill inventory sync failed: %s", e)
+
+    # -- 스킬 관리 ops ------------------------------------------------------
+
+    def _maybe_poll_skill_ops(self) -> None:
+        """스킬 관리 ops 폴링 — 지정 간격마다, 실패해도 수집 루프는 계속."""
+        interval = self._skill_ops_interval
+        if interval <= 0:
+            return
+        now = self._clock()
+        if (now - self._last_skill_ops_poll) < interval:
+            return
+        self._last_skill_ops_poll = now
+        if not self._skill_ops_lock.acquire(blocking=False):
+            return  # 이전 폴링 스레드가 아직 실행 중
+        threading.Thread(target=self._run_skill_ops, daemon=True).start()
+
+    def _run_skill_ops(self) -> None:
+        try:
+            self._skill_ops_runner.poll_once()
+        except Exception as e:  # noqa: BLE001 — ops 폴링 실패가 수집을 죽이지 않게
+            self._log.warning("skill ops poll failed: %s", e)
+        finally:
+            self._skill_ops_lock.release()
 
     # -- 스킬 액션 폴링 ---------------------------------------------------
 
@@ -1682,6 +1739,8 @@ class LocalAgentCollector(CollectorEngine):
         counts = super().cycle()
         self._maybe_emit_health()
         self._maybe_poll_skill_actions()
+        self._maybe_poll_skill_sync()
+        self._maybe_poll_skill_ops()
         return counts
 
     def _maybe_emit_health(self) -> None:
