@@ -1,0 +1,368 @@
+# mypy: disable-error-code="attr-defined"
+"""SkillInventoryStoreMixin — 로컬 스킬 인벤토리 + 관리 op 큐 저장소 (spec 010).
+
+skill_sources/skills는 수집기가 POST /connectors/self/skills/sync로
+push하는 머신×소스별 스냅샷이다 — sync 1회가 (org,machine,source_id)
+단위로 skills 목록을 통째로 교체하고 payload에 없는 기존 행은 삭제해
+stale을 정리한다. skill_md 원문은 저장하지 않는다(서비스 계층이
+화이트리스트 검증 후 전달).
+
+skill_ops는 서버가 큐잉하고 수집기가 폴링·실행·결과 보고하는 경량
+명령 큐다 — skill_actions(radar repo 액션)와 달리 대상이 "스킬
+디렉터리"이고 status 어휘가 queued/running/done/failed다.
+상태 머신: queued →(claim CAS)→ running →(finish CAS)→ done|failed.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from typing import Any
+
+from .util import _clamp_limit, _iso, _now
+
+_OP_STATUSES = ("done", "failed")
+
+
+def _j(value: Any, default: str) -> str:
+    """list/dict → JSON 문자열. 이미 문자열이면 그대로(서비스가 직렬화한
+    경우), None/기타는 default."""
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return default
+    try:
+        return json.dumps(value, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return default
+
+
+class SkillInventoryStoreMixin:
+    # ---- skill_sources / skills (sync 스냅샷) ----
+
+    def replace_source_skills(
+        self,
+        organization_id: str,
+        *,
+        machine_id: str,
+        connector_id: str,
+        source_id: str,
+        path: str,
+        reachable: bool,
+        skills_rows: list[dict[str, Any]],
+        synced_at: str,
+    ) -> dict[str, Any]:
+        """(org,machine,source_id) 소스의 스킬 목록을 payload로 통째 교체.
+
+        skills_rows는 services/local_skills.normalize_skill_row가 만든
+        정규화 dict 리스트 — 화이트리스트 필드만 포함한다. 각 행은
+        (org,machine,source_id,name) UNIQUE로 upsert되고, payload에 없는
+        기존 행은 삭제된다(stale 정리). 반환값은 갱신된 skill_sources 행."""
+        now = synced_at or _iso(_now())
+        with self.tx(immediate=True) as c:
+            c.execute(
+                "INSERT INTO skill_sources("
+                "id,organization_id,machine_id,connector_id,source_id,path,"
+                "reachable,synced_at)"
+                " VALUES(?,?,?,?,?,?,?,?)"
+                " ON CONFLICT(organization_id,machine_id,source_id) DO UPDATE SET"
+                " connector_id=excluded.connector_id,"
+                " path=excluded.path,"
+                " reachable=excluded.reachable,"
+                " synced_at=excluded.synced_at",
+                (
+                    uuid.uuid4().hex,
+                    organization_id,
+                    machine_id,
+                    connector_id,
+                    source_id,
+                    path,
+                    1 if reachable else 0,
+                    now,
+                ),
+            )
+            src = c.execute(
+                "SELECT * FROM skill_sources WHERE organization_id=?"
+                " AND machine_id=? AND source_id=?",
+                (organization_id, machine_id, source_id),
+            ).fetchone()
+            assert src is not None
+            seen_names: list[str] = []
+            for row in skills_rows:
+                name = str(row.get("name") or "")
+                if not name:
+                    continue
+                seen_names.append(name)
+                c.execute(
+                    "INSERT INTO skills("
+                    "id,organization_id,machine_id,source_id,name,relpath,"
+                    "enabled,description,version,allowed_tools_json,"
+                    "frontmatter_json,file_count,size_bytes,mtime,has_skill_md,"
+                    "parse_error,synced_at)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                    " ON CONFLICT(organization_id,machine_id,source_id,name)"
+                    " DO UPDATE SET"
+                    " relpath=excluded.relpath,"
+                    " enabled=excluded.enabled,"
+                    " description=excluded.description,"
+                    " version=excluded.version,"
+                    " allowed_tools_json=excluded.allowed_tools_json,"
+                    " frontmatter_json=excluded.frontmatter_json,"
+                    " file_count=excluded.file_count,"
+                    " size_bytes=excluded.size_bytes,"
+                    " mtime=excluded.mtime,"
+                    " has_skill_md=excluded.has_skill_md,"
+                    " parse_error=excluded.parse_error,"
+                    " synced_at=excluded.synced_at",
+                    (
+                        uuid.uuid4().hex,
+                        organization_id,
+                        machine_id,
+                        source_id,
+                        name,
+                        str(row.get("relpath") or ""),
+                        1 if row.get("enabled") else 0,
+                        str(row.get("description") or ""),
+                        str(row.get("version") or ""),
+                        _j(row.get("allowed_tools"), "[]"),
+                        _j(row.get("frontmatter"), "{}"),
+                        int(row.get("file_count") or 0),
+                        int(row.get("size_bytes") or 0),
+                        row.get("mtime") if isinstance(row.get("mtime"), str) else None,
+                        1 if row.get("has_skill_md") else 0,
+                        str(row.get("parse_error") or ""),
+                        now,
+                    ),
+                )
+            # stale 정리 — 이번 sync payload에 없는 스킬 행을 삭제한다.
+            # 이름 목록이 비어 있으면 해당 소스의 모든 행이 stale이다.
+            if seen_names:
+                marks = ",".join("?" for _ in seen_names)
+                c.execute(
+                    f"DELETE FROM skills WHERE organization_id=?"  # noqa: S608 — IN 절은 '?' 플레이스홀더 나열만 보간
+                    f" AND machine_id=? AND source_id=? AND name NOT IN ({marks})",
+                    (organization_id, machine_id, source_id, *seen_names),
+                )
+            else:
+                c.execute(
+                    "DELETE FROM skills WHERE organization_id=? AND machine_id=? AND source_id=?",
+                    (organization_id, machine_id, source_id),
+                )
+        return dict(src)
+
+    def list_skills(
+        self,
+        organization_id: str,
+        *,
+        source_id: str | None = None,
+        machine_id: str | None = None,
+        q: str | None = None,
+        enabled: bool | None = None,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        """조직 스킬 목록 — name/description/relpath 부분일치(q),
+        source_id·machine_id·enabled 필터. machine_name을 LEFT JOIN으로
+        붙인다(머신 삭제돼도 스킬 행은 유지 — name은 '')."""
+        n = _clamp_limit(limit, default=500, maximum=2000)
+        sql = (
+            "SELECT s.*, m.name AS machine_name, src.path AS source_path"
+            " FROM skills s"
+            " LEFT JOIN machines m ON m.id = s.machine_id"
+            " LEFT JOIN skill_sources src"
+            "  ON src.organization_id = s.organization_id"
+            " AND src.machine_id = s.machine_id"
+            " AND src.source_id = s.source_id"
+            " WHERE s.organization_id=?"
+        )
+        params: list[Any] = [organization_id]
+        if source_id:
+            sql += " AND s.source_id=?"
+            params.append(source_id)
+        if machine_id:
+            sql += " AND s.machine_id=?"
+            params.append(machine_id)
+        if enabled is not None:
+            sql += " AND s.enabled=?"
+            params.append(1 if enabled else 0)
+        if q:
+            # LIKE 특수문자(%_)는 호출부에서 이스케이프된 패턴을 받는다 —
+            # 여기서는 '%' 와일드카드만 감싼다.
+            sql += " AND (s.name LIKE ? OR s.description LIKE ? OR s.relpath LIKE ?)"
+            like = f"%{q}%"
+            params.extend([like, like, like])
+        sql += " ORDER BY s.source_id, s.name LIMIT ?"
+        params.append(n)
+        return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
+
+    def skill_source_counts(self, organization_id: str) -> list[dict[str, Any]]:
+        """(machine_id,source_id)별 스킬 수 요약 — 비활성(enabled=0) 수 포함."""
+        rows = self._conn.execute(
+            "SELECT machine_id, source_id, COUNT(*) AS skill_count,"
+            " SUM(CASE WHEN enabled=0 THEN 1 ELSE 0 END) AS disabled_count"
+            " FROM skills WHERE organization_id=?"
+            " GROUP BY machine_id, source_id",
+            (organization_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def list_skill_sources(
+        self, organization_id: str, *, machine_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """스킬 소스 디렉터리 목록 — machine_name LEFT JOIN."""
+        sql = (
+            "SELECT src.*, m.name AS machine_name FROM skill_sources src"
+            " LEFT JOIN machines m ON m.id = src.machine_id"
+            " WHERE src.organization_id=?"
+        )
+        params: list[Any] = [organization_id]
+        if machine_id:
+            sql += " AND src.machine_id=?"
+            params.append(machine_id)
+        sql += " ORDER BY src.machine_id, src.source_id"
+        return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
+
+    # ---- skill_ops (관리 op 큐) ----
+
+    def create_skill_op(
+        self,
+        organization_id: str,
+        *,
+        machine_id: str,
+        op: str,
+        payload: dict[str, Any] | str | None = None,
+        connector_id: str = "",
+        created_by: str = "",
+    ) -> dict[str, Any]:
+        """op 큐잉 — status='queued'. payload는 커넥터에 그대로 전달되는
+        JSON 페이로드다(dict면 직렬화, str이면 이미 직렬화된 것으로 간주).
+        machine_id는 실행 대상 머신 — 수집기 폴링은 이 머신에 바인딩된
+        커넥터만 가져간다."""
+        op_id = uuid.uuid4().hex
+        now = _iso(_now())
+        payload_json = payload if isinstance(payload, str) else _j(payload, "{}")
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO skill_ops("
+                "id,organization_id,machine_id,connector_id,op,payload_json,"
+                "status,result_json,error,created_by,created_at)"
+                " VALUES(?,?,?,?,?,?,'queued','{}','',?,?)",
+                (
+                    op_id,
+                    organization_id,
+                    machine_id,
+                    connector_id,
+                    op,
+                    payload_json,
+                    created_by,
+                    now,
+                ),
+            )
+        row = self._conn.execute("SELECT * FROM skill_ops WHERE id=?", (op_id,)).fetchone()
+        assert row is not None
+        return dict(row)
+
+    def get_skill_op(self, op_id: str) -> dict[str, Any] | None:
+        r = self._conn.execute("SELECT * FROM skill_ops WHERE id=?", (op_id,)).fetchone()
+        return dict(r) if r else None
+
+    def list_pending_skill_ops(
+        self,
+        organization_id: str,
+        *,
+        machine_id: str = "",
+        connector_id: str = "",
+    ) -> list[dict[str, Any]]:
+        """커넥터 폴링 대상 — queued만, 발행 순(ASC).
+
+        machine_id·connector_id 둘 다 비어 있으면 전체를 반환하지 않고
+        빈 목록을 돌려준다(fail-closed — org 전체 큐가 한 커넥터에
+        새지 않게). 둘 다 주어지면 machine 일치 OR connector 일치를
+        대상으로 한다(세션 생성 op는 machine_id만, 커넥터 결합 op는
+        둘 다 가질 수 있다)."""
+        base = (
+            "SELECT * FROM skill_ops WHERE organization_id=? AND status='queued'"
+            " ORDER BY created_at ASC, id ASC"
+        )
+        if machine_id and connector_id:
+            sql = base.replace(
+                "status='queued'",
+                "status='queued' AND (machine_id=? OR connector_id=?)",
+            )
+            params: list[Any] = [organization_id, machine_id, connector_id]
+        elif machine_id:
+            sql = base.replace("status='queued'", "status='queued' AND machine_id=?")
+            params = [organization_id, machine_id]
+        elif connector_id:
+            sql = base.replace("status='queued'", "status='queued' AND connector_id=?")
+            params = [organization_id, connector_id]
+        else:
+            return []
+        return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
+
+    def claim_skill_op(
+        self, op_id: str, *, organization_id: str, machine_id: str
+    ) -> dict[str, Any] | None:
+        """queued → running 원자 CAS. 조직·머신 불일치나 이미
+        running/종료된 행은 None."""
+        now = _iso(_now())
+        with self.tx(immediate=True) as c:
+            cur = c.execute(
+                "UPDATE skill_ops SET status='running', claimed_at=?"
+                " WHERE id=? AND organization_id=? AND machine_id=?"
+                " AND status='queued'",
+                (now, op_id, organization_id, machine_id),
+            )
+            if int(getattr(cur, "rowcount", 0) or 0) == 0:
+                return None
+        return self.get_skill_op(op_id)
+
+    def finish_skill_op(
+        self,
+        op_id: str,
+        *,
+        organization_id: str,
+        machine_id: str,
+        status: str,
+        result: dict[str, Any] | None = None,
+        error: str = "",
+    ) -> dict[str, Any] | None:
+        """running → done|failed 원자 CAS. result는 JSON으로 직렬화해
+        result_json에 저장한다. 이미 종료됐거나 claim되지 않은 행은
+        None(호출부가 현재 상태를 반환해 멱등 수렴)."""
+        if status not in _OP_STATUSES:
+            raise ValueError(f"invalid finish status: {status}")
+        now = _iso(_now())
+        result_json = json.dumps(result or {}, ensure_ascii=False)
+        with self.tx(immediate=True) as c:
+            cur = c.execute(
+                "UPDATE skill_ops SET status=?, result_json=?, error=?,"
+                " finished_at=? WHERE id=? AND organization_id=?"
+                " AND machine_id=? AND status='running'",
+                (
+                    status,
+                    result_json,
+                    error[:2000],
+                    now,
+                    op_id,
+                    organization_id,
+                    machine_id,
+                ),
+            )
+            if int(getattr(cur, "rowcount", 0) or 0) == 0:
+                return None
+        return self.get_skill_op(op_id)
+
+    def count_pending_skill_ops(self, organization_id: str, *, machine_id: str = "") -> int:
+        """조직의 queued op 수 — GET /api/v1/skills의 ops_pending."""
+        if machine_id:
+            r = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM skill_ops WHERE organization_id=?"
+                " AND machine_id=? AND status='queued'",
+                (organization_id, machine_id),
+            ).fetchone()
+        else:
+            r = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM skill_ops WHERE organization_id=? AND status='queued'",
+                (organization_id,),
+            ).fetchone()
+        return int(r["n"]) if r else 0

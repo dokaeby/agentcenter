@@ -1,0 +1,385 @@
+"""local_skills 라우터 — spec 010 로컬 스킬 매니저 서버 경로.
+
+contracts/local-skills.md:
+
+커넥터 경로(connector Bearer credential 전용 — 조직 멤버 세션은 401):
+- POST /api/v1/connectors/self/skills/sync — 수집기가 스캔한 스킬
+  인벤토리 push. 본문 ≤1MB, sources ≤16, skills/source ≤2000,
+  필드 화이트리스트 정규화는 services/local_skills가 담당한다.
+  머신×소스 단위로 skills를 통째 교체하고 stale 행을 정리한다.
+  호출 빈도가 높아(수집기 폴링 주기) 감사 로그는 남기지 않는다 —
+  마지막 sync 시각은 skill_sources.synced_at이 기록한다.
+- GET  /api/v1/connectors/self/skill-ops/pending — 이 커넥터의 머신에
+  큐잉된 op 목록 {ops:[{id,op,payload}]} (payload 파싱본).
+- POST /api/v1/connectors/self/skill-ops/{op_id}/result — 실행 결과
+  보고 {status: done|failed, result?, error?} 본문 ≤256KB.
+  queued→running claim CAS 후 running→done|failed finish CAS —
+  재보고는 현재 상태를 그대로 반환해 멱등 수렴한다. finish는 감사
+  로그를 남긴다(로컬 FS 변경 결과는 추적 대상).
+
+조직 경로(세션/api_key, viewer+):
+- GET  /api/v1/skills — {sources, items, ops_pending}. q/source/
+  enabled/machine_id 필터. jobMate skills_list 의미를 조직 스코프로
+  이식 — 소스별 요약 + 스킬 행 + pending op 수.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from ...services import local_skills as svc
+from ..deps import OrgScope, require_org
+from .collector_status import _connector_caller
+from .observability_ingest import _rate_limit_ingest
+
+# contracts/local-skills.md — sync 본문 상한(전역 미들웨어 상한과 동일
+# 값이지만 계약상 엔드포인트 전용 상한으로 명시한다).
+_SYNC_BODY_MAX_BYTES = 1024 * 1024
+_RESULT_BODY_MAX_BYTES = 256 * 1024
+
+
+def _connector_scope(conn: dict[str, Any]) -> OrgScope:
+    return OrgScope(
+        org_id=str(conn.get("organization_id") or ""),
+        kind="connector",
+        role="",
+        connector_id=str(conn.get("id") or ""),
+        machine_id=str(conn.get("machine_id") or ""),
+    )
+
+
+def _load_json_object(
+    body: bytes, request: Request, ctx: Any, *, max_bytes: int, what: str
+) -> tuple[dict[str, Any] | None, JSONResponse | None]:
+    """본문 크기 상한 + JSON object 파싱."""
+    if len(body) > max_bytes:
+        return None, ctx.err(413, "payload_too_large", f"{what} exceeds size limit", request)
+    try:
+        payload = json.loads(body.decode("utf-8") or "{}")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None, ctx.err(
+            422, "validation_failed", "request body must be a JSON object", request
+        )
+    if not isinstance(payload, dict):
+        return None, ctx.err(
+            422, "validation_failed", "request body must be a JSON object", request
+        )
+    return payload, None
+
+
+def _skill_row_json(row: dict[str, Any]) -> dict[str, Any]:
+    """skills 행 → API 표현. *_json 컬럼은 파싱해 allowed_tools/
+    frontmatter로 내리고 bool 컬럼은 bool로 복원한다."""
+    out = dict(row)
+    for src_key, dst_key in (
+        ("allowed_tools_json", "allowed_tools"),
+        ("frontmatter_json", "frontmatter"),
+    ):
+        raw = out.pop(src_key, None)
+        try:
+            parsed = json.loads(str(raw or ""))
+        except (TypeError, ValueError):
+            parsed = [] if dst_key == "allowed_tools" else {}
+        out[dst_key] = parsed
+    out["enabled"] = bool(out.get("enabled"))
+    out["has_skill_md"] = bool(out.get("has_skill_md"))
+    return out
+
+
+def _op_json(row: dict[str, Any], *, include_payload: bool = True) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "id": row.get("id"),
+        "op": row.get("op"),
+        "machine_id": row.get("machine_id"),
+        "status": row.get("status"),
+        "error": row.get("error") or "",
+        "created_at": row.get("created_at"),
+        "claimed_at": row.get("claimed_at"),
+        "finished_at": row.get("finished_at"),
+    }
+    if include_payload:
+        try:
+            payload = json.loads(str(row.get("payload_json") or "{}"))
+        except (TypeError, ValueError):
+            payload = {}
+        out["payload"] = payload if isinstance(payload, dict) else {}
+    try:
+        out["result"] = json.loads(str(row.get("result_json") or "{}"))
+    except (TypeError, ValueError):
+        out["result"] = {}
+    return out
+
+
+def register(app: FastAPI, ctx: Any) -> None:
+    # ---- 커넥터 경로 ----------------------------------------------------
+
+    @app.post("/api/v1/connectors/self/skills/sync")
+    async def post_self_skills_sync(request: Request) -> Any:
+        store = request.app.state.store
+        conn, denied = _connector_caller(request, ctx, store)
+        if denied is not None:
+            return denied
+        assert conn is not None
+        scope = _connector_scope(conn)
+        limited = _rate_limit_ingest(request, ctx, scope)
+        if limited is not None:
+            return limited
+
+        body = await request.body()
+        payload, err = _load_json_object(
+            body, request, ctx, max_bytes=_SYNC_BODY_MAX_BYTES, what="skill sync payload"
+        )
+        if err is not None:
+            return err
+        assert payload is not None
+        try:
+            normalized = svc.normalize_sync_payload(payload)
+        except svc.SkillValidationError as e:
+            return ctx.err(422, "validation_failed", str(e), request)
+
+        org_id = scope.org_id
+        machine_id = scope.machine_id
+        connector_id = scope.connector_id
+        # 서버 수신 시각이 synced_at — 클라이언트가 보낸 시각은 신뢰하지
+        # 않는다(collector_status의 reported_at과 동일 원칙).
+        synced_at = datetime.now(UTC).isoformat()
+        total = 0
+        sources_done = 0
+        for src in normalized["sources"]:
+            store.replace_source_skills(
+                org_id,
+                machine_id=machine_id,
+                connector_id=connector_id,
+                source_id=src["source_id"],
+                path=src["path"],
+                reachable=src["reachable"],
+                skills_rows=src["skills"],
+                synced_at=synced_at,
+            )
+            sources_done += 1
+            total += len(src["skills"])
+        return {"ok": True, "sources": sources_done, "skills": total}
+
+    @app.get("/api/v1/connectors/self/skill-ops/pending")
+    def connector_pending_skill_ops(request: Request) -> Any:
+        store = request.app.state.store
+        conn, denied = _connector_caller(request, ctx, store)
+        if denied is not None:
+            return denied
+        assert conn is not None
+        scope = _connector_scope(conn)
+        limited = _rate_limit_ingest(request, ctx, scope)
+        if limited is not None:
+            return limited
+        rows = store.list_pending_skill_ops(
+            scope.org_id,
+            machine_id=scope.machine_id,
+            connector_id=scope.connector_id,
+        )
+        return {"ops": [_op_json(r) for r in rows]}
+
+    @app.post("/api/v1/connectors/self/skill-ops/{op_id}/result")
+    async def connector_skill_op_result(request: Request, op_id: str) -> Any:
+        store = request.app.state.store
+        conn, denied = _connector_caller(request, ctx, store)
+        if denied is not None:
+            return denied
+        assert conn is not None
+        scope = _connector_scope(conn)
+        limited = _rate_limit_ingest(request, ctx, scope)
+        if limited is not None:
+            return limited
+
+        body = await request.body()
+        payload, err = _load_json_object(
+            body, request, ctx, max_bytes=_RESULT_BODY_MAX_BYTES, what="skill op result"
+        )
+        if err is not None:
+            return err
+        assert payload is not None
+        status = str(payload.get("status") or "").strip()
+        if status not in ("done", "failed"):
+            return ctx.err(
+                422,
+                "validation_failed",
+                "status must be done or failed",
+                request,
+                details={"field": "status"},
+            )
+        result = payload.get("result")
+        if result is not None and not isinstance(result, dict):
+            return ctx.err(
+                422,
+                "validation_failed",
+                "result must be an object",
+                request,
+                details={"field": "result"},
+            )
+        error = str(payload.get("error") or "")[:2000]
+
+        org_id = scope.org_id
+        row = store.get_skill_op(op_id)
+        if row is None or str(row.get("organization_id") or "") != org_id:
+            return ctx.err(404, "not_found", "skill op not found", request)
+        # 실행 대상 검증 — op의 machine_id가 이 커넥터의 머신과 같거나,
+        # op가 이 커넥터에 직접 결합된 경우만 보고를 받는다.
+        op_machine = str(row.get("machine_id") or "")
+        op_connector = str(row.get("connector_id") or "")
+        if op_machine != scope.machine_id and op_connector != scope.connector_id:
+            return ctx.err(404, "not_found", "skill op not found", request)
+
+        cur_status = str(row.get("status") or "")
+        if cur_status in ("done", "failed"):
+            # 이미 종료 — 재보고는 현재 상태를 그대로 반환(멱등).
+            return _op_json(row)
+        if cur_status == "queued":
+            claimed = store.claim_skill_op(op_id, organization_id=org_id, machine_id=op_machine)
+            if claimed is None:
+                cur = store.get_skill_op(op_id) or {}
+                if str(cur.get("status") or "") in ("done", "failed"):
+                    return _op_json(cur)
+                return ctx.err(
+                    409,
+                    "conflict",
+                    "skill op could not be claimed",
+                    request,
+                    details={"status": cur.get("status")},
+                )
+        elif cur_status != "running":
+            return ctx.err(
+                409,
+                "conflict",
+                "skill op is not runnable",
+                request,
+                details={"status": cur_status},
+            )
+
+        fresh = store.finish_skill_op(
+            op_id,
+            organization_id=org_id,
+            machine_id=op_machine,
+            status=status,
+            result=result if isinstance(result, dict) else {},
+            error=error,
+        )
+        if fresh is None:
+            cur = store.get_skill_op(op_id) or {}
+            if str(cur.get("status") or "") in ("done", "failed"):
+                return _op_json(cur)
+            return ctx.err(
+                409,
+                "conflict",
+                "skill op has not been claimed",
+                request,
+                details={"status": cur.get("status")},
+            )
+        ctx._audit(
+            request,
+            "skill_op_finished",
+            organization_id=org_id,
+            actor_type="connector",
+            actor_id=scope.connector_id,
+            details={
+                "op_id": op_id,
+                "op": fresh.get("op"),
+                "machine_id": op_machine,
+                "status": status,
+            },
+        )
+        return _op_json(fresh)
+
+    # ---- 조직 경로 ------------------------------------------------------
+
+    @app.get("/api/v1/skills")
+    def list_local_skills(request: Request) -> Any:
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        org_id = scope.org_id
+
+        q = (request.query_params.get("q") or "").strip()[:200]
+        source_id = (request.query_params.get("source") or "").strip()[:200]
+        machine_id = (request.query_params.get("machine_id") or "").strip()[:128]
+        enabled_raw = (request.query_params.get("enabled") or "").strip().lower()
+        enabled: bool | None = None
+        if enabled_raw in ("1", "true", "yes"):
+            enabled = True
+        elif enabled_raw in ("0", "false", "no"):
+            enabled = False
+        elif enabled_raw and enabled_raw != "all":
+            return ctx.err(
+                422,
+                "validation_failed",
+                "enabled must be one of true/false/all",
+                request,
+                details={"field": "enabled"},
+            )
+
+        # q의 LIKE 와일드카드(%_)는 이스케이프하지 않는다 — 검색어가
+        # 넓어지는 것 외 부작용이 없고 jobMate skills_list도 동일 동작.
+        rows = store.list_skills(
+            org_id,
+            source_id=source_id or None,
+            machine_id=machine_id or None,
+            q=q or None,
+            enabled=enabled,
+            limit=1000,
+        )
+        items = [_skill_row_json(r) for r in rows]
+
+        # 소스 요약 — skill_sources 행 + (machine,source)별 집계.
+        # 집계에만 있고 소스 행이 없는 과도기 데이터도 노출한다
+        # (jobMate skills_list의 orphan source 병합과 동일 의미).
+        counts = {
+            (str(c.get("machine_id") or ""), str(c.get("source_id") or "")): c
+            for c in store.skill_source_counts(org_id)
+        }
+        sources: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for s in store.list_skill_sources(org_id, machine_id=machine_id or None):
+            key = (str(s.get("machine_id") or ""), str(s.get("source_id") or ""))
+            seen.add(key)
+            c = counts.get(key, {})
+            sources.append(
+                {
+                    "id": str(s.get("source_id") or ""),
+                    "source_row_id": s.get("id"),
+                    "path": s.get("path") or "",
+                    "reachable": bool(s.get("reachable")),
+                    "machine_id": key[0],
+                    "machine_name": s.get("machine_name") or "",
+                    "skill_count": int(c.get("skill_count") or 0),
+                    "disabled_count": int(c.get("disabled_count") or 0),
+                    "synced_at": s.get("synced_at"),
+                }
+            )
+        for (m_id, s_id), c in counts.items():
+            if (m_id, s_id) in seen:
+                continue
+            sources.append(
+                {
+                    "id": s_id,
+                    "source_row_id": "",
+                    "path": "",
+                    "reachable": True,
+                    "machine_id": m_id,
+                    "machine_name": "",
+                    "skill_count": int(c.get("skill_count") or 0),
+                    "disabled_count": int(c.get("disabled_count") or 0),
+                    "synced_at": None,
+                }
+            )
+
+        ops_pending = store.count_pending_skill_ops(org_id, machine_id=machine_id or "")
+        return {
+            "sources": sources,
+            "items": items,
+            "ops_pending": ops_pending,
+        }

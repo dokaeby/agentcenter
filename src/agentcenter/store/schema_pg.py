@@ -725,6 +725,68 @@ CREATE TABLE IF NOT EXISTS collector_configs (
   updated_at TEXT NOT NULL
 );
 
+-- ---- 로컬 스킬 인벤토리·관리 op 큐 (spec 010, schema_sqlite.py와 동일 정의)
+CREATE TABLE IF NOT EXISTS skill_sources (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  machine_id TEXT NOT NULL DEFAULT '',
+  connector_id TEXT NOT NULL DEFAULT '',
+  source_id TEXT NOT NULL,
+  path TEXT NOT NULL DEFAULT '',
+  reachable INTEGER NOT NULL DEFAULT 1,
+  synced_at TEXT,
+  UNIQUE(organization_id, machine_id, source_id)
+);
+CREATE INDEX IF NOT EXISTS idx_skill_sources_org
+  ON skill_sources(organization_id);
+CREATE INDEX IF NOT EXISTS idx_skill_sources_machine
+  ON skill_sources(organization_id, machine_id);
+
+CREATE TABLE IF NOT EXISTS skills (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  machine_id TEXT NOT NULL DEFAULT '',
+  source_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  relpath TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  description TEXT NOT NULL DEFAULT '',
+  version TEXT NOT NULL DEFAULT '',
+  allowed_tools_json TEXT NOT NULL DEFAULT '[]',
+  frontmatter_json TEXT NOT NULL DEFAULT '{}',
+  file_count INTEGER NOT NULL DEFAULT 0,
+  size_bytes INTEGER NOT NULL DEFAULT 0,
+  mtime TEXT,
+  has_skill_md INTEGER NOT NULL DEFAULT 0,
+  parse_error TEXT NOT NULL DEFAULT '',
+  synced_at TEXT,
+  UNIQUE(organization_id, machine_id, source_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_skills_org ON skills(organization_id);
+CREATE INDEX IF NOT EXISTS idx_skills_source
+  ON skills(organization_id, machine_id, source_id);
+CREATE INDEX IF NOT EXISTS idx_skills_name ON skills(organization_id, name);
+
+CREATE TABLE IF NOT EXISTS skill_ops (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  machine_id TEXT NOT NULL DEFAULT '',
+  connector_id TEXT NOT NULL DEFAULT '',
+  op TEXT NOT NULL,
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'queued',
+  result_json TEXT NOT NULL DEFAULT '{}',
+  error TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  claimed_at TEXT,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_skill_ops_pending
+  ON skill_ops(organization_id, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_skill_ops_machine
+  ON skill_ops(organization_id, machine_id, status);
+
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,
   name TEXT NOT NULL,

@@ -777,6 +777,78 @@ CREATE TABLE IF NOT EXISTS collector_configs (
   updated_at TEXT NOT NULL
 );
 
+-- ---- 로컬 스킬 인벤토리·관리 op 큐 (spec 010, workmateboard 이식) ----
+-- skill_sources — 머신×소스별 스킬 디렉터리 스냅샷. sync는
+-- (org,machine,source_id) 단위로 skills 목록을 통째로 교체한다.
+CREATE TABLE IF NOT EXISTS skill_sources (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  machine_id TEXT NOT NULL DEFAULT '',
+  connector_id TEXT NOT NULL DEFAULT '',
+  source_id TEXT NOT NULL,
+  path TEXT NOT NULL DEFAULT '',
+  reachable INTEGER NOT NULL DEFAULT 1,
+  synced_at TEXT,
+  UNIQUE(organization_id, machine_id, source_id)
+);
+CREATE INDEX IF NOT EXISTS idx_skill_sources_org
+  ON skill_sources(organization_id);
+CREATE INDEX IF NOT EXISTS idx_skill_sources_machine
+  ON skill_sources(organization_id, machine_id);
+
+-- skills — 개별 스킬 디렉터리 메타데이터. skill_md 원문은 저장하지
+-- 않는다(크기) — description/frontmatter만 보관한다.
+-- UNIQUE(org,machine,source_id,name)로 소스 내 이름 중복을 차단한다.
+CREATE TABLE IF NOT EXISTS skills (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  machine_id TEXT NOT NULL DEFAULT '',
+  source_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  relpath TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  description TEXT NOT NULL DEFAULT '',
+  version TEXT NOT NULL DEFAULT '',
+  allowed_tools_json TEXT NOT NULL DEFAULT '[]',
+  frontmatter_json TEXT NOT NULL DEFAULT '{}',
+  file_count INTEGER NOT NULL DEFAULT 0,
+  size_bytes INTEGER NOT NULL DEFAULT 0,
+  mtime TEXT,
+  has_skill_md INTEGER NOT NULL DEFAULT 0,
+  parse_error TEXT NOT NULL DEFAULT '',
+  synced_at TEXT,
+  UNIQUE(organization_id, machine_id, source_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_skills_org ON skills(organization_id);
+CREATE INDEX IF NOT EXISTS idx_skills_source
+  ON skills(organization_id, machine_id, source_id);
+CREATE INDEX IF NOT EXISTS idx_skills_name ON skills(organization_id, name);
+
+-- skill_ops — 로컬 FS 변경 op 큐. 서버가 op를 만들면 수집기가
+-- pending 폴링→실행→result 보고한다. status: queued|running|done|failed.
+-- claim은 queued→running CAS(claimed_at 기록), finish는 running→
+-- done|failed CAS — 같은 머신의 두 커넥터가 동시에 보고해도 첫 전이만
+-- 성공한다(멱등 재보고는 현재 상태를 그대로 반환).
+CREATE TABLE IF NOT EXISTS skill_ops (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  machine_id TEXT NOT NULL DEFAULT '',
+  connector_id TEXT NOT NULL DEFAULT '',
+  op TEXT NOT NULL,
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'queued',
+  result_json TEXT NOT NULL DEFAULT '{}',
+  error TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  claimed_at TEXT,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_skill_ops_pending
+  ON skill_ops(organization_id, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_skill_ops_machine
+  ON skill_ops(organization_id, machine_id, status);
+
 -- 마이그레이션 bookkeeping — jobMate와 동일 패턴
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,
