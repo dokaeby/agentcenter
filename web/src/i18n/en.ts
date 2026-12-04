@@ -762,6 +762,7 @@ export const en: Record<string, string> = {
   "radar.licenseTitle": "License: {license}",
   "radar.machine": "Machine",
   "radar.machineAria": "Target machine for skill actions",
+  "radar.noMachine": "No connected machine — enroll a connector first.",
   "radar.install": "Install",
   "radar.scan": "Scan",
   "radar.delete": "Delete",

@@ -65,7 +65,9 @@ function Findings({ result }: { result?: Record<string, unknown> }) {
   );
 }
 
-export function SkillActionButtons({ repo, machineId }: { repo: string; machineId: string }) {
+export function SkillActionButtons({ repo, machineId, noMachine = false }: {
+  repo: string; machineId: string; noMachine?: boolean;
+}) {
   const [watchedId, setWatchedId] = useState<string | null>(null);
   const [busy, setBusy] = useState<ActionKind | null>(null);
   const [msg, setMsg] = useState("");
@@ -125,6 +127,7 @@ export function SkillActionButtons({ repo, machineId }: { repo: string; machineI
         </button>
       ))}
       {msg && <span className="panel-sub">{msg}</span>}
+      {noMachine && <span className="panel-sub">{t("radar.noMachine")}</span>}
       {shown && (
         <div className="skill-action-status">
           <span className={`pill ${shown.status === "succeeded" ? "online" : shown.status === "failed" ? "danger" : "waiting"}`}>

@@ -764,6 +764,7 @@ export const ko: Record<string, string> = {
   "radar.licenseTitle": "라이선스: {license}",
   "radar.machine": "머신",
   "radar.machineAria": "스킬 액션 대상 머신",
+  "radar.noMachine": "연결된 머신이 없습니다 — 커넥터를 등록하세요.",
   "radar.install": "설치",
   "radar.scan": "검사",
   "radar.delete": "삭제",

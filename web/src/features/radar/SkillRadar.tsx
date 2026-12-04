@@ -61,6 +61,9 @@ export default function SkillRadar() {
   const statusQ = useApi<StatusResponse>(radarApi.status(), false);
   const targetsQ = useApi<SkillTargetsResponse>(radarApi.skillTargets(), false);
   const targets = targetsQ.data?.items ?? [];
+  // 머신 목록 쿼리가 성공적으로 빈 결과를 반환했을 때만 "머신 없음" 힌트를 표시 —
+  // 로딩/에러 중에는 machineId만 비어 있을 뿐이다.
+  const noMachine = !targetsQ.loading && !targetsQ.error && targets.length === 0;
   useEffect(() => {
     if (targets.length && !targets.some((tg) => tg.machine_id === machineId)) {
       setMachineId(targets[0].machine_id);
@@ -271,7 +274,7 @@ export default function SkillRadar() {
                     </div></section>
                   ) : (
                     <RepoDetail key={`${repoName}:${lang}`} item={repoQ.data.item} lang={lang}
-                      machineId={machineId}
+                      machineId={machineId} noMachine={noMachine}
                       onBack={() => setRepoName(null)} onTopic={selectTopic} />
                   )
               ) : listLoading ? (
@@ -328,7 +331,7 @@ export default function SkillRadar() {
                           </div>
                         )}
                         {u && <a className="panel-link" href={u} target="_blank" rel="noopener noreferrer">GitHub ↗</a>}
-                        {n && machineId && <SkillActionButtons repo={n} machineId={machineId} />}
+                        {n && <SkillActionButtons repo={n} machineId={machineId} noMachine={noMachine} />}
                       </article>
                     );
                   })}
@@ -342,8 +345,8 @@ export default function SkillRadar() {
   );
 }
 
-function RepoDetail({ item, lang, machineId, onBack, onTopic }: {
-  item: RadarRepoDetail; lang: Lang; machineId: string;
+function RepoDetail({ item, lang, machineId, noMachine, onBack, onTopic }: {
+  item: RadarRepoDetail; lang: Lang; machineId: string; noMachine: boolean;
   onBack: () => void; onTopic: (tp: string) => void;
 }) {
   const summaries = item.summaries ?? {};
@@ -359,9 +362,9 @@ function RepoDetail({ item, lang, machineId, onBack, onTopic }: {
         <span className="spacer" />
         {repoUrl && <a className="panel-link" href={repoUrl} target="_blank" rel="noopener noreferrer">GitHub ↗</a>}
       </header>
-      {repoName_ && machineId && (
+      {repoName_ && (
         <div className="panel-body" style={{ paddingTop: 0 }}>
-          <SkillActionButtons repo={repoName_} machineId={machineId} />
+          <SkillActionButtons repo={repoName_} machineId={machineId} noMachine={noMachine} />
         </div>
       )}
       <div className="panel-body">
