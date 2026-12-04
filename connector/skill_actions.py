@@ -803,6 +803,10 @@ class SkillActionRunner:
         # claim_token 미제공 경고는 러너당 1회만 — 구형 서버와의 폴링
         # 스팸을 막는다.
         self._warned_missing_claim_token = False
+        # 마지막 poll_once가 관측한 pending 큐 깊이 — status reporter
+        # (pc_collector)가 skill_actions 큐 요약을 보고할 때 사용한다.
+        # 아직 폴링하지 않았거나 응답이 깨졌으면 None(미수집 — 0이 아님).
+        self.last_pending: int | None = None
 
     def _post(self, path: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any] | None]:
         post = getattr(self._http, "post_json", None)
@@ -829,10 +833,15 @@ class SkillActionRunner:
         """pending 조회 → 순차 실행·보고. 처리한 액션 수 반환."""
         pending = self._get("/api/v1/connectors/self/skill-actions")
         if not isinstance(pending, dict):
+            self.last_pending = None
             return 0
         items = pending.get("items")
         if not isinstance(items, list):
+            self.last_pending = None
             return 0
+        # 서버가 보고한 큐 깊이 — 처리 상한(_MAX_PENDING_PER_CYCLE)과
+        # 무관하게 실제 대기 건수를 그대로 기록한다.
+        self.last_pending = len(items)
         done = 0
         for item in items[:_MAX_PENDING_PER_CYCLE]:
             if not isinstance(item, dict):
