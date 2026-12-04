@@ -69,17 +69,24 @@ function EnabledSwitch({ enabled, disabled, onToggle, label }: {
   );
 }
 
-function SourceSelect({ sources, value, onChange, allowAll }: {
+function SourceSelect({ sources, value, onChange, allowAll, withMachine }: {
   sources: SkillSource[];
   value: string;
   onChange: (v: string) => void;
   allowAll?: boolean;
+  /** 다이얼로그용 — "machine_id|source_id" 복합값을 value로 쓴다
+   *  (서로 다른 머신이 같은 source_id를 가질 수 있어 구분 필요). */
+  withMachine?: boolean;
 }) {
   return (
     <select value={value} onChange={(e) => onChange(e.target.value)} aria-label={t("skills.source")}>
       {allowAll && <option value="">{t("skills.allSources")}</option>}
       {sources.map((s) => (
-        <option key={`${s.machine_id ?? ""}:${s.id}`} value={s.id} disabled={s.reachable === false}>
+        <option
+          key={`${s.machine_id ?? ""}:${s.id}`}
+          value={withMachine ? `${s.machine_id ?? ""}|${s.id}` : s.id}
+          disabled={s.reachable === false}
+        >
           {sourceLabel(s)}{s.reachable === false ? ` (${t("skills.detail.unreachableSource")})` : ""}
         </option>
       ))}
@@ -104,7 +111,7 @@ function SkillDetail({ item, onOp, onNotice, onDeleted }: {
   const content = editing ? draft : loadedContent;
   const hasContent = typeof content === "string" && content.length > 0;
 
-  const opBase = { source_id: item.source_id, name: item.name };
+  const opBase = { source_id: item.source_id, name: item.name, machine_id: item.machine_id };
 
   const reportErr = (e: unknown) => {
     onNotice(e instanceof ApiError ? `HTTP ${e.status}` : String(e));
@@ -303,7 +310,7 @@ function InstallDialog({ sources, onClose, onOp, onDone }: {
 
   const reachable = sources.filter((s) => s.reachable !== false);
   useEffect(() => {
-    if (!sourceId && reachable.length) setSourceId(reachable[0]!.id);
+    if (!sourceId && reachable.length) setSourceId(`${reachable[0]!.machine_id ?? ""}|${reachable[0]!.id}`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sources]);
 
@@ -312,7 +319,12 @@ function InstallDialog({ sources, onClose, onOp, onDone }: {
     setBusy(true);
     setErr("");
     try {
-      const payload: Record<string, unknown> = { source_id: sourceId, repo_url: repoUrl.trim() };
+      const [mId, sId] = sourceId.split("|");
+      const payload: Record<string, unknown> = {
+        source_id: sId ?? sourceId,
+        machine_id: mId ?? "",
+        repo_url: repoUrl.trim(),
+      };
       if (name.trim()) payload.name = name.trim();
       if (git.trim()) payload.git = git.trim();
       await onOp("install_git", payload);
@@ -330,7 +342,7 @@ function InstallDialog({ sources, onClose, onOp, onDone }: {
       <div className="skill-form">
         <label>
           {t("skills.install.source")}
-          <SourceSelect sources={reachable} value={sourceId} onChange={setSourceId} />
+          <SourceSelect sources={reachable} value={sourceId} onChange={setSourceId} withMachine />
         </label>
         <label>
           {t("skills.install.repoUrl")}
@@ -375,7 +387,7 @@ function UploadDialog({ sources, onClose, onOp, onDone }: {
 
   const reachable = sources.filter((s) => s.reachable !== false);
   useEffect(() => {
-    if (!sourceId && reachable.length) setSourceId(reachable[0]!.id);
+    if (!sourceId && reachable.length) setSourceId(`${reachable[0]!.machine_id ?? ""}|${reachable[0]!.id}`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sources]);
 
@@ -384,8 +396,10 @@ function UploadDialog({ sources, onClose, onOp, onDone }: {
     setBusy(true);
     setErr("");
     try {
+      const [mId, sId] = sourceId.split("|");
       await onOp("upload", {
-        source_id: sourceId,
+        source_id: sId ?? sourceId,
+        machine_id: mId ?? "",
         name: name.trim(),
         files: [{ path: "SKILL.md", content: skillMd }],
       });
@@ -403,7 +417,7 @@ function UploadDialog({ sources, onClose, onOp, onDone }: {
       <div className="skill-form">
         <label>
           {t("skills.install.source")}
-          <SourceSelect sources={reachable} value={sourceId} onChange={setSourceId} />
+          <SourceSelect sources={reachable} value={sourceId} onChange={setSourceId} withMachine />
         </label>
         <label>
           {t("skills.upload.name")}
@@ -646,6 +660,7 @@ export default function SkillManager() {
                                           const rec = await runOp("set_enabled", {
                                             source_id: it.source_id,
                                             name: it.name,
+                                            machine_id: it.machine_id,
                                             enabled: !skillEnabled(it),
                                           });
                                           if (rec) setNotice(t("skills.op.pending"));

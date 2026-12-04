@@ -33,7 +33,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from ...services import local_skills as svc
-from ..deps import OrgScope, require_org
+from ..deps import OrgScope, principal_id, require_org
 from .collector_status import _connector_caller
 from .observability_ingest import _rate_limit_ingest
 
@@ -383,3 +383,74 @@ def register(app: FastAPI, ctx: Any) -> None:
             "items": items,
             "ops_pending": ops_pending,
         }
+
+    # ---- 조직 경로: op 생성·조회 (operator+ — 파일 내용·FS 변경 관련) ----
+    # read_file 결과에는 파일 본문이 실리므로 viewer에게도 열지 않는다.
+
+    @app.post("/api/v1/skills/ops", status_code=201)
+    async def create_local_skill_op(request: Request) -> Any:
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="operator")
+        if denied is not None:
+            return denied
+        assert scope is not None
+
+        body = await request.body()
+        payload, err = _load_json_object(
+            body, request, ctx, max_bytes=_SYNC_BODY_MAX_BYTES, what="skill op request"
+        )
+        if err is not None:
+            return err
+        assert payload is not None
+        op = str(payload.get("op") or "").strip()[:64]
+        machine_id = str(payload.get("machine_id") or "").strip()[:128]
+        op_payload = payload.get("payload")
+
+        machine = store.get_machine(machine_id) if machine_id else None
+        if machine is None or str(machine.get("organization_id") or "") != scope.org_id:
+            return ctx.err(
+                422,
+                "validation_failed",
+                "machine_id must reference a machine in this organization",
+                request,
+                details={"field": "machine_id"},
+            )
+        try:
+            norm_payload = svc.validate_op_payload(op, op_payload)
+        except svc.SkillValidationError as e:
+            return ctx.err(
+                422, "validation_failed", str(e), request, details={"field": "payload"}
+            )
+
+        row = store.create_skill_op(
+            scope.org_id,
+            machine_id=machine_id,
+            op=op,
+            payload=norm_payload,
+            created_by=principal_id(scope),
+        )
+        ctx._audit(
+            request,
+            "skill_op_created",
+            organization_id=scope.org_id,
+            actor_type=scope.kind,
+            actor_id=principal_id(scope),
+            details={
+                "op_id": row.get("id"),
+                "op": op,
+                "machine_id": machine_id,
+            },
+        )
+        return {"op": _op_json(row)}
+
+    @app.get("/api/v1/skills/op/{op_id}")
+    def get_local_skill_op(request: Request, op_id: str) -> Any:
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="operator")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        row = store.get_skill_op(op_id)
+        if row is None or str(row.get("organization_id") or "") != scope.org_id:
+            return ctx.err(404, "not_found", "skill op not found", request)
+        return {"op": _op_json(row)}

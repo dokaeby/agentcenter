@@ -446,3 +446,79 @@ def test_skills_org_isolation(api_env) -> None:
     assert body["items"] == []
     assert body["sources"] == []
     assert body["ops_pending"] == 0
+
+
+# ---------------------------------------------------------------------------
+# T016 — op 생성·조회 엔드포인트
+# ---------------------------------------------------------------------------
+
+
+def test_create_skill_op_and_get(api_env) -> None:
+    store, app = api_env
+    oid, mid, _cid, _cred, op_token, vw_token = _seed(store)
+    with TestClient(app) as c:
+        # viewer는 op 생성 불가 — 파일 내용·FS 변경 관련은 operator+
+        r = c.post(
+            "/api/v1/skills/ops",
+            json={
+                "op": "set_enabled",
+                "machine_id": mid,
+                "payload": {"source_id": "agents", "name": "foo", "enabled": False},
+            },
+            headers=_cookie(vw_token),
+        )
+        assert r.status_code == 403
+
+        r = c.post(
+            "/api/v1/skills/ops",
+            json={
+                "op": "set_enabled",
+                "machine_id": mid,
+                "payload": {"source_id": "agents", "name": "foo", "enabled": False},
+            },
+            headers=_cookie(op_token),
+        )
+        assert r.status_code == 201, r.text
+        op = r.json()["op"]
+        assert op["op"] == "set_enabled"
+        assert op["machine_id"] == mid
+        assert op["status"] == "queued"
+        op_id = op["id"]
+
+        # org 내 다른 머신/없는 머신 → 422
+        r = c.post(
+            "/api/v1/skills/ops",
+            json={
+                "op": "set_enabled",
+                "machine_id": "nonexistent",
+                "payload": {"source_id": "agents", "name": "x", "enabled": True},
+            },
+            headers=_cookie(op_token),
+        )
+        assert r.status_code == 422
+
+        # 잘못된 payload → 422 (name 경로 탈출·필수 필드 누락)
+        for bad in (
+            {"source_id": "agents", "name": "../escape", "enabled": True},
+            {"source_id": "agents", "enabled": True},
+        ):
+            r = c.post(
+                "/api/v1/skills/ops",
+                json={"op": "set_enabled", "machine_id": mid, "payload": bad},
+                headers=_cookie(op_token),
+            )
+            assert r.status_code == 422, bad
+
+        # op 상태 조회 — operator만
+        r = c.get(f"/api/v1/skills/op/{op_id}", headers=_cookie(op_token))
+        assert r.status_code == 200
+        assert r.json()["op"]["status"] == "queued"
+        r = c.get(f"/api/v1/skills/op/{op_id}", headers=_cookie(vw_token))
+        assert r.status_code == 403
+        # 다른 조직 op는 404 — org 격리
+        r = c.get("/api/v1/skills/op/deadbeef", headers=_cookie(op_token))
+        assert r.status_code == 404
+
+        # 감사 로그 — skill_op_created
+        rows = store.list_audit_logs(oid, limit=50)
+        assert any(r_.get("action") == "skill_op_created" for r_ in rows)

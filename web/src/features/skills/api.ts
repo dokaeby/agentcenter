@@ -93,14 +93,16 @@ export const skillsApi = {
   },
 };
 
-/** op 큐잉 — 응답 {op:{id,...}}에서 op 레코드를 꺼내 반환한다. */
+/** op 큐잉 — payload.machine_id는 실행 대상 머신으로 서버 최상위
+ *  필드(machine_id)로 분리해 보낸다(페이로드 검증 스키마와 분리). */
 export async function createSkillOp(
   op: SkillOpType,
   payload: SkillOpPayload,
 ): Promise<SkillOpRecord> {
+  const { machine_id, ...rest } = payload as Record<string, unknown>;
   const res = await apiPost<{ op?: SkillOpRecord } & SkillOpRecord>(
     skillsApi.opsPath(),
-    { op, payload },
+    { op, machine_id: machine_id ?? "", payload: rest },
   );
   return res.op ?? res;
 }
