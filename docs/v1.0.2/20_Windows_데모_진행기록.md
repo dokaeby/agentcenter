@@ -34,6 +34,8 @@
 
 T048의 한 조합(Codex CLI 0.173.0, Windows NT 10.0.26300.0, 모델·상태·사용량 이벤트)에 대해 원본 필드와 서버 조회 필드를 대조했다. 증거 참조는 위 JSON 파일, 확인 시각은 2026-12-04T07:13:02.160Z다. 테스트 서버는 FastAPI `TestClient`와 임시 SQLite로 격리했다. 운영 커넥터 등록과 설치본을 통한 자동 전송은 수행하지 않았다. 따라서 capability 전체를 `verified_auto`로 승격하지 않는다.
 
+이후 같은 날 Codex CLI 0.174.0(WSL)·0.173.0(Windows) 파일 수집 경로와 턴 단위 Run·catalog 조인까지 실측 대조를 확장해 `specs/005-agent-observability/verification_record.md` 결과란에 필드별 증거·판정을 기록하고 `tasks.md` T048을 완료 처리했다. Claude Code·ChatGPT·Gemini 등 나머지 조합은 미실측으로 manual/unknown을 유지한다.
+
 2단계는 실제 설치본에 App Server 수집·전송을 연결하고, 같은 턴의 파일 기반 관측과 사용량 중복을 차단하며, 모델 불일치·결측을 UI에 표시하는 작업이다. 설치본 인수 검증에서 실제 서버 등록과 자동 재전송을 대조한다.
 
 ## 2단계 — Windows 설치본과 권한 흐름
