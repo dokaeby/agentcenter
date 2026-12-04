@@ -46,7 +46,9 @@ AGENTCENTER_PC_CONFIG_SECONDS(기본 300), AGENTCENTER_CONFIG_DISABLED=1
 AGENTCENTER_PC_SKILL_ACTION_SECONDS(기본 60, 0 이하이면 스킬 액션 루프 해제),
 AGENTCENTER_PC_STATUS_SECONDS(기본 60, 상태 보고 주기),
 AGENTCENTER_PC_AGENT_VERSION(기본 패키지 버전 0.1.0 — status 보고용),
-AGENTCENTER_PC_HOST_LABEL(host_label 보고값 — 미설정 시 hostname).
+AGENTCENTER_PC_HOST_LABEL(host_label 보고값 — 미설정 시 hostname),
+AGENTCENTER_USAGE_HUD_SECONDS(usage HUD 보고 주기, 기본 180),
+AGENTCENTER_USAGE_HUD_DIR(usage HUD 상태 디렉터리, 기본 ~/.agentcenter/usage-hud).
 소스 데이터 디렉터리는 전용 수집기와 같은 env(CLAUDE_PROJECTS_DIR,
 CODEX_SESSIONS_DIR, GEMINI_CONVERSATIONS_DIR, DEVIN_DATA_DIR)를 공유한다.
 
@@ -101,6 +103,7 @@ from connector.pc_config import (
 from connector.pc_config import (
     config_poll_seconds as env_config_poll_seconds,
 )
+from connector.phosphor.collector import UsageHudCollector
 from connector.skill_actions import SkillActionRunner
 
 logger = logging.getLogger("agentcenter.pc_collector")
@@ -797,6 +800,7 @@ class PcCollector:
         sources: SourceManager | None = None,
         skill_loop: SkillActionLoop | None = None,
         status_reporter: StatusReporter | None = None,
+        usage_hud: UsageHudCollector | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._clock = clock
@@ -823,6 +827,10 @@ class PcCollector:
         self.status = status_reporter or StatusReporter(
             self.http, sources=self.sources, skill_loop=self.skill
         )
+        # spec 011 — usage HUD 쿼터 리포터. CollectorEngine이 아닌 독립
+        # 스레드(StatusReporter와 같은 패턴). config.usage_hud.enabled로
+        # on/off, 기본 활성.
+        self.usage_hud = usage_hud or UsageHudCollector(self.http)
         self._config_poll = (
             config_poll_seconds if config_poll_seconds is not None else env_config_poll_seconds()
         )
@@ -877,6 +885,8 @@ class PcCollector:
             return
         skill_cfg = config.get("skill_actions") or {}
         self.skill.set_enabled(bool(skill_cfg.get("enabled", True)))
+        hud_cfg = config.get("usage_hud") or {}
+        self.usage_hud.set_enabled(bool(hud_cfg.get("enabled", True)))
         self.sources.apply_config(document)
 
     def _apply_current_config(self) -> None:
@@ -905,6 +915,7 @@ class PcCollector:
         self._apply_current_config()
         self.skill.start()
         self.status.start()
+        self.usage_hud.start()
         self._write_status_file()
         # 기동 직후 1회 config 조회 — 영속본보다 최신 서버값을 우선 적용.
         self.config.fetch_once()
@@ -925,6 +936,7 @@ class PcCollector:
         logger.info("pc_collector stopping")
         self._write_status_file()
         self.status.stop()
+        self.usage_hud.stop()
         self.skill.stop()
         self.sources.stop_all()
         logger.info("pc_collector stopped")
@@ -941,6 +953,10 @@ class PcCollector:
             "sources": self.sources.snapshot(),
             "skill_actions": self.skill.queue_summary(),
             "status_reporter_error": self.status.last_error or None,
+            "usage_hud": {
+                "enabled": self.usage_hud.enabled,
+                "last_error": self.usage_hud.last_error or None,
+            },
         }
         path = self._state_dir / STATUS_FILENAME
         try:
