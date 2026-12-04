@@ -1,6 +1,7 @@
 import { active, terminal, type Agent } from "../../api/metrics";
 import type { EventView, RunView } from "../../api/types";
 import { modelOf, RUN_STATUSES } from "../../components/common";
+import { localeTag } from "../../i18n";
 
 /** MonitorPage 순수 로직 — 기간 필터와 상태/모델/클라이언트/이벤트 집계.
  *  React·fetch 없음. 시간 기준값은 인자로 받아 결정적으로 테스트 가능하다. */
@@ -154,7 +155,7 @@ export function hourlyEventCounts(eventItems: EventView[], nowMs = Date.now()): 
   const labels = counts.map((_, i) => {
     const d = new Date(windowStart + i * HOUR_MS);
     return i % 3 === 0
-      ? d.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false })
+      ? d.toLocaleTimeString(localeTag(), { hour: "2-digit", minute: "2-digit", hour12: false })
       : "";
   });
   return { counts, labels };

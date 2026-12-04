@@ -1,4 +1,5 @@
 import type { ObservabilityEvent } from "../hooks/useEventStream";
+import { fmtClock } from "./common";
 
 export interface EventRow {
   id: string;
@@ -9,7 +10,6 @@ export interface EventRow {
 }
 
 export function toEventRow(event: ObservabilityEvent): EventRow {
-  const date = new Date(event.occurred_at || event.received_at);
   const actor = event.payload?.client_name;
   const level = event.type === "run_failed" ? "ERROR"
     : event.type === "run_cancelled" || event.payload?.level === "WARN" ? "WARN"
@@ -17,7 +17,7 @@ export function toEventRow(event: ObservabilityEvent): EventRow {
     : event.type.startsWith("usage_") ? "LLM" : "INFO";
   return {
     id: event.id,
-    time: Number.isNaN(date.getTime()) ? "–" : date.toLocaleTimeString("ko-KR", { hour12: false }),
+    time: fmtClock(event.occurred_at || event.received_at),
     level,
     agent: typeof actor === "string" ? actor : event.run_id || event.session_id || "–",
     message: typeof event.payload?.status === "string" ? `${event.type} · ${event.payload.status}` : event.type,

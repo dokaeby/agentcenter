@@ -1,4 +1,6 @@
+import type { ReactNode } from "react";
 import type { RunView } from "../api/types";
+import { localeTag } from "../i18n";
 
 /** 페이지 컴포넌트들이 공유하는 포맷터·라벨·소형 컴포넌트.
  *  페이지별로 의미가 다른 것(예: AuditPage의 decision pillClass,
@@ -13,7 +15,30 @@ export function fmtTime(iso: string | null | undefined): string {
   const date = new Date(iso);
   return Number.isNaN(date.getTime())
     ? "–"
-    : date.toLocaleString("ko-KR", { hour12: false });
+    : // 명시 필드 + timeZoneName — UTC 저장값을 보는 사람의 로컬
+      // 타임존+지역 약칭(KST 등)으로 표시한다.
+      date.toLocaleString(localeTag(), {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+        timeZoneName: "short",
+      });
+}
+
+/** 시각만 — 이벤트 스트림 등 좁은 공간용. 로컬 타임존+지역 약칭 포함. */
+export function fmtClock(iso: string | null | undefined): string {
+  if (!iso) return "–";
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime())
+    ? "–"
+    : date.toLocaleTimeString(localeTag(), {
+        hour12: false,
+        timeZoneName: "short",
+      });
 }
 
 export function fmtTokens(n: number | null | undefined): string {
@@ -75,5 +100,42 @@ export function FieldTable({ rows }: { rows: [string, string][] }) {
         ))}
       </tbody>
     </table>
+  );
+}
+
+/** 공용 모달 — App.tsx에서 이전. 네이티브 <dialog> 기반. */
+export function Modal({
+  title,
+  close,
+  children,
+}: {
+  title: string;
+  close: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <dialog
+      aria-label={title}
+      ref={(element) => {
+        if (element && !element.open) element.showModal();
+      }}
+      onCancel={(event) => {
+        event.preventDefault();
+        close();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) close();
+      }}
+    >
+      <div className="dialog-content">
+        <header className="panel-head">
+          <h2>{title}</h2>
+          <button className="panel-link" onClick={close}>
+            닫기
+          </button>
+        </header>
+        <div className="panel-body">{children}</div>
+      </div>
+    </dialog>
   );
 }

@@ -7,13 +7,15 @@ interface HeaderProps {
   hours: number;
   section: string;
   alertCount: number;
+  lang: "ko" | "en";
   setLive: (value: boolean) => void;
   setHours: (value: number) => void;
   onMode: () => void;
   onAlerts: () => void;
+  onLang: (lang: "ko" | "en") => void;
 }
 
-export default function Header({ demo, live, hours, section, alertCount, setLive, setHours, onMode, onAlerts }: HeaderProps) {
+export default function Header({ demo, live, hours, section, alertCount, lang, setLive, setHours, onMode, onAlerts, onLang }: HeaderProps) {
   const health = useApi<{ status: string }>(demo ? null : "/api/v1/health", live ? 10000 : false);
   const account = useApi<{ user: { display_name: string; email: string } }>(demo ? null : "/api/v1/me", false);
   const online = demo || (!health.error && health.data?.status === "ok");
@@ -33,6 +35,14 @@ export default function Header({ demo, live, hours, section, alertCount, setLive
           <option value={1}>최근 1시간</option><option value={24}>최근 24시간</option><option value={168}>최근 7일</option>
         </select>
       </label>
+      <button
+        className="header-chip"
+        type="button"
+        aria-label="표시 언어 전환"
+        onClick={() => onLang(lang === "ko" ? "en" : "ko")}
+      >
+        {lang === "ko" ? "EN" : "KO"}
+      </button>
       <button className="icon-btn" aria-label={`알림 ${alertCount}건`} onClick={onAlerts}><Icon name="bell" />{alertCount > 0 && <sup>{alertCount}</sup>}</button>
       <details className="profile">
         <summary className="icon-btn" aria-label="계정"><Icon name="user" /></summary>

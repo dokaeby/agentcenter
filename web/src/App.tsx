@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import Header from "./components/Header";
 import KpiCards from "./components/KpiCards";
 import SwarmGraph from "./components/SwarmGraph";
@@ -21,6 +21,8 @@ import { Icon } from "./components/icons";
 import { active, terminal, useDashboardMetrics, type Agent, type Page } from "./api/metrics";
 import { useApi, useCursorStack } from "./api/hooks";
 import { Pager } from "./components/Pager";
+import { Modal } from "./components/common";
+import { getLang, setLang, type Lang } from "./i18n";
 import type { ObservabilityEvent } from "./hooks/useEventStream";
 import type { EventRow } from "./components/EventStream";
 import { MOCK_AGENTS, MOCK_EVENTS, MOCK_WORK } from "./api/mock";
@@ -46,6 +48,7 @@ export default function App() {
   const [live, setLive] = useState(true);
   const [hours, setHours] = useState(24);
   const [dialog, setDialog] = useState<"agents" | "events" | "alerts" | null>(null);
+  const [lang, setLangState] = useState<Lang>(getLang);
   // 대시보드/다이얼로그가 보일 때만 지표 폴링·이벤트 스트림을 켠다.
   const data = useDashboardMetrics(mode === "1", live, hours, view === "dashboard" || dialog !== null);
   const accessError = [data.agents.status, data.runs.status, data.history.status].includes(401);
@@ -83,10 +86,11 @@ export default function App() {
 
   return (
     <>
-      <Header {...{ demo, live, hours }}
+      <Header {...{ demo, live, hours, lang }}
         section={view === "radar" ? "Skill Radar" : view === "skills" ? "스킬 매니저" : view === "usage" ? "토큰 사용량" : view === "runs" ? "실행 내역" : view === "approvals" ? "승인 센터" : view === "monitor" ? "실행 분석" : view === "sessions" ? "세션" : view === "ops" ? "변경 운영" : view === "audit" ? "활동 로그" : view === "infra" ? "인프라" : "관제센터"}
         setLive={setLive} setHours={setHours} onMode={changeMode}
-        alertCount={alerts.length} onAlerts={() => setDialog("alerts")} />
+        alertCount={alerts.length} onAlerts={() => setDialog("alerts")}
+        onLang={(next) => { setLang(next); setLangState(next); }} />
       <aside className="sidebar">
         <nav aria-label="주요 메뉴">
           <a href="#" className={view === "dashboard" ? "selected" : ""} aria-current={view === "dashboard" ? "page" : undefined}><Icon name="layers" />관제센터</a>
@@ -180,12 +184,3 @@ function DashboardDetails({ kind, demo, agents, events, hours, firstCursor }: {
   </>;
 }
 
-function Modal({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
-  return <dialog aria-label={title} ref={(element) => { if (element && !element.open) element.showModal(); }}
-    onCancel={(event) => { event.preventDefault(); close(); }} onClick={(event) => { if (event.target === event.currentTarget) close(); }}>
-    <div className="dialog-content">
-      <header className="panel-head"><h2>{title}</h2><button className="panel-link" onClick={close}>닫기</button></header>
-      <div className="panel-body">{children}</div>
-    </div>
-  </dialog>;
-}

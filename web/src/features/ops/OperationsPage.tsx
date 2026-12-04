@@ -6,7 +6,10 @@ import type {
   OperationDetail,
   OperationListItem,
 } from "../../api/types";
-import { DECISION_LABELS, dash, fmtTime, shortHash } from "../../components/common";
+import { DECISION_LABELS, dash, fmtTime, Modal, shortHash } from "../../components/common";
+import { auditApi } from "../audit/api";
+import type { AuditItem } from "../audit/api";
+import { detailsJson, pillClass, truncate } from "../audit/model";
 import { opsApi, OPS_POLL_MS } from "./api";
 import {
   ACTION_LABELS,
@@ -175,12 +178,16 @@ export default function OperationsPage() {
       </section>
 
       {selectedId ? (
-        <OperationDetailPanel
-          key={selectedId}
-          opId={selectedId}
-          onChanged={() => setListTick((t) => t + 1)}
-          onClose={() => setSelectedId(null)}
-        />
+        <Modal
+          title={`작업 상세 — ${shortHash(selectedId)}`}
+          close={() => setSelectedId(null)}
+        >
+          <OperationDetailPanel
+            key={selectedId}
+            opId={selectedId}
+            onChanged={() => setListTick((t) => t + 1)}
+          />
+        </Modal>
       ) : null}
     </>
   );
@@ -189,11 +196,9 @@ export default function OperationsPage() {
 function OperationDetailPanel({
   opId,
   onChanged,
-  onClose,
 }: {
   opId: string;
   onChanged: () => void;
-  onClose: () => void;
 }) {
   const [tick, setTick] = useState(0);
   const detail = useApi<OperationDetail>(
@@ -360,21 +365,16 @@ function OperationDetailPanel({
     }
   }
 
+  const audit = useApi<Page<AuditItem>>(
+    auditApi.list({ operationId: opId, limit: 100, refreshTick: tick }),
+    30000,
+  );
+  const auditItems = audit.data?.items ?? [];
+  const auditDenied = audit.status === 401 || audit.status === 403;
+
   return (
-    <section className="panel" aria-label={`작업 상세 ${opId}`}>
-      <header className="panel-head">
-        <h2>
-          작업 상세{" "}
-          <small>
-            – {d ? `${ACTION_LABELS[d.action] ?? d.action} · ` : ""}
-            {opId}
-          </small>
-        </h2>
-        <button className="panel-link" onClick={onClose}>
-          닫기
-        </button>
-      </header>
-      <div className="panel-body">
+    <div aria-label={`작업 상세 ${opId}`}>
+      <div className="panel-body" style={{ paddingTop: 0 }}>
         {detail.loading && !d ? (
           <p className="empty" role="status">
             작업 상세를 불러오는 중입니다.
@@ -596,7 +596,85 @@ function OperationDetailPanel({
             ) : null}
           </>
         ) : null}
+
+        <h3 style={{ fontSize: 13, margin: "16px 0 6px" }}>
+          관련 감사 로그{" "}
+          <small>– 이 작업에 연결된 audit-logs (최대 100건)</small>
+        </h3>
+        {audit.loading && !audit.data ? (
+          <p className="empty" role="status">
+            감사 로그를 불러오는 중입니다.
+          </p>
+        ) : auditDenied ? (
+          <p className="empty">
+            감사 로그는 operator 이상 권한이 필요합니다.
+          </p>
+        ) : audit.error && !audit.data ? (
+          <p className="empty" role="status">
+            감사 로그를 불러오지 못했습니다.
+          </p>
+        ) : auditItems.length === 0 ? (
+          <p className="empty">이 작업과 연결된 감사 로그가 없습니다.</p>
+        ) : (
+          <table className="usage-table">
+            <thead>
+              <tr>
+                <th>기록 시각</th>
+                <th>행위자</th>
+                <th>행위</th>
+                <th>결정</th>
+                <th>사유</th>
+                <th>상세</th>
+              </tr>
+            </thead>
+            <tbody>
+              {auditItems.map((item) => {
+                const json = detailsJson(item);
+                return (
+                  <tr key={item.id}>
+                    <td style={{ whiteSpace: "nowrap" }}>{fmtTime(item.recorded_at)}</td>
+                    <td title={`${item.actor_type}:${item.actor_id}`}>
+                      {dash(item.actor_type)}{" "}
+                      <small>{truncate(item.actor_id, 18)}</small>
+                    </td>
+                    <td title={item.action}>{truncate(item.action, 32)}</td>
+                    <td>
+                      <span className={`pill ${pillClass(item.decision)}`}>
+                        {dash(item.decision)}
+                      </span>
+                    </td>
+                    <td
+                      title={item.reason}
+                      style={{ maxWidth: 220, overflowWrap: "anywhere" }}
+                    >
+                      {truncate(item.reason, 40)}
+                    </td>
+                    <td>
+                      {json ? (
+                        <details>
+                          <summary style={{ cursor: "pointer" }}>보기</summary>
+                          <pre
+                            style={{
+                              margin: "6px 0 0",
+                              fontSize: 11,
+                              whiteSpace: "pre-wrap",
+                              wordBreak: "break-all",
+                            }}
+                          >
+                            {json}
+                          </pre>
+                        </details>
+                      ) : (
+                        dash(null)
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
       </div>
-    </section>
+    </div>
   );
 }

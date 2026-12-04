@@ -22,6 +22,7 @@ export const auditApi = {
     actorType?: string;
     action?: string;
     decision?: string;
+    operationId?: string;
     cursor?: string;
     refreshTick?: number;
     limit?: number;
@@ -30,6 +31,7 @@ export const auditApi = {
     if (params.actorType) query.set("actor_type", params.actorType);
     if (params.action?.trim()) query.set("action", params.action.trim());
     if (params.decision?.trim()) query.set("decision", params.decision.trim());
+    if (params.operationId) query.set("operation_id", params.operationId);
     if (params.cursor) query.set("cursor", params.cursor);
     // 수동 갱신용 더미 파라미터 — 백엔드는 알 수 없는 쿼리 파라미터를 무시한다.
     if (params.refreshTick) query.set("refresh", String(params.refreshTick));
