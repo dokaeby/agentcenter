@@ -1,0 +1,267 @@
+"""pc_collector 골격 단위 테스트 — spec 009 US2.
+
+- import 스모크(직접 실행 경로 포함)
+- --help/--status CLI (env 없이 동작, 토큰 비노출)
+- SourceManager: fake ENGINE_REGISTRY 주입으로 enable/disable·stop_event
+  기반 스레드 시작/정지 검증 (US4가 실제 엔진을 등록할 확장 지점)
+- SkillActionLoop: enabled 토글 시 poll_once 게이트
+- PcCollector._on_config_change: config 변경 → sources/skill 반영
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+
+import connector.pc_collector as pc_col
+import connector.pc_config as pc_cfg
+import pytest
+
+# ---------------------------------------------------------------------------
+# import 스모크
+# ---------------------------------------------------------------------------
+
+
+def test_modules_import():
+    assert pc_col.PcCollector is not None
+    assert pc_col.SourceManager is not None
+    assert pc_col.SkillActionLoop is not None
+    assert isinstance(pc_col.ENGINE_REGISTRY, list)
+
+
+def test_help_flag(capsys):
+    assert pc_col.main(["--help"]) == 0
+    out = capsys.readouterr().out
+    assert "--status" in out and "--once" in out
+
+
+def test_status_without_env(tmp_path, monkeypatch, capsys):
+    """--status는 env 없이 동작하고 토큰을 출력하지 않는다."""
+    monkeypatch.delenv("AGENTCENTER_BASE_URL", raising=False)
+    monkeypatch.delenv("AGENTCENTER_CONNECTOR_TOKEN", raising=False)
+    monkeypatch.setenv("AGENTCENTER_PC_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("AGENTCENTER_PC_CONFIG_DIR", str(tmp_path / "cfg"))
+    assert pc_col.main(["--status"]) == 0
+    out = capsys.readouterr().out
+    assert "pc-collector status" in out
+    assert "not set" in out
+    # 토큰·credential 원문이 절대 출력되지 않는다
+    assert "conn-tok" not in out and "Bearer" not in out
+
+
+def test_status_shows_persisted_config(tmp_path, monkeypatch, capsys):
+    cfg_dir = tmp_path / "cfg"
+    cfg_dir.mkdir()
+    doc = {
+        "version": 4,
+        "config": {
+            **pc_cfg.default_config(),
+            "poll_seconds": 45,
+            "sources": {"claude": False},
+        },
+        "updated_at": "2026-12-04T07:00:00Z",
+    }
+    (cfg_dir / pc_cfg.CONFIG_FILENAME).write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setenv("AGENTCENTER_PC_CONFIG_DIR", str(cfg_dir))
+    monkeypatch.setenv("AGENTCENTER_PC_STATE_DIR", str(tmp_path / "state"))
+    assert pc_col.main(["--status"]) == 0
+    out = capsys.readouterr().out
+    assert "config_version:4" in out or "config_version: 4" in out
+    assert "claude=off" in out
+
+
+# ---------------------------------------------------------------------------
+# Fake engine / ENGINE_REGISTRY 주입
+# ---------------------------------------------------------------------------
+
+
+class FakeEngine:
+    """run(stop_event)을 지원하는 최소 엔진 — CollectorEngine 계약 모사."""
+
+    def __init__(self, *, poll_seconds=30.0, heartbeat_seconds=60.0, **_kw):
+        self.poll_seconds = poll_seconds
+        self.heartbeat_seconds = heartbeat_seconds
+        self.runs: list[threading.Event] = []
+        self.stopped = threading.Event()
+
+    def run(self, stop_event=None):
+        ev = stop_event or threading.Event()
+        self.runs.append(ev)
+        # stop_event가 설정될 때까지 대기 — 데몬 스레드 종료 조건.
+        while not ev.is_set():
+            ev.wait(0.01)
+        self.stopped.set()
+
+
+def _fake_factory(**kwargs):
+    return FakeEngine(**kwargs)
+
+
+@pytest.fixture()
+def fake_registry(monkeypatch):
+    specs = [
+        pc_col.EngineSpec(name="claude", factory=_fake_factory),
+        pc_col.EngineSpec(name="codex", factory=_fake_factory),
+    ]
+    monkeypatch.setattr(pc_col, "ENGINE_REGISTRY", specs)
+    return specs
+
+
+def _doc(sources: dict[str, bool], **over) -> dict:
+    cfg = pc_cfg.default_config()
+    cfg["sources"].update(sources)
+    cfg.update(over)
+    return {"version": 1, "config": cfg}
+
+
+# ---------------------------------------------------------------------------
+# SourceManager — enable/disable hot-reload
+# ---------------------------------------------------------------------------
+
+
+def test_source_manager_enable_disable(fake_registry, tmp_path):
+    mgr = pc_col.SourceManager(http=None, state_root=tmp_path)
+    try:
+        # claude만 활성 → claude 스레드만 기동
+        mgr.apply_config(_doc({"claude": True, "codex": False}))
+        time.sleep(0.05)
+        assert "claude" in mgr._sources
+        assert "codex" not in mgr._sources
+        assert mgr._sources["claude"].thread.is_alive()
+        # codex 활성 + claude 비활성 → 스레드 교체
+        mgr.apply_config(_doc({"claude": False, "codex": True}))
+        time.sleep(0.05)
+        assert "claude" not in mgr._sources
+        assert mgr._sources["codex"].thread.is_alive()
+        assert mgr.snapshot()["codex"]["state"] == "active"
+    finally:
+        mgr.stop_all()
+
+
+def test_source_manager_poll_change_restarts(fake_registry, tmp_path):
+    mgr = pc_col.SourceManager(http=None, state_root=tmp_path)
+    try:
+        mgr.apply_config(_doc({"claude": True}, poll_seconds=30))
+        time.sleep(0.05)
+        first_engine = mgr._sources["claude"].engine
+        mgr.apply_config(_doc({"claude": True}, poll_seconds=45))
+        time.sleep(0.05)
+        assert mgr._sources["claude"].engine is not first_engine
+        assert mgr._sources["claude"].engine.poll_seconds == 45
+    finally:
+        mgr.stop_all()
+
+
+def test_source_manager_disabled_source_never_starts(fake_registry, tmp_path):
+    mgr = pc_col.SourceManager(http=None, state_root=tmp_path)
+    try:
+        mgr.apply_config(_doc({name: False for name in pc_cfg.KNOWN_SOURCES}))
+        time.sleep(0.05)
+        assert mgr._sources == {}
+        assert mgr.snapshot() == {}
+    finally:
+        mgr.stop_all()
+
+
+def test_source_manager_engine_crash_recorded(fake_registry, tmp_path, monkeypatch):
+    def _boom(**_kw):
+        raise RuntimeError("init failed")
+
+    # EngineSpec는 frozen — 레지스트리를 통째로 교체한다.
+    monkeypatch.setattr(
+        pc_col,
+        "ENGINE_REGISTRY",
+        [pc_col.EngineSpec(name="claude", factory=_boom)],
+    )
+    mgr = pc_col.SourceManager(http=None, state_root=tmp_path)
+    try:
+        mgr.apply_config(_doc({"claude": True}))
+        time.sleep(0.05)
+        assert "claude" not in mgr._sources  # init 실패는 스레드를 만들지 않는다
+    finally:
+        mgr.stop_all()
+
+
+# ---------------------------------------------------------------------------
+# SkillActionLoop — enabled 게이트
+# ---------------------------------------------------------------------------
+
+
+def test_skill_loop_respects_enabled(tmp_path, monkeypatch):
+    calls: list[int] = []
+
+    class _Runner:
+        def poll_once(self):
+            calls.append(1)
+            return 0
+
+    monkeypatch.setattr(pc_col, "SkillActionRunner", lambda http: _Runner())
+    loop = pc_col.SkillActionLoop(http=None, interval_seconds=0.05)
+    try:
+        loop.set_enabled(False)
+        loop.start()
+        time.sleep(0.15)
+        assert calls == []
+        loop.set_enabled(True)
+        deadline = time.time() + 2
+        while not calls and time.time() < deadline:
+            time.sleep(0.02)
+        assert calls  # 활성화 후 폴링 재개
+    finally:
+        loop.stop()
+
+
+# ---------------------------------------------------------------------------
+# PcCollector — config 변경 콜백 통합
+# ---------------------------------------------------------------------------
+
+
+def test_pc_collector_on_config_change_applies(tmp_path, fake_registry):
+    collector = pc_col.PcCollector(
+        base_url="http://127.0.0.1:9",
+        token="tok",
+        state_dir=tmp_path / "state",
+        config_dir=tmp_path / "cfg",
+        config_poll_seconds=3600,
+        skill_action_seconds=3600,
+        http=None,  # CollectorHTTP 생성 — 실제 네트워크는 타지 않는다(run 미호출)
+    )
+    try:
+        # 초기 적용 — sources 기본값(전부 enabled 아님: registry 2종만 True)
+        collector._apply_current_config()
+        time.sleep(0.05)
+        assert set(collector.sources._sources) == {"claude", "codex"}
+        # config 변경 — claude만 남기고 skill_actions off
+        doc = _doc({"claude": True, "codex": False}, skill_actions={"enabled": False})
+        collector._on_config_change(doc)
+        time.sleep(0.05)
+        assert set(collector.sources._sources) == {"claude"}
+        assert collector.skill.enabled is False
+        # heartbeat_seconds 반영
+        doc2 = _doc({"claude": True}, heartbeat_seconds=99)
+        collector._on_config_change(doc2)
+        assert collector._heartbeat_seconds == 99.0
+    finally:
+        collector.sources.stop_all()
+        collector.skill.stop()
+
+
+def test_pc_collector_requires_env(tmp_path, monkeypatch):
+    monkeypatch.delenv("AGENTCENTER_BASE_URL", raising=False)
+    monkeypatch.delenv("AGENTCENTER_CONNECTOR_TOKEN", raising=False)
+    monkeypatch.setenv("AGENTCENTER_PC_STATE_DIR", str(tmp_path))
+    # --status 아닌 경로는 env 없으면 2
+    assert pc_col.main([]) == 2
+
+
+def test_pc_collector_once_flag(tmp_path, monkeypatch, capsys):
+    """--once는 env 검증 후 config 1회 조회·출력하고 종료한다."""
+    monkeypatch.setenv("AGENTCENTER_BASE_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("AGENTCENTER_CONNECTOR_TOKEN", "test-token")
+    monkeypatch.setenv("AGENTCENTER_PC_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("AGENTCENTER_PC_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv(pc_cfg.DISABLED_ENV, "1")  # 네트워크 없이 기본 문서
+    assert pc_col.main(["--once"]) == 0
+    out = capsys.readouterr().out
+    assert "config version=" in out
