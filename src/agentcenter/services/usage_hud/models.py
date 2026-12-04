@@ -172,12 +172,14 @@ def _num(v: Any) -> float | None:
     if isinstance(v, bool) or v is None:
         return None
     if isinstance(v, (int, float)):
-        return float(v)
+        f = float(v)
+        return f if math.isfinite(f) else None
     if isinstance(v, str):
         try:
-            return float(v)
+            f = float(v)
         except ValueError:
             return None
+        return f if math.isfinite(f) else None
     return None
 
 

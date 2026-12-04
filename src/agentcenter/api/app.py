@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -138,6 +139,28 @@ class _RequestBodyLimitMiddleware:
         await send({"type": "http.response.body", "body": body})
 
 
+async def _usage_hud_poll_loop(store: Store) -> None:
+    """spec 011 백그라운드 루프 — 서비스 상태피드 300s 폴링 +
+    LiteLLM 가격표 지연 갱신(ensure_price_table이 24h 스로틀을 내부 처리).
+
+    첫 사이클은 한 주기 뒤에 시작한다 — 기동 시 외부 fetch가 요청 경로를
+    지연시키지 않게 하고, 테스트 lifespan에서도 즉시 네트워크를 타지 않는다.
+    """
+    from ..services.usage_hud import pricing as hud_pricing
+    from ..services.usage_hud import statusfeeds as hud_feeds
+
+    while True:
+        await asyncio.sleep(hud_feeds.POLL_INTERVAL_SECONDS)
+        try:
+            await asyncio.to_thread(hud_feeds.poll_all, store)
+        except Exception:
+            logger.warning("usage hud status feed poll failed", exc_info=True)
+        try:
+            await asyncio.to_thread(hud_pricing.ensure_price_table, store)
+        except Exception:
+            logger.warning("usage hud price table refresh failed", exc_info=True)
+
+
 def create_app(
     settings: Settings | None = None,
     store: Store | None = None,
@@ -184,8 +207,14 @@ def create_app(
         app.state.store = store
         app.state.settings = settings
         app.state.started_at = time.time()
-        yield
-        store.close()
+        # spec 011 — 상태피드 폴링(300s)·가격표 지연 갱신 백그라운드 루프.
+        # 첫 폴링은 한 주기 뒤에 시작해 기동 경로를 막지 않는다.
+        hud_poll = asyncio.create_task(_usage_hud_poll_loop(store))
+        try:
+            yield
+        finally:
+            hud_poll.cancel()
+            store.close()
 
     # spec: 프로덕션(release)에서는 API 스키마·Swagger UI를 비활성화해
     # 내부 엔드포인트 구조가 외부에 노출되지 않게 한다.
@@ -375,6 +404,10 @@ def create_app(
     _r_observability_ingest.register(app, ctx)
     _r_collector_status.register(app, ctx)
     _r_observability.register(app, ctx)
+    # spec 011 — 토큰 사용량 HUD: 커넥터 ingest + 조회/prefs 엔드포인트.
+    from .routers import usage_hud as _r_usage_hud
+
+    _r_usage_hud.register(app, ctx)
 
     # 관제센터 프론트엔드(web/dist, Vite React SPA) — 빌드 산출물이 있을
     # 때만 마운트한다. jobMate의 v2/dist 마운트와 같은 패턴.

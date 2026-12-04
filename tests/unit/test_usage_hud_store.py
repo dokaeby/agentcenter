@@ -4,6 +4,7 @@ upsert/query 프리미티브 왕복 테스트 (SQLite backend)."""
 from __future__ import annotations
 
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -362,3 +363,24 @@ def test_service_health_roundtrip(store: Store) -> None:
     assert set(feeds) == {"anthropic", "openai"}
     assert feeds["openai"]["error"] == "timeout"
     assert feeds["anthropic"]["feed_status_json"] != "{}"
+
+
+def test_quota_samples_retention_prunes_old(store: Store) -> None:
+    """보존기간(35d)보다 오래된 샘플은 최신 배치 삽입 시 정리된다."""
+    now = datetime.now(UTC)
+    old = (now - timedelta(days=40)).isoformat()
+    fresh = now.isoformat()
+    store.add_quota_samples(
+        ORG, CONN, "claude",
+        [{"window_label": "5H", "sampled_at": old, "used_percent": 1.0}],
+    )
+    # 과거 단독 배치는 그 시점 기준 cutoff라 방금 넣은 행은 유지된다.
+    assert len(store.list_quota_samples(ORG, provider_instance="claude")) == 1
+    store.add_quota_samples(
+        ORG, CONN, "claude",
+        [{"window_label": "5H", "sampled_at": fresh, "used_percent": 2.0}],
+    )
+    rows = store.list_quota_samples(ORG, provider_instance="claude")
+    assert len(rows) == 1
+    assert rows[0]["sampled_at"] == fresh
+    assert rows[0]["used_percent"] == 2.0
