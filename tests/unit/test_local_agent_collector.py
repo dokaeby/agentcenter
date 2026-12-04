@@ -857,3 +857,229 @@ def test_cycle_long_running_disabled(tmp_path, monkeypatch):
     assert all("⚠" not in (e["payload"].get("doing") or "") for e in _all_events(http))
     assert c._run_tracker is None
     assert not (tmp_path / "state_local.json").exists()
+
+
+# ---------------------------------------------------------------------------
+
+
+def test_host_label_sanitized(monkeypatch):
+    monkeypatch.delenv("AGENTCENTER_LOCAL_HOST_LABEL", raising=False)
+    assert lac._host_label() == ""
+    monkeypatch.setenv("AGENTCENTER_LOCAL_HOST_LABEL", "sec-macstudio (Mac Studio)")
+    label = lac._host_label()
+    assert label == "sec-macstudio-Mac-Studio"
+    assert " " not in label and "(" not in label
+    # 길이 상한
+    monkeypatch.setenv("AGENTCENTER_LOCAL_HOST_LABEL", "a" * 200)
+    assert len(lac._host_label()) == 64
+    # 전부 무효 문자 → 빈 라벨(미설정과 동일 취급)
+    monkeypatch.setenv("AGENTCENTER_LOCAL_HOST_LABEL", "!!! ()")
+    assert lac._host_label() == ""
+
+
+def test_host_label_in_host_title(tmp_path):
+    """라벨이 있으면 호스트 세션 제목이 'hostname (label)' 형태가 된다.
+    세션키는 hostname만 유지해 라벨 변경이 재생성을 유발하지 않는다."""
+    c = LocalAgentCollector(
+        base_url="http://localhost:9",
+        token="t",
+        data_dir=tmp_path,
+        state_path=tmp_path / "state-label.json",
+        sources=[_src("claude")],
+        process_scanner=lambda: set(),
+        hostname="testhost",
+        host_label="Mac Studio",
+        http=_FakeHTTP(),
+    )
+    host = c._scan_sessions(NOW)[-1]
+    assert host.session_key == "local:host:testhost"
+    assert host.title == "testhost (Mac Studio)"
+
+
+def test_host_label_unset_title_unchanged(tmp_path):
+    c = LocalAgentCollector(
+        base_url="http://localhost:9",
+        token="t",
+        data_dir=tmp_path,
+        state_path=tmp_path / "state-nolabel.json",
+        sources=[_src("claude")],
+        process_scanner=lambda: set(),
+        hostname="testhost",
+        host_label="",
+        http=_FakeHTTP(),
+    )
+    assert c._scan_sessions(NOW)[-1].title == "testhost"
+
+
+# ---------------------------------------------------------------------------
+# 실패 알림 — _FailureNotifier 임계/streak 리셋, _FailureTrackingHTTP 기록
+# ---------------------------------------------------------------------------
+
+
+def test_failure_notifier_threshold_and_streak_reset():
+    calls: list[str] = []
+    n = lac._FailureNotifier(threshold=3, notify_fn=calls.append)
+    n.record(False, reason="events/batch POST failed")
+    n.record(False, reason="events/batch POST failed")
+    assert calls == []
+    n.record(False, reason="events/batch POST failed")
+    assert len(calls) == 1
+    assert "events/batch POST failed" in calls[0]
+    assert "consecutive failures" in calls[0]
+    # 같은 streak 지속 — 추가 알림 없음
+    n.record(False, reason="events/batch POST failed")
+    assert len(calls) == 1
+    # 성공 → 리셋, 다음 streak은 다시 1회 알림
+    n.record(True)
+    assert n.consecutive == 0
+    for _ in range(3):
+        n.record(False)
+    assert len(calls) == 2
+
+
+def test_failure_notifier_env_threshold(monkeypatch):
+    monkeypatch.delenv("AGENTCENTER_LOCAL_NOTIFY_AFTER", raising=False)
+    assert lac._notify_after() == 5
+    monkeypatch.setenv("AGENTCENTER_LOCAL_NOTIFY_AFTER", "2")
+    assert lac._notify_after() == 2
+    monkeypatch.setenv("AGENTCENTER_LOCAL_NOTIFY_AFTER", "0")
+    assert lac._notify_after() == 1  # 0 이하도 최소 1
+    monkeypatch.setenv("AGENTCENTER_LOCAL_NOTIFY_AFTER", "bogus")
+    assert lac._notify_after() == 5
+
+
+def test_notify_enabled_env(monkeypatch):
+    monkeypatch.delenv("AGENTCENTER_LOCAL_NOTIFY", raising=False)
+    assert lac._notify_enabled() is True
+    for v in ("off", "OFF", "0", "false", "no"):
+        monkeypatch.setenv("AGENTCENTER_LOCAL_NOTIFY", v)
+        assert lac._notify_enabled() is False
+    monkeypatch.setenv("AGENTCENTER_LOCAL_NOTIFY", "on")
+    assert lac._notify_enabled() is True
+
+
+def test_os_notify_disabled_is_noop(monkeypatch):
+    """AGENTCENTER_LOCAL_NOTIFY=off면 osascript/경고 모두 발생하지 않는다."""
+    monkeypatch.setenv("AGENTCENTER_LOCAL_NOTIFY", "off")
+
+    # subprocess.run이 호출되면 실패하도록 감시 — 호출 자체가 없어야 한다
+    def boom(*a, **kw):
+        raise AssertionError("subprocess must not run when notify=off")
+
+    monkeypatch.setattr(lac.subprocess, "run", boom)
+    lac._os_notify("test message")  # 예외 없이 반환
+
+
+def test_failure_tracking_http_records(tmp_path):
+    inner = _FakeHTTP(fail=True)
+    calls: list[str] = []
+    notifier = lac._FailureNotifier(threshold=1, notify_fn=calls.append)
+    http = lac._FailureTrackingHTTP(inner, notifier)
+    assert http.post_batch([{"id": "e1"}]) is None
+    assert len(calls) == 1
+    inner.fail = False
+    resp = http.post_batch([{"id": "e2"}])
+    assert resp is not None
+    assert notifier.consecutive == 0
+    # heartbeat 실패도 같은 카운터를 공유한다
+    inner2 = _FakeHTTP()
+    inner2.post_heartbeat = lambda: False
+    notifier2 = lac._FailureNotifier(threshold=1, notify_fn=calls.append)
+    http2 = lac._FailureTrackingHTTP(inner2, notifier2)
+    assert http2.post_heartbeat() is False
+    assert notifier2.consecutive == 1
+    assert "heartbeats POST failed" in calls[-1]
+
+
+# ---------------------------------------------------------------------------
+# 로그 로테이션 — 크기 판단 + rename 회전
+# ---------------------------------------------------------------------------
+
+
+def test_log_needs_rotation(tmp_path):
+    log = tmp_path / "collector.log"
+    assert lac._log_needs_rotation(log, 100) is False  # 없는 파일
+    log.write_bytes(b"x" * 50)
+    assert lac._log_needs_rotation(log, 100) is False
+    log.write_bytes(b"x" * 101)
+    assert lac._log_needs_rotation(log, 100) is True
+
+
+def test_rotate_collector_log(tmp_path):
+    log = tmp_path / "collector.log"
+    log.write_bytes(b"x" * 200)
+    assert lac._rotate_collector_log(log, max_bytes=100) is True
+    assert (tmp_path / "collector.log.1").read_bytes() == b"x" * 200
+    assert log.exists() and log.stat().st_size == 0
+    # 상한 이하/부재는 회전하지 않는다
+    assert lac._rotate_collector_log(log, max_bytes=100) is False
+    assert lac._rotate_collector_log(tmp_path / "nope.log", max_bytes=1) is False
+
+
+def test_collector_log_path_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("AGENTCENTER_LOCAL_LOG_PATH", str(tmp_path / "custom.log"))
+    assert lac._collector_log_path() == tmp_path / "custom.log"
+    monkeypatch.delenv("AGENTCENTER_LOCAL_LOG_PATH")
+    monkeypatch.setenv("AGENTCENTER_LOCAL_STATE_PATH", str(tmp_path / "sub" / "state.json"))
+    assert lac._collector_log_path() == tmp_path / "sub" / "collector.log"
+
+
+# ---------------------------------------------------------------------------
+# --status — env 없이 동작, 토큰 미노출, 락/emit 없음
+# ---------------------------------------------------------------------------
+
+
+def _isolate_status_env(monkeypatch, tmp_path):
+    monkeypatch.delenv("AGENTCENTER_BASE_URL", raising=False)
+    monkeypatch.delenv("AGENTCENTER_CONNECTOR_TOKEN", raising=False)
+    monkeypatch.delenv("AGENTCENTER_LOCAL_AGENT_ENV", raising=False)
+    monkeypatch.delenv("AGENTCENTER_LOCAL_HOST_LABEL", raising=False)
+    monkeypatch.delenv("AGENTCENTER_LOCAL_LOG_PATH", raising=False)
+    monkeypatch.setenv("AGENTCENTER_LOCAL_SOURCES", "claude")
+    monkeypatch.setenv("CLAUDE_PROJECTS_DIR", str(tmp_path / "claude-empty"))
+    (tmp_path / "claude-empty").mkdir()
+    monkeypatch.setenv("AGENTCENTER_LOCAL_STATE_PATH", str(tmp_path / "state.json"))
+    monkeypatch.setenv("AGENTCENTER_LOCAL_PROCESS_NAMES", "none")
+
+
+def test_print_status_no_env(monkeypatch, tmp_path, capsys):
+    _isolate_status_env(monkeypatch, tmp_path)
+    assert lac._print_status() == 0
+    out = capsys.readouterr().out
+    assert "host session key: local:host:" in out
+    assert "claude:" in out and "sessions: 0" in out
+    assert "base_url: (unset)" in out
+    assert "token: (unset)" in out
+    assert f"state: {tmp_path / 'state.json'}" in out
+    assert "agent processes: (none detected)" in out
+
+
+def test_print_status_never_leaks_token_or_url_credentials(monkeypatch, tmp_path, capsys):
+    _isolate_status_env(monkeypatch, tmp_path)
+    monkeypatch.setenv(
+        "AGENTCENTER_BASE_URL", "https://user:secretpass@db.example.com:8443/api?x=1"
+    )
+    monkeypatch.setenv("AGENTCENTER_CONNECTOR_TOKEN", "tok-super-secret")
+    monkeypatch.setenv("AGENTCENTER_LOCAL_HOST_LABEL", "Mac Studio (main)")
+    assert lac._print_status() == 0
+    out = capsys.readouterr().out
+    assert "db.example.com" in out
+    assert "user:secretpass" not in out
+    assert "tok-super-secret" not in out
+    assert "token: (set)" in out
+    # 라벨은 sanitize돼 host 라인에 붙는다
+    assert "Mac-Studio-main" in out
+
+
+def test_main_status_flag_exits_without_env(monkeypatch, tmp_path, capsys):
+    """--status는 BASE_URL/TOKEN 없이 0으로 종료하고 락도 잡지 않는다."""
+    _isolate_status_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(lac.sys, "argv", ["local_agent_collector.py", "--status"])
+
+    # 락 획득이 호출되면 실패하도록 감시 — --status는 state도 emit도 안 한다
+    def no_lock(*a, **kw):
+        raise AssertionError("instance lock must not be acquired for --status")
+
+    monkeypatch.setattr(lac, "acquire_instance_lock", no_lock)
+    assert lac.main() == 0
+    assert "host session key:" in capsys.readouterr().out
