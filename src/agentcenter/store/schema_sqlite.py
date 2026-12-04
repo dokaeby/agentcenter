@@ -727,6 +727,14 @@ CREATE TABLE IF NOT EXISTS domain_counters (
 -- 필요 없는 경량 채널 — 커넥터가 자기 credential로 queued 행을 폴링·claim·
 -- 결과 보고한다. action: install|delete|scan. status: queued|running|
 -- succeeded|failed|cancelled. result_json에 설치 경로·스캔 findings를 담는다.
+-- params_json은 생성 시 커넥터에 전달할 자유 파라미터(commit_sha 등),
+-- claim_token은 claim마다 발급되는 fencing 토큰 — result 보고 시 일치해야
+-- running→종료 전이가 허용된다(stale 실행자의 늦은 보고 차단).
+-- skills_dir 컬럼은 레거시 — 서버는 더 이상 값을 쓰지 않고 커넥터는
+-- 자기 로컬 설정만 사용한다.
+-- (org,machine,repo,action) 활성 중복 방지 부분 UNIQUE 인덱스는
+-- migrations._migrate_skill_actions_queue_guards가 만든다 — SCHEMA에 두면
+-- 기존 DB의 중복 행 때문에 executescript가 부팅을 멈출 수 있다.
 CREATE TABLE IF NOT EXISTS skill_actions (
   id TEXT PRIMARY KEY,
   organization_id TEXT NOT NULL,
@@ -735,6 +743,7 @@ CREATE TABLE IF NOT EXISTS skill_actions (
   repo_full_name TEXT NOT NULL,
   action TEXT NOT NULL,
   skills_dir TEXT NOT NULL DEFAULT '',
+  params_json TEXT NOT NULL DEFAULT '{}',
   status TEXT NOT NULL DEFAULT 'queued',
   result_json TEXT NOT NULL DEFAULT '{}',
   error TEXT NOT NULL DEFAULT '',
@@ -742,6 +751,7 @@ CREATE TABLE IF NOT EXISTS skill_actions (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   claimed_at TEXT,
+  claim_token TEXT,
   finished_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_skill_actions_connector

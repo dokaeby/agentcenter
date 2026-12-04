@@ -11,8 +11,11 @@ claim→result로 보고한다(실행·파일시스템 접근은 전부 머신 �
   (유효 커넥터가 바인딩된 머신). viewer+.
 - POST /api/v1/radar/repos/{full_name}/skill-actions — 액션 큐잉.
   operator+ + Idempotency-Key. body: {action: install|delete|scan,
-  machine_id, skills_dir?}. 같은 (connector,repo,action) 활성 행이
-  있으면 409 — 이중 큐잉 방지.
+  machine_id, commit_sha?}. skills_dir는 받지 않는다 — 설치 경로는
+  커넥터 로컬 설정만 따른다(서버가 임의 절대경로를 머신에 지시하는
+  것을 차단). commit_sha는 install에만 허용하는 4–40자 hex 핀.
+  같은 (machine,repo,action) 활성 행이 있으면 409 — 부분 UNIQUE
+  인덱스가 경합까지 원자 차단한다.
 - GET  /api/v1/radar/skill-actions — 조직 액션 목록(repo/machine/status
   필터). viewer+.
 - GET  /api/v1/radar/skill-actions/{action_id} — 단건 상세(result_json
@@ -23,13 +26,15 @@ claim→result로 보고한다(실행·파일시스템 접근은 전부 머신 �
 커넥터 경로(connector Bearer credential 전용 — 조직 멤버는 403):
 - GET  /api/v1/connectors/self/skill-actions — queued 액션 폴링.
 - POST /api/v1/connectors/self/skill-actions/{action_id}/claim —
-  queued→running CAS. fencing 없이 상태 CAS만으로 직렬화한다(동시
-  실행은 UNIQUE가 아니라 claim UPDATE의 status 조건이 막는다).
+  queued→running CAS + claim_token(uuid4) 발급. 응답의 claim_token을
+  result 보고에 그대로 echo해야 한다(fencing).
 - POST /api/v1/connectors/self/skill-actions/{action_id}/result —
-  {status: succeeded|failed, result, error} 보고. running→종료 CAS라
-  재보고는 현재 상태를 그대로 반환한다(멱등). Idempotency-Key는 쓰지
-  않는다 — 재전송이 같은 종결 상태로 수렴하기 때문(commands results와
-  달리 비밀 응답을 캐시할 필요가 없다).
+  {status: succeeded|failed, claim_token, result, error} 보고.
+  claim_token이 저장값과 일치할 때만 running→종료 CAS가 성공한다 —
+  stale 실행자·토큰 위조는 409. 재보고는 현재 상태를 그대로 반환한다
+  (멱등). Idempotency-Key는 쓰지 않는다 — 재전송이 같은 종결 상태로
+  수렴하기 때문(commands results와 달리 비밀 응답을 캐시할 필요가
+  없다).
 """
 
 from __future__ import annotations
@@ -51,7 +56,12 @@ _STATUSES = frozenset({"queued", "running", "succeeded", "failed", "cancelled"})
 # 세그먼트·선행 슬래시는 거부한다(머신 측에서도 동일 규칙으로 재검증).
 _REPO_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 _REPO_MAX_LEN = 200
-_SKILLS_DIR_MAX = 500
+# install 대상 커밋 핀 — 4–40자 hex(short SHA도 허용).
+_COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{4,40}$")
+# 머신 로컬 절대경로 판별 — '/'·'~'로 시작하거나 Windows 드라이브·
+# UNC 형태(':\\' 포함)를 문자열. result details에 이런 값이 실리면
+# 조직 viewer에게 로컬 경로가 노출되므로 basename만 남긴다.
+_ABS_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
 
 
 def _valid_repo_name(name: str) -> bool:
@@ -68,31 +78,55 @@ def _valid_repo_name(name: str) -> bool:
     return True
 
 
-def _valid_skills_dir(value: Any) -> tuple[str | None, str | None]:
-    """skills_dir 검증 — 선택 필드. ''는 머신 기본값 사용. '..' 세그먼트와
-    제어문자를 거부하고 길이를 제한한다(실제 경로 안전은 머신 측 가드가
-    담당 — 서버는 신뢰 경계 밖 경로를 받아도 파일시스템을 만지지 않는다).
-    반환: (정규화 값, 오류 코드). 값이 None/빈 문자열이면 ('', None)."""
-    if value is None:
-        return "", None
-    if not isinstance(value, str):
-        return None, "not-a-string"
-    v = value.strip()
-    if not v:
-        return "", None
-    if len(v) > _SKILLS_DIR_MAX or "\x00" in v or ".." in v.split("/"):
-        return None, "invalid"
-    return v, None
+_DROP = object()
 
 
-def _action_json(row: dict[str, Any], *, detail: bool = False) -> dict[str, Any]:
+def _is_abs_path_str(v: str) -> bool:
+    return v.startswith(("/", "~")) or ":\\" in v or bool(_ABS_PATH_RE.match(v))
+
+
+def _path_basename(v: str) -> str:
+    """절대경로 문자열에서 basename만 추출 — 구분자 정규화 후 마지막
+    세그먼트. 루트('/')·드라이브 루트('C:\\')는 빈 문자열."""
+    return v.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+
+
+def _sanitize_result_paths(value: Any) -> Any:
+    """result details 재귀 sanitizer — 절대경로 문자열을 basename으로
+    치환하고 basename이 비면 필드를 제거한다. 커넥터가 실수로 로컬
+    절대경로(/Users/x/..., C:\\..., ~)를 보고해도 조직 viewer API에
+    노출되지 않게 한다."""
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            sv = _sanitize_result_paths(v)
+            if sv is not _DROP:
+                out[k] = sv
+        return out
+    if isinstance(value, list):
+        return [sv for sv in (_sanitize_result_paths(v) for v in value) if sv is not _DROP]
+    if isinstance(value, str) and _is_abs_path_str(value):
+        base = _path_basename(value)
+        return base if base else _DROP
+    return value
+
+
+def _action_json(
+    row: dict[str, Any], *, detail: bool = False, include_claim_token: bool = False
+) -> dict[str, Any]:
+    try:
+        params = json.loads(row.get("params_json") or "{}")
+    except json.JSONDecodeError:
+        params = {}
+    if not isinstance(params, dict):
+        params = {}
     out: dict[str, Any] = {
         "id": row.get("id"),
         "repo_full_name": row.get("repo_full_name"),
         "action": row.get("action"),
         "machine_id": row.get("machine_id"),
         "connector_id": row.get("connector_id"),
-        "skills_dir": row.get("skills_dir") or "",
+        "params": params,
         "status": row.get("status"),
         "error": row.get("error") or "",
         "created_at": row.get("created_at"),
@@ -100,6 +134,10 @@ def _action_json(row: dict[str, Any], *, detail: bool = False) -> dict[str, Any]
         "claimed_at": row.get("claimed_at"),
         "finished_at": row.get("finished_at"),
     }
+    # fencing 토큰은 커넥터 전용 응답에만 포함 — 조직 viewer 응답에는
+    # 노출하지 않는다(커넥터 credential 없이 토큰만으로는 아무것도 못 한다).
+    if include_claim_token:
+        out["claim_token"] = row.get("claim_token") or ""
     if detail:
         try:
             out["result"] = json.loads(row.get("result_json") or "{}")
@@ -220,27 +258,47 @@ def register(app: FastAPI, ctx: Any) -> None:
                 "machine has no active connector to run skill actions",
                 request,
             )
-        skills_dir, dir_err = _valid_skills_dir(payload.get("skills_dir"))
-        if dir_err == "not-a-string":
+        # skills_dir는 더 이상 받지 않는다 — 설치 경로는 커넥터 로컬
+        # 설정만 따른다. 비어있지 않은 값이 오면 구버전 클라이언트이거나
+        # 경로 주입 시도이므로 거부한다.
+        skills_dir_raw = payload.get("skills_dir")
+        if skills_dir_raw not in (None, ""):
             guard.release()
             return ctx.err(
                 422,
                 "validation_failed",
-                "skills_dir must be a string",
+                "skills_dir is no longer supported; the connector uses its local skills directory",
                 request,
                 details={"field": "skills_dir"},
             )
-        if dir_err == "invalid":
-            guard.release()
-            return ctx.err(
-                422,
-                "validation_failed",
-                "skills_dir is invalid",
-                request,
-                details={"field": "skills_dir"},
-            )
-        assert skills_dir is not None
-        dup = store.find_active_skill_action(connector_id, full_name, action)
+        # commit_sha — install 전용 커밋 핀. params_json으로 저장돼
+        # 커넥터에게 전달된다.
+        commit_sha_raw = payload.get("commit_sha")
+        commit_sha = ""
+        if commit_sha_raw not in (None, ""):
+            if action != "install":
+                guard.release()
+                return ctx.err(
+                    422,
+                    "validation_failed",
+                    "commit_sha is only valid for install actions",
+                    request,
+                    details={"field": "commit_sha"},
+                )
+            if not isinstance(commit_sha_raw, str) or not _COMMIT_SHA_RE.match(
+                commit_sha_raw.strip()
+            ):
+                guard.release()
+                return ctx.err(
+                    422,
+                    "validation_failed",
+                    "commit_sha must be a 4-40 character hex string",
+                    request,
+                    details={"field": "commit_sha"},
+                )
+            commit_sha = commit_sha_raw.strip().lower()
+        params = {"commit_sha": commit_sha} if commit_sha else {}
+        dup = store.find_active_skill_action(machine_id, full_name, action)
         if dup is not None:
             guard.release()
             return ctx.err(
@@ -256,9 +314,18 @@ def register(app: FastAPI, ctx: Any) -> None:
             machine_id=machine_id,
             repo_full_name=full_name,
             action=action,
-            skills_dir=skills_dir,
+            params=params,
             created_by=principal_id(scope),
         )
+        if row is None:
+            # 사전체크 통과 후 경합 — 부분 UNIQUE 인덱스가 막았다.
+            guard.release()
+            return ctx.err(
+                409,
+                "conflict",
+                "an identical skill action is already queued or running",
+                request,
+            )
         ctx._audit(
             request,
             "skill_action_created",
@@ -377,7 +444,9 @@ def register(app: FastAPI, ctx: Any) -> None:
         # claimed_at 임계(30분) 초과 행을 queued로 되돌린다.
         store.requeue_stale_skill_actions(str(conn["id"]), older_than_seconds=1800)
         rows = store.list_pending_skill_actions(str(conn["id"]))
-        return {"items": [_action_json(r) for r in rows]}
+        # claim_token 필드는 계약상 항상 포함 — queued 행은 아직 토큰이
+        # 없으므로 ""이고, 실제 토큰은 claim 응답이 발급한다.
+        return {"items": [_action_json(r, include_claim_token=True) for r in rows]}
 
     @app.post("/api/v1/connectors/self/skill-actions/{action_id}/claim")
     def connector_claim_skill_action(request: Request, action_id: str) -> Any:
@@ -416,7 +485,9 @@ def register(app: FastAPI, ctx: Any) -> None:
                 "action": claimed.get("action"),
             },
         )
-        return _action_json(claimed)
+        # claim_token은 이 응답으로만 유효하게 전달된다 — 커넥터는 result
+        # 보고 시 이 값을 그대로 echo해야 한다.
+        return _action_json(claimed, include_claim_token=True)
 
     @app.post("/api/v1/connectors/self/skill-actions/{action_id}/result")
     async def connector_skill_action_result(request: Request, action_id: str) -> Any:
@@ -452,17 +523,40 @@ def register(app: FastAPI, ctx: Any) -> None:
                 details={"field": "result"},
             )
         error = str(payload.get("error") or "")[:2000]
+        claim_token = str(payload.get("claim_token") or "").strip()
+        if not claim_token or len(claim_token) > 128:
+            return ctx.err(
+                422,
+                "validation_failed",
+                "claim_token is required",
+                request,
+                details={"field": "claim_token"},
+            )
         row = store.get_skill_action(action_id)
         if row is None or str(row.get("organization_id") or "") != org_id:
             return ctx.err(404, "not_found", "skill action not found", request)
         if str(row.get("connector_id") or "") != connector_id:
             return ctx.err(404, "not_found", "skill action not found", request)
+        # fencing — 저장된 claim_token과 불일치하면 어떤 상태 전이도
+        # 허용하지 않는다(stale 실행자·토큰 위조 차단).
+        if str(row.get("claim_token") or "") != claim_token:
+            return ctx.err(
+                409,
+                "conflict",
+                "claim_token does not match the current claim",
+                request,
+                details={"status": row.get("status")},
+            )
+        # result details의 절대경로는 basename으로 정규화 — 머신 로컬
+        # 경로가 조직 viewer에게 노출되는 것을 막는다.
+        clean_result = _sanitize_result_paths(result if isinstance(result, dict) else {})
         fresh = store.finish_skill_action(
             action_id,
             organization_id=org_id,
             connector_id=connector_id,
+            claim_token=claim_token,
             status=status,
-            result=result if isinstance(result, dict) else {},
+            result=clean_result if isinstance(clean_result, dict) else {},
             error=error,
         )
         if fresh is None:
@@ -470,7 +564,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             # 반환해 재전송을 멱등으로 수렴시킨다.
             cur = store.get_skill_action(action_id) or {}
             if cur.get("status") in ("succeeded", "failed", "cancelled"):
-                return _action_json(cur, detail=True)
+                return _action_json(cur, detail=True, include_claim_token=True)
             return ctx.err(
                 409,
                 "conflict",
@@ -491,4 +585,4 @@ def register(app: FastAPI, ctx: Any) -> None:
                 "status": status,
             },
         )
-        return _action_json(fresh, detail=True)
+        return _action_json(fresh, detail=True, include_claim_token=True)

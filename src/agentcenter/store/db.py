@@ -147,6 +147,11 @@ class Store(
             "observability_sequence_bigint",
             self._migrate_observability_sequence_bigint,
         )
+        self._run_migration(
+            2,
+            "skill_actions_queue_guards",
+            self._migrate_skill_actions_queue_guards,
+        )
 
     @property
     def _conn(self) -> Any:

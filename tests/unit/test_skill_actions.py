@@ -46,25 +46,40 @@ def test_store_lifecycle(tmp_path):
             machine_id=mid,
             repo_full_name="o/r",
             action="install",
-            skills_dir=str(tmp_path / "skills"),
+            params={"commit_sha": "abc1234"},
         )
-        assert a["status"] == "queued"
+        assert a is not None and a["status"] == "queued"
+        assert json.loads(a["params_json"]) == {"commit_sha": "abc1234"}
         assert [x["id"] for x in store.list_pending_skill_actions(cid)] == [a["id"]]
         # 다른 커넥터에는 보이지 않는다
         assert store.list_pending_skill_actions("other") == []
 
         claimed = store.claim_skill_action(a["id"], organization_id=oid, connector_id=cid)
         assert claimed is not None and claimed["status"] == "running"
+        token = claimed["claim_token"]
+        assert token
         # 재claim은 CAS로 거부
         assert store.claim_skill_action(a["id"], organization_id=oid, connector_id=cid) is None
         # 다른 조직/커넥터 claim도 거부
         assert store.claim_skill_action(a["id"], organization_id="bad", connector_id=cid) is None
         assert store.claim_skill_action(a["id"], organization_id=oid, connector_id="bad") is None
 
+        # fencing — 틀린 토큰은 None
+        assert (
+            store.finish_skill_action(
+                a["id"],
+                organization_id=oid,
+                connector_id=cid,
+                claim_token="wrong-token",
+                status="succeeded",
+            )
+            is None
+        )
         done = store.finish_skill_action(
             a["id"],
             organization_id=oid,
             connector_id=cid,
+            claim_token=token,
             status="succeeded",
             result={"files": 3},
         )
@@ -73,13 +88,21 @@ def test_store_lifecycle(tmp_path):
         # 종결 후 재보고·잘못된 status 거부
         assert (
             store.finish_skill_action(
-                a["id"], organization_id=oid, connector_id=cid, status="failed"
+                a["id"],
+                organization_id=oid,
+                connector_id=cid,
+                claim_token=token,
+                status="failed",
             )
             is None
         )
         with pytest.raises(ValueError):
             store.finish_skill_action(
-                a["id"], organization_id=oid, connector_id=cid, status="running"
+                a["id"],
+                organization_id=oid,
+                connector_id=cid,
+                claim_token=token,
+                status="running",
             )
         # pending 목록에서 빠진다
         assert store.list_pending_skill_actions(cid) == []
@@ -88,13 +111,125 @@ def test_store_lifecycle(tmp_path):
         b = store.create_skill_action(
             oid, connector_id=cid, machine_id=mid, repo_full_name="o/r", action="install"
         )
-        assert store.find_active_skill_action(cid, "o/r", "install")["id"] == b["id"]
+        assert b is not None
+        assert store.find_active_skill_action(mid, "o/r", "install")["id"] == b["id"]
         # queued 취소 가능, running은 불가
         c = store.create_skill_action(
             oid, connector_id=cid, machine_id=mid, repo_full_name="o/r2", action="scan"
         )
+        assert c is not None
         assert store.cancel_skill_action(c["id"], organization_id=oid) is not None
         assert store.cancel_skill_action(a["id"], organization_id=oid) is None
+    finally:
+        store.close()
+
+
+def test_store_active_dedupe_index(tmp_path):
+    """부분 UNIQUE 인덱스 — 사전체크를 우회한 동시 INSERT도 IntegrityError로
+    차단되고 store는 None을 반환한다(라우터가 409로 매핑)."""
+    store = _mk_store(tmp_path)
+    try:
+        oid, mid, cid = _fixture(store)
+        a = store.create_skill_action(
+            oid, connector_id=cid, machine_id=mid, repo_full_name="o/r", action="install"
+        )
+        assert a is not None
+        # 같은 (machine,repo,action) 활성 행 재삽입 → None
+        dup = store.create_skill_action(
+            oid, connector_id=cid, machine_id=mid, repo_full_name="o/r", action="install"
+        )
+        assert dup is None
+        # 다른 action·다른 machine은 허용
+        other_action = store.create_skill_action(
+            oid, connector_id=cid, machine_id=mid, repo_full_name="o/r", action="scan"
+        )
+        assert other_action is not None
+        machine2 = store.create_machine(oid, "mbp2")
+        conn2 = store.create_connector(oid, str(machine2["id"]), "cred-hash-2")
+        other_machine = store.create_skill_action(
+            oid,
+            connector_id=str(conn2["id"]),
+            machine_id=str(machine2["id"]),
+            repo_full_name="o/r",
+            action="install",
+        )
+        assert other_machine is not None
+        # 종료된 행은 활성으로 치지 않는다 — a를 끝내면 재삽입 가능
+        claimed = store.claim_skill_action(a["id"], organization_id=oid, connector_id=cid)
+        assert claimed is not None
+        store.finish_skill_action(
+            a["id"],
+            organization_id=oid,
+            connector_id=cid,
+            claim_token=claimed["claim_token"],
+            status="succeeded",
+        )
+        again = store.create_skill_action(
+            oid, connector_id=cid, machine_id=mid, repo_full_name="o/r", action="install"
+        )
+        assert again is not None
+    finally:
+        store.close()
+
+
+def test_store_claim_token_fencing_across_requeue(tmp_path):
+    """stale 회수(requeue)는 claim_token을 지우지 않는다 — 이전 실행자의
+    토큰은 여전히 fencing에 걸리고, 재claim은 새 토큰을 발급한다."""
+    store = _mk_store(tmp_path)
+    try:
+        oid, mid, cid = _fixture(store)
+        a = store.create_skill_action(
+            oid, connector_id=cid, machine_id=mid, repo_full_name="o/r", action="install"
+        )
+        assert a is not None
+        first = store.claim_skill_action(a["id"], organization_id=oid, connector_id=cid)
+        assert first is not None
+        token1 = first["claim_token"]
+        # claimed_at을 과거로 돌려 stale 회수 대상 만든다
+        store._conn.execute(
+            "UPDATE skill_actions SET claimed_at='2000-01-01T00:00:00+00:00' WHERE id=?",
+            (a["id"],),
+        )
+        store._conn.commit()
+        assert store.requeue_stale_skill_actions(cid, older_than_seconds=60) == 1
+        row = store.get_skill_action(a["id"])
+        assert row is not None and row["status"] == "queued"
+        # claim_token은 보존 — stale 토큰은 여전히 저장값과 일치하지만
+        # status가 queued라 finish CAS는 실패한다.
+        assert row["claim_token"] == token1
+        assert (
+            store.finish_skill_action(
+                a["id"],
+                organization_id=oid,
+                connector_id=cid,
+                claim_token=token1,
+                status="succeeded",
+            )
+            is None
+        )
+        # 재claim → 새 토큰. 이전 토큰은 더 이상 유효하지 않다.
+        second = store.claim_skill_action(a["id"], organization_id=oid, connector_id=cid)
+        assert second is not None and second["status"] == "running"
+        token2 = second["claim_token"]
+        assert token2 and token2 != token1
+        assert (
+            store.finish_skill_action(
+                a["id"],
+                organization_id=oid,
+                connector_id=cid,
+                claim_token=token1,
+                status="succeeded",
+            )
+            is None
+        )
+        done = store.finish_skill_action(
+            a["id"],
+            organization_id=oid,
+            connector_id=cid,
+            claim_token=token2,
+            status="succeeded",
+        )
+        assert done is not None and done["status"] == "succeeded"
     finally:
         store.close()
 
@@ -220,23 +355,48 @@ def test_skill_action_api_lifecycle(api_env):
         assert r.status_code == 200
         items = r.json()["items"]
         assert [i["id"] for i in items] == [action["id"]]
-        # claim
+        # claim — 응답에 fencing 토큰이 포함된다
         r = c.post(
             f"/api/v1/connectors/self/skill-actions/{action['id']}/claim", json={}, headers=bearer
         )
         assert r.status_code == 200 and r.json()["status"] == "running"
+        claim_token = r.json()["claim_token"]
+        assert claim_token
+        # 사용자 측 응답에는 claim_token이 노출되지 않는다
+        r = c.get(f"/api/v1/radar/skill-actions/{action['id']}", headers=_headers(token))
+        assert "claim_token" not in r.json()
         # 재claim 409
         r = c.post(
             f"/api/v1/connectors/self/skill-actions/{action['id']}/claim", json={}, headers=bearer
         )
         assert r.status_code == 409
+        # claim_token 없는 result 보고 → 422
+        r = c.post(
+            f"/api/v1/connectors/self/skill-actions/{action['id']}/result",
+            json={"status": "succeeded", "result": {}},
+            headers=bearer,
+        )
+        assert r.status_code == 422
+        # 틀린 토큰 → 409, 상태는 그대로
+        r = c.post(
+            f"/api/v1/connectors/self/skill-actions/{action['id']}/result",
+            json={"status": "succeeded", "claim_token": "forged", "result": {}},
+            headers=bearer,
+        )
+        assert r.status_code == 409
+        r = c.get(f"/api/v1/radar/skill-actions/{action['id']}", headers=_headers(token))
+        assert r.json()["status"] == "running"
         # result 보고 — scan findings 포함
         findings = [
             {"severity": "high", "rule": "secret-token", "file": "SKILL.md", "line_hint": 3}
         ]
         r = c.post(
             f"/api/v1/connectors/self/skill-actions/{action['id']}/result",
-            json={"status": "succeeded", "result": {"findings": findings, "files_scanned": 4}},
+            json={
+                "status": "succeeded",
+                "claim_token": claim_token,
+                "result": {"findings": findings, "files_scanned": 4},
+            },
             headers=bearer,
         )
         assert r.status_code == 200, r.text
@@ -247,13 +407,118 @@ def test_skill_action_api_lifecycle(api_env):
         detail = r.json()
         assert detail["status"] == "succeeded"
         assert detail["result"]["findings"] == findings
-        # 결과 재전송은 멱등 — 현재 상태 반환
+        # 결과 재전송은 멱등 — 현재 상태 반환(올바른 토큰 필요)
         r = c.post(
             f"/api/v1/connectors/self/skill-actions/{action['id']}/result",
-            json={"status": "failed", "error": "retry"},
+            json={"status": "failed", "claim_token": claim_token, "error": "retry"},
             headers=bearer,
         )
         assert r.status_code == 200 and r.json()["status"] == "succeeded"
+        # 종료 후 틀린 토큰 재전송은 409 — fencing은 종결 후에도 유지
+        r = c.post(
+            f"/api/v1/connectors/self/skill-actions/{action['id']}/result",
+            json={"status": "failed", "claim_token": "forged", "error": "retry"},
+            headers=bearer,
+        )
+        assert r.status_code == 409
+
+
+def test_skill_action_create_params(api_env):
+    """skills_dir 거부 + commit_sha 검증/전달."""
+    store, app = api_env
+    _oid, mid, _conn, _cred, token = _seed(store)
+    with TestClient(app) as c:
+        # skills_dir는 더 이상 받지 않는다 — 비어있지 않은 값은 422
+        r = c.post(
+            "/api/v1/radar/repos/owner/skillrepo/skill-actions",
+            json={
+                "action": "install",
+                "machine_id": mid,
+                "skills_dir": "/home/victim/.ssh",
+            },
+            headers={**_headers(token), **_idem()},
+        )
+        assert r.status_code == 422
+        assert r.json()["error"]["details"]["field"] == "skills_dir"
+        # 빈 문자열은 허용(무시) — 그래도 필드는 서버에 남지 않는다
+        # commit_sha — install에만 허용
+        r = c.post(
+            "/api/v1/radar/repos/owner/skillrepo/skill-actions",
+            json={"action": "scan", "machine_id": mid, "commit_sha": "abc1234"},
+            headers={**_headers(token), **_idem()},
+        )
+        assert r.status_code == 422
+        # hex가 아니거나 길이 위반 → 422
+        for bad in ("xyz", "g" * 10, "a" * 41, 12345):
+            r = c.post(
+                "/api/v1/radar/repos/owner/skillrepo/skill-actions",
+                json={"action": "install", "machine_id": mid, "commit_sha": bad},
+                headers={**_headers(token), **_idem()},
+            )
+            assert r.status_code == 422, bad
+        # 유효 commit_sha — params로 저장되고 응답에 노출된다
+        r = c.post(
+            "/api/v1/radar/repos/owner/skillrepo/skill-actions",
+            json={
+                "action": "install",
+                "machine_id": mid,
+                "commit_sha": "ABC1234",
+            },
+            headers={**_headers(token), **_idem()},
+        )
+        assert r.status_code == 201, r.text
+        action = r.json()
+        assert action["params"] == {"commit_sha": "abc1234"}
+        assert "skills_dir" not in action
+        # 사용자 상세 응답에도 params는 보이지만 skills_dir는 없다
+        r = c.get(f"/api/v1/radar/skill-actions/{action['id']}", headers=_headers(token))
+        assert r.json()["params"]["commit_sha"] == "abc1234"
+        assert "skills_dir" not in r.json()
+
+
+def test_skill_action_result_path_sanitized(api_env):
+    """result details의 절대경로는 basename으로 정규화돼 저장된다."""
+    store, app = api_env
+    _oid, mid, _conn, cred, token = _seed(store)
+    with TestClient(app) as c:
+        r = c.post(
+            "/api/v1/radar/repos/owner/skillrepo/skill-actions",
+            json={"action": "install", "machine_id": mid},
+            headers={**_headers(token), **_idem()},
+        )
+        assert r.status_code == 201, r.text
+        action_id = r.json()["id"]
+        bearer = {"Authorization": f"Bearer {cred}"}
+        r = c.post(
+            f"/api/v1/connectors/self/skill-actions/{action_id}/claim", json={}, headers=bearer
+        )
+        claim_token = r.json()["claim_token"]
+        r = c.post(
+            f"/api/v1/connectors/self/skill-actions/{action_id}/result",
+            json={
+                "status": "succeeded",
+                "claim_token": claim_token,
+                "result": {
+                    "installed_to": "/Users/alice/.config/skills/skillrepo",
+                    "win_path": "C:\\Users\\bob\\skills\\x",
+                    "tilde": "~/secrets/dir",
+                    "nested": {"deep": ["relative/path", "/abs/onlyfile"]},
+                    "root_only": "/",
+                },
+            },
+            headers=bearer,
+        )
+        assert r.status_code == 200, r.text
+        result = r.json()["result"]
+        assert result["installed_to"] == "skillrepo"
+        assert result["win_path"] == "x"
+        assert result["tilde"] == "dir"
+        assert result["nested"] == {"deep": ["relative/path", "onlyfile"]}
+        # basename이 비는 루트 경로는 필드 자체가 제거된다
+        assert "root_only" not in result
+        # 조직 viewer 상세에도 정규화된 값만 보인다
+        r = c.get(f"/api/v1/radar/skill-actions/{action_id}", headers=_headers(token))
+        assert r.json()["result"]["installed_to"] == "skillrepo"
 
 
 def test_skill_action_no_connector(api_env):
