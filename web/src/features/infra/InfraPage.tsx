@@ -5,6 +5,7 @@ import type { Page } from "../../api/metrics";
 import { dash, fmtTime } from "../../components/common";
 import { t } from "../../i18n";
 import { Pager } from "../../components/Pager";
+import { CollectorStatusPanel } from "./CollectorStatusPanel";
 import {
   infraApi,
   INFRA_POLL_MS,
@@ -21,6 +22,8 @@ import {
   projectPillClass,
   PROJECT_STATUS_LABELS,
   scopeLabel,
+  STALENESS_LABELS,
+  stalenessPillClass,
   writeMessage,
 } from "./model";
 
@@ -242,7 +245,20 @@ export default function InfraPage() {
               <tbody>
                 {machineItems.map((machine) => (
                   <tr key={machine.id} aria-selected={editing?.id === machine.id}>
-                    <td>{dash(machine.name)}</td>
+                    <td>
+                      {dash(machine.name)}
+                      {machine.collector_status_at && (
+                        <>
+                          {" "}
+                          <span
+                            className={`pill ${stalenessPillClass(machine.staleness)}`}
+                            title={fmtTime(machine.collector_status_at)}
+                          >
+                            {STALENESS_LABELS[machine.staleness ?? ""] ?? machine.staleness}
+                          </span>
+                        </>
+                      )}
+                    </td>
                     <td>{[machine.os, machine.os_version].filter(Boolean).join(" ") || "–"}</td>
                     <td>{dash(machine.device_type)}</td>
                     <td title={scopeLabel(machine.project_scope, projectNames)} style={{ overflowWrap: "anywhere" }}>
@@ -350,6 +366,8 @@ export default function InfraPage() {
           </div>
         </section>
       )}
+
+      {editing && <CollectorStatusPanel machineId={editing.id} />}
 
       <section className="panel">
         <header className="panel-head">

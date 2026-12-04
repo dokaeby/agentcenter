@@ -2,8 +2,12 @@ import { describe, expect, it } from "vitest";
 import { ApiError } from "../../api/client";
 import type { Machine, MachineDraft } from "./api";
 import {
+  collectorSourceRows,
   DEVICE_TYPES,
+  hasCollectorStatus,
   PROJECT_STATUS_LABELS,
+  sourceStatePillClass,
+  stalenessPillClass,
   deviceTypeOptions,
   editDraftFor,
   projectPillClass,
@@ -158,5 +162,58 @@ describe("editDraftFor", () => {
     const { draft, stripped } = editDraftFor(machine({ project_scope: [] }), new Set(["p1"]));
     expect(draft.project_ids).toEqual([]);
     expect(stripped).toBe(0);
+  });
+});
+
+describe("collector status helpers (spec 009 US3)", () => {
+  it("stalenessPillClass maps fresh/stale/none to pill tones", () => {
+    expect(stalenessPillClass("fresh")).toBe("running");
+    expect(stalenessPillClass("stale")).toBe("stale");
+    expect(stalenessPillClass("none")).toBe("danger");
+    expect(stalenessPillClass(undefined)).toBe("danger");
+    expect(stalenessPillClass(null)).toBe("danger");
+  });
+
+  it("sourceStatePillClass maps states to pill tones", () => {
+    expect(sourceStatePillClass("active")).toBe("running");
+    expect(sourceStatePillClass("error")).toBe("danger");
+    expect(sourceStatePillClass("disabled")).toBe("end");
+    expect(sourceStatePillClass("unknown")).toBe("start");
+    expect(sourceStatePillClass("bogus")).toBe("start");
+    expect(sourceStatePillClass(null)).toBe("start");
+  });
+
+  it("collectorSourceRows orders known sources first then alphabetical", () => {
+    const rows = collectorSourceRows({
+      zeta: { state: "active", sessions: 1, last_error: null },
+      devin: { state: "unknown", sessions: null, last_error: null },
+      claude: { state: "error", sessions: 4, last_error: "boom" },
+    });
+    expect(rows.map((r) => r.key)).toEqual(["claude", "devin", "zeta"]);
+    expect(rows[0]).toEqual({ key: "claude", state: "error", sessions: 4, lastError: "boom" });
+    expect(rows[1].sessions).toBeNull();
+    expect(rows[2].lastError).toBeNull();
+  });
+
+  it("collectorSourceRows normalizes missing/invalid fields", () => {
+    const rows = collectorSourceRows({
+      codex: {},
+      gemini: { state: 42 as unknown as string, sessions: "x" as unknown as number },
+    });
+    expect(rows[0].state).toBe("unknown");
+    expect(rows[0].sessions).toBeNull();
+    expect(rows[1].state).toBe("unknown");
+    expect(rows[1].sessions).toBeNull();
+  });
+
+  it("collectorSourceRows returns [] for null/undefined sources", () => {
+    expect(collectorSourceRows(null)).toEqual([]);
+    expect(collectorSourceRows(undefined)).toEqual([]);
+  });
+
+  it("hasCollectorStatus distinguishes null snapshot from empty object", () => {
+    expect(hasCollectorStatus(null)).toBe(false);
+    expect(hasCollectorStatus(undefined)).toBe(false);
+    expect(hasCollectorStatus({})).toBe(true);
   });
 });
