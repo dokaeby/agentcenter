@@ -80,6 +80,11 @@ def normalize_config(raw: Any) -> dict[str, Any]:
     skill_enabled_raw = skill_raw.get("enabled") if isinstance(skill_raw, dict) else None
     skill_actions = {"enabled": skill_enabled_raw if isinstance(skill_enabled_raw, bool) else True}
 
+    # spec 011 — usage HUD 리포터. 서버가 키를 내려보내지 않아도 기본 활성.
+    hud_raw = src.get("usage_hud")
+    hud_enabled_raw = hud_raw.get("enabled") if isinstance(hud_raw, dict) else None
+    usage_hud = {"enabled": hud_enabled_raw if isinstance(hud_enabled_raw, bool) else True}
+
     min_ver = src.get("min_agent_version")
     if not isinstance(min_ver, str) or not min_ver.strip():
         min_agent_version = DEFAULT_MIN_AGENT_VERSION
@@ -94,6 +99,7 @@ def normalize_config(raw: Any) -> dict[str, Any]:
             src.get("heartbeat_seconds"), DEFAULT_HEARTBEAT_SECONDS
         ),
         "skill_actions": skill_actions,
+        "usage_hud": usage_hud,
     }
 
 
