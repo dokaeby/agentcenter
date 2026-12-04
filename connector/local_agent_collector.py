@@ -48,7 +48,9 @@ heartbeat 주기마다 run_state_changed가 emit되어, 서버에서 "이 머신
 AGENTCENTER_LOCAL_STATE_PATH, AGENTCENTER_LOCAL_POLL_SECONDS(기본 30),
 AGENTCENTER_LOCAL_HEARTBEAT_SECONDS(기본 60), AGENTCENTER_LOCAL_MAX_SESSIONS,
 AGENTCENTER_LOCAL_SOURCES(쉼표 목록: claude,codex,gemini,devin),
-AGENTCENTER_LOCAL_PROCESS_NAMES(쉼표 목록, "none"이면 프로세스 스캔 해제).
+AGENTCENTER_LOCAL_PROCESS_NAMES(쉼표 목록, "none"이면 프로세스 스캔 해제),
+AGENTCENTER_SKILL_ACTION_SECONDS(스킬 액션 폴링 간격, 기본 60, 0이면 해제),
+AGENTCENTER_SKILLS_DIR(스킬 install 대상 기본 디렉터리, 기본 ~/.agents/skills).
 
 로그에는 토큰·프롬프트·페이로드 원문을 남기지 않는다.
 """
@@ -87,6 +89,7 @@ from connector.collector_common import (
 )
 from connector.devin_collector import scan_devin
 from connector.gemini_collector import scan_gemini
+from connector.skill_actions import SkillActionRunner
 
 logger = logging.getLogger("agentcenter.local_agent_collector")
 
@@ -398,6 +401,33 @@ class LocalAgentCollector(CollectorEngine):
         # 서버 배치 상한 대응 — 소스×max_sessions 합산 세션 수가 커도
         # events/batch 422 거부로 롤백 루프에 빠지지 않게 청크 분할한다.
         self.http = _ChunkedHTTP(self.http)
+        # SkillRadar 스킬 액션 폴링 — install/delete/scan 큐를 이 머신에서
+        # 실행한다(레포 코드는 절대 실행하지 않음 — connector/skill_actions).
+        # AGENTCENTER_SKILL_ACTION_SECONDS 간격(0/none이면 해제), 기본 60s.
+        self._skill_action_runner = SkillActionRunner(self.http)
+        self._skill_action_interval = _env_float("AGENTCENTER_SKILL_ACTION_SECONDS", 60.0)
+        self._last_skill_action_poll = 0.0
+
+    # -- 스킬 액션 폴링 ---------------------------------------------------
+
+    def _maybe_poll_skill_actions(self) -> None:
+        """스킬 액션 큐 폴링 — 지정 간격마다, 실패해도 수집 루프는 계속."""
+        interval = self._skill_action_interval
+        if interval <= 0:
+            return
+        now = self._clock()
+        if (now - self._last_skill_action_poll) < interval:
+            return
+        self._last_skill_action_poll = now
+        try:
+            self._skill_action_runner.poll_once()
+        except Exception as e:  # noqa: BLE001 — 액션 폴링 실패가 수집을 죽이지 않게
+            self._log.warning("skill action poll failed: %s", e)
+
+    def cycle(self) -> dict[str, int]:
+        counts = super().cycle()
+        self._maybe_poll_skill_actions()
+        return counts
 
     # -- 스캔 -------------------------------------------------------------
 

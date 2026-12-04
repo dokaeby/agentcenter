@@ -334,6 +334,7 @@ def create_app(
     from .routers import projects as _r_projects
     from .routers import radar as _r_radar
     from .routers import scans as _r_scans
+    from .routers import skill_actions as _r_skill_actions
 
     # core(헬스)는 원래 앱 내장 라우트 — 다른 라우터보다 먼저.
     _r_core.register(app, ctx)
@@ -358,6 +359,7 @@ def create_app(
     _r_approvals.register(app, ctx)
     _r_audit.register(app, ctx)
     _r_commands.register(app, ctx)
+    _r_skill_actions.register(app, ctx)
     # spec 005 — 관제·이력: 커넥터 수집(heartbeat/events) + 조회·수동 등록·SSE.
     from .routers import observability as _r_observability
     from .routers import observability_ingest as _r_observability_ingest

@@ -34,6 +34,7 @@ from .queue import QueueStoreMixin
 from .radar import RadarStoreMixin
 from .schema_pg import SCHEMA_PG
 from .schema_sqlite import SCHEMA
+from .skill_actions import SkillActionsStoreMixin
 
 logger = logging.getLogger("agentcenter.store")
 
@@ -54,6 +55,7 @@ class Store(
     ObservabilityStoreMixin,
     ConflictDomainStoreMixin,
     RadarStoreMixin,
+    SkillActionsStoreMixin,
 ):
     """동기 store. path가 postgres(ql):// DSN이면 PostgreSQL, 아니면 SQLite 파일."""
 

@@ -722,6 +722,33 @@ CREATE TABLE IF NOT EXISTS domain_counters (
   updated_at TEXT NOT NULL
 );
 
+-- skill_actions — SkillRadar GitHub repo의 머신 측 스킬 액션 큐.
+-- commands(operations 프로토콜)와 달리 operation_target/승인/write_grant가
+-- 필요 없는 경량 채널 — 커넥터가 자기 credential로 queued 행을 폴링·claim·
+-- 결과 보고한다. action: install|delete|scan. status: queued|running|
+-- succeeded|failed|cancelled. result_json에 설치 경로·스캔 findings를 담는다.
+CREATE TABLE IF NOT EXISTS skill_actions (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  connector_id TEXT NOT NULL DEFAULT '',
+  machine_id TEXT NOT NULL DEFAULT '',
+  repo_full_name TEXT NOT NULL,
+  action TEXT NOT NULL,
+  skills_dir TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'queued',
+  result_json TEXT NOT NULL DEFAULT '{}',
+  error TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  claimed_at TEXT,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_skill_actions_connector
+  ON skill_actions(connector_id, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_skill_actions_org
+  ON skill_actions(organization_id, created_at);
+
 -- 마이그레이션 bookkeeping — jobMate와 동일 패턴
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,

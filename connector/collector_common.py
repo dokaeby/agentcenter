@@ -452,6 +452,82 @@ class CollectorHTTP:
         self._timeout = timeout
         self._user_agent = user_agent
 
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        idempotency_key: str | None = None,
+    ) -> tuple[int, bytes]:
+        """JSON 1회 — (status, body). GET은 payload가 없다."""
+        url = f"{self.base_url}{path}"
+        body = (
+            json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+        )
+        headers = {
+            "Authorization": f"Bearer {self._token}",
+            "Content-Type": "application/json",
+            "User-Agent": self._user_agent,
+        }
+        if idempotency_key:
+            headers["Idempotency-Key"] = idempotency_key
+        # noqa: S310 — base_url은 운영자가 지정한 커넥터 엔드포인트이며
+        # http/https 스킴만 허용한다(__init__에서 검증).
+        req = urllib.request.Request(url, data=body, method=method, headers=headers)  # noqa: S310
+        try:
+            with _NO_REDIRECT_OPENER.open(req, timeout=self._timeout) as resp:  # noqa: S310
+                return resp.status, resp.read(MAX_RESPONSE_BYTES + 1)
+        except urllib.error.HTTPError as e:
+            raw = b""
+            try:
+                raw = e.read(MAX_RESPONSE_BYTES + 1) if e.fp else b""
+            except Exception as read_err:
+                logger.debug("error body read failed: %s", read_err)
+            return e.code, raw
+
+    def get_json(self, path: str) -> dict[str, Any] | None:
+        """GET JSON — 네트워크 오류/비200/비JSON은 None."""
+        try:
+            status, raw = self._request_json("GET", path)
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            logger.warning("GET %s network error: %s", path, e)
+            return None
+        if status != 200:
+            logger.warning("GET %s HTTP %d", path, status)
+            return None
+        if len(raw) > MAX_RESPONSE_BYTES:
+            logger.warning("GET %s response exceeds %d bytes", path, MAX_RESPONSE_BYTES)
+            return None
+        try:
+            data = json.loads(raw.decode("utf-8") or "{}")
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            logger.warning("GET %s returned non-JSON 200", path)
+            return None
+        return data if isinstance(data, dict) else {"items": []}
+
+    def post_json(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> tuple[int, dict[str, Any] | None]:
+        """POST JSON 1회 — (http_status, parsed_body|None). 재시도는 호출부."""
+        try:
+            status, raw = self._request_json("POST", path, payload, idempotency_key=idempotency_key)
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            logger.warning("POST %s network error: %s", path, e)
+            return 0, None
+        data: dict[str, Any] | None = None
+        if raw:
+            try:
+                parsed = json.loads(raw.decode("utf-8") or "{}")
+                data = parsed if isinstance(parsed, dict) else None
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                data = None
+        return status, data
+
     def _post_json(
         self,
         path: str,
