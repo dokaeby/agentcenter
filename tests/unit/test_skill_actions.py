@@ -551,38 +551,50 @@ def _fake_repo(root: Path, *, skill_md: bool = True) -> Path:
     return root
 
 
+def _fake_fetch(repo: str, dest: Path) -> tuple[Path, str | None]:
+    return _fake_repo(dest / "repo"), "a" * 40
+
+
 def test_install_skill_copies_tree(tmp_path, monkeypatch):
     skills = tmp_path / "skills"
-    monkeypatch.setattr(sa, "fetch_repo", lambda repo, dest: _fake_repo(dest / "repo"))
-    action = {"repo_full_name": "owner/cool-skill", "skills_dir": str(skills)}
+    monkeypatch.setenv("AGENTCENTER_SKILLS_DIR", str(skills))
+    monkeypatch.setattr(sa, "fetch_repo_with_sha", _fake_fetch)
+    # 액션의 skills_dir 키는 무시된다 — 로컬 env만 경로를 결정
+    action = {"repo_full_name": "owner/cool-skill", "skills_dir": "/etc"}
     result = sa.install_skill(action)
     installed = skills / "cool-skill"
     assert installed.is_dir()
     assert (installed / "SKILL.md").is_file()
     assert (installed / "run.sh").is_file()
     assert result["files"] >= 2
+    # 결과 경로는 skills_dir 상대 leaf만 보고한다
+    assert result["installed_to"] == "cool-skill"
 
 
 def test_install_requires_skill_md(tmp_path, monkeypatch):
     skills = tmp_path / "skills"
+    monkeypatch.setenv("AGENTCENTER_SKILLS_DIR", str(skills))
     monkeypatch.setattr(
-        sa, "fetch_repo", lambda repo, dest: _fake_repo(dest / "repo", skill_md=False)
+        sa,
+        "fetch_repo_with_sha",
+        lambda repo, dest: (_fake_repo(dest / "repo", skill_md=False), None),
     )
     with pytest.raises(sa.SkillActionError, match="SKILL.md"):
-        sa.install_skill({"repo_full_name": "o/r", "skills_dir": str(skills)})
+        sa.install_skill({"repo_full_name": "o/r"})
     assert not (skills / "r").exists()
 
 
 def test_install_rejects_symlinks_and_git(tmp_path, monkeypatch):
     skills = tmp_path / "skills"
+    monkeypatch.setenv("AGENTCENTER_SKILLS_DIR", str(skills))
     src = _fake_repo(tmp_path / "src")
     (src / ".git").mkdir()
     (src / ".git" / "config").write_text("x", encoding="utf-8")
     outside = tmp_path / "outside.txt"
     outside.write_text("secret", encoding="utf-8")
     (src / "link").symlink_to(outside)
-    monkeypatch.setattr(sa, "fetch_repo", lambda repo, dest: src)
-    sa.install_skill({"repo_full_name": "o/r", "skills_dir": str(skills)})
+    monkeypatch.setattr(sa, "fetch_repo_with_sha", lambda repo, dest: (src, None))
+    sa.install_skill({"repo_full_name": "o/r"})
     installed = skills / "r"
     assert (installed / "SKILL.md").is_file()
     # 심볼릭 링크·.git 내용은 복사되지 않는다
@@ -597,23 +609,27 @@ def test_sanitize_repo_name_guards():
             sa.sanitize_repo_name(bad)
 
 
-def test_delete_skill_guards_and_removes(tmp_path):
+def test_delete_skill_guards_and_removes(tmp_path, monkeypatch):
     skills = tmp_path / "skills"
+    monkeypatch.setenv("AGENTCENTER_SKILLS_DIR", str(skills))
     target = skills / "cool-skill"
     target.mkdir(parents=True)
     (target / "SKILL.md").write_text("x", encoding="utf-8")
-    # 정상 삭제
-    res = sa.delete_skill({"repo_full_name": "o/cool-skill", "skills_dir": str(skills)})
+    # 정상 삭제 — 액션의 skills_dir 키는 무시되고 env가 경로를 결정
+    res = sa.delete_skill({"repo_full_name": "o/cool-skill", "skills_dir": "/etc"})
     assert res["deleted"] is True and not target.exists()
+    assert res["path"] == "cool-skill"
     # 미설치 삭제는 성공(no-op)
-    res = sa.delete_skill({"repo_full_name": "o/cool-skill", "skills_dir": str(skills)})
+    res = sa.delete_skill({"repo_full_name": "o/cool-skill"})
     assert res["deleted"] is False
-    # skills_dir 탈출 시도 — repo 이름에 경로 문자는 sanitize가 차단
+    # repo 이름에 경로 문자는 sanitize가 차단
     with pytest.raises(sa.SkillActionError):
-        sa.delete_skill({"repo_full_name": "o/../../etc", "skills_dir": str(skills)})
-    # skills_dir 자체의 '..'도 거부
+        sa.delete_skill({"repo_full_name": "o/../../etc"})
+    # env 경로의 '..'는 거부
+    monkeypatch.setenv("AGENTCENTER_SKILLS_DIR", str(tmp_path / "a" / ".." / "b"))
     with pytest.raises(sa.SkillActionError):
-        sa.delete_skill({"repo_full_name": "o/x", "skills_dir": str(tmp_path / "a" / ".." / "b")})
+        sa.delete_skill({"repo_full_name": "o/x"})
+    monkeypatch.setenv("AGENTCENTER_SKILLS_DIR", str(skills))
     # 심볼릭 링크가 skills_dir 밖을 가리키면 삭제 거부
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -621,7 +637,7 @@ def test_delete_skill_guards_and_removes(tmp_path):
     link = skills / "evil"
     link.symlink_to(outside, target_is_directory=True)
     with pytest.raises(sa.SkillActionError):
-        sa.delete_skill({"repo_full_name": "o/evil", "skills_dir": str(skills)})
+        sa.delete_skill({"repo_full_name": "o/evil"})
     assert (outside / "keep.txt").exists()
 
 
@@ -645,12 +661,13 @@ def test_scan_text_files_rules(tmp_path):
     assert out["files_scanned"] >= 2
 
 
-def test_scan_skill_uses_installed(tmp_path):
+def test_scan_skill_uses_installed(tmp_path, monkeypatch):
     skills = tmp_path / "skills"
+    monkeypatch.setenv("AGENTCENTER_SKILLS_DIR", str(skills))
     installed = skills / "cool-skill"
     installed.mkdir(parents=True)
     (installed / "SKILL.md").write_text("token=sk-" + "b" * 20 + "\n", encoding="utf-8")
-    out = sa.scan_skill({"repo_full_name": "o/cool-skill", "skills_dir": str(skills)})
+    out = sa.scan_skill({"repo_full_name": "o/cool-skill"})
     assert out["source"] == "installed"
     assert any(f["rule"] == "secret-token" for f in out["findings"])
 
@@ -673,7 +690,10 @@ class _FakeHTTP:
     def post_json(self, path, payload, **kw):
         self.posts.append((path, payload))
         if path.endswith("/claim"):
-            return (200 if self.claim_ok else 409), {"status": "running"}
+            return (
+                (200 if self.claim_ok else 409),
+                {"status": "running", "claim_token": "tok-1"},
+            )
         if path.endswith("/result"):
             return 200, {"status": payload.get("status")}
         return 404, {}
@@ -685,9 +705,9 @@ def test_runner_executes_and_reports(tmp_path, monkeypatch):
         "id": "a1",
         "repo_full_name": "o/cool-skill",
         "action": "install",
-        "skills_dir": "",
+        "claim_token": "",
     }
-    monkeypatch.setattr(sa, "fetch_repo", lambda repo, dest: _fake_repo(dest / "repo"))
+    monkeypatch.setattr(sa, "fetch_repo_with_sha", _fake_fetch)
     http = _FakeHTTP([action])
     runner = sa.SkillActionRunner(http)
     assert runner.poll_once() == 1
@@ -696,6 +716,8 @@ def test_runner_executes_and_reports(tmp_path, monkeypatch):
     assert paths[1].endswith("/result")
     result_post = http.posts[1][1]
     assert result_post["status"] == "succeeded"
+    # claim 응답의 토큰을 result에 그대로 echo한다 (서버 fencing)
+    assert result_post["claim_token"] == "tok-1"
     assert (tmp_path / "skills" / "cool-skill" / "SKILL.md").is_file()
 
 
@@ -707,7 +729,6 @@ def test_runner_reports_failure(tmp_path):
         "id": "a2",
         "repo_full_name": "o/bad",
         "action": "install",
-        "skills_dir": str(tmp_path / "skills"),
     }
     http = _FakeHTTP([action])
     runner = sa.SkillActionRunner(http, executors={"install": _boom})
@@ -718,7 +739,7 @@ def test_runner_reports_failure(tmp_path):
 
 
 def test_runner_skips_claim_conflict(tmp_path):
-    action = {"id": "a3", "repo_full_name": "o/x", "action": "scan", "skills_dir": ""}
+    action = {"id": "a3", "repo_full_name": "o/x", "action": "scan"}
     http = _FakeHTTP([action], claim_ok=False)
     runner = sa.SkillActionRunner(http)
     assert runner.poll_once() == 0
