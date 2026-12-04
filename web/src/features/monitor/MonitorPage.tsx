@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useApi } from "../../api/hooks";
+import { apiPost, newIdempotencyKey } from "../../api/client";
 import type { Agent, Page } from "../../api/metrics";
 import type { EventView, RunView } from "../../api/types";
 import {
@@ -30,6 +31,11 @@ import {
 
 export default function MonitorPage() {
   const [period, setPeriod] = useState<Period>("7d");
+  const [manualMachine, setManualMachine] = useState("");
+  const [manualModel, setManualModel] = useState("");
+  const [manualMessage, setManualMessage] = useState("");
+  const [manualSaving, setManualSaving] = useState(false);
+  const machines = useApi<Page<{ id: string; name: string }>>("/api/v1/machines?limit=200", false);
   const runs = useApi<Page<RunView>>(monitorApi.runs(), MONITOR_POLL_MS);
   const agents = useApi<Page<Agent>>(monitorApi.agents(), MONITOR_POLL_MS);
   const events = useApi<Page<EventView>>(monitorApi.events(), MONITOR_POLL_MS);
@@ -101,6 +107,44 @@ export default function MonitorPage() {
           {t("monitor.summaryNote", { period: periodLabel })}
         </small>
       </div>
+
+      <section className="panel">
+        <header className="panel-head"><h2>{t("monitor.manualTitle")}</h2></header>
+        <form className="panel-body manual-agent-form" onSubmit={async (event) => {
+          event.preventDefault();
+          setManualSaving(true);
+          setManualMessage("");
+          try {
+            await apiPost("/api/v1/manual-agents", {
+              machine_id: manualMachine,
+              client_name: "codex",
+              provider_family: "openai",
+              surface: "cli",
+              model_label: manualModel.trim(),
+            }, { idempotencyKey: newIdempotencyKey() });
+            setManualModel("");
+            setManualMessage(t("monitor.manualSaved"));
+          } catch {
+            setManualMessage(t("monitor.manualFailed"));
+          } finally {
+            setManualSaving(false);
+          }
+        }}>
+          <p>{t("monitor.manualHelp")}</p>
+          <label>{t("monitor.manualMachine")}
+            <select required value={manualMachine} onChange={(event) => setManualMachine(event.target.value)}>
+              <option value="">{t("monitor.manualChoose")}</option>
+              {(machines.data?.items ?? []).map((machine) =>
+                <option key={machine.id} value={machine.id}>{machine.name}</option>)}
+            </select>
+          </label>
+          <label>{t("monitor.manualModel")}
+            <input required value={manualModel} onChange={(event) => setManualModel(event.target.value)} />
+          </label>
+          <button type="submit" disabled={manualSaving || !manualMachine}>{t("monitor.manualAdd")}</button>
+          {manualMessage && <p role="status">{manualMessage}</p>}
+        </form>
+      </section>
 
       {bootLoading ? (
         <p className="empty" role="status">{t("common.loading")}</p>

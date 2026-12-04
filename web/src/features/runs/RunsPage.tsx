@@ -173,6 +173,12 @@ export default function RunsPage() {
                   [t("runs.f.externalRunId"), dash(run.external_run_id)],
                   [t("runs.f.status"), RUN_STATUS_LABELS[run.status] ?? run.status],
                   [t("runs.f.model"), modelOf(run)],
+                  [t("runs.f.requestedModel"), dash(run.requested_model)],
+                  [t("runs.f.responseModel"), dash(run.response_model)],
+                  [t("runs.f.modelMatch"), run.requested_model && run.response_model
+                    ? t(run.requested_model === run.response_model
+                      ? "runs.modelMatch.yes" : "runs.modelMatch.no")
+                    : t("runs.modelMatch.unknown")],
                   [t("runs.f.modelEvidence"), dash(run.model_evidence)],
                   [t("runs.f.project"), dash(run.project_id)],
                   [t("runs.f.machine"), dash(run.machine_id)],

@@ -175,6 +175,11 @@ svg { flex-shrink: 0; }
 .panel-head h2 small { font-weight: 400; }
 .panel-head > small { white-space: nowrap; font-size: 13px; }
 .panel-body { padding: 2px 13px 7px; min-width: 0; }
+.manual-agent-form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; padding: 14px; }
+.manual-agent-form > p { flex-basis: 100%; margin: 0; }
+.manual-agent-form label { display: grid; gap: 5px; min-width: 180px; }
+.manual-agent-form input, .manual-agent-form select { width: 100%; padding: 8px; border: 1px solid #ccd3dc; border-radius: 6px; background: #fff; }
+.manual-agent-form button { padding: 8px 15px; }
 .panel-link, .agent-more { display: inline-flex; align-items: center; justify-content: center; gap: 5px; border: 0; background: none; color: #9de5ef; white-space: nowrap; font-size: 13px; }
 .main-grid { grid-template-columns: 394fr 497fr 525fr; margin-bottom: 9px; }
 .main-grid > .panel { height: 310px; }
