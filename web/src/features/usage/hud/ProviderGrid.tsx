@@ -1,6 +1,7 @@
 import { t } from "../../../i18n";
 import type { HudMonthlyTotal, HudProvider, HudWindow } from "./api";
-import { providerKey, type HudRow } from "./model";
+import { iconIdFor, providerKey, type HudRow } from "./model";
+import { ProviderBadge } from "./ProviderBadge";
 import { QuotaWindow } from "./QuotaWindow";
 import { HealthDot } from "./StatusDots";
 
@@ -10,12 +11,13 @@ interface ProviderGridProps {
   onToggleGroup: (key: string) => void;
   onToggleEnabled: (provider: HudProvider) => void;
   monthlyTotal?: HudMonthlyTotal | null;
+  icons?: ReadonlySet<string>;
 }
 
 /** 프로바이더 쿼터 카드 그리드 — phosphor-hud ProviderRow 포팅.
  *  모노그램+색, plan 배지, 상태 점, 윈도우 바, enabled 토글,
  *  Google AI 패밀리 그룹(헤더+접기+멤버 들여쓰기). */
-export function ProviderGrid({ rows, collapsed, onToggleGroup, onToggleEnabled, monthlyTotal }: ProviderGridProps) {
+export function ProviderGrid({ rows, collapsed, onToggleGroup, onToggleEnabled, monthlyTotal, icons }: ProviderGridProps) {
   if (!rows.length) {
     return <p className="empty">{t("usage.hud.noProviders")}</p>;
   }
@@ -42,13 +44,13 @@ export function ProviderGrid({ rows, collapsed, onToggleGroup, onToggleEnabled, 
             {!collapsed.has(row.key) && (
               <div className="hud-group-members">
                 {row.members.map((p) => (
-                  <ProviderCard key={providerKey(p)} provider={p} onToggleEnabled={onToggleEnabled} />
+                  <ProviderCard key={providerKey(p)} provider={p} onToggleEnabled={onToggleEnabled} icons={icons} />
                 ))}
               </div>
             )}
           </section>
         ) : (
-          <ProviderCard key={providerKey(row.provider)} provider={row.provider} onToggleEnabled={onToggleEnabled} />
+          <ProviderCard key={providerKey(row.provider)} provider={row.provider} onToggleEnabled={onToggleEnabled} icons={icons} />
         ),
       )}
     </div>
@@ -58,17 +60,22 @@ export function ProviderGrid({ rows, collapsed, onToggleGroup, onToggleEnabled, 
 function ProviderCard({
   provider: p,
   onToggleEnabled,
+  icons,
 }: {
   provider: HudProvider;
   onToggleEnabled: (p: HudProvider) => void;
+  icons?: ReadonlySet<string>;
 }) {
   const color = p.info.color_hex || "#04dbf2";
   return (
     <article className={`hud-card hud-state-${p.state}${p.enabled ? "" : " hud-card-off"}`}>
       <header className="hud-card-head">
-        <span className="hud-mono" style={{ background: color }} aria-hidden="true">
-          {p.info.monogram || p.info.name.slice(0, 1)}
-        </span>
+        <ProviderBadge
+          iconId={iconIdFor(p.instance)}
+          icons={icons}
+          monogram={p.info.monogram || p.info.name.slice(0, 1)}
+          color={color}
+        />
         <div className="hud-card-title">
           <strong>{p.info.name}</strong>
           {p.machine && <small className="hud-machine">{p.machine}</small>}

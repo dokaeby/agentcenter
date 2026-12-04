@@ -102,6 +102,11 @@ export function providerKey(p: HudProvider): string {
   return p.machine ? `${p.instance}@${p.machine}` : p.instance;
 }
 
+/** 로고 조회용 base id — "claude@work" → "claude". */
+export function iconIdFor(id: string): string {
+  return id.split("@", 1)[0];
+}
+
 export type HudRow =
   | { type: "provider"; provider: HudProvider }
   | { type: "group"; key: string; name: string; members: HudProvider[] };

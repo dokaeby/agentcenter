@@ -524,6 +524,8 @@ dialog::backdrop { background: #000b; }
   text-shadow: 0 1px 2px rgba(0,0,0,.5);
 }
 .hud-mono-sm { width: 24px; height: 24px; font-size: 12px; border-radius: 6px; }
+.hud-logo { object-fit: contain; padding: 4px; border: 1px solid #26313d; }
+.hud-mono-sm.hud-logo { padding: 3px; }
 .hud-card-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; flex: 1; }
 .hud-card-title strong { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hud-plan {

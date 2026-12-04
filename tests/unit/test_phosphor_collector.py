@@ -322,3 +322,67 @@ def test_stop_keeps_thread_reference_while_alive(tmp_path: Path) -> None:
     assert c._thread is t and t.is_alive()
     ev.set()
     t.join(2)
+
+
+def test_apply_log_fallback_replaces_unavailable(tmp_path: Path, monkeypatch) -> None:
+    """claude unavailable + localLogs 보유 → 로그 미터 스냅샷으로 교체."""
+    import connector.phosphor.collector as coll
+    import connector.phosphor.extra_sources as extra_sources
+    from connector.phosphor.models import ProviderSnapshot
+
+    unavailable = ProviderSnapshot(
+        info=ProviderInfo.lookup("claude"), state="unavailable",
+        state_message="Claude Code not logged in",
+    )
+    ok_other = _ok_snapshot("codex")
+    logs = {"today": {"claude": {"tokens": 10}}, "week": {"claude": {"tokens": 100, "cost": 0.5}}}
+    calls: list[str] = []
+
+    def fake_fetch(spec, evidence=None, logs=None, **kw):
+        calls.append(spec.id)
+        return [ProviderSnapshot(info=ProviderInfo.lookup("claude"), state="ok",
+                                 windows=[UsageWindow(label="TODAY")])]
+
+    monkeypatch.setattr(extra_sources, "fetch_extra", fake_fetch)
+    out = coll._apply_log_fallback([unavailable, ok_other], {"claude": "~/x"}, logs)
+    assert calls == ["claude"]
+    assert [s.info.id for s in out] == ["claude", "codex"]
+    assert out[0].state == "ok"
+
+
+def test_apply_log_fallback_keeps_error_when_fallback_empty(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """폴백이 ok 데이터를 못 만들면 원래 error 상태를 유지 — 서버 last-good 보호."""
+    import connector.phosphor.collector as coll
+    import connector.phosphor.extra_sources as extra_sources
+    from connector.phosphor.models import ProviderSnapshot
+
+    errored = ProviderSnapshot(
+        info=ProviderInfo.lookup("claude"), state="error",
+        state_message="HTTP 503",
+    )
+
+    def fake_fetch(spec, evidence=None, logs=None, **kw):
+        return [ProviderSnapshot(
+            info=ProviderInfo.lookup("claude"), state="unavailable",
+            state_message="no token usage in its logs",
+        )]
+
+    monkeypatch.setattr(extra_sources, "fetch_extra", fake_fetch)
+    out = coll._apply_log_fallback([errored], {"claude": "~/x"}, {"week": {}})
+    assert len(out) == 1
+    assert out[0] is errored
+
+
+def test_apply_log_fallback_keeps_ok_and_non_logspec(tmp_path: Path, monkeypatch) -> None:
+    """ok 스냅샷·localLogs 없는 프로바이더는 건드리지 않는다."""
+    import connector.phosphor.collector as coll
+    import connector.phosphor.extra_sources as extra_sources
+
+    monkeypatch.setattr(
+        extra_sources, "fetch_extra",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not be called")),
+    )
+    snaps = [_ok_snapshot("claude"), _ok_snapshot("codex")]
+    assert coll._apply_log_fallback(snaps, {}, {"x": 1}) == snaps

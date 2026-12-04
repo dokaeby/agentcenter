@@ -39,7 +39,6 @@ class StatusFeed(StrEnum):
     OPENAI = "openai"
     GITHUB = "github"
     XAI = "xai"
-    WINDSURF = "windsurf"
     GOOGLE_CLOUD = "googleCloud"
 
 
@@ -185,12 +184,6 @@ _PROVIDER_CATALOG: tuple[ProviderSpec, ...] = (
         billing_url="https://cursor.com/dashboard?tab=billing",
     ),
     _s(
-        "windsurf", "Windsurf", "Ws", "#0EA5E9", ProviderCategory.EDITOR, _SCREEN,
-        _d("windsurf", apps=("Windsurf.app",), paths=(".codeium/windsurf",)),
-        StatusRef(StatusFeed.WINDSURF, ("Cascade", "Windsurf Tab")),
-        billing_url="https://windsurf.com/subscription/usage",
-    ),
-    _s(
         "kiro", "Kiro", "Kr", "#7C3AED", ProviderCategory.EDITOR, _SCREEN,
         _d("kiro", "kiro-cli", apps=("Kiro.app",), paths=(".kiro",)),
         billing_url="https://app.kiro.dev/account/usage",
@@ -298,11 +291,11 @@ _PROVIDER_CATALOG: tuple[ProviderSpec, ...] = (
         StatusRef(StatusFeed.ANTHROPIC, ("Claude API",)),
         api_key_env="ANTHROPIC_ADMIN_KEY",
     ),
-    # Local model servers
+    # Devin — 사용량 API 없음, 설치 감지 + 빌링 화면 안내만.
     _s(
-        "ollama", "Ollama", "Ol", "#E5E5E5", ProviderCategory.LOCAL,
-        {DataSource.LOCAL_SERVER},
-        _d("ollama", apps=("Ollama.app",), paths=(".ollama",)),
+        "devin", "Devin", "Dv", "#4F46E5", ProviderCategory.SUBSCRIPTION, _SCREEN,
+        _d("devin", paths=(".config/devin", ".local/share/devin")),
+        billing_url="https://app.devin.ai/settings/billing",
     ),
     _s(
         "lmstudio", "LM Studio", "LM", "#6D28D9", ProviderCategory.LOCAL,

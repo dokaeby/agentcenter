@@ -24,8 +24,8 @@ NATIVE_PROVIDERS = frozenset(
     {"claude", "codex", "antigravity", "grok", "grokbot", "copilot", "muse"}
 )
 
-# StatusRef.Feed — ServiceStatus.swift/StatusFeeds의 6개 공개 피드.
-FEEDS = ("anthropic", "openai", "github", "xai", "windsurf", "googleCloud")
+# StatusRef.Feed — ServiceStatus.swift/StatusFeeds의 공개 피드.
+FEEDS = ("anthropic", "openai", "github", "xai", "googleCloud")
 
 
 @dataclass(frozen=True)
@@ -165,16 +165,6 @@ _SPECS: tuple[tuple[str, str, str, str, str, frozenset[str], StatusRef | None, s
         "https://cursor.com/dashboard?tab=billing",
     ),
     (
-        "windsurf",
-        "Windsurf",
-        "Ws",
-        "#0EA5E9",
-        "editor",
-        frozenset({BILLING_SCREEN}),
-        StatusRef("windsurf", ("Cascade", "Windsurf Tab")),
-        "https://windsurf.com/subscription/usage",
-    ),
-    (
         "kiro",
         "Kiro",
         "Kr",
@@ -309,7 +299,16 @@ _SPECS: tuple[tuple[str, str, str, str, str, frozenset[str], StatusRef | None, s
         StatusRef("anthropic", ("Claude API",)),
         None,
     ),
-    ("ollama", "Ollama", "Ol", "#E5E5E5", "local", frozenset({LOCAL_SERVER}), None, None),
+    (
+        "devin",
+        "Devin",
+        "Dv",
+        "#4F46E5",
+        "subscription",
+        frozenset({BILLING_SCREEN}),
+        None,
+        "https://app.devin.ai/settings/billing",
+    ),
     ("lmstudio", "LM Studio", "LM", "#6D28D9", "local", frozenset({LOCAL_SERVER}), None, None),
 )
 

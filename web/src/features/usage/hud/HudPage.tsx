@@ -82,6 +82,10 @@ export default function HudPage() {
         : effProviders,
     [effProviders, prefs?.show_unavailable],
   );
+  const iconIds = useMemo(
+    () => new Set(providersRes.data?.icons ?? []),
+    [providersRes.data?.icons],
+  );
   const rows = useMemo(
     () => hudRows(visibleProviders, groups, prefs),
     [visibleProviders, groups, prefs],
@@ -152,6 +156,7 @@ export default function HudPage() {
               onToggleGroup={toggleGroup}
               onToggleEnabled={toggleEnabled}
               monthlyTotal={providersRes.data?.monthly_total}
+              icons={iconIds}
             />
           )}
           {feedEntries.length > 0 && (
@@ -170,7 +175,7 @@ export default function HudPage() {
       <TokensSection providers={visibleProviders} costDefault={prefs?.chart_cost === true} />
 
       <div className="hud-two-col">
-        <AccountsPanel providers={visibleProviders} />
+        <AccountsPanel providers={visibleProviders} icons={iconIds} />
         <AlertsFeed prefs={prefs} onSavePrefs={savePrefs} />
       </div>
 

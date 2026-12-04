@@ -180,6 +180,7 @@ def _slow_sections(
             logs = logscanner.logs_snapshot(ledger, logscanner.load_prices())
         except Exception:  # noqa: BLE001 — 로그 요약 실패 시 로그 소스만 열화
             logs = None
+        out["logs_snapshot"] = logs
         snaps: list[Any] = []
         for spec in reg.enabled_extras(overrides):
             try:
@@ -191,6 +192,46 @@ def _slow_sections(
         out["extra_snapshots"] = snaps
     except Exception as e:  # noqa: BLE001
         logger.warning("usage-hud extras collect failed: %s", type(e).__name__)
+    return out
+
+
+def _apply_log_fallback(
+    snapshots: list[Any], detected: dict[str, str], logs: Any
+) -> list[Any]:
+    """native+localLogs 프로바이더(claude)의 쿼터 unavailable/error를
+    로컬 로그 미터 스냅샷으로 교체 — OAuth 없이도 카드에 윈도우가 보인다."""
+    from connector.phosphor import _core as core
+    from connector.phosphor import extra_sources
+
+    specs = {s.id: s for s in core.catalog_specs()}
+    out: list[Any] = []
+    fell_back: set[str] = set()
+    for snap in snapshots:
+        pid = str(getattr(getattr(snap, "info", None), "id", "") or "")
+        base = pid.split("@", 1)[0]
+        spec = specs.get(base)
+        if (
+            spec is not None
+            and getattr(snap, "state", None) in ("unavailable", "error")
+            and core.has_source(spec, "localLogs")
+        ):
+            if base in fell_back:
+                # claude@a/@b 등 프로필별 degraded 행 — 로그 미터는 base 단위라
+                # 두 번째 이후는 데이터 없는 중복 카드가 된다. 행을 버린다.
+                continue
+            try:
+                fb = extra_sources.fetch_extra(
+                    spec, evidence=detected.get(spec.id), logs=logs
+                )
+            except Exception:  # noqa: BLE001 — 폴백 실패 시 원래 스냅샷 유지
+                fb = []
+            # 폴백이 실제 데이터를 만들 때(ok)만 교체 — 로그가 비어 unavailable인
+            # 폴백으로 원래의 error 상태를 덮으면 서버의 마지막 정상값 유지가 깨진다.
+            if fb and any(getattr(s, "state", None) == "ok" for s in fb):
+                out.extend(fb)
+                fell_back.add(base)
+                continue
+        out.append(snap)
     return out
 
 
@@ -359,6 +400,9 @@ class UsageHudCollector:
             slow = self._slow_cache
         detected = {**detected, **(slow.get("detected") or {})}
         snapshots = list(snapshots) + list(slow.get("extra_snapshots") or [])
+        logs_snapshot = slow.get("logs_snapshot")
+        if logs_snapshot:
+            snapshots = _apply_log_fallback(snapshots, detected, logs_snapshot)
         payload: dict[str, Any] = {
             "agent_version": self._agent_version,
             "detected": detected,

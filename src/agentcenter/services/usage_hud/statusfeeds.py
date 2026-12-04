@@ -26,7 +26,6 @@ FEED_URLS: dict[str, str] = {
     "openai": "https://status.openai.com/api/v2/summary.json",
     "github": "https://www.githubstatus.com/api/v2/summary.json",
     "xai": "https://status.x.ai/api/compat/summary.json",
-    "windsurf": "https://status.windsurf.com/api/v2/summary.json",
     "googleCloud": "https://status.cloud.google.com/incidents.json",
 }
 
@@ -35,7 +34,6 @@ FEED_PAGES: dict[str, str] = {
     "openai": "https://status.openai.com",
     "github": "https://www.githubstatus.com",
     "xai": "https://status.x.ai",
-    "windsurf": "https://status.windsurf.com",
     "googleCloud": "https://status.cloud.google.com",
 }
 

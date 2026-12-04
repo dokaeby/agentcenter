@@ -93,6 +93,8 @@ export interface HudProvidersResponse {
   providers: HudProvider[];
   groups: HudGroup[];
   monthly_total?: HudMonthlyTotal | null;
+  /** 서버가 로고를 보유한 base provider id 목록 — 이 목록에 있는 id만 <img> 표시. */
+  icons?: string[];
 }
 
 // ── tokens ──────────────────────────────────────────────
@@ -282,6 +284,9 @@ export const hudApi = {
   },
   eventsExport(): string {
     return `${BASE}/events-export`;
+  },
+  icon(providerId: string): string {
+    return `${BASE}/icons/${encodeURIComponent(providerId)}`;
   },
 };
 

@@ -76,38 +76,6 @@ class TestLogUsage:
         assert state == "unavailable"
 
 
-class TestOllama:
-    def _src(self, tags, ps):
-        def get(url, **kw):
-            if url.endswith("/api/ps"):
-                return ps
-            return tags
-
-        spec = core.catalog_spec("ollama")
-        return xs.ExtraSource(spec=spec, http_get=get, env={})
-
-    def test_windows(self):
-        src = self._src(
-            {"models": [{"name": "llama3"}, {"name": "llama3"}, {"model": "m2"}]},
-            {"models": [{"name": "llama3", "size_vram": 2 * 1024**3}]},
-        )
-        snaps = src.fetch()
-        s = snaps[0]
-        assert s.state == "ok" and s.plan == "Local · free"
-        by_label = {w.label: w for w in s.windows}
-        assert by_label["INSTALLED"].measure.used == 2  # dedupe
-        assert by_label["LOADED"].measure.used == 1
-        assert by_label["VRAM"].measure.used == pytest.approx(2.0)
-
-    def test_server_down(self):
-        def get(url, **kw):
-            raise RuntimeError("conn refused")
-
-        src = xs.ExtraSource(spec=core.catalog_spec("ollama"), http_get=get, env={})
-        state, msg, _ = _snap_state(src.fetch())
-        assert state == "idle" and "not running" in (msg or "")
-
-
 class TestLmStudio:
     def test_models_count(self):
         src = xs.ExtraSource(
@@ -324,7 +292,7 @@ class TestRegistry:
     def test_extras_exclude_natives(self, registry: rg.ProviderRegistry):
         ids = {s.id for s in registry.extras}
         assert ids and not (ids & rg.NATIVE_PROVIDERS)
-        assert "cursor" in ids and "ollama" in ids
+        assert "cursor" in ids and "lmstudio" in ids
 
     def test_is_enabled_and_toggle(self, registry: rg.ProviderRegistry):
         detected = {"cursor": "app Cursor.app"}
@@ -337,10 +305,10 @@ class TestRegistry:
         assert registry.toggle("cursor", ov, detected) == {"cursor": True}
 
     def test_enabled_extras(self, registry: rg.ProviderRegistry):
-        registry.detected = {"cursor": "app", "ollama": "bin ollama"}
+        registry.detected = {"cursor": "app", "lmstudio": "bin lms"}
         on = {s.id for s in registry.enabled_extras()}
-        assert on == {"cursor", "ollama"}
-        on = {s.id for s in registry.enabled_extras({"ollama": False, "kimi": True})}
+        assert on == {"cursor", "lmstudio"}
+        on = {s.id for s in registry.enabled_extras({"lmstudio": False, "kimi": True})}
         assert on == {"cursor", "kimi"}
 
     def test_rescan_detects_and_screens(

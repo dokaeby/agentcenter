@@ -997,7 +997,7 @@ CREATE TABLE IF NOT EXISTS usage_price_table (
 );
 
 -- usage_service_health — 상태피드 스냅샷(전역 캐시, org 무관).
--- feed: anthropic/openai/github/xai/windsurf/googleCloud.
+-- feed: anthropic/openai/github/xai/googleCloud.
 CREATE TABLE IF NOT EXISTS usage_service_health (
   feed TEXT PRIMARY KEY,
   feed_status_json TEXT NOT NULL DEFAULT '{}',

@@ -18,9 +18,10 @@ import json
 from typing import Any
 
 from fastapi import FastAPI, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from ...services.usage_hud import events_export as events_mod
+from ...services.usage_hud import logos as hud_logos
 from ...services.usage_hud import service as hud
 from ..deps import OrgScope, principal_id, require_org
 from .collector_status import _connector_caller
@@ -124,12 +125,38 @@ def register(app: FastAPI, ctx: Any) -> None:
         if denied is not None:
             return denied
         assert scope is not None
-        return hud.build_providers_view(
+        view = hud.build_providers_view(
             store,
             organization_id=scope.org_id,
             user_id=scope.user_id,
             machine_id=machine_id,
         )
+        # 서빙 가능한 로고 id 목록 — 웹은 이 목록에 있는 base id만 <img>로 표시.
+        view["icons"] = hud_logos.available_icons(
+            hud_logos.icons_dir(request.app.state.settings)
+        )
+        return view
+
+    @app.get("/api/v1/usage/hud/icons/{provider_id}")
+    def get_hud_icon(request: Request, provider_id: str) -> Any:
+        """프로바이더 로고 이미지 — manifest에 등록된 id만 서빙(경로 탐색 불가)."""
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        path = hud_logos.icon_file(
+            hud_logos.icons_dir(request.app.state.settings), provider_id
+        )
+        if path is None:
+            return ctx.err(404, "not_found", "icon not found", request)
+        media_type = hud_logos.media_type_for(path)
+        headers = {"X-Content-Type-Options": "nosniff"}
+        if media_type == "image/svg+xml":
+            # 외부 SVG는 스크립트를 담을 수 있다 — 직접 탐색 시 실행되지 않게
+            # attachment로 내려받게 하고, <img> 서브리소스는 그대로 렌더된다.
+            headers["Content-Disposition"] = "attachment"
+        return FileResponse(path, media_type=media_type, headers=headers)
 
     @app.get("/api/v1/usage/hud/tokens")
     def get_hud_tokens(request: Request, days: int = Query(default=14)) -> Any:

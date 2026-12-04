@@ -64,8 +64,6 @@ class ExtraSource:
 
     def fetch(self) -> list[Any]:
         sid = self.spec.id
-        if sid == "ollama":
-            return _ollama(self)
         if sid == "lmstudio":
             return _lmstudio(self)
         if sid == "openrouter":
@@ -241,41 +239,6 @@ def _vertex(self: ExtraSource) -> list[Any]:
 
 
 # -- Local model servers ------------------------------------------------------
-
-
-def _ollama(self: ExtraSource) -> list[Any]:
-    """OllamaSource — /api/tags + /api/ps → INSTALLED/LOADED/VRAM."""
-
-    def body() -> tuple[list[Any], str | None]:
-        host = self._env().get("OLLAMA_HOST", "")
-        base = host if host.startswith("http") else (f"http://{host}" if host else "")
-        base = base or "http://127.0.0.1:11434"
-        try:
-            tags = self._get(base + "/api/tags")
-        except Exception:
-            raise core.ProviderError.idle("Installed · server not running") from None
-        try:
-            ps = self._get(base + "/api/ps")
-        except Exception:
-            ps = {}
-        installed = _unique(_model_names(tags.get("models")))
-        ps_models = ps.get("models")
-        loaded_rows = ps_models if isinstance(ps_models, list) else []
-        loaded = _unique(_model_names(loaded_rows))
-        vram = sum(core.num(r.get("size_vram")) or 0.0 for r in loaded_rows if isinstance(r, dict))
-        UW = core.UsageWindow
-        inst = UW.meter_window("INSTALLED", float(len(installed)), "models")
-        inst.detail = "l10n:ollama.installed"
-        inst.tags = installed
-        run = UW.meter_window("LOADED", float(len(loaded)), "in RAM")
-        run.detail = "l10n:ollama.loaded"
-        run.tags = loaded
-        windows = [inst, run]
-        if vram > 0:
-            windows.append(UW.meter_window("VRAM", vram / 1_073_741_824, "GB"))
-        return windows, "Local · free"
-
-    return core.single(self._info(), body)
 
 
 def _lmstudio(self: ExtraSource) -> list[Any]:

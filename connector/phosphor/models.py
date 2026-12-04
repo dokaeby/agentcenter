@@ -337,7 +337,6 @@ class ProviderInfo:
             ("deepseek", "DeepSeek", "D", "#4D6BFE"),
             ("mistral", "Mistral", "Mi", "#FA520F"),
             ("warp", "Warp", "W", "#01A4FF"),
-            ("kilo", "Kilo", "Ki", "#F8F675"),
             ("antigravity", "Antigravity", "A", "#34A853"),
             ("factory", "Droid", "Dr", "#F97316"),
             ("amp", "Amp", "Am", "#EF4444"),

@@ -2,11 +2,12 @@ import { useApi } from "../../../api/hooks";
 import { fmtTime } from "../../../components/common";
 import { t } from "../../../i18n";
 import { hudApi, HUD_SLOW_POLL_MS, type HudAccount, type HudAccountsResponse, type HudProvider } from "./api";
-import { fmtAccountPrice, fmtMonthlySums } from "./model";
+import { fmtAccountPrice, fmtMonthlySums, iconIdFor } from "./model";
+import { ProviderBadge } from "./ProviderBadge";
 
 /** 계정 정보 패널 — plan/월 가격/다음 결제일/크레딧 목록 + staleness 경고
  *  + 월 구독 합계. Accounts.swift·ScreenReadings 포팅 결과 표시. */
-export function AccountsPanel({ providers }: { providers: HudProvider[] }) {
+export function AccountsPanel({ providers, icons }: { providers: HudProvider[]; icons?: ReadonlySet<string> }) {
   const { data, loading, error } = useApi<HudAccountsResponse>(hudApi.accounts(), HUD_SLOW_POLL_MS);
 
   const infoOf = (key: string) =>
@@ -41,7 +42,7 @@ export function AccountsPanel({ providers }: { providers: HudProvider[] }) {
         ) : (
           <div className="hud-accounts">
             {accounts.map(([key, acc]) => (
-              <AccountCard key={key} accountKey={key} account={acc} info={infoOf(key)} />
+              <AccountCard key={key} accountKey={key} account={acc} info={infoOf(key)} icons={icons} />
             ))}
           </div>
         )}
@@ -54,10 +55,12 @@ function AccountCard({
   accountKey,
   account: acc,
   info,
+  icons,
 }: {
   accountKey: string;
   account: HudAccount;
   info?: { name: string; monogram: string; color_hex: string };
+  icons?: ReadonlySet<string>;
 }) {
   const color = info?.color_hex || "#5a7184";
   const price = fmtAccountPrice(acc);
@@ -65,9 +68,13 @@ function AccountCard({
   return (
     <article className="hud-account">
       <header className="hud-account-head">
-        <span className="hud-mono hud-mono-sm" style={{ background: color }} aria-hidden="true">
-          {info?.monogram || accountKey.slice(0, 1).toUpperCase()}
-        </span>
+        <ProviderBadge
+          className="hud-mono hud-mono-sm"
+          iconId={iconIdFor(accountKey)}
+          icons={icons}
+          monogram={info?.monogram || accountKey.slice(0, 1).toUpperCase()}
+          color={color}
+        />
         <strong>{info?.name ?? accountKey}</strong>
         {acc.plan && <span className="hud-plan">{acc.plan}</span>}
       </header>

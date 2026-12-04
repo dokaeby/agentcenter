@@ -139,16 +139,19 @@ class _RequestBodyLimitMiddleware:
         await send({"type": "http.response.body", "body": body})
 
 
-async def _usage_hud_poll_loop(store: Store) -> None:
+async def _usage_hud_poll_loop(store: Store, settings: Settings) -> None:
     """spec 011 백그라운드 루프 — 서비스 상태피드 300s 폴링 +
-    LiteLLM 가격표 지연 갱신(ensure_price_table이 24h 스로틀을 내부 처리).
+    LiteLLM 가격표 지연 갱신(ensure_price_table이 24h 스로틀을 내부 처리) +
+    프로바이더 로고 갱신(logos.refresh_logos가 1h 스로틀을 내부 처리).
 
     첫 사이클은 한 주기 뒤에 시작한다 — 기동 시 외부 fetch가 요청 경로를
     지연시키지 않게 하고, 테스트 lifespan에서도 즉시 네트워크를 타지 않는다.
     """
+    from ..services.usage_hud import logos as hud_logos
     from ..services.usage_hud import pricing as hud_pricing
     from ..services.usage_hud import statusfeeds as hud_feeds
 
+    icons_dir = hud_logos.icons_dir(settings)
     while True:
         await asyncio.sleep(hud_feeds.POLL_INTERVAL_SECONDS)
         try:
@@ -159,6 +162,10 @@ async def _usage_hud_poll_loop(store: Store) -> None:
             await asyncio.to_thread(hud_pricing.ensure_price_table, store)
         except Exception:
             logger.warning("usage hud price table refresh failed", exc_info=True)
+        try:
+            await asyncio.to_thread(hud_logos.refresh_logos, icons_dir)
+        except Exception:
+            logger.warning("usage hud logo refresh failed", exc_info=True)
 
 
 def create_app(
@@ -209,7 +216,7 @@ def create_app(
         app.state.started_at = time.time()
         # spec 011 — 상태피드 폴링(300s)·가격표 지연 갱신 백그라운드 루프.
         # 첫 폴링은 한 주기 뒤에 시작해 기동 경로를 막지 않는다.
-        hud_poll = asyncio.create_task(_usage_hud_poll_loop(store))
+        hud_poll = asyncio.create_task(_usage_hud_poll_loop(store, settings))
         try:
             yield
         finally:
