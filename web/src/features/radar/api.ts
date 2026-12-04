@@ -50,7 +50,8 @@ export interface SkillAction {
   action: string;
   machine_id: string;
   connector_id?: string;
-  skills_dir?: string;
+  /** 커넥터 전달 파라미터 — install의 commit_sha 핀 등. */
+  params?: { commit_sha?: string } & Record<string, unknown>;
   status: string;
   error?: string;
   created_at?: string;

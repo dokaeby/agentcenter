@@ -7,6 +7,10 @@ write_grant)와 달리 대상당 복수 행을 순서대로 처리할 수 있다
 
 상태 머신: queued →(claim CAS)→ running →(finish CAS)→ succeeded|failed.
 취소(cancelled)는 큐에서 아직 claim되지 않은 행에만 허용한다.
+claim마다 발급되는 claim_token이 fencing 토큰 — finish는 저장된
+토큰과 일치할 때만 running→종료 전이를 허용한다(stale 실행자의
+늦은 보고 차단). (org,machine,repo,action) 활성 중복은 부분 UNIQUE
+인덱스(idx_skill_actions_active_dedupe)가 원자 차단한다.
 """
 
 from __future__ import annotations
@@ -31,33 +35,39 @@ class SkillActionsStoreMixin:
         machine_id: str,
         repo_full_name: str,
         action: str,
-        skills_dir: str = "",
+        params: dict[str, Any] | None = None,
         created_by: str = "",
-    ) -> dict[str, Any]:
-        """액션 큐잉 — status='queued'. (connector,repo,action) 활성 중복은
-        호출부(라우터)가 선조회로 막는다."""
+    ) -> dict[str, Any] | None:
+        """액션 큐잉 — status='queued'. params는 커넥터에 그대로 전달되는
+        JSON 페이로드(commit_sha 등). (machine,repo,action) 활성 중복은
+        부분 UNIQUE 인덱스가 원자 차단 — 경합으로 IntegrityError가 나면
+        None을 반환해 호출부가 409로 매핑한다(사전체크는 라우터 책임)."""
         aid = uuid.uuid4().hex
         now = _iso(_now())
-        with self.tx() as c:
-            c.execute(
-                "INSERT INTO skill_actions("
-                "id,organization_id,connector_id,machine_id,repo_full_name,"
-                "action,skills_dir,status,result_json,error,created_by,"
-                "created_at,updated_at)"
-                " VALUES(?,?,?,?,?,?,?,'queued','{}','',?,?,?)",
-                (
-                    aid,
-                    organization_id,
-                    connector_id,
-                    machine_id,
-                    repo_full_name,
-                    action,
-                    skills_dir,
-                    created_by,
-                    now,
-                    now,
-                ),
-            )
+        params_json = json.dumps(params or {}, ensure_ascii=False)
+        try:
+            with self.tx() as c:
+                c.execute(
+                    "INSERT INTO skill_actions("
+                    "id,organization_id,connector_id,machine_id,repo_full_name,"
+                    "action,params_json,status,result_json,error,created_by,"
+                    "created_at,updated_at)"
+                    " VALUES(?,?,?,?,?,?,?,'queued','{}','',?,?,?)",
+                    (
+                        aid,
+                        organization_id,
+                        connector_id,
+                        machine_id,
+                        repo_full_name,
+                        action,
+                        params_json,
+                        created_by,
+                        now,
+                        now,
+                    ),
+                )
+        except self._integrity_errors:
+            return None
         row = self._conn.execute("SELECT * FROM skill_actions WHERE id=?", (aid,)).fetchone()
         assert row is not None
         return dict(row)
@@ -107,6 +117,8 @@ class SkillActionsStoreMixin:
         """running 상태로 claimed_at이 임계보다 오래된 행을 queued로
         되돌린다 — 실행 머신 크래시/네트워크 단절로 result 보고를 못 한
         액션이 영구 running에 갇혀 중복 큐잉을 막는 것을 방지한다.
+        claim_token은 지우지 않는다 — 이전 실행자의 토큰이 남아 있어
+        늦은 result 보고가 fencing에 걸리고, 다음 claim이 덮어쓴다.
         반환값은 되돌린 행 수."""
         from datetime import timedelta
 
@@ -121,15 +133,17 @@ class SkillActionsStoreMixin:
             return int(getattr(cur, "rowcount", 0) or 0)
 
     def find_active_skill_action(
-        self, connector_id: str, repo_full_name: str, action: str
+        self, machine_id: str, repo_full_name: str, action: str
     ) -> dict[str, Any] | None:
-        """같은 (connector,repo,action)의 queued/running 행 — 중복 큐잉 방지."""
+        """같은 (machine,repo,action)의 queued/running 행 — 중복 큐잉 사전체크.
+        부분 UNIQUE 인덱스(idx_skill_actions_active_dedupe)와 동일 키 —
+        machine 기준이라 커넥터 재등록(connector_id 변경)에도 중복을 잡는다."""
         marks = ",".join("?" for _ in _ACTIVE_STATUSES)
         r = self._conn.execute(
-            f"SELECT * FROM skill_actions WHERE connector_id=? AND repo_full_name=?"  # noqa: S608 — IN 절은 '?' 플레이스홀더 나열만 보간
+            f"SELECT * FROM skill_actions WHERE machine_id=? AND repo_full_name=?"  # noqa: S608 — IN 절은 '?' 플레이스홀더 나열만 보간
             f" AND action=? AND status IN ({marks})"
             " ORDER BY created_at DESC, id DESC LIMIT 1",
-            (connector_id, repo_full_name, action, *_ACTIVE_STATUSES),
+            (machine_id, repo_full_name, action, *_ACTIVE_STATUSES),
         ).fetchone()
         return dict(r) if r else None
 
@@ -137,14 +151,16 @@ class SkillActionsStoreMixin:
         self, action_id: str, *, organization_id: str, connector_id: str
     ) -> dict[str, Any] | None:
         """queued → running 원자 CAS. 소유자(connector)·조직 불일치나
-        이미 running/종료된 행은 None."""
+        이미 running/종료된 행은 None. claim마다 새 fencing 토큰을
+        발급해 claim_token에 저장한다 — finish는 이 토큰 일치를 요구."""
         now = _iso(_now())
+        token = uuid.uuid4().hex
         with self.tx(immediate=True) as c:
             cur = c.execute(
                 "UPDATE skill_actions SET status='running', claimed_at=?,"
-                " updated_at=? WHERE id=? AND organization_id=?"
+                " claim_token=?, updated_at=? WHERE id=? AND organization_id=?"
                 " AND connector_id=? AND status='queued'",
-                (now, now, action_id, organization_id, connector_id),
+                (now, token, now, action_id, organization_id, connector_id),
             )
             if int(getattr(cur, "rowcount", 0) or 0) == 0:
                 return None
@@ -156,12 +172,15 @@ class SkillActionsStoreMixin:
         *,
         organization_id: str,
         connector_id: str,
+        claim_token: str,
         status: str,
         result: dict[str, Any] | None = None,
         error: str = "",
     ) -> dict[str, Any] | None:
         """running → succeeded|failed 원자 CAS. result는 JSON으로 직렬화해
-        result_json에 저장한다. 이미 종료된 행의 재보고는 None."""
+        result_json에 저장한다. claim_token이 저장된 fencing 토큰과
+        일치할 때만 전이한다 — stale 실행자의 늦은 보고는 None.
+        이미 종료된 행의 재보고도 None(호출부가 현재 상태를 반환)."""
         if status not in ("succeeded", "failed"):
             raise ValueError(f"invalid finish status: {status}")
         now = _iso(_now())
@@ -170,7 +189,7 @@ class SkillActionsStoreMixin:
             cur = c.execute(
                 "UPDATE skill_actions SET status=?, result_json=?, error=?,"
                 " finished_at=?, updated_at=? WHERE id=? AND organization_id=?"
-                " AND connector_id=? AND status='running'",
+                " AND connector_id=? AND status='running' AND claim_token=?",
                 (
                     status,
                     result_json,
@@ -180,6 +199,7 @@ class SkillActionsStoreMixin:
                     action_id,
                     organization_id,
                     connector_id,
+                    claim_token,
                 ),
             )
             if int(getattr(cur, "rowcount", 0) or 0) == 0:

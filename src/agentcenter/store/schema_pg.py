@@ -681,7 +681,10 @@ CREATE TABLE IF NOT EXISTS domain_counters (
 
 -- skill_actions — SkillRadar GitHub repo의 머신 측 스킬 액션 큐
 -- (schema_sqlite.py와 동일 정의 — CREATE TABLE IF NOT EXISTS로 기존
--- DB에도 매 기동 자동 생성된다).
+-- DB에도 매 기동 자동 생성된다). params_json은 커넥터 전달 파라미터
+-- (commit_sha 등), claim_token은 claim fencing 토큰. skills_dir는
+-- 레거시 미사용 컬럼. 활성 중복 방지 부분 UNIQUE 인덱스는
+-- migrations._migrate_skill_actions_queue_guards가 만든다.
 CREATE TABLE IF NOT EXISTS skill_actions (
   id TEXT PRIMARY KEY,
   organization_id TEXT NOT NULL,
@@ -690,6 +693,7 @@ CREATE TABLE IF NOT EXISTS skill_actions (
   repo_full_name TEXT NOT NULL,
   action TEXT NOT NULL,
   skills_dir TEXT NOT NULL DEFAULT '',
+  params_json TEXT NOT NULL DEFAULT '{}',
   status TEXT NOT NULL DEFAULT 'queued',
   result_json TEXT NOT NULL DEFAULT '{}',
   error TEXT NOT NULL DEFAULT '',
@@ -697,6 +701,7 @@ CREATE TABLE IF NOT EXISTS skill_actions (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   claimed_at TEXT,
+  claim_token TEXT,
   finished_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_skill_actions_connector

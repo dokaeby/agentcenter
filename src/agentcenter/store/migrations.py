@@ -183,6 +183,38 @@ class MigrationStoreMixin:
             return False
         return True
 
+    def _migrate_skill_actions_queue_guards(self) -> bool:
+        """skill_actions에 claim_token/params_json 컬럼을 보강하고
+        (org,machine,repo,action) 활성 중복 방지 부분 UNIQUE 인덱스를 만든다.
+
+        dedupe 키는 실행 대상 단위인 machine_id — 같은 머신에 커넥터가
+        재등록돼 connector_id가 바뀌어도 동일 (repo,action)의 병렬 실행을
+        막는다. 인덱스를 SCHEMA가 아니라 여기서 만드는 이유: 기존 DB에
+        이미 활성 중복 행이 있으면 CREATE UNIQUE INDEX가 실패하는데,
+        SCHEMA executescript 안에서는 문장 단위로 격리할 수 없어 부팅이
+        통째로 멈춘다. 여기서는 실패를 경고로 남기고 False를 반환해 다음
+        기동에 재시도한다(중복 행이 정리되면 자동 적용)."""
+        tables = self._existing_tables()
+        if "skill_actions" not in tables:
+            return True
+        self._ensure_columns(
+            "skill_actions",
+            {
+                "claim_token": "TEXT",
+                "params_json": "TEXT NOT NULL DEFAULT '{}'",
+            },
+        )
+        try:
+            self._conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_skill_actions_active_dedupe"
+                " ON skill_actions(organization_id, machine_id, repo_full_name, action)"
+                " WHERE status IN ('queued','running')"
+            )
+        except Exception as e:
+            logger.warning("skill_actions active dedupe index failed: %s", e)
+            return False
+        return True
+
     # ---- schema_migrations 버전 bookkeeping ----
     # 실제 업그레이드 메커니즘은 여전히 각 _migrate_*의 멱등 ALTER이다.
     # schema_migrations 테이블은 "어느 스텝이 적용됐는지"를 ops 가시성
