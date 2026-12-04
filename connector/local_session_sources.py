@@ -48,8 +48,11 @@ _DB_ROW_LIMIT = 200
 
 
 def _connect_ro(db_path: Path) -> sqlite3.Connection:
-    """읽기 전용 SQLite 연결 — WAL DB도 안전하게 열기 위해 mode=ro."""
-    return sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2)
+    """읽기 전용 SQLite 연결 — WAL DB도 안전하게 열기 위해 mode=ro.
+
+    ``Path.as_uri()``는 경로를 퍼센트 인코딩하므로 ``#``/``?``/공백이
+    들어간 프로젝트 경로도 URI 파라미터를 깨지 않는다."""
+    return sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
 
 
 def _table_names(con: sqlite3.Connection) -> set[str]:
@@ -86,15 +89,21 @@ def _epoch_seconds(value: object) -> float:
         v = -1.0
     if v >= 0:
         return v / 1000.0 if v > _MS_THRESHOLD else v
+    try:
+        # ISO8601/RFC3339를 먼저 — 오프셋(+09:00 등)을 보존해야 한다.
+        # naive 문자열은 fromisoformat이 tzinfo=None을 반환 → UTC 간주.
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return dt.timestamp()
+    except ValueError:
+        pass
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
         try:
             return datetime.strptime(s[:19], fmt).replace(tzinfo=UTC).timestamp()
         except ValueError:
             continue
-    try:
-        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return 0.0
+    return 0.0
 
 
 def _text(value: object) -> str:
@@ -348,7 +357,12 @@ def _crush_registry_entries(root: Path) -> list[tuple[Path, Path]]:
         dd = Path(str(data_dir)).expanduser() if data_dir else Path(".crush")
         db_dir = dd if dd.is_absolute() else proj / dd
         db_path = db_dir / "crush.db"
-        if db_path.is_file():
+        try:
+            exists = db_path.is_file()
+        except (OSError, ValueError):
+            # NUL 등 잘못된 경로 문자가 들어오면 이 항목만 건너뛴다.
+            continue
+        if exists:
             out.append((proj, db_path))
     return out
 

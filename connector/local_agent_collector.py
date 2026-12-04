@@ -839,7 +839,7 @@ class _LocalRunTracker:
                 # doing 상한(80) 안에 접미사가 잘리지 않게 본문을 먼저 자른다.
                 # 기존 접미사가 남아 있으면(스냅샷 객체 재사용) 제거해 멱등 유지.
                 base = _LONG_RUN_SUFFIX_RE.sub("", s.doing)
-                body = _clip(base, 76)
+                body = _clip(base, max(1, 80 - len(suffix)))
                 s.doing = f"{body}{suffix}" if body else suffix.strip()
                 count += 1
         # 현재 스캔에 없는 세션의 마크는 stale — 제거한다.
@@ -1650,6 +1650,15 @@ class LocalAgentCollector(CollectorEngine):
         now = self._clock()
         if (now - self._last_health_emit) < self._health_seconds:
             return
+        key = f"local:host:{self._hostname}"
+        tr = self._track(key)
+        # 호스트 session_started가 아직 한 번도 emit되지 않은 상태
+        # (seq==0 — 첫 배치 실패 롤백 직후 등)에서는 health 이벤트를
+        # 미룬다. seq만 증가하면 다음 사이클의 is_new 판정이 어긋나
+        # session_started가 영구 누락된다. _last_health_emit을 갱신하지
+        # 않아 다음 사이클에 즉시 재시도된다.
+        if tr.seq == 0:
+            return
         try:
             metrics = self._health_probe() or {}
         except Exception as e:
@@ -1658,14 +1667,12 @@ class LocalAgentCollector(CollectorEngine):
         self._last_health_emit = now  # 실패해도 주기는 유지 — 매 사이클 재시도 방지
         if not metrics:
             return
-        key = f"local:host:{self._hostname}"
         pseudo = SessionSnapshot(
             session_key=key,
             title=self._hostname,
             status="rest",
             event_at=_now_iso(),
         )
-        tr = self._track(key)
         seq0 = tr.seq
         rec = self._record(pseudo, kind="host_metric", occurred_at=_now_iso())
         rec["metrics"] = metrics
@@ -1686,6 +1693,10 @@ class LocalAgentCollector(CollectorEngine):
                 for r in results
                 if isinstance(r, dict) and r.get("status") in ("accepted", "duplicate")
             )
+        # 사이클 diff 밖 emit이라 super().cycle()의 저장 시점을 놓친다 —
+        # seq 증가분을 즉시 영속화해야 재시작 후 동일 event_id 재사용
+        # (서로 다른 metrics → 서버 conflict)을 막는다.
+        self._maybe_save()
         self._log.info("host_metric emitted: keys=%d accepted=%d", len(metrics), accepted)
 
 
@@ -1701,6 +1712,9 @@ def main() -> int:
     if "--status" in sys.argv[1:]:
         _load_local_env()
         return _print_status()
+    # env 파일을 먼저 로드해야 로그 로테이션·상태 경로가 파일 내
+    # AGENTCENTER_LOCAL_* 설정을 반영한다.
+    _load_local_env()
     # launchd가 무한 append하는 stdout/stderr 로그의 크기 상한 가드 —
     # logging 설정 전에 수행해 회전 사실도 로그에 남길 수 있게 한다.
     _rotate_collector_log()
@@ -1708,7 +1722,6 @@ def main() -> int:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
-    _load_local_env()
     base_url = os.environ.get("AGENTCENTER_BASE_URL", "").strip()
     token = os.environ.get("AGENTCENTER_CONNECTOR_TOKEN", "").strip()
     if not base_url or not token:
