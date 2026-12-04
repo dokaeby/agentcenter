@@ -460,7 +460,13 @@ if _models is not None:
 def single(info: Any, body: Any) -> list[Any]:
     """Swift UsageSource.single — ProviderError→state 매핑 래퍼(동기)."""
     if _native is not None and hasattr(_native, "single"):
-        return _native.single(info, body)
+        snaps = _native.single(info, body)
+        # 실제 core 모듈 경로도 state_message에 비밀값이 섞일 수 있다
+        # (HTTP 오류 본문·예외 문자열) — 보고 전에 한 번 더 스크럽한다.
+        for s in snaps:
+            if getattr(s, "state_message", None):
+                s.state_message = safe_error(s.state_message, limit=200)
+        return snaps
     now = datetime.now(UTC)
     PE = ProviderError if _models is not None else ProviderError_
     PS = ProviderSnapshot if _models is not None else ProviderSnapshot_
