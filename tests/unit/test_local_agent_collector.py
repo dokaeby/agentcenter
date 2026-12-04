@@ -233,7 +233,10 @@ def test_scan_agent_processes_ps_fallback(tmp_path, monkeypatch):
 
 def test_process_names_default_and_none(monkeypatch):
     monkeypatch.delenv("AGENTCENTER_LOCAL_PROCESS_NAMES", raising=False)
-    assert _process_names() == frozenset({"claude", "codex", "gemini", "devin"})
+    names = _process_names()
+    # 세션 소스 도구 + 프로세스 전용 도구(amp/cursor-agent 등) 포함
+    assert {"claude", "codex", "gemini", "devin", "opencode", "goose", "crush"} <= names
+    assert {"amp", "cursor-agent", "plandex", "aider", "cline"} <= names
     monkeypatch.setenv("AGENTCENTER_LOCAL_PROCESS_NAMES", "off")
     assert _process_names() == frozenset()
 
@@ -255,7 +258,7 @@ def test_hostname_sanitized(monkeypatch):
 def test_default_sources_env_filter(monkeypatch):
     monkeypatch.delenv("AGENTCENTER_LOCAL_SOURCES", raising=False)
     names = {s.name for s in default_sources()}
-    assert names == {"claude", "codex", "gemini", "devin"}
+    assert names == {"claude", "codex", "gemini", "devin", "opencode", "goose", "crush"}
     monkeypatch.setenv("AGENTCENTER_LOCAL_SOURCES", "claude, codex")
     assert {s.name for s in default_sources()} == {"claude", "codex"}
     monkeypatch.setenv("AGENTCENTER_LOCAL_SOURCES", "bogus,devin")
@@ -280,6 +283,17 @@ def test_source_identities_match_dedicated_collectors():
         "devin": DevinCollector,
     }
     for spec in lac._SOURCE_SPECS:
+        cls = dedicated.get(spec.name)
+        if cls is None:
+            # 전용 커넥터가 없는 신규 소스(opencode/goose/crush)는
+            # local_agent_collector 자체 identity가 단일 기준이다.
+            assert lac._TOOL_IDENTITIES[spec.name] == (
+                spec.client_name,
+                spec.provider_family,
+                spec.surface,
+                spec.evidence,
+            )
+            continue
         cls = dedicated[spec.name]
         assert (spec.client_name, spec.provider_family, spec.surface, spec.evidence) == (
             cls.client_name,
@@ -337,6 +351,9 @@ def _collector(tmp_path, http, *, sources=None, now=None, **kw):
         sources=sources if sources is not None else [_src("claude")],
         process_scanner=kw.pop("process_scanner", lambda: {"claude"}),
         hostname=kw.pop("hostname", "testhost"),
+        # 기본 테스트에서는 host_metric emit을 끈다 — 주기 테스트는
+        # health_seconds를 명시한다.
+        health_seconds=kw.pop("health_seconds", 0.0),
         http=http,
         clock=lambda: t["now"],
         **kw,
@@ -580,3 +597,136 @@ def test_main_requires_env(monkeypatch):
     monkeypatch.delenv("AGENTCENTER_BASE_URL", raising=False)
     monkeypatch.delenv("AGENTCENTER_CONNECTOR_TOKEN", raising=False)
     assert lac.main() == 2
+
+
+# ---------------------------------------------------------------------------
+# 세션 활동 신호 — event_at 전진 비교 (콘텐츠 미열람)
+# ---------------------------------------------------------------------------
+
+
+def test_activity_counts_sessions_with_advanced_event_at(tmp_path):
+    """첫 스캔은 기준선, 두 번째 스캔에서 event_at이 전진한 세션만 active."""
+    state = {"snap": _snap("s1", event_at="2024-01-01T00:00:00.000Z")}
+
+    def scan(root, now, *, max_sessions=50):
+        return [state["snap"]]
+
+    http = _FakeHTTP()
+    c, t = _collector(tmp_path, http, sources=[_src("claude", scan)])
+    c.cycle()
+    # 첫 관측 — active 없음
+    host = next(
+        e
+        for e in _all_events(http)
+        if e["session_id"].startswith("host:") and e["type"] == "run_state_changed"
+    )
+    assert "active" not in host["payload"]["doing"]
+
+    # event_at 전진 → 다음 스캔에서 active claude×1
+    state["snap"] = _snap("s1", event_at="2024-01-01T00:00:30.000Z")
+    t["now"] += 31
+    c.cycle()
+    host_events = [
+        e
+        for e in _all_events(http)
+        if e["session_id"].startswith("host:") and e["type"] == "run_state_changed"
+    ]
+    assert "active claude×1" in host_events[-1]["payload"]["doing"]
+
+
+def test_activity_off_via_flag(tmp_path):
+    state = {"snap": _snap("s1", event_at="2024-01-01T00:00:00.000Z")}
+
+    def scan(root, now, *, max_sessions=50):
+        return [state["snap"]]
+
+    http = _FakeHTTP()
+    c, t = _collector(tmp_path, http, sources=[_src("claude", scan)], activity_enabled=False)
+    c.cycle()
+    state["snap"] = _snap("s1", event_at="2024-01-01T00:00:30.000Z")
+    t["now"] += 31
+    c.cycle()
+    for e in _all_events(http):
+        assert "active" not in e["payload"].get("doing", "")
+
+
+# ---------------------------------------------------------------------------
+# host_metric emit — custom:host_metric, 주기 게이트, seq 롤백
+# ---------------------------------------------------------------------------
+
+
+def test_cycle_emits_host_metric(tmp_path):
+    http = _FakeHTTP()
+    c, t = _collector(
+        tmp_path,
+        http,
+        health_seconds=300.0,
+        health_probe=lambda: {"load1": 0.5, "cpu_count": 8, "mem_used_pct": 42.0},
+    )
+    c.cycle()
+    metrics_events = [e for e in _all_events(http) if e["type"] == "custom:host_metric"]
+    assert len(metrics_events) == 1
+    ev = metrics_events[0]
+    assert ev["session_id"].startswith("host:")
+    assert ev["payload"]["client_name"] == "local-agent"
+    assert ev["payload"]["metrics"]["cpu_count"] == 8
+    assert ev["payload"]["metrics"]["mem_used_pct"] == 42.0
+
+    # 주기 미만 — 재emit 없음
+    t["now"] += 100
+    c.cycle()
+    assert len([e for e in _all_events(http) if e["type"] == "custom:host_metric"]) == 1
+    # 주기 경과 — 재emit
+    t["now"] += 250
+    c.cycle()
+    assert len([e for e in _all_events(http) if e["type"] == "custom:host_metric"]) == 2
+
+
+def test_host_metric_disabled_when_seconds_zero(tmp_path):
+    http = _FakeHTTP()
+    c, _ = _collector(
+        tmp_path,
+        http,
+        health_seconds=0.0,
+        health_probe=lambda: {"load1": 1.0},
+    )
+    c.cycle()
+    assert not [e for e in _all_events(http) if e["type"] == "custom:host_metric"]
+
+
+def test_host_metric_empty_metrics_skipped(tmp_path):
+    http = _FakeHTTP()
+    c, _ = _collector(tmp_path, http, health_seconds=300.0, health_probe=lambda: {})
+    c.cycle()
+    assert not [e for e in _all_events(http) if e["type"] == "custom:host_metric"]
+
+
+def test_host_metric_post_failure_rolls_back_seq(tmp_path):
+    http = _FakeHTTP(fail=True)
+    c, t = _collector(
+        tmp_path,
+        http,
+        health_seconds=300.0,
+        health_probe=lambda: {"load1": 1.0},
+    )
+    c.cycle()
+    host_key = "local:host:testhost"
+    # 호스트 세션 seq는 health emit 실패로 롤백 — session_started/run_state_changed
+    # 배치도 실패했으므로 seq는 0이다.
+    assert c.state.sessions[host_key].seq == 0
+    http.fail = False
+    # 실패해도 emit 주기는 진행된다 — 다음 주기까지 기다린다.
+    t["now"] += 301
+    c.cycle()
+    # 복구 후 동일 seq로 재emit — 이벤트 id도 동일해 duplicate 안전
+    types = [e["type"] for e in _all_events(http)]
+    assert "custom:host_metric" in types
+
+
+def test_collect_host_health_smoke():
+    """실제 호스트에서 best-effort 수집 — 최소 disk 지표는 항상 있다."""
+    metrics = lac.collect_host_health()
+    assert isinstance(metrics, dict)
+    # 최소 하나의 지표 그룹은 수집되어야 한다(완전 실패 환경 제외).
+    assert any(k in metrics for k in ("load1", "mem_used_pct", "disk_used_pct"))
+    assert all(isinstance(v, (int, float)) for v in metrics.values())

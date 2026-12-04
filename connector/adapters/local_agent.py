@@ -33,4 +33,13 @@ class LocalAgentAdapter(DevinAdapter):
         cn = record.get("client_name")
         if isinstance(cn, str) and cn.strip():
             env["payload"]["client_name"] = cn.strip()[:256]
+        # host_metric 등 커스텀 kind의 수치 페이로드 — 수집기가 만든
+        # dict만 통과시키고 문자열·중첩 외 값은 버린다(최소 수집 원칙).
+        metrics = record.get("metrics")
+        if isinstance(metrics, dict):
+            env["payload"]["metrics"] = {
+                str(k): v
+                for k, v in list(metrics.items())[:32]
+                if isinstance(v, (int, float)) and not isinstance(v, bool)
+            }
         return env
