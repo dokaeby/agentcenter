@@ -56,6 +56,7 @@ from connector.collector_common import (
     ENDED_SECONDS,
     CollectorEngine,
     SessionSnapshot,
+    TurnSnapshot,
     _alive,
     _base_status,
     _clip,
@@ -300,6 +301,10 @@ def _scan_rollout(
     last_signal = ""  # assistant | call | output | task_complete
     requests = 0
     tool_calls = 0
+    # 턴 단위 run — turn_context(시작)·task_complete(종료)를 turn_id로 추적.
+    # head+tail 스캔이라 중간 턴은 누락될 수 있다(아래에서 마지막만 running).
+    turn_info: dict[str, dict[str, str]] = {}
+    turn_order: list[str] = []
     for e in entries:
         etype = e.get("type")
         p = _payload(e)
@@ -334,6 +339,30 @@ def _scan_rollout(
         if etype == "event_msg" and ptype == "task_complete":
             saw_task_complete = True
             last_signal = "task_complete"
+            tid = str(p.get("turn_id") or p.get("root_turn_id") or "")
+            if tid:
+                if tid not in turn_info:
+                    turn_order.append(tid)
+                ca = p.get("completed_at")
+                try:
+                    eat = _iso(float(ca)) if ca else str(e.get("timestamp") or "")
+                except (TypeError, ValueError):
+                    eat = str(e.get("timestamp") or "")
+                turn_info[tid] = {
+                    "status": "completed",
+                    "event_at": eat,
+                    "doing": _clip(str(p.get("last_agent_message") or ""), 60),
+                }
+            continue
+        if etype == "turn_context":
+            tid = str(p.get("turn_id") or "")
+            if tid and tid not in turn_info:
+                turn_info[tid] = {
+                    "status": "running",
+                    "event_at": str(e.get("timestamp") or ""),
+                    "doing": "",
+                }
+                turn_order.append(tid)
             continue
         if etype != "response_item":
             continue
@@ -371,9 +400,27 @@ def _scan_rollout(
     except Exception as e:
         logger.debug("codex token scan failed %s: %s", path, e)
 
+    # 턴 목록 — head+tail 스캔 범위 내 best-effort. task_complete가 없는
+    # turn_context는 running이지만, 중간 구간 절단으로 완료 이벤트를 놓친
+    # 경우가 있어 가장 마지막 turn_context만 running 후보로 남긴다.
+    turns: list[TurnSnapshot] = []
+    for tid in turn_order:
+        info = turn_info[tid]
+        if info["status"] == "running" and tid != turn_order[-1]:
+            continue
+        turns.append(
+            TurnSnapshot(
+                turn_id=tid,
+                status=info["status"],
+                event_at=info["event_at"],
+                doing=info["doing"],
+            )
+        )
+
     return (
         SessionSnapshot(
             session_key=_codex_session_key(path.name),
+            turns=turns,
             project=project,
             title=title,
             status=status,

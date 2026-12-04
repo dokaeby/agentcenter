@@ -252,6 +252,19 @@ def _has_tool_result(content: object) -> bool:
 
 
 @dataclass
+class TurnSnapshot:
+    """세션 내부 턴 1개 — run_id=turn_id의 run_state_changed emit용.
+
+    파일 기반 수집에서 세션은 재개 가능 단위이므로 턴 완료를 세션 상태로
+    표현할 수 없다. 턴을 별도 run으로 기록하기 위한 최소 스냅샷이다."""
+
+    turn_id: str
+    status: str = "running"  # running | completed | failed | cancelled
+    event_at: str = ""  # ISO timestamp
+    doing: str = ""
+
+
+@dataclass
 class SessionSnapshot:
     """스캔 1회 결과 — 세션 1개의 관측 스냅샷.
 
@@ -259,6 +272,7 @@ class SessionSnapshot:
     엔진이 attribute 접근만 하므로 어느 스냅샷 타입이든 호환된다."""
 
     session_key: str
+    turns: list[TurnSnapshot] = field(default_factory=list)
     title: str = ""
     status: str = "rest"  # working | decision | rest
     doing: str = ""
@@ -297,6 +311,8 @@ class SessionTrack:
     tokens_cached: int | None = None
     requests: int | None = None
     tool_calls: int | None = None
+    # emit 완료된 턴 id — 턴 run의 중복 emit 방지(최근 500개만 유지)
+    turns_sent: list[str] = field(default_factory=list)
     # ended 이벤트 재구성용 마지막 스냅샷
     title: str = ""
     status: str = ""
@@ -316,6 +332,7 @@ class SessionTrack:
             "tokens_cached": self.tokens_cached,
             "requests": self.requests,
             "tool_calls": self.tool_calls,
+            "turns_sent": self.turns_sent[-500:],
             "title": self.title,
             "status": self.status,
             "doing": self.doing,
@@ -339,6 +356,11 @@ class SessionTrack:
             tokens_cached=_i(d.get("tokens_cached")),
             requests=_i(d.get("requests")),
             tool_calls=_i(d.get("tool_calls")),
+            turns_sent=(
+                [str(x) for x in d["turns_sent"] if isinstance(x, str)][-500:]
+                if isinstance(d.get("turns_sent"), list)
+                else []
+            ),
             title=str(d.get("title") or ""),
             status=str(d.get("status") or ""),
             doing=str(d.get("doing") or ""),
@@ -791,6 +813,8 @@ class CollectorEngine:
         occurred_at: str,
         status: str = "",
         usage: dict[str, Any] | None = None,
+        run_id: str | None = None,
+        doing: str | None = None,
     ) -> dict[str, Any]:
         """세션 상태 → 입력 레코드. seq는 emit 성공 시에만 커밋된다."""
         key = state.session_key
@@ -806,10 +830,10 @@ class CollectorEngine:
             "kind": kind,
             "occurred_at": occurred_at,
             "session_id": key,
-            "run_id": key,
+            "run_id": run_id or key,
             "source_sequence": seq,
             "title": _clip(state.title, 60),
-            "doing": _clip(state.doing, 80),
+            "doing": _clip(doing if doing is not None else state.doing, 80),
             "project": state.project,
             "response_model": state.model or None,
             "requested_model": state.requested_model or None,
@@ -833,6 +857,7 @@ class CollectorEngine:
             "emitted": 0,
             "ended": 0,
             "usage": 0,
+            "turns": 0,
             "accepted": 0,
             "rejected": 0,
             "skipped": 0,
@@ -955,6 +980,38 @@ class CollectorEngine:
                     counts["usage"] += 1
                     touched = True
 
+            # 턴 단위 run — run_id=turn_id의 run_state_changed.
+            # 세션 run은 재개 가능 단위로 유지하고 턴 완료·진행을 별도
+            # run으로 기록한다(App Server 데모 수집기와 동일 계약).
+            turns_sent = list(getattr(tr, "turns_sent", None) or [])
+            sent_set = set(turns_sent)
+            new_turn_ids: list[str] = []
+            for t in getattr(st, "turns", None) or []:
+                tid = getattr(t, "turn_id", "")
+                if not tid or tid in sent_set:
+                    continue
+                sent_set.add(tid)
+                new_turn_ids.append(tid)
+                records.append(
+                    (
+                        self._record(
+                            st,
+                            kind="run_state_changed",
+                            occurred_at=(
+                                getattr(t, "event_at", "")
+                                or st.event_at
+                                or _now_iso()
+                            ),
+                            status=getattr(t, "status", "") or "unknown",
+                            run_id=tid,
+                            doing=getattr(t, "doing", "") or None,
+                        ),
+                        key,
+                    )
+                )
+                counts["turns"] += 1
+                touched = True
+
             if touched:
                 self._pending[key] = {
                     "last_push": now,
@@ -971,6 +1028,7 @@ class CollectorEngine:
                     "project": st.project,
                     "model": st.model,
                     "requested_model": st.requested_model,
+                    "turns_sent": (turns_sent + new_turn_ids)[-500:],
                 }
 
         if not records:

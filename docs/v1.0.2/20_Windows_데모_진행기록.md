@@ -80,6 +80,12 @@ CLI의 `turn.completed`는 서버 Run에 `idle`로 표시된다. 현재 로컬 �
 
 대시보드의 **유휴(idle)**는 수집기가 해당 세션에서 현재 진행 중인 작업을 관측하지 못했다는 뜻이다. 오류나 요청 미완료를 뜻하지 않는다. 위 Linux 신규 요청은 CLI에서 `turn.completed`로 끝났고 응답과 토큰도 실측했지만, 대시보드가 재개 가능한 **세션 단위** Run으로 표현해 `idle`로 보인다. 따라서 이 데모의 `idle`만으로 개별 요청의 성공·완료 여부를 판단해서는 안 된다. 향후 턴별 완료 상태를 별도 기록·표시해야 이 차이가 해소된다.
 
+### 턴 단위 Run 모델링 (2026-12-04 구현)
+
+위 잔여 차이를 해소하기 위해 파일 수집기에 턴 단위 Run emit을 추가했다. rollout의 `turn_context`(turn_id·시작)와 `event_msg/task_complete`(turn_id·completed_at·last_agent_message)를 추적해 `run_id=turn_id`의 `run_state_changed`를 보낸다 — App Server 데모 수집기(session_id=thread, run_id=turn)와 동일 계약이며 세션 Run은 재개 가능 단위로 `idle`을 유지한다. 완료 이벤트를 놓친 중간 `turn_context`는 running으로 오인하지 않도록 가장 마지막 turn_context만 running 후보다(head+tail 스캔 절단 대응). `SessionTrack.turns_sent`(최근 500개)로 중복 emit을 막고, 상태 영속은 기존 seq 롤백 경로를 그대로 사용한다.
+
+검증: `test_codex_collector.py`에 턴 스캔·emit 1회성 회귀 테스트를 추가해 27 passed, 2 skipped, Ruff 통과. Windows CLI 0.173.0 신규 턴(`01a240fa-…`, `-m gpt-6.1-sol`)의 rollout에서 turn 1건 `completed`·요청=관측 모델을 실측 확인했다. WSL `agentcenter-demo-codex.service`에도 재배포·재시작했다. 턴별 usage 분리 기록과 head+tail 중간 구간 턴 누락은 남은 한계다.
+
 ### 직접 조작할 수 있는 로컬 화면
 
 2026-12-04 현재 빌드된 웹 화면은 Windows 로컬 API의 `http://127.0.0.1:8000/app/`에서 제공한다. `scripts/demo_browser_login.mjs`를 Windows loopback의 `http://127.0.0.1:8002/`에서 실행해 기존 로컬 데모 세션을 브라우저 쿠키로 전달하고 실제 데이터 모드(`/app/?demo=0`)로 이동시킨다. 세션 토큰은 URL이나 로그에 출력하지 않는다. 데모 사용자 역할은 로컬 데모 DB에서 operator로 설정해 관제 화면의 모델 수동 등록을 직접 시험할 수 있다.

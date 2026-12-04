@@ -103,6 +103,26 @@ def _thread_settings(model: str) -> dict:
     }
 
 
+def _turn_context(turn_id: str) -> dict:
+    return {
+        "timestamp": "2026-11-27T05:23:00.000Z",
+        "type": "turn_context",
+        "payload": {"turn_id": turn_id, "model": "gpt-5"},
+    }
+
+
+def _task_complete_turn(turn_id: str, completed_at: float = 1764243780.0) -> dict:
+    return {
+        "type": "event_msg",
+        "payload": {
+            "type": "task_complete",
+            "turn_id": turn_id,
+            "completed_at": completed_at,
+            "last_agent_message": "turn finished",
+        },
+    }
+
+
 # ---------------------------------------------------------------------------
 # scan_codex
 # ---------------------------------------------------------------------------
@@ -151,6 +171,31 @@ def test_scan_requested_model_from_thread_settings(tmp_path):
     s = states[0]
     assert s.requested_model == "gpt-6-luna"
     assert s.model == "gpt-6.2-sol"
+
+
+def test_scan_turns_completed_and_running(tmp_path):
+    """turn_context+task_complete가 턴 run 스냅샷이 된다.
+    완료 이벤트를 놓친 중간 running 턴은 배제하고 마지막 turn_context만
+    running으로 남긴다."""
+    root = tmp_path / "sessions"
+    _write_rollout(
+        root,
+        [
+            _meta(),
+            _turn_context("turn-0"),  # 완료 이벤트 미관측 — 중간 running → 배제
+            _turn_context("turn-1"),
+            _task_complete_turn("turn-1"),
+            _turn_context("turn-2"),  # 진행 중 — 마지막이므로 running 유지
+            _msg("user", "next"),
+        ],
+    )
+    states = scan_codex(root, NOW)
+    s = states[0]
+    by_id = {t.turn_id: t for t in s.turns}
+    assert set(by_id) == {"turn-1", "turn-2"}
+    assert by_id["turn-1"].status == "completed"
+    assert by_id["turn-1"].doing == "turn finished"
+    assert by_id["turn-2"].status == "running"
 
 
 def test_scan_requested_model_empty_without_settings(tmp_path):
@@ -480,6 +525,39 @@ def test_cycle_first_emit(tmp_path):
     assert usage["payload"]["usage"]["output_tokens"] == 40
     assert all(e["id"].startswith("codex-") for e in events)
     assert c.state.sessions[UUID].seq >= 3
+
+
+def test_cycle_emits_turn_runs_once(tmp_path):
+    """턴 완료·진행이 run_id=turn_id의 run_state_changed로 1회 emit된다."""
+    http = FakeHTTP()
+    c, root, t = _collector(tmp_path, http)
+    _write_rollout(
+        root,
+        [
+            _meta(),
+            _turn_context("turn-1"),
+            _task_complete_turn("turn-1"),
+            _turn_context("turn-2"),
+            _msg("user", "still working"),
+        ],
+    )
+    counts = c.cycle()
+    assert counts["turns"] == 2
+    events = http.batches[0]
+    turn_events = [
+        e
+        for e in events
+        if e["type"] == "run_state_changed" and e["run_id"] in ("turn-1", "turn-2")
+    ]
+    assert len(turn_events) == 2
+    assert all(e["session_id"] == UUID for e in turn_events)
+    by_run = {e["run_id"]: e for e in turn_events}
+    assert by_run["turn-1"]["payload"]["status"] == "completed"
+    assert by_run["turn-2"]["payload"]["status"] == "running"
+
+    t["now"] += 5
+    counts2 = c.cycle()
+    assert counts2["turns"] == 0  # turns_sent 영속 — 중복 emit 없음
 
 
 def test_cycle_no_change_skips(tmp_path):
