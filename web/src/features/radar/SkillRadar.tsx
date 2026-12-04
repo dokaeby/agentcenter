@@ -10,9 +10,11 @@ import {
   type RelatedResponse,
   type RepoResponse,
   type RunResponse,
+  type SkillTargetsResponse,
   type StatusResponse,
   type TopicsResponse,
 } from "./api";
+import { SkillActionButtons } from "./SkillActions";
 import { t } from "../../i18n";
 import {
   FALLBACK_PLATFORMS,
@@ -53,8 +55,18 @@ export default function SkillRadar() {
   const [refreshMsg, setRefreshMsg] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
+  // 스킬 액션 대상 머신 — 유효 커넥터가 있는 머신만 선택지에 나온다.
+  const [machineId, setMachineId] = useState("");
 
   const statusQ = useApi<StatusResponse>(radarApi.status(), false);
+  const targetsQ = useApi<SkillTargetsResponse>(radarApi.skillTargets(), false);
+  const targets = targetsQ.data?.items ?? [];
+  useEffect(() => {
+    if (targets.length && !targets.some((tg) => tg.machine_id === machineId)) {
+      setMachineId(targets[0].machine_id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [targetsQ.data]);
   const platforms = statusQ.data?.platforms?.length ? statusQ.data.platforms : FALLBACK_PLATFORMS;
   useEffect(() => {
     if (platforms.length && !platforms.includes(platform)) setPlatform(platforms[0]);
@@ -183,6 +195,18 @@ export default function SkillRadar() {
               </select>
             </label>
             <button onClick={refresh} disabled={refreshing}>{t("radar.collect")}</button>
+            {targets.length > 0 && (
+              <label className="search">
+                {t("radar.machine")}
+                <select value={machineId} onChange={(e) => setMachineId(e.target.value)} aria-label={t("radar.machineAria")}>
+                  {targets.map((tg) => (
+                    <option key={tg.machine_id} value={tg.machine_id}>
+                      {tg.name || tg.machine_id}{tg.os ? ` (${tg.os})` : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
 
           <div className="work-controls">
@@ -247,6 +271,7 @@ export default function SkillRadar() {
                     </div></section>
                   ) : (
                     <RepoDetail key={`${repoName}:${lang}`} item={repoQ.data.item} lang={lang}
+                      machineId={machineId}
                       onBack={() => setRepoName(null)} onTopic={selectTopic} />
                   )
               ) : listLoading ? (
@@ -303,6 +328,7 @@ export default function SkillRadar() {
                           </div>
                         )}
                         {u && <a className="panel-link" href={u} target="_blank" rel="noopener noreferrer">GitHub ↗</a>}
+                        {n && machineId && <SkillActionButtons repo={n} machineId={machineId} />}
                       </article>
                     );
                   })}
@@ -316,8 +342,8 @@ export default function SkillRadar() {
   );
 }
 
-function RepoDetail({ item, lang, onBack, onTopic }: {
-  item: RadarRepoDetail; lang: Lang;
+function RepoDetail({ item, lang, machineId, onBack, onTopic }: {
+  item: RadarRepoDetail; lang: Lang; machineId: string;
   onBack: () => void; onTopic: (tp: string) => void;
 }) {
   const summaries = item.summaries ?? {};
@@ -333,6 +359,11 @@ function RepoDetail({ item, lang, onBack, onTopic }: {
         <span className="spacer" />
         {repoUrl && <a className="panel-link" href={repoUrl} target="_blank" rel="noopener noreferrer">GitHub ↗</a>}
       </header>
+      {repoName_ && machineId && (
+        <div className="panel-body" style={{ paddingTop: 0 }}>
+          <SkillActionButtons repo={repoName_} machineId={machineId} />
+        </div>
+      )}
       <div className="panel-body">
         {item.description && <p>{item.description}</p>}
         <div className="work-controls">

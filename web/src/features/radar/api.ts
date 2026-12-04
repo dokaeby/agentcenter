@@ -35,6 +35,40 @@ export interface RepoResponse { item?: RadarRepoDetail }
 export interface StatusResponse { platforms?: string[] }
 export interface RunResponse { job_ids?: string[]; platforms?: string[] }
 
+/** 스킬 액션 — 서버 skill_actions 큐의 행. result는 액션 종류별 상이
+ *  (install: installed_to/files, scan: findings/files_scanned). */
+export interface SkillTarget {
+  machine_id: string;
+  connector_id: string;
+  name: string;
+  os?: string;
+  last_seen_at?: string | null;
+}
+export interface SkillAction {
+  id: string;
+  repo_full_name: string;
+  action: string;
+  machine_id: string;
+  connector_id?: string;
+  skills_dir?: string;
+  status: string;
+  error?: string;
+  created_at?: string;
+  updated_at?: string;
+  claimed_at?: string | null;
+  finished_at?: string | null;
+  result?: Record<string, unknown>;
+}
+export interface SkillFinding {
+  severity?: string;
+  rule?: string;
+  file?: string;
+  line_hint?: number;
+}
+export interface SkillTargetsResponse { items?: SkillTarget[] }
+export interface SkillActionsResponse { items?: SkillAction[] }
+export interface SkillActionResponse extends SkillAction {}
+
 export type Period = "daily" | "week" | "month";
 
 const qs = (p: Record<string, string>) => new URLSearchParams(p).toString();
@@ -82,5 +116,17 @@ export const radarApi = {
   },
   run(): string {
     return "/api/v1/radar/run";
+  },
+  skillTargets(): string {
+    return "/api/v1/radar/skill-targets";
+  },
+  skillActions(params: { refreshTick: number }): string {
+    return `/api/v1/radar/skill-actions?_r=${params.refreshTick}`;
+  },
+  skillAction(id: string, refreshTick: number): string {
+    return `/api/v1/radar/skill-actions/${encodeURIComponent(id)}?_r=${refreshTick}`;
+  },
+  skillActionCreate(repo: string): string {
+    return `/api/v1/radar/repos/${encodeURIComponent(repo)}/skill-actions`;
   },
 };

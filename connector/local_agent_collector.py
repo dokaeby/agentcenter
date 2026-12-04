@@ -93,7 +93,9 @@ AGENTCENTER_LOCAL_LOG_MAX_MB(로그 로테이션 상한 MB, 기본 10),
 AGENTCENTER_LOCAL_OPENCODE_DIR / AGENTCENTER_LOCAL_GOOSE_DIR /
 AGENTCENTER_LOCAL_CRUSH_DIR(각 소스 데이터 디렉터리 override),
 AGENTCENTER_LOCAL_HEALTH_SECONDS(기본 300, 0 이하이면 host_metric 해제),
-AGENTCENTER_LOCAL_ACTIVITY("off"이면 세션 활동 집계 해제).
+AGENTCENTER_LOCAL_ACTIVITY("off"이면 세션 활동 집계 해제),
+AGENTCENTER_SKILL_ACTION_SECONDS(스킬 액션 폴링 간격, 기본 60, 0이면 해제),
+AGENTCENTER_SKILLS_DIR(스킬 install 대상 기본 디렉터리, 기본 ~/.agents/skills).
 
 운영 기능:
 
@@ -121,6 +123,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 from collections.abc import Callable, Iterable
@@ -151,6 +154,7 @@ from connector.collector_common import (
 from connector.devin_collector import scan_devin
 from connector.gemini_collector import scan_gemini
 from connector.local_session_sources import scan_crush, scan_goose, scan_opencode
+from connector.skill_actions import SkillActionRunner
 
 logger = logging.getLogger("agentcenter.local_agent_collector")
 
@@ -1456,6 +1460,40 @@ class LocalAgentCollector(CollectorEngine):
         self.http = _ChunkedHTTP(self.http)
         # 연속 POST 실패 추적 — 임계 도달 시 로컬 OS 알림/경고 1회/streak.
         self.http = _FailureTrackingHTTP(self.http, notifier or _FailureNotifier())
+        # SkillRadar 스킬 액션 폴링 — install/delete/scan 큐를 이 머신에서
+        # 실행한다(레포 코드는 절대 실행하지 않음 — connector/skill_actions).
+        # AGENTCENTER_SKILL_ACTION_SECONDS 간격(0/none이면 해제), 기본 60s.
+        self._skill_action_runner = SkillActionRunner(self.http)
+        self._skill_action_interval = _env_float("AGENTCENTER_SKILL_ACTION_SECONDS", 60.0)
+        self._last_skill_action_poll = 0.0
+        # git clone 최대 120s×대기 액션 수만큼 스캔 루프가 블록되는 것을
+        # 막기 위해 실행은 단일 워커 스레드에서 — 이전 폴링이 진행 중이면
+        # 건너뛴다(락은 스레드 간 중복 실행만 막고, claim CAS가 액션
+        # 중복 실행은 서버 측에서 이미 차단한다).
+        self._skill_action_lock = threading.Lock()
+
+    # -- 스킬 액션 폴링 ---------------------------------------------------
+
+    def _maybe_poll_skill_actions(self) -> None:
+        """스킬 액션 큐 폴링 — 지정 간격마다, 실패해도 수집 루프는 계속."""
+        interval = self._skill_action_interval
+        if interval <= 0:
+            return
+        now = self._clock()
+        if (now - self._last_skill_action_poll) < interval:
+            return
+        self._last_skill_action_poll = now
+        if not self._skill_action_lock.acquire(blocking=False):
+            return  # 이전 폴링 스레드가 아직 실행 중
+        threading.Thread(target=self._run_skill_actions, daemon=True).start()
+
+    def _run_skill_actions(self) -> None:
+        try:
+            self._skill_action_runner.poll_once()
+        except Exception as e:  # noqa: BLE001 — 액션 폴링 실패가 수집을 죽이지 않게
+            self._log.warning("skill action poll failed: %s", e)
+        finally:
+            self._skill_action_lock.release()
 
     # -- 스캔 -------------------------------------------------------------
 
@@ -1635,6 +1673,7 @@ class LocalAgentCollector(CollectorEngine):
     def cycle(self) -> dict[str, int]:
         counts = super().cycle()
         self._maybe_emit_health()
+        self._maybe_poll_skill_actions()
         return counts
 
     def _maybe_emit_health(self) -> None:
