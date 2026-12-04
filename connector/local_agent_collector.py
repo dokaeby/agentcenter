@@ -10,16 +10,24 @@
    원래 도구의 client_name/provider_family/surface/evidence를 유지해
    보낸다 — 서버가 (org, machine, client_name, external_session_id)로
    해석하므로 전용 커넥터와 같은 agent/session/run에 귀속된다.
-2. 프로세스 스캔 — ``scan_agent_processes()``가 /proc(Linux) 또는
-   ``ps -axo comm=``(기타)로 실행 중인 에이전트 CLI 이름을 best-effort
-   수집한다. argv는 읽지 않는다(comm만 — 프롬프트 등 인자 유출 방지).
+2. 프로세스 스캔 — ``scan_agent_process_details()``가 /proc(Linux) 또는
+   ``ps -axo``(기타)로 실행 중인 에이전트 CLI를 best-effort 수집한다.
+   argv는 읽지 않는다(comm만 — 프롬프트 등 인자 유출 방지). 지표는
+   Linux에서 /proc/<pid>/stat·status·meminfo, 그 외에서 ps %cpu/%mem/
+   rss/etime으로 채운다(모두 best-effort, 실패 시 None). Linux에서는
+   /proc/<pid>/cwd 심링크의 **basename만** 읽어 프로젝트 문맥으로 쓰고
+   전체 경로는 절대 수집하지 않는다(프라이버시).
 
 또한 매 스캔마다 "호스트 세션"(``local:host:<hostname>``)을 항상
 반환한다 — 세션이 0개여도 존재하므로 session_started 1회 후
 heartbeat 주기마다 run_state_changed가 emit되어, 서버에서 "이 머신의
 에이전트 모니터가 T 시각에 살아있다"를 Run으로 관측할 수 있다.
-``doing``에는 도구별 세션 수와 감지된 프로세스 이름 요약이 들어가
-세션 이벤트 사이의 공백에서도 호스트 상태가 갱신된다. 여기에 더해
+``doing``에는 도구별 세션 수와 감지된 프로세스 요약(cpu/mem/etime,
+프로젝트 basename, 장기 실행 표시)이 들어가 세션 이벤트 사이의 공백에서도
+호스트 상태가 갱신된다. 장기 실행 판정은 세션별 "running 지속 시작
+시각"을 ``<state stem>_local.json``(state.json과 같은 atomic write
+패턴의 별도 소형 상태 파일 — 공통 CollectorState 스키마는 건드리지
+않는다)에 영속해 재시작 후에도 유지된다. 여기에 더해
 ``CollectorHTTP.post_heartbeat``가 POST /api/v1/heartbeats를 주기적으로
 보내 커넥터 credential이 바인딩된 machine의 connector-mode agent
 연결 상태(online/stale/offline)를 서버가 갱신하게 한다.
@@ -48,20 +56,27 @@ heartbeat 주기마다 run_state_changed가 emit되어, 서버에서 "이 머신
 AGENTCENTER_LOCAL_STATE_PATH, AGENTCENTER_LOCAL_POLL_SECONDS(기본 30),
 AGENTCENTER_LOCAL_HEARTBEAT_SECONDS(기본 60), AGENTCENTER_LOCAL_MAX_SESSIONS,
 AGENTCENTER_LOCAL_SOURCES(쉼표 목록: claude,codex,gemini,devin),
-AGENTCENTER_LOCAL_PROCESS_NAMES(쉼표 목록, "none"이면 프로세스 스캔 해제).
+AGENTCENTER_LOCAL_PROCESS_NAMES(쉼표 목록, "none"이면 프로세스 스캔 해제),
+AGENTCENTER_LOCAL_PROCESS_METRICS("off"이면 cpu/mem/etime 수집 해제),
+AGENTCENTER_LOCAL_COLLECT_CWD("off"이면 /proc cwd basename 수집 해제),
+AGENTCENTER_LOCAL_LONG_RUNNING_HOURS(기본 4, 이 시간 이상 running 지속
+세션의 doing에 "⚠Nh+" 표시 — "off"/0 이하이면 해제).
 
 로그에는 토큰·프롬프트·페이로드 원문을 남기지 않는다.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -265,6 +280,344 @@ def scan_agent_processes(*, proc_root: Path | None = None) -> set[str]:
     return {name for name in raw if name in allowed}
 
 
+# ---------------------------------------------------------------------------
+# 프로세스 상세 지표 — cpu/mem/etime + cwd basename, 모두 best-effort.
+# argv는 어떤 경로에서도 읽지 않는다.
+# ---------------------------------------------------------------------------
+
+_PROCESS_METRICS_ENV = "AGENTCENTER_LOCAL_PROCESS_METRICS"
+_COLLECT_CWD_ENV = "AGENTCENTER_LOCAL_COLLECT_CWD"
+_DISABLED_VALUES = frozenset({"off", "none", "0", "false", "-"})
+
+
+def _env_disabled(name: str) -> bool:
+    """env가 명시적 비활성 값(off/none/0/false/-)이면 True."""
+    raw = os.environ.get(name)
+    return raw is not None and raw.strip().lower() in _DISABLED_VALUES
+
+
+def _process_metrics_enabled() -> bool:
+    """AGENTCENTER_LOCAL_PROCESS_METRICS=off 이면 cpu/mem/etime 생략."""
+    return not _env_disabled(_PROCESS_METRICS_ENV)
+
+
+def _collect_cwd_enabled() -> bool:
+    """AGENTCENTER_LOCAL_COLLECT_CWD=off 이면 /proc cwd 수집 생략."""
+    return not _env_disabled(_COLLECT_CWD_ENV)
+
+
+@dataclass(frozen=True)
+class AgentProcessInfo:
+    """감지된 에이전트 프로세스 1개의 관측치.
+
+    지표는 best-effort — 수집 실패 시 None/빈 문자열로 남고 이름만
+    보장된다. ``cwd_base``는 디렉터리 basename만 담는다(전체 경로는
+    프라이버시상 절대 저장하지 않는다)."""
+
+    name: str  # allowlist와 매칭된 comm basename
+    pid: int = 0
+    cpu_pct: float | None = None  # %cpu (프로세스 수명 평균 또는 ps 순간값)
+    mem_pct: float | None = None  # %mem
+    rss_mb: float | None = None  # 상주 메모리 MB
+    etime_seconds: float | None = None  # 경과 시간(초)
+    cwd_base: str = ""  # 작업 디렉터리 basename만
+
+
+def _parse_proc_stat(text: str) -> tuple[int, int, int] | None:
+    """/proc/<pid>/stat → (utime_ticks, stime_ticks, starttime_ticks).
+
+    comm 필드는 공백·괄호를 포함할 수 있으므로 마지막 ')' 이후만 파싱한다.
+    utime=14·stime=15·starttime=22번째 필드 — ')' 이후 인덱스는 필드번호-3."""
+    try:
+        rest = text.rsplit(")", 1)[1].split()
+        return int(rest[11]), int(rest[12]), int(rest[19])
+    except (IndexError, ValueError):
+        return None
+
+
+def _parse_status_rss_kb(text: str) -> int | None:
+    """/proc/<pid>/status에서 VmRSS(kB)만 추출."""
+    for line in text.splitlines():
+        if line.startswith("VmRSS:"):
+            try:
+                return int(line.split()[1])
+            except (IndexError, ValueError):
+                return None
+    return None
+
+
+def _proc_uptime_seconds(root: Path) -> float | None:
+    try:
+        return float(root.joinpath("uptime").read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _proc_mem_total_kb(root: Path) -> float | None:
+    try:
+        for line in root.joinpath("meminfo").read_text().splitlines():
+            if line.startswith("MemTotal:"):
+                return float(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def _clk_tck() -> float:
+    """USER_HZ — /proc 시각 필드(jiffies)→초 변환 계수. 실패 시 100."""
+    try:
+        return float(os.sysconf("SC_CLK_TCK"))
+    except (ValueError, OSError, AttributeError):
+        return 100.0
+
+
+def _proc_cwd_basename(proc_dir: Path) -> str:
+    """/proc/<pid>/cwd 심링크의 basename만 반환 — 전체 경로는 읽어도
+    버리고 basename만 남긴다(프라이버시). 심링크가 없거나 권한이 없으면 ""."""
+    try:
+        target = os.readlink(proc_dir / "cwd")
+    except OSError:
+        return ""
+    base = target.rstrip("/").rsplit("/", 1)[-1]
+    # 호스트명과 같은 방식으로 안전 문자만 남기고 길이를 제한한다.
+    return "".join(c if c.isalnum() or c in "._-" else "-" for c in base)[:64]
+
+
+def _parse_ps_etime(text: str) -> float | None:
+    """ps etime([[dd-]hh:]mm:ss) → 초. 파싱 실패 시 None."""
+    s = text.strip()
+    try:
+        days = 0.0
+        if "-" in s:
+            d, _, s = s.partition("-")
+            days = float(d) * 86400.0
+        parts = s.split(":")
+        if len(parts) == 2:
+            hours, minutes, seconds = 0.0, float(parts[0]), float(parts[1])
+        elif len(parts) == 3:
+            hours, minutes, seconds = (
+                float(parts[0]),
+                float(parts[1]),
+                float(parts[2]),
+            )
+        else:
+            return None
+        return days + hours * 3600.0 + minutes * 60.0 + seconds
+    except ValueError:
+        return None
+
+
+def _parse_ps_detail_line(
+    line: str,
+) -> tuple[int, float, float, int | None, float | None, str] | None:
+    """`ps -axo pid=,%cpu=,%mem=,rss=,etime=,comm=` 1행 파싱.
+
+    comm은 마지막 컬럼이라 공백을 포함해도 된다 — 앞의 5개 필드만
+    분리하고 나머지 전체를 comm으로 취한다."""
+    parts = line.split(None, 5)
+    if len(parts) < 6:
+        return None
+    try:
+        pid = int(parts[0])
+        cpu = float(parts[1])
+        mem = float(parts[2])
+    except ValueError:
+        return None
+    try:
+        rss_kb: int | None = int(parts[3])
+    except ValueError:
+        rss_kb = None
+    return pid, cpu, mem, rss_kb, _parse_ps_etime(parts[4]), parts[5]
+
+
+def _proc_process_details(
+    root: Path,
+    allowed: frozenset[str],
+    *,
+    metrics: bool,
+    cwd: bool,
+) -> list[AgentProcessInfo]:
+    """Linux /proc 경로 — comm으로 allowlist 필터 후 stat/status/cwd 수집."""
+    infos: list[AgentProcessInfo] = []
+    try:
+        children = list(root.iterdir())
+    except OSError:
+        return infos
+    candidates: list[tuple[int, str, Path]] = []
+    for p in children:
+        if not p.name.isdigit():
+            continue
+        try:
+            comm = p.joinpath("comm").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        name = _comm_basename(comm)
+        if name in allowed:
+            candidates.append((int(p.name), name, p))
+    if not candidates:
+        return infos
+    uptime_s = _proc_uptime_seconds(root) if metrics else None
+    hz = _clk_tck() if metrics else 100.0
+    mem_total_kb = _proc_mem_total_kb(root) if metrics else None
+    for pid, name, p in candidates:
+        cpu_pct: float | None = None
+        mem_pct: float | None = None
+        rss_mb: float | None = None
+        etime_s: float | None = None
+        if metrics:
+            try:
+                stat_text = p.joinpath("stat").read_text(encoding="utf-8", errors="replace")
+                stat = _parse_proc_stat(stat_text)
+            except OSError:
+                stat = None
+            if stat is not None and uptime_s is not None:
+                utime, stime, starttime = stat
+                # 수명 평균 cpu% — 2회 샘플링 없이 /proc만으로 계산 가능한
+                # 근사치다(순간 피크는 잡히지 않는다 — 관측 요약용으로 충분).
+                elapsed = uptime_s - starttime / hz
+                if elapsed > 1.0:
+                    cpu_pct = (utime + stime) / hz / elapsed * 100.0
+                    etime_s = elapsed
+            try:
+                rss_kb = _parse_status_rss_kb(
+                    p.joinpath("status").read_text(encoding="utf-8", errors="replace")
+                )
+            except OSError:
+                rss_kb = None
+            if rss_kb is not None:
+                rss_mb = rss_kb / 1024.0
+                if mem_total_kb:
+                    mem_pct = rss_kb / mem_total_kb * 100.0
+        cwd_base = _proc_cwd_basename(p) if cwd else ""
+        infos.append(
+            AgentProcessInfo(
+                name=name,
+                pid=pid,
+                cpu_pct=cpu_pct,
+                mem_pct=mem_pct,
+                rss_mb=rss_mb,
+                etime_seconds=etime_s,
+                cwd_base=cwd_base,
+            )
+        )
+    return infos
+
+
+def _ps_process_details(allowed: frozenset[str], *, metrics: bool) -> list[AgentProcessInfo]:
+    """비Linux ps 경로 — metrics=False면 기존 comm 전용 스캔과 동일."""
+    if not metrics:
+        return [AgentProcessInfo(name=n) for n in sorted(_ps_comm_names() & allowed)]
+    ps = shutil.which("ps")
+    if not ps:
+        logger.debug("ps not found — process detail scan unavailable")
+        return []
+    # comm은 마지막 컬럼 — comm 값에 공백이 있어도 앞 5개 필드 파싱이
+    # 깨지지 않는다(_parse_ps_detail_line). argv는 절대 요청하지 않는다.
+    try:
+        proc = subprocess.run(  # noqa: S603 - 고정 argv, 읽기 전용 조회
+            [ps, "-axo", "pid=,%cpu=,%mem=,rss=,etime=,comm="],
+            capture_output=True,
+            text=True,
+            timeout=_PS_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        logger.debug("ps process detail scan failed: %s", e)
+        return []
+    if proc.returncode != 0:
+        logger.debug("ps exited %d — process detail scan unavailable", proc.returncode)
+        return []
+    infos: list[AgentProcessInfo] = []
+    for line in proc.stdout.splitlines():
+        row = _parse_ps_detail_line(line)
+        if row is None:
+            continue
+        pid, cpu, mem, rss_kb, etime, comm = row
+        name = _comm_basename(comm)
+        if name not in allowed:
+            continue
+        infos.append(
+            AgentProcessInfo(
+                name=name,
+                pid=pid,
+                cpu_pct=cpu,
+                mem_pct=mem,
+                rss_mb=(rss_kb / 1024.0) if rss_kb is not None else None,
+                etime_seconds=etime,
+            )
+        )
+    return infos
+
+
+def scan_agent_process_details(*, proc_root: Path | None = None) -> list[AgentProcessInfo]:
+    """실행 중인 에이전트 CLI의 이름+지표 목록(best-effort, argv 미수집).
+
+    allowlist(AGENTCENTER_LOCAL_PROCESS_NAMES)와 정확히 일치하는 comm만
+    반환한다. Linux는 /proc, 그 외는 ps. 지표/cwd는 env로 각각 해제 가능
+    (AGENTCENTER_LOCAL_PROCESS_METRICS, AGENTCENTER_LOCAL_COLLECT_CWD)."""
+    allowed = _process_names()
+    if not allowed:
+        return []
+    metrics = _process_metrics_enabled()
+    cwd = _collect_cwd_enabled()
+    root = proc_root if proc_root is not None else Path("/proc")
+    if root.is_dir():
+        return _proc_process_details(root, allowed, metrics=metrics, cwd=cwd)
+    return _ps_process_details(allowed, metrics=metrics)
+
+
+# doing 텍스트 요약용 상한 — doing 전체가 80자로 clip되므로 각 부분을
+# 짧게 유지한다.
+_PROC_SUMMARY_MAX_NAMES = 6
+_PROJECT_MAX_NAMES = 4
+_PROJECT_NAME_MAX = 24
+
+
+def _format_process_summary(infos: list[AgentProcessInfo]) -> str:
+    """이름별 그룹 요약 — "claude×2(cpu 12% mem 340MB) codex×1" 형태.
+
+    지표가 하나도 없는 이름은 괄호 없이 이름×개수만 남긴다. 개수가
+    아닌 합계로 표시한다(top 관례 — 멀티코어에서 cpu% 합은 100을 넘을 수
+    있다)."""
+    groups: dict[str, list[AgentProcessInfo]] = {}
+    for info in infos:
+        groups.setdefault(info.name, []).append(info)
+    parts: list[str] = []
+    for name in sorted(groups):
+        members = groups[name]
+        seg = f"{name}×{len(members)}"
+        cpus = [i.cpu_pct for i in members if i.cpu_pct is not None]
+        mem_mbs = [i.rss_mb for i in members if i.rss_mb is not None]
+        mem_pcts = [i.mem_pct for i in members if i.mem_pct is not None]
+        bits: list[str] = []
+        if cpus:
+            bits.append(f"cpu {sum(cpus):.0f}%")
+        if mem_mbs:
+            bits.append(f"mem {sum(mem_mbs):.0f}MB")
+        elif mem_pcts:
+            bits.append(f"mem {sum(mem_pcts):.0f}%")
+        if bits:
+            seg += f"({' '.join(bits)})"
+        parts.append(seg)
+        if len(parts) >= _PROC_SUMMARY_MAX_NAMES:
+            break
+    return " ".join(parts)
+
+
+def _project_basenames(infos: list[AgentProcessInfo]) -> list[str]:
+    """감지 프로세스의 cwd basename 집합 — 중복 제거·순서 유지·상한 적용.
+
+    basename 외의 경로 정보는 절대 포함하지 않는다(프라이버시)."""
+    seen: list[str] = []
+    for info in infos:
+        base = info.cwd_base
+        if base and base not in seen:
+            seen.append(base[:_PROJECT_NAME_MAX])
+        if len(seen) >= _PROJECT_MAX_NAMES:
+            break
+    return seen
+
+
 def _hostname() -> str:
     """짧은 호스트명 — 세션키/제목에 안전한 문자만 남긴다."""
     try:
@@ -273,6 +626,130 @@ def _hostname() -> str:
         name = ""
     cleaned = "".join(c if c.isalnum() or c in "._-" else "-" for c in name)
     return cleaned[:128] or "localhost"
+
+
+# ---------------------------------------------------------------------------
+# 장기 실행 추적 — 세션별 "running 지속 시작 시각"을 별도 소형 상태 파일에
+# 영속한다. 공통 CollectorState 스키마(collector_common)는 건드리지 않고
+# ``<state stem>_local.json``에 state.json과 같은 tmp+rename 패턴으로 쓴다.
+# ---------------------------------------------------------------------------
+
+_LONGRUN_HOURS_ENV = "AGENTCENTER_LOCAL_LONG_RUNNING_HOURS"
+_LONGRUN_DEFAULT_HOURS = 4.0
+_LONGRUN_KEEP_SECONDS = 30 * 24 * 3600.0  # stale 마크 상한 — 이보다 오래된 것은 로드 시 폐기
+# doing 끝의 " ⚠Nh+" 접미사 — 동일 스냅샷 객체가 재사용돼도 중복 부착되지
+# 않게 제거 후 다시 붙인다(멱등).
+_LONG_RUN_SUFFIX_RE = re.compile(r"\s*⚠\d+h\+$")
+
+
+def _longrun_threshold_seconds() -> float:
+    """AGENTCENTER_LOCAL_LONG_RUNNING_HOURS → 초. off/0 이하이면 0(해제)."""
+    raw = os.environ.get(_LONGRUN_HOURS_ENV, "").strip().lower()
+    if raw in _DISABLED_VALUES:
+        return 0.0
+    if not raw:
+        raw = str(_LONGRUN_DEFAULT_HOURS)
+    try:
+        hours = float(raw)
+    except ValueError:
+        logger.warning(
+            "invalid %s=%r — using default %sh",
+            _LONGRUN_HOURS_ENV,
+            raw,
+            _LONGRUN_DEFAULT_HOURS,
+        )
+        return _LONGRUN_DEFAULT_HOURS * 3600.0
+    return hours * 3600.0 if hours > 0 else 0.0
+
+
+def _local_state_path(state_path: Path) -> Path:
+    """state.json → state_local.json — 수집기 전용 소형 상태의 형제 경로."""
+    return state_path.with_name(f"{state_path.stem}_local.json")
+
+
+class _LocalRunTracker:
+    """세션별 running 지속 시작 시각(first-seen)을 추적·영속한다.
+
+    ``apply(states, now)``는 현재 스캔 상태에 대해:
+
+    - working/decision 세션: 미관측이면 now를 기록, 임계 초과면 doing에
+      `` ⚠Nh+`` 접미사를 붙이고 카운트를 반환한다.
+    - 그 외 상태이거나 목록에서 사라진 세션: 마크를 제거해 stale을
+      방지한다(종료 후 재시작되면 새 시각부터 다시 센다).
+
+    모든 파일 I/O는 best-effort — 실패해도 예외를 올리지 않는다."""
+
+    _RUNNING_STATUSES = frozenset({"working", "decision"})
+
+    def __init__(self, path: Path, threshold_seconds: float) -> None:
+        self._path = path
+        self._threshold = threshold_seconds
+        self._marks = self._load()
+        self._dirty = False
+
+    def _load(self) -> dict[str, float]:
+        try:
+            data = json.loads(self._path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        raw = data.get("marks") if isinstance(data, dict) else None
+        if not isinstance(raw, dict):
+            return {}
+        cutoff = time.time() - _LONGRUN_KEEP_SECONDS
+        marks: dict[str, float] = {}
+        for k, v in raw.items():
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= cutoff:
+                marks[str(k)] = float(v)
+        return marks
+
+    def apply(self, states: Iterable[Any], now: float) -> int:
+        """스캔 상태에 장기 실행 마킹 — 임계 초과 세션 수를 반환한다."""
+        count = 0
+        seen: set[str] = set()
+        for s in states:
+            key = str(s.session_key)
+            seen.add(key)
+            if s.status not in self._RUNNING_STATUSES:
+                if key in self._marks:
+                    del self._marks[key]
+                    self._dirty = True
+                continue
+            since = self._marks.get(key)
+            if since is None:
+                self._marks[key] = now
+                self._dirty = True
+                continue
+            elapsed = now - since
+            if elapsed >= self._threshold:
+                hours = max(1, int(elapsed // 3600))
+                suffix = f" ⚠{hours}h+"
+                # doing 상한(80) 안에 접미사가 잘리지 않게 본문을 먼저 자른다.
+                # 기존 접미사가 남아 있으면(스냅샷 객체 재사용) 제거해 멱등 유지.
+                base = _LONG_RUN_SUFFIX_RE.sub("", s.doing)
+                body = _clip(base, 76)
+                s.doing = f"{body}{suffix}" if body else suffix.strip()
+                count += 1
+        # 현재 스캔에 없는 세션의 마크는 stale — 제거한다.
+        for key in [k for k in self._marks if k not in seen]:
+            del self._marks[key]
+            self._dirty = True
+        if self._dirty:
+            self._save()
+        return count
+
+    def _save(self) -> None:
+        """tmp+rename 원자적 저장 — collector_common.save_state와 동일 패턴."""
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._path.with_name(f"{self._path.name}.{os.getpid()}.tmp")
+            tmp.write_text(
+                json.dumps({"version": 1, "marks": self._marks}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            os.replace(tmp, self._path)
+            self._dirty = False
+        except OSError as e:
+            logger.debug("local run state save failed: %s", e)
 
 
 # ---------------------------------------------------------------------------
@@ -387,14 +864,21 @@ class LocalAgentCollector(CollectorEngine):
         self,
         *,
         sources: list[LocalSource] | None = None,
-        process_scanner: Callable[[], set[str]] | None = None,
+        process_scanner: Callable[[], Iterable[Any]] | None = None,
         hostname: str | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
         self._sources = tuple(sources) if sources is not None else tuple(default_sources())
-        self._process_scanner = process_scanner or scan_agent_processes
+        self._process_scanner = process_scanner or scan_agent_process_details
         self._hostname = hostname or _hostname()
+        # 장기 실행 추적 — 임계가 0(off)이면 트래커를 만들지 않는다.
+        self._longrun_seconds = _longrun_threshold_seconds()
+        self._run_tracker = (
+            _LocalRunTracker(_local_state_path(self._state_path), self._longrun_seconds)
+            if self._longrun_seconds > 0
+            else None
+        )
         # 서버 배치 상한 대응 — 소스×max_sessions 합산 세션 수가 커도
         # events/batch 422 거부로 롤백 루프에 빠지지 않게 청크 분할한다.
         self.http = _ChunkedHTTP(self.http)
@@ -434,8 +918,19 @@ class LocalAgentCollector(CollectorEngine):
                 count += 1
             if count:
                 per_tool[src.name] = count
-        states.append(self._host_snapshot(now, per_tool, any_working, any_decision))
+        long_run = self._mark_long_running(states, now)
+        states.append(self._host_snapshot(now, per_tool, any_working, any_decision, long_run))
         return states
+
+    def _mark_long_running(self, states: list[SessionSnapshot], now: float) -> int:
+        """running 지속 임계 초과 세션에 doing 접미사를 붙이고 개수를 반환."""
+        if self._run_tracker is None:
+            return 0
+        try:
+            return self._run_tracker.apply(states, now)
+        except Exception as e:  # 추적 실패가 스캔을 죽이지 않게
+            self._log.debug("long-run tracking failed: %s", e)
+            return 0
 
     def _host_snapshot(
         self,
@@ -443,12 +938,14 @@ class LocalAgentCollector(CollectorEngine):
         per_tool: dict[str, int],
         any_working: bool,
         any_decision: bool,
+        long_run: int = 0,
     ) -> SessionSnapshot:
         """머신 생존 신호용 항상-존재 호스트 세션.
 
-        doing에 도구별 세션 수·감지 프로세스 요약을 실어 세션 이벤트 사이
-        공백에서도 호스트 상태가 서버에 보이게 한다. status는 관측된
-        세션의 최악 상태를 집계한다(decision > working > rest)."""
+        doing에 도구별 세션 수·감지 프로세스 요약(cpu/mem·프로젝트
+        basename)을 실어 세션 이벤트 사이 공백에서도 호스트 상태가
+        서버에 보이게 한다. status는 관측된 세션의 최악 상태를 집계한다
+        (decision > working > rest)."""
         try:
             raw_procs = self._process_scanner() or ()
         except Exception as e:
@@ -457,17 +954,29 @@ class LocalAgentCollector(CollectorEngine):
         # allowlist 재검증 — 주입된 스캐너가 임의 이름을 넣어도
         # AGENTCENTER_LOCAL_PROCESS_NAMES 기준을 벗어나지 않는다.
         allowed = _process_names()
-        procs = sorted(
-            {str(p).strip().lower() for p in raw_procs if str(p).strip().lower() in allowed}
-        )[:20]
+        infos: list[AgentProcessInfo] = []
+        for p in raw_procs:
+            if isinstance(p, AgentProcessInfo):
+                info = p
+            else:
+                # 호환 경로 — set[str]을 반환하는 구형 스캐너/테스트 목.
+                name = _comm_basename(str(p))
+                info = AgentProcessInfo(name=name) if name else None
+            if info is not None and info.name in allowed:
+                infos.append(info)
+        infos = infos[:20]
         if per_tool:
             sess_txt = " ".join(f"{k}×{v}" for k, v in sorted(per_tool.items()))
         else:
             sess_txt = "none"
-        doing = _clip(
-            f"sessions {sess_txt} · procs {','.join(procs) if procs else '-'}",
-            80,
-        )
+        proc_txt = _format_process_summary(infos) or "-"
+        projects = _project_basenames(infos)
+        parts = [f"sessions {sess_txt}", f"procs {proc_txt}"]
+        if projects:
+            parts.append(f"projects {','.join(projects)}")
+        if long_run:
+            parts.append(f"⚠{long_run} long-run")
+        doing = _clip(" · ".join(parts), 80)
         status = "decision" if any_decision else ("working" if any_working else "rest")
         return SessionSnapshot(
             session_key=f"local:host:{self._hostname}",

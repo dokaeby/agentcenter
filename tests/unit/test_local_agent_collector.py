@@ -4,18 +4,27 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 
 import connector.local_agent_collector as lac
 from connector.collector_common import SessionSnapshot
 from connector.local_agent_collector import (
+    AgentProcessInfo,
     LocalAgentCollector,
     LocalSource,
     _comm_basename,
     _hostname,
+    _LocalRunTracker,
+    _parse_proc_stat,
+    _parse_ps_detail_line,
+    _parse_ps_etime,
+    _parse_status_rss_kb,
+    _proc_cwd_basename,
     _process_names,
     default_sources,
+    scan_agent_process_details,
     scan_agent_processes,
 )
 
@@ -76,8 +85,9 @@ def test_scan_aggregates_sessions_and_host(tmp_path):
     # 집계 상태: decision이 가장 강한 신호
     assert host.status == "decision"
     assert "claude×2" in host.doing and "codex×1" in host.doing
-    # 프로세스는 소문자 basename 매칭 — "not-an-agent"는 제외
-    assert "claude,codex" in host.doing
+    # 프로세스는 소문자 basename 매칭 — "not-an-agent"는 제외.
+    # 이름×개수 그룹 요약 형식이다.
+    assert "claude×1" in host.doing and "codex×1" in host.doing
     assert "not-an-agent" not in host.doing
     assert host.project  # platform 정보
 
@@ -580,3 +590,270 @@ def test_main_requires_env(monkeypatch):
     monkeypatch.delenv("AGENTCENTER_BASE_URL", raising=False)
     monkeypatch.delenv("AGENTCENTER_CONNECTOR_TOKEN", raising=False)
     assert lac.main() == 2
+
+
+# ---------------------------------------------------------------------------
+# 프로세스 상세 지표 — 파싱 헬퍼 + /proc 스캔 + ps 스캔 + env 해제
+# ---------------------------------------------------------------------------
+
+
+def test_parse_proc_stat_comm_with_parens():
+    # comm 필드에 공백·괄호가 있어도 마지막 ')' 이후만 파싱한다.
+    rest = ["S"] + ["0"] * 10 + ["2000", "500"] + ["0"] * 6 + ["50000"] + ["0"] * 10
+    text = "1234 (weird (name)) " + " ".join(rest)
+    assert _parse_proc_stat(text) == (2000, 500, 50000)
+    assert _parse_proc_stat("garbage") is None
+    assert _parse_proc_stat("1 (x) S") is None
+
+
+def test_parse_status_rss_kb():
+    text = "Name:\tclaude\nVmRSS:\t  204800 kB\nVmSize:\t 999 kB\n"
+    assert _parse_status_rss_kb(text) == 204800
+    assert _parse_status_rss_kb("Name:\tx\n") is None
+
+
+def test_parse_ps_etime():
+    assert _parse_ps_etime("05:23") == 5 * 60 + 23
+    assert _parse_ps_etime("01:02:03") == 3723.0
+    assert _parse_ps_etime("2-03:04:05") == 2 * 86400 + 3 * 3600 + 4 * 60 + 5
+    assert _parse_ps_etime("bogus") is None
+    assert _parse_ps_etime("") is None
+
+
+def test_parse_ps_detail_line():
+    row = _parse_ps_detail_line("  123  4.5  0.3 204800 01:02:03 /opt/bin/Claude")
+    assert row == (123, 4.5, 0.3, 204800, 3723.0, "/opt/bin/Claude")
+    # comm에 공백이 있어도 마지막 컬럼 전체를 취한다
+    row2 = _parse_ps_detail_line("7 1.0 2.0 1024 00:10 My Agent")
+    assert row2 is not None and row2[5] == "My Agent"
+    assert _parse_ps_detail_line("not enough fields") is None
+    assert _parse_ps_detail_line("x y z w v comm") is None
+
+
+def test_proc_cwd_basename_only(tmp_path):
+    """cwd 심링크에서 basename만 취한다 — 전체 경로는 절대 반환하지 않는다."""
+    proc_dir = tmp_path / "4242"
+    proc_dir.mkdir()
+    os.symlink("/Users/someone/secret-project-dir", proc_dir / "cwd")
+    assert _proc_cwd_basename(proc_dir) == "secret-project-dir"
+    assert "/" not in _proc_cwd_basename(proc_dir)
+    # 심링크 없음/끊어진 링크 → ""
+    empty = tmp_path / "9999"
+    empty.mkdir()
+    assert _proc_cwd_basename(empty) == ""
+
+
+def _fake_proc_root(tmp_path):
+    """comm/stat/status/cwd/uptime/meminfo를 갖춘 가짜 /proc."""
+    root = tmp_path / "proc"
+    root.mkdir()
+    (root / "uptime").write_text("1000.00 0.00\n", encoding="utf-8")
+    (root / "meminfo").write_text("MemTotal:    1048576 kB\n", encoding="utf-8")
+    pid_dir = root / "1234"
+    pid_dir.mkdir()
+    (pid_dir / "comm").write_text("claude\n", encoding="utf-8")
+    rest = ["S"] + ["0"] * 10 + ["25000", "0"] + ["0"] * 6 + ["50000"] + ["0"] * 10
+    (pid_dir / "stat").write_text("1234 (claude) " + " ".join(rest), encoding="utf-8")
+    (pid_dir / "status").write_text("Name:\tclaude\nVmRSS:\t 204800 kB\n", encoding="utf-8")
+    # 비대상 프로세스 — 필터링 확인용
+    other = root / "77"
+    other.mkdir()
+    (other / "comm").write_text("vim\n", encoding="utf-8")
+    return root, pid_dir
+
+
+def test_scan_agent_process_details_proc(tmp_path, monkeypatch):
+    monkeypatch.delenv("AGENTCENTER_LOCAL_PROCESS_METRICS", raising=False)
+    monkeypatch.delenv("AGENTCENTER_LOCAL_COLLECT_CWD", raising=False)
+    root, pid_dir = _fake_proc_root(tmp_path)
+    os.symlink("/work/myproj", pid_dir / "cwd")
+    infos = scan_agent_process_details(proc_root=root)
+    assert len(infos) == 1
+    info = infos[0]
+    assert info.name == "claude" and info.pid == 1234
+    # uptime=1000, starttime=50000/hz(100)=500s 경과, jiffies 25000=250cpu-s
+    # → 250/500 = cpu 50%
+    assert info.cpu_pct == 50.0
+    assert info.etime_seconds == 500.0
+    assert info.rss_mb == 200.0
+    assert info.mem_pct is not None and info.mem_pct > 19.0
+    assert info.cwd_base == "myproj"
+
+
+def test_scan_agent_process_details_metrics_and_cwd_off(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTCENTER_LOCAL_PROCESS_METRICS", "off")
+    monkeypatch.setenv("AGENTCENTER_LOCAL_COLLECT_CWD", "off")
+    root, pid_dir = _fake_proc_root(tmp_path)
+    os.symlink("/work/myproj", pid_dir / "cwd")
+    (infos,) = scan_agent_process_details(proc_root=root)
+    assert infos.name == "claude"
+    assert infos.cpu_pct is None and infos.rss_mb is None and infos.etime_seconds is None
+    assert infos.cwd_base == ""
+
+
+def test_scan_agent_process_details_missing_files_best_effort(tmp_path, monkeypatch):
+    """stat/status가 없어도 이름은 수집되고 지표는 None — 예외 없음."""
+    monkeypatch.delenv("AGENTCENTER_LOCAL_PROCESS_METRICS", raising=False)
+    root = tmp_path / "proc"
+    root.mkdir()
+    (root / "uptime").write_text("100.0 0.0\n", encoding="utf-8")
+    pid_dir = root / "5"
+    pid_dir.mkdir()
+    (pid_dir / "comm").write_text("codex", encoding="utf-8")
+    (infos,) = scan_agent_process_details(proc_root=root)
+    assert infos.name == "codex" and infos.cpu_pct is None and infos.cwd_base == ""
+
+
+def test_scan_agent_process_details_ps_metrics_off(tmp_path, monkeypatch):
+    """비Linux + metrics off → comm 전용 스캔 경로."""
+    monkeypatch.setattr(lac, "_ps_comm_names", lambda: {"claude", "vim"})
+    infos = lac._ps_process_details(frozenset({"claude", "codex"}), metrics=False)
+    assert [i.name for i in infos] == ["claude"]
+
+
+def test_scan_agent_process_details_ps_metrics_on(tmp_path, monkeypatch):
+    """비Linux + metrics on → ps 확장 컬럼 파싱."""
+    monkeypatch.setattr(lac.shutil, "which", lambda name: "/bin/ps")
+    stdout = (
+        "  11  3.5  1.2 102400 02:03:04 /usr/local/bin/claude\n"
+        "  22  0.1  0.5 51200 00:30 /bin/vim\n"
+    )
+    monkeypatch.setattr(
+        lac.subprocess,
+        "run",
+        lambda *a, **k: type("P", (), {"returncode": 0, "stdout": stdout})(),
+    )
+    infos = lac._ps_process_details(frozenset({"claude"}), metrics=True)
+    assert len(infos) == 1
+    info = infos[0]
+    assert info.name == "claude" and info.pid == 11
+    assert info.cpu_pct == 3.5 and info.mem_pct == 1.2
+    assert info.rss_mb == 100.0
+    assert info.etime_seconds == 2 * 3600 + 3 * 60 + 4
+
+
+def test_format_process_summary_and_projects():
+    infos = [
+        AgentProcessInfo(name="claude", pid=1, cpu_pct=6.0, rss_mb=170.0, cwd_base="alpha"),
+        AgentProcessInfo(name="claude", pid=2, cpu_pct=6.0, rss_mb=170.0, cwd_base="beta"),
+        AgentProcessInfo(name="codex", pid=3, cwd_base="alpha"),
+        AgentProcessInfo(name="gemini", pid=4, cwd_base=""),
+    ]
+    summary = lac._format_process_summary(infos)
+    assert "claude×2(cpu 12% mem 340MB)" in summary
+    assert "codex×1" in summary and "gemini×1" in summary
+    assert "codex×1(" not in summary  # 지표 없으면 괄호 없음
+    projects = lac._project_basenames(infos)
+    assert projects == ["alpha", "beta"]  # 중복 제거·빈 값 제외
+
+
+def test_host_doing_includes_metrics_and_projects(tmp_path):
+    http = _FakeHTTP()
+    infos = [
+        AgentProcessInfo(name="claude", pid=1, cpu_pct=10.0, rss_mb=200.0, cwd_base="proj-a"),
+    ]
+    c = LocalAgentCollector(
+        base_url="http://localhost:9",
+        token="t",
+        data_dir=tmp_path,
+        state_path=tmp_path / "state.json",
+        sources=[_src("claude")],
+        process_scanner=lambda: infos,
+        hostname="h",
+        http=http,
+    )
+    host = c._scan_sessions(NOW)[-1]
+    assert "claude×1(cpu 10% mem 200MB)" in host.doing
+    assert "projects proj-a" in host.doing
+
+
+# ---------------------------------------------------------------------------
+# 장기 실행 추적 — _LocalRunTracker + collector 통합
+# ---------------------------------------------------------------------------
+
+
+def test_longrun_threshold_env(monkeypatch):
+    monkeypatch.delenv("AGENTCENTER_LOCAL_LONG_RUNNING_HOURS", raising=False)
+    assert lac._longrun_threshold_seconds() == 4 * 3600
+    monkeypatch.setenv("AGENTCENTER_LOCAL_LONG_RUNNING_HOURS", "8")
+    assert lac._longrun_threshold_seconds() == 8 * 3600
+    monkeypatch.setenv("AGENTCENTER_LOCAL_LONG_RUNNING_HOURS", "off")
+    assert lac._longrun_threshold_seconds() == 0
+    monkeypatch.setenv("AGENTCENTER_LOCAL_LONG_RUNNING_HOURS", "0")
+    assert lac._longrun_threshold_seconds() == 0
+    monkeypatch.setenv("AGENTCENTER_LOCAL_LONG_RUNNING_HOURS", "bogus")
+    assert lac._longrun_threshold_seconds() == 4 * 3600
+
+
+def test_local_run_tracker_marks_suffix_and_cleans(tmp_path):
+    tracker = _LocalRunTracker(tmp_path / "state_local.json", threshold_seconds=100.0)
+    states = [_snap("claude:s1", status="working", doing="busy")]
+    assert tracker.apply(states, 1000.0) == 0  # 첫 관측 — 마크만 기록
+    assert tracker.apply(states, 1050.0) == 0  # 임계 미만
+    assert "⚠" not in states[0].doing
+    # 동일 스냅샷 재사용 시에도 접미사가 중복되지 않는다(멱등)
+    assert tracker.apply(states, 1200.0) == 1
+    assert states[0].doing.endswith("⚠1h+")
+    assert states[0].doing.count("⚠") == 1
+    assert tracker.apply(states, 1300.0) == 1
+    assert states[0].doing.count("⚠") == 1
+    # rest로 돌아가면 마크 제거 + doing은 다음 스캔에서 원래 값으로 복원
+    states[0].status = "rest"
+    states[0].doing = "busy"
+    assert tracker.apply(states, 1400.0) == 0
+    data = json.loads((tmp_path / "state_local.json").read_text(encoding="utf-8"))
+    assert data["marks"] == {}
+
+
+def test_local_run_tracker_persistence_and_stale(tmp_path):
+    path = tmp_path / "state_local.json"
+    t1 = _LocalRunTracker(path, threshold_seconds=100.0)
+    states = [_snap("claude:s1", status="working")]
+    # 실제 시각대 NOW 사용 — 30일 stale 필터가 과거 타임스탬프를 폐기한다
+    t1.apply(states, NOW)
+    # 재시작 — 새 인스턴스가 마크를 복원한다
+    t2 = _LocalRunTracker(path, threshold_seconds=100.0)
+    assert t2.apply(states, NOW + 200) == 1  # 200s 경과 — 첫 관측 시각 유지
+    # 스캔 목록에서 사라진 세션의 마크는 stale로 제거
+    t2.apply([], NOW + 300)
+    assert t2._marks == {}
+
+
+def test_cycle_long_running_suffix(tmp_path, monkeypatch):
+    """임계 초과 세션 doing에 ⚠Nh+가 붙고 호스트 doing에 개수가 보인다."""
+    monkeypatch.setenv("AGENTCENTER_LOCAL_LONG_RUNNING_HOURS", "0.001")  # 3.6초
+
+    def scan(root, now, *, max_sessions=50):
+        # 매 스캔 새 스냅샷 — 실제 스캐너와 동일하게 doing 원문을 돌려준다
+        return [_snap("s1", status="working", doing="editing")]
+
+    http = _FakeHTTP()
+    c, t = _collector(tmp_path, http, sources=[_src("claude", scan)])
+    c.cycle()
+    t["now"] += 10  # 임계(3.6s) 초과
+    c.cycle()
+    rsc = [
+        e for e in _all_events(http) if e["session_id"] == "s1" and e["type"] == "run_state_changed"
+    ]
+    assert rsc[-1]["payload"]["doing"].endswith("⚠1h+")
+    host = [
+        e
+        for e in _all_events(http)
+        if e["session_id"].startswith("host:") and e["type"] == "run_state_changed"
+    ]
+    assert "long-run" in host[-1]["payload"]["doing"]
+    # 상태 파일이 남는다 — 재기동 후에도 추적이 유지된다
+    assert (tmp_path / "state_local.json").exists()
+
+
+def test_cycle_long_running_disabled(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTCENTER_LOCAL_LONG_RUNNING_HOURS", "off")
+    src = _src("claude", lambda r, n, *, max_sessions=50: [_snap("s1", status="working")])
+    http = _FakeHTTP()
+    c, t = _collector(tmp_path, http, sources=[src])
+    c.cycle()
+    t["now"] += 100 * 3600
+    c.cycle()
+    assert all("⚠" not in (e["payload"].get("doing") or "") for e in _all_events(http))
+    assert c._run_tracker is None
+    assert not (tmp_path / "state_local.json").exists()
