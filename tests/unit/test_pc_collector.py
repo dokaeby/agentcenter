@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from typing import Any
 
 import connector.pc_collector as pc_col
 import connector.pc_config as pc_cfg
@@ -159,7 +160,10 @@ def test_source_manager_disabled_source_never_starts(fake_registry, tmp_path):
         mgr.apply_config(_doc({name: False for name in pc_cfg.KNOWN_SOURCES}))
         time.sleep(0.05)
         assert mgr._sources == {}
-        assert mgr.snapshot() == {}
+        # 스냅샷은 레지스트리 전체를 반환 — 비활성 소스는 disabled로 보고.
+        snap = mgr.snapshot()
+        assert set(snap) == {"claude", "codex"}
+        assert all(v["state"] == "disabled" for v in snap.values())
     finally:
         mgr.stop_all()
 
@@ -265,3 +269,244 @@ def test_pc_collector_once_flag(tmp_path, monkeypatch, capsys):
     assert pc_col.main(["--once"]) == 0
     out = capsys.readouterr().out
     assert "config version=" in out
+
+
+# ---------------------------------------------------------------------------
+# US4 — SOURCE_REGISTRY 5종 내장
+# ---------------------------------------------------------------------------
+
+
+class _FakeHTTP:
+    """post_json/post_batch/post_heartbeat/get_json을 기록하는 최소 http."""
+
+    def __init__(self):
+        self.base_url = "http://127.0.0.1:9"
+        self.posts: list[tuple[str, Any]] = []
+
+    def post_json(self, path, payload, **_kw):
+        self.posts.append((path, payload))
+        return 200, {"ok": True}
+
+    def post_batch(self, events):
+        self.posts.append(("/api/v1/events/batch", events))
+        return {"results": []}
+
+    def post_heartbeat(self):
+        return True
+
+    def get_json(self, _path):
+        return None
+
+
+def test_source_registry_covers_known_sources():
+    """SOURCE_REGISTRY는 config.sources 5종 전부를 등록한다."""
+    assert set(pc_col.SOURCE_REGISTRY) == set(pc_cfg.KNOWN_SOURCES)
+    assert [s.name for s in pc_col.ENGINE_REGISTRY] == list(pc_cfg.KNOWN_SOURCES)
+    expected = {
+        "claude": "ClaudeCodeCollector",
+        "codex": "CodexCollector",
+        "gemini": "GeminiCollector",
+        "devin": "DevinCollector",
+        "local_agent": "LocalAgentCollector",
+    }
+    for name, cls_name in expected.items():
+        spec = pc_col.SOURCE_REGISTRY[name]
+        assert spec.engine_cls is not None
+        assert spec.engine_cls.__name__ == cls_name
+        assert callable(spec.factory)
+        assert spec.env_prefix
+
+
+def test_registry_factories_state_path_separation(tmp_path):
+    """5종 팩토리가 각각 독립된 state_path/data_dir로 엔진을 만든다."""
+    http = _FakeHTTP()
+    state_paths = set()
+    for name, spec in pc_col.SOURCE_REGISTRY.items():
+        state_path = tmp_path / f"{name}.json"
+        engine = spec.factory(
+            http=http,
+            base_url="http://127.0.0.1:9",
+            token="tok",
+            state_path=state_path,
+            data_dir=tmp_path / "data",
+            poll_seconds=30.0,
+            heartbeat_seconds=60.0,
+        )
+        assert engine._state_path == state_path
+        state_paths.add(engine._state_path)
+    # 소스별 state 파일이 전부 분리된다(research R2 — seq 기준선 공유 금지).
+    assert len(state_paths) == len(pc_cfg.KNOWN_SOURCES)
+
+
+def test_local_agent_engine_disables_inner_skill_polling(tmp_path):
+    """내장 local_agent 엔진은 자체 skill 폴링을 끄고 스캔 소스를 제한한다."""
+    spec = pc_col.SOURCE_REGISTRY["local_agent"]
+    engine = spec.factory(
+        http=_FakeHTTP(),
+        base_url="http://127.0.0.1:9",
+        token="tok",
+        state_path=tmp_path / "local_agent.json",
+        data_dir=tmp_path,
+        poll_seconds=30.0,
+        heartbeat_seconds=60.0,
+    )
+    # SkillActionLoop이 유일한 폴러 — 엔진 내부 폴링은 0으로 해제(T032).
+    assert engine._skill_action_interval == 0.0
+    # 전용 4종 세션 소스는 제외 — opencode/goose/crush만 남는다.
+    scanned = {s.name for s in engine._sources}
+    assert scanned <= {"opencode", "goose", "crush"}
+    assert not (scanned & {"claude", "codex", "gemini", "devin"})
+
+
+def test_source_manager_real_engine_thread_start_stop(tmp_path, monkeypatch):
+    """실제 레지스트리로 claude 엔진 스레드 기동→비활성 시 정지."""
+    # 실제 홈 디렉터리 스캔을 피하기 위해 데이터 디렉터리를 tmp로 고정.
+    monkeypatch.setenv("CLAUDE_PROJECTS_DIR", str(tmp_path / "claude-data"))
+    monkeypatch.setenv(pc_cfg.DISABLED_ENV, "")
+    mgr = pc_col.SourceManager(
+        http=_FakeHTTP(),
+        state_root=tmp_path / "state",
+        base_url="http://127.0.0.1:9",
+        token="tok",
+    )
+    off_others = {name: False for name in pc_cfg.KNOWN_SOURCES if name != "claude"}
+    try:
+        mgr.apply_config(_doc({"claude": True, **off_others}, poll_seconds=10))
+        time.sleep(0.2)
+        entry = mgr._sources.get("claude")
+        assert entry is not None and entry.thread.is_alive()
+        assert entry.engine.__class__.__name__ == "ClaudeCodeCollector"
+        assert entry.engine._state_path == tmp_path / "state" / "claude.json"
+        # 다른 소스는 disabled로 보고된다.
+        snap = mgr.snapshot()
+        assert snap["claude"]["state"] == "active"
+        assert snap["codex"]["state"] == "disabled"
+        # 비활성화 → 스레드 정지
+        mgr.apply_config(_doc({name: False for name in pc_cfg.KNOWN_SOURCES}, poll_seconds=10))
+        time.sleep(0.2)
+        assert "claude" not in mgr._sources
+    finally:
+        mgr.stop_all()
+
+
+def test_source_manager_crash_backoff_marks_error(tmp_path, monkeypatch):
+    """run() 반복 크래시 → 백오프 재기동 → 한도 초과 시 error 보고."""
+    monkeypatch.setattr(pc_col, "MAX_CRASH_RESTARTS", 1)
+
+    class _CrashEngine:
+        poll_seconds = 30.0
+        heartbeat_seconds = 60.0
+
+        def __init__(self, **_kw):
+            pass
+
+        def run(self, stop_event=None):
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(
+        pc_col,
+        "ENGINE_REGISTRY",
+        [pc_col.EngineSpec(name="claude", factory=lambda **kw: _CrashEngine(**kw))],
+    )
+    mgr = pc_col.SourceManager(http=None, state_root=tmp_path)
+    try:
+        mgr.apply_config(_doc({"claude": True}, poll_seconds=10))
+        # 크래시1(2s 백오프)→재기동→크래시2>한도1 → error. 총 ~2s+α.
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            entry = mgr._sources.get("claude")
+            if entry is not None and entry.state == "error":
+                break
+            time.sleep(0.1)
+        entry = mgr._sources.get("claude")
+        assert entry is not None
+        assert entry.state == "error"
+        assert "boom" in entry.last_error
+        snap = mgr.snapshot()
+        assert snap["claude"]["state"] == "error"
+        assert snap["claude"]["last_error"] == "boom"
+    finally:
+        mgr.stop_all()
+
+
+# ---------------------------------------------------------------------------
+# US3/T025 — StatusReporter 페이로드
+# ---------------------------------------------------------------------------
+
+
+def test_status_reporter_payload_shape(tmp_path):
+    http = _FakeHTTP()
+    mgr = pc_col.SourceManager(http=http, state_root=tmp_path / "state")
+    skill = pc_col.SkillActionLoop(http=http, interval_seconds=3600)
+    reporter = pc_col.StatusReporter(
+        http, sources=mgr, skill_loop=skill, agent_version="9.9.9", host_label="test-host"
+    )
+    assert reporter.report_once() is True
+    path, payload = http.posts[-1]
+    assert path == "/api/v1/connectors/self/status"
+    assert payload["agent"] == "pc-collector"
+    assert payload["agent_version"] == "9.9.9"
+    assert payload["host_label"] == "test-host"
+    # sources는 알려진 5종 전부 — 미실행은 disabled/null 계약.
+    assert set(payload["sources"]) == set(pc_cfg.KNOWN_SOURCES)
+    for entry in payload["sources"].values():
+        assert set(entry) == {"state", "sessions", "last_error"}
+        assert entry["state"] == "disabled"
+        assert entry["sessions"] is None
+    assert set(payload["skill_actions"]) == {"pending", "running", "last_error"}
+    # 토큰·credential이 페이로드에 섞이지 않는다.
+    assert "tok" not in json.dumps(payload)
+
+
+def test_status_file_written_for_status_cli(tmp_path):
+    """PcCollector._write_status_file이 --status가 읽는 스냅샷을 남긴다."""
+    collector = pc_col.PcCollector(
+        base_url="http://127.0.0.1:9",
+        token="tok",
+        state_dir=tmp_path / "state",
+        config_dir=tmp_path / "cfg",
+        config_poll_seconds=3600,
+        skill_action_seconds=3600,
+        http=_FakeHTTP(),
+    )
+    try:
+        collector._write_status_file()
+        snap = pc_col._load_status_snapshot(tmp_path / "state" / pc_col.STATUS_FILENAME)
+        assert snap is not None
+        assert set(snap["sources"]) >= set(pc_cfg.KNOWN_SOURCES)
+        assert "skill_actions" in snap
+        assert "written_at" in snap
+    finally:
+        collector.sources.stop_all()
+        collector.skill.stop()
+
+
+def test_status_cli_shows_runtime_snapshot(tmp_path, monkeypatch, capsys):
+    """--status가 pc-status.json의 소스별 state·cycle 시각을 출력한다."""
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    doc = {
+        "written_at": "2026-12-04T08:00:00+00:00",
+        "config_version": 2,
+        "sources": {
+            "claude": {
+                "state": "active",
+                "sessions": 3,
+                "last_error": None,
+                "last_cycle_at": 1764830400.0,
+            },
+            "codex": {"state": "disabled", "sessions": None, "last_error": None},
+        },
+        "skill_actions": {"pending": 2, "running": None, "last_error": None},
+        "status_reporter_error": None,
+    }
+    (state_dir / pc_col.STATUS_FILENAME).write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setenv("AGENTCENTER_PC_STATE_DIR", str(state_dir))
+    monkeypatch.setenv("AGENTCENTER_PC_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.delenv("AGENTCENTER_CONNECTOR_TOKEN", raising=False)
+    assert pc_col.main(["--status"]) == 0
+    out = capsys.readouterr().out
+    assert "claude" in out and "active" in out and "sessions=3" in out
+    assert "codex" in out and "disabled" in out
+    assert "pending=2" in out
+    assert "tok" not in out and "Bearer" not in out
