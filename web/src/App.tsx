@@ -25,7 +25,6 @@ import { Modal } from "./components/common";
 import { getLang, setLang, t, type Lang } from "./i18n";
 import type { ObservabilityEvent } from "./hooks/useEventStream";
 import type { EventRow } from "./components/EventStream";
-import { MOCK_AGENTS, MOCK_EVENTS, MOCK_WORK } from "./api/mock";
 
 type View = "dashboard" | "runs" | "approvals" | "monitor" | "sessions" | "ops" | "audit" | "infra" | "skills" | "radar" | "usage";
 
@@ -44,15 +43,13 @@ const viewFromHash = (): View =>
 
 export default function App() {
   const [view, setView] = useState<View>(viewFromHash);
-  const [mode, setMode] = useState(() => new URLSearchParams(location.search).get("demo"));
   const [live, setLive] = useState(true);
   const [hours, setHours] = useState(24);
   const [dialog, setDialog] = useState<"agents" | "events" | "alerts" | null>(null);
   const [lang, setLangState] = useState<Lang>(getLang);
   // 대시보드/다이얼로그가 보일 때만 지표 폴링·이벤트 스트림을 켠다.
-  const data = useDashboardMetrics(mode === "1", live, hours, view === "dashboard" || dialog !== null);
+  const data = useDashboardMetrics(live, hours, view === "dashboard" || dialog !== null);
   const accessError = [data.agents.status, data.runs.status, data.history.status].includes(401);
-  const demo = mode === "1" || (mode === null && accessError);
   const agents = data.agents.data?.items ?? [];
   const runs = data.recentRuns;
   const agentCount = data.agents.data ? agents.filter((agent) => agent.connection_state === "online").length : null;
@@ -64,10 +61,10 @@ export default function App() {
     ? ended.filter((run) => run.status === "completed").length / ended.length
     : null;
   const current = runs.find((run) => active.has(run.status)) ?? runs[0];
-  const events = demo ? MOCK_EVENTS : data.events.map(toEventRow);
+  const events = data.events.map(toEventRow);
   const alerts = events.filter((event) => event.level === "WARN" || event.level === "ERROR");
   const dataError = data.agents.error || data.runs.error || data.history.error;
-  const work = demo ? MOCK_WORK : runs.map(toWorkRow);
+  const work = runs.map(toWorkRow);
   const title = dialog === "agents" ? t("dash.modalAgents") : dialog === "alerts" ? t("dash.modalAlerts") : t("dash.modalEvents");
 
   useEffect(() => {
@@ -87,19 +84,11 @@ export default function App() {
     return () => mo.disconnect();
   }, []);
 
-  function changeMode() {
-    const url = new URL(location.href);
-    const next = demo ? "0" : "1";
-    url.searchParams.set("demo", next);
-    history.replaceState(null, "", url);
-    setMode(next);
-  }
-
   return (
     <>
-      <Header {...{ demo, live, hours, lang }}
+      <Header {...{ live, hours, lang }}
         section={t(`section.${view === "radar" ? "radar" : view}`)}
-        setLive={setLive} setHours={setHours} onMode={changeMode}
+        setLive={setLive} setHours={setHours}
         alertCount={alerts.length} onAlerts={() => setDialog("alerts")}
         onLang={(next) => { setLang(next); setLangState(next); }} />
       <aside className="sidebar">
@@ -126,32 +115,32 @@ export default function App() {
             <h1>{t("dash.titlePre")}<em>{t("dash.titleM1")}</em>{t("dash.titleMid")}<em>{t("dash.titleM2")}</em>{t("dash.titlePost")}</h1>
             <p>{t("dash.subtitle")}</p>
           </div>
-          {accessError && !demo && <div className="notice" role="status">{t("dash.loginPre")}<a href="/api/v1/auth/oidc/login">{t("common.login")}</a>{t("dash.loginPost")}<button onClick={changeMode}>{t("header.mockData")}</button></div>}
-          {dataError && !accessError && !demo && <p className="notice" role="status">{t("dash.loadFail")}</p>}
-          <KpiCards {...{ demo, success }}
+          {accessError && <div className="notice" role="status">{t("dash.loginPre")}<a href="/api/v1/auth/oidc/login">{t("common.login")}</a>{t("dash.loginPost")}</div>}
+          {dataError && !accessError && <p className="notice" role="status">{t("dash.loadFail")}</p>}
+          <KpiCards success={success}
             agentCount={agentCount == null ? null : `${agentCount}${data.agents.data?.next_cursor ? "+" : ""}`}
             sessionCount={sessionCount == null ? null : `${sessionCount}${data.runs.data?.next_cursor ? "+" : ""}`} />
           <div className="main-grid">
             <section className="panel agent-panel">
-              <header className="panel-head"><h2>{t("dash.agentsTitle")} ({demo ? 24 : data.agents.data ? `${agents.length}${data.agents.data.next_cursor ? "+" : ""}` : "–"})</h2></header>
+              <header className="panel-head"><h2>{t("dash.agentsTitle")} ({data.agents.data ? `${agents.length}${data.agents.data.next_cursor ? "+" : ""}` : "–"})</h2></header>
               <div className="panel-body">
-                <AgentStatus demo={demo} agents={agents.slice(0, 5)} />
+                <AgentStatus agents={agents.slice(0, 5)} />
                 <button className="agent-more" onClick={() => setDialog("agents")}>{t("dash.agentsMore")} <Icon name="arrow" size={16} /></button>
               </div>
             </section>
             <section className="panel swarm-panel">
               <header className="panel-head"><h2>{t("dash.swarmTitle")} (Agent Swarm) <small>{t("dash.swarmSub")}</small></h2></header>
-              <SwarmGraph demo={demo} run={current} />
+              <SwarmGraph run={current} />
             </section>
-            <WorkTable rows={work} hasMore={!demo && Boolean(data.runs.data?.next_cursor)} />
+            <WorkTable rows={work} hasMore={Boolean(data.runs.data?.next_cursor)} />
           </div>
           <div className="metrics-grid">
-            <ThroughputPanel demo={demo} />
-            <ModelPanel demo={demo} />
-            <CostPanel demo={demo} />
+            <ThroughputPanel />
+            <ModelPanel />
+            <CostPanel />
           </div>
           <div className="bottom-grid">
-            <Pipeline demo={demo} run={current} />
+            <Pipeline run={current} />
             <section className="panel">
               <header className="panel-head"><h2>{t("dash.eventsTitle")} <small>{t("dash.eventsSub")}</small></h2>
                 <button className="panel-link" onClick={() => setDialog("events")}>{t("dash.eventsAll")} <Icon name="arrow" size={15} /></button>
@@ -163,15 +152,15 @@ export default function App() {
       </main>
       {dialog && <Modal title={title} close={() => setDialog(null)}>
         {dialog === "alerts" ? <EventStream events={alerts} />
-          : <DashboardDetails kind={dialog} {...{ demo, agents, events, hours }}
+          : <DashboardDetails kind={dialog} {...{ agents, events, hours }}
               firstCursor={dialog === "agents" ? data.agents.data?.next_cursor : data.history.data?.next_cursor} />}
       </Modal>}
     </>
   );
 }
 
-function DashboardDetails({ kind, demo, agents, events, hours, firstCursor }: {
-  kind: "agents" | "events"; demo: boolean; agents: Agent[]; events: EventRow[]; hours: number; firstCursor?: string | null;
+function DashboardDetails({ kind, agents, events, hours, firstCursor }: {
+  kind: "agents" | "events"; agents: Agent[]; events: EventRow[]; hours: number; firstCursor?: string | null;
 }) {
   const { cursor, canPrev, push, pop } = useCursorStack();
   const { data, loading, error } = useApi<Page<Agent | ObservabilityEvent>>(
@@ -186,10 +175,9 @@ function DashboardDetails({ kind, demo, agents, events, hours, firstCursor }: {
   return <>
     {loading ? <p className="empty" role="status">{t("common.loading")}</p>
       : error ? <p className="empty" role="status">{t("common.pageLoadFail")}</p>
-      : kind === "agents" ? <AgentStatus demo={demo} agents={cursor ? page.filter((item): item is Agent => "connection_state" in item) : agents} />
+      : kind === "agents" ? <AgentStatus agents={cursor ? page.filter((item): item is Agent => "connection_state" in item) : agents} />
       : <EventStream events={cursor ? oldEvents.map(toEventRow) : events} />}
-    {demo && kind === "agents" && <p className="empty">{t("dash.mockAgents", { n: MOCK_AGENTS.length })}</p>}
-    {!demo && (canPrev || next) && <div className="work-controls">
+    {(canPrev || next) && <div className="work-controls">
       <Pager canPrev={canPrev} canNext={Boolean(next)} loading={loading} onPrev={pop} onNext={() => push(next)} />
     </div>}
   </>;

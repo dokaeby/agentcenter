@@ -27,14 +27,14 @@ export interface Run {
 export const terminal = new Set(["completed", "failed", "cancelled"]);
 export const active = new Set(["running", "waiting_input", "waiting_approval"]);
 
-export function useDashboardMetrics(demo: boolean, live: boolean, hours: number, enabled = true) {
+export function useDashboardMetrics(live: boolean, hours: number, enabled = true) {
   const poll = live ? 15000 : false;
   // 대시보드가 보이지 않는 뷰에서는 폴링·SSE를 모두 끈다(null path → useApi 비활성).
-  const path = (p: string) => (demo || !enabled ? null : p);
+  const path = (p: string) => (!enabled ? null : p);
   const agents = useApi<Page<Agent>>(path("/api/v1/agents?limit=200"), poll);
   const runs = useApi<Page<Run>>(path("/api/v1/runs?limit=200"), poll);
   const history = useApi<Page<ObservabilityEvent>>(path("/api/v1/events?limit=200"), poll);
-  const stream = useEventStream(undefined, { enabled: enabled && !demo && live && Boolean(history.data) && !history.error });
+  const stream = useEventStream(undefined, { enabled: enabled && live && Boolean(history.data) && !history.error });
   const cutoff = Date.now() - hours * 3600000;
   const recentRuns = (runs.data?.items ?? []).filter((run) =>
     active.has(run.status) || run.status === "queued" || Date.parse(run.last_observed_at || run.updated_at) >= cutoff,

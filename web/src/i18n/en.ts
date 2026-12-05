@@ -81,9 +81,6 @@ export const en: Record<string, string> = {
   "header.langToggle": "Toggle display language",
   "header.alerts": "{n} alerts",
   "header.account": "Account",
-  "header.liveData": "View live data",
-  "header.mockData": "View mock data",
-  "header.mockBadge": "Mock data",
 
   // ── dashboard ──────────────────────────────────────────
   "dash.titlePre": "Monitor AI agent runs in ",
@@ -105,7 +102,6 @@ export const en: Record<string, string> = {
   "dash.eventsTitle": "Live event stream",
   "dash.eventsSub": "(Live Event Stream)",
   "dash.eventsAll": "All logs",
-  "dash.mockAgents": "{n} agents included in mock data",
 
   "kpi.aria": "Key metrics",
   "kpi.activeAgents": "Active agents",
@@ -176,7 +172,6 @@ export const en: Record<string, string> = {
   "agentStatus.unregistered": "Unregistered",
 
   // swarm graph
-  "swarm.ariaDemo": "Mock agent execution graph",
   "swarm.ariaReal": "Workflow diagram",
   "swarm.userRequest": "User request",
   "swarm.caption": "Workflow diagram · ",
@@ -193,15 +188,12 @@ export const en: Record<string, string> = {
   // metric panels
   "mp.empty": "No aggregate data",
   "mp.throughput": "LLM requests & token throughput",
-  "mp.legendReq": "Requests (RPS)",
-  "mp.legendTok": "Tokens (TPS)",
   "mp.legendReqDay": "Requests/day",
   "mp.legendTokDay": "Tokens/day (M)",
   "mp.modelShare": "Usage by model",
   "mp.modelShareSub": "(requests)",
   "mp.totalRequests": "Total requests",
   "mp.costTrend": "Cost trend",
-  "mp.costAria": "Cost from Nov 22 to 28, $18.42 on the last day",
 
   // pager
   "pager.prev": "Prev",
@@ -984,4 +976,6 @@ export const en: Record<string, string> = {
   "radar.sevHigh": "high",
   "radar.sevMedium": "medium",
   "radar.sevLow": "low",
+  "radar.jobsLabel": "Collect jobs",
+  "radar.jobError": "fetch failed",
 };

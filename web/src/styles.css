@@ -67,7 +67,6 @@ svg { flex-shrink: 0; }
   display: grid; gap: 10px; padding: 12px; border: 1px solid #23849a; border-radius: 8px; background: #07151e;
 }
 .profile-menu button, .notice button { border: 0; background: transparent; color: var(--cyan); padding: 0; text-align: left; }
-.demo-label { position: absolute; top: 60px; right: 12px; font-size: 10px; color: #b9c5cf; }
 .sidebar { border-right: 1px solid #173245; padding: 33px 9px 0 11px; background: linear-gradient(130deg, #020c16 0%, #020911 60%, #01050b); }
 .sidebar nav { display: grid; gap: 6px; }
 .sidebar a { display: flex; align-items: center; gap: 14px; padding: 9px 19px; min-height: 40px; color: #d6e0e6; text-decoration: none; border: 1px solid transparent; border-radius: 9px; }
@@ -94,7 +93,8 @@ svg { flex-shrink: 0; }
 .topic-chip:hover { border-color: var(--cyan); }
 .radar-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .radar-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
-.radar-card { padding: 10px 12px; gap: 6px; }
+.radar-card { padding: 12px 14px; gap: 6px; }
+.radar-card > .work-controls { padding: 4px 0; }
 .radar-card .skill-actions { padding: 0; min-width: 0; }
 .radar-card-head { display: flex; align-items: baseline; gap: 8px; }
 .radar-rank { color: var(--muted); font-size: 13px; min-width: 20px; }
@@ -105,9 +105,9 @@ svg { flex-shrink: 0; }
 .radar-h { margin: 12px 0 6px; font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--muted); letter-spacing: 0.4px; }
 .radar-readme summary { cursor: pointer; font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--muted); }
 .radar-readme pre { margin-top: 8px; max-height: 280px; overflow: auto; padding: 10px; border-radius: 8px; background: rgba(255,255,255,0.04); font-size: 11px; white-space: pre-wrap; }
-.usage-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; }
+.usage-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; }
 .usage-since { margin-left: auto; font-size: 12px; color: var(--muted); }
-.usage-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin-bottom: 12px; }
+.usage-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin-bottom: 14px; }
 .usage-donut-wrap { display: flex; align-items: center; gap: 14px; padding: 8px; }
 .usage-legend { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 12px; flex: 1; }
 .usage-legend li { display: flex; align-items: center; gap: 8px; }
@@ -115,8 +115,8 @@ svg { flex-shrink: 0; }
 .usage-legend b { margin-left: auto; font-variant-numeric: tabular-nums; }
 .usage-legend small { color: var(--muted); }
 .usage-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-.usage-table th { text-align: left; color: var(--muted); font-weight: 600; padding: 6px 8px; border-bottom: 1px solid #224252; }
-.usage-table td { padding: 6px 8px; border-bottom: 1px solid rgba(34,66,82,0.5); font-variant-numeric: tabular-nums; }
+.usage-table th { text-align: left; color: var(--muted); font-weight: 600; padding: 6px 10px; border-bottom: 1px solid #224252; }
+.usage-table td { padding: 8px 10px; border-bottom: 1px solid rgba(34,66,82,0.5); font-variant-numeric: tabular-nums; }
 .usage-table .num { text-align: right; }
 .usage-pace { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; }
 .usage-pace > div { display: grid; gap: 2px; }
@@ -132,14 +132,17 @@ svg { flex-shrink: 0; }
   .radar-layout { grid-template-columns: minmax(0, 1fr); }
 }
 
-.page { min-width: 0; padding: 10px 10px 44px 16px; position: relative; }
+.page { min-width: 0; padding: 16px 18px 48px; position: relative; }
+/* 페이지 레벨 세로 리듬 — 패널·컨트롤·그리드가 서로 붙지 않도록 균일 간격. */
+.page > .panel, .page > .notice, .page > .work-controls { margin-bottom: 14px; }
+.page > .work-controls { padding-inline: 0; }
 .page::before {
   content: ""; position: absolute; pointer-events: none; inset: 0 0 auto; height: 190px;
   background: repeating-linear-gradient(90deg, #39718a24 0 1px, transparent 1px 36px), repeating-linear-gradient(#39718a22 0 1px, transparent 1px 30px);
   mask-image: linear-gradient(#000, transparent);
 }
 .page > * { position: relative; }
-.page-head { padding: 0 8px; margin-bottom: 9px; }
+.page-head { padding: 0; margin-bottom: 14px; }
 .page-head h1 { font-size: clamp(21px, 1.73vw, 30px); font-weight: 500; line-height: 1.25; letter-spacing: -.048em; }
 .page-head em { color: var(--cyan); font-weight: 700; }
 .page-head p { color: #d3dbe2; font-size: clamp(13px, 1.07vw, 18px); margin-top: 3px; }
@@ -148,7 +151,7 @@ svg { flex-shrink: 0; }
 .empty { color: var(--muted); font-size: 13px; padding: 12px; }
 
 .kpi-grid, .main-grid, .metrics-grid, .bottom-grid { display: grid; gap: var(--gap); }
-.kpi-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); margin-bottom: 12px; gap: 12px; }
+.kpi-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); margin-bottom: 14px; gap: 12px; }
 .kpi-card {
   --accent: #04c9ec; display: grid; grid-template-columns: 42px minmax(0, 1fr);
   gap: 1px 8px; align-content: start; position: relative; height: 96px; padding: 8px 15px;
@@ -161,8 +164,6 @@ svg { flex-shrink: 0; }
 .kpi-card > svg:first-child { color: color-mix(in srgb, var(--accent), white 36%); filter: drop-shadow(0 0 7px var(--accent)); margin-top: 2px; }
 .kpi-label { font-size: 15px; color: #d1dce6; white-space: nowrap; }
 .kpi-value { font-size: 28px; font-variant-numeric: tabular-nums; line-height: 1.15; }
-.delta { grid-column: 1 / -1; color: var(--green); padding-left: 33px; white-space: nowrap; font-size: 14px; margin-top: 3px; }
-.sparkline { position: absolute; bottom: 8px; right: 11px; width: 32%; height: 27px; color: var(--accent); }
 .panel {
   min-width: 0; display: flex; flex-direction: column; position: relative;
   background: linear-gradient(155deg, #04141e, #041119 70%, #031018);
@@ -170,14 +171,18 @@ svg { flex-shrink: 0; }
   box-shadow: inset 0 1px 5px #79d9ff22, 0 0 8px #00def214;
 }
 .panel::before { content: ""; position: absolute; top: -1px; left: 8%; right: 30%; height: 1px; pointer-events: none; background: linear-gradient(90deg, transparent, #bce7ff, transparent); }
-.panel-head { display: flex; min-height: 35px; align-items: center; justify-content: space-between; gap: 8px; margin: 0 14px; border-bottom: 1px solid #12313e; }
+.panel-head { display: flex; min-height: 35px; align-items: center; justify-content: space-between; gap: 8px; margin: 0 14px; padding: 7px 0; border-bottom: 1px solid #12313e; }
+.panel-head .spacer { flex: 1; }
+.panel-sub { color: var(--muted); font-size: 12px; }
 .panel-head h2 { font-size: 17px; font-weight: 500; min-width: 0; }
 .panel-head h2 small { font-weight: 400; }
 .panel-head > small { white-space: nowrap; font-size: 13px; }
-.panel-body { padding: 2px 13px 7px; min-width: 0; }
+.panel-body { padding: 8px 14px 14px; min-width: 0; }
+/* 넓은 테이블은 패널 본문 안에서 가로 스크롤 — 페이지 전체 오버플로 방지. */
+.panel-body:has(.usage-table) { overflow-x: auto; }
 .panel-link, .agent-more { display: inline-flex; align-items: center; justify-content: center; gap: 5px; border: 0; background: none; color: #9de5ef; white-space: nowrap; font-size: 13px; }
-.main-grid { grid-template-columns: 394fr 497fr 525fr; margin-bottom: 9px; }
-.main-grid > .panel { height: 310px; }
+.main-grid { grid-template-columns: 394fr 497fr 525fr; margin-bottom: 14px; }
+.main-grid > .panel { height: 330px; }
 .agent-list { display: grid; gap: 2px; }
 .agent-card {
   display: grid; grid-template-columns: 38px minmax(0, 1fr) 35%; gap: 12px; align-items: center;
@@ -205,7 +210,7 @@ progress::-webkit-progress-bar { background: #253944; border-radius: 9px; }
 progress::-webkit-progress-value { background: var(--cyan); border-radius: 9px; }
 progress::-moz-progress-bar { background: var(--cyan); border-radius: 9px; }
 .agent-more { height: 31px; width: 100%; margin-top: 4px; border-radius: 7px; border: 1px solid #123748; background: #05202a; }
-.swarm-wrap { padding: 0 6px; min-width: 0; flex: 1; }
+.swarm-wrap { padding: 8px 14px 12px; min-width: 0; flex: 1; }
 .swarm-svg { display: block; width: 100%; height: 244px; }
 .swarm-edge { fill: none; stroke: #00d9ed; stroke-width: 1.7; filter: drop-shadow(0 0 4px #00d9ed); }
 .swarm-node { --node: #c7ecff; color: var(--node); }
@@ -220,7 +225,12 @@ progress::-moz-progress-bar { background: var(--cyan); border-radius: 9px; }
 .swarm-svg.topology { opacity: .72; }
 .graph-caption { text-align: center; color: var(--muted); font-size: 12px; }
 
-.work-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 7px 11px; }
+.work-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 8px 14px; }
+/* 패널 본문/헤더 안의 인라인 컨트롤은 본문 텍스트 기준선에 맞춘다. */
+.panel-body .work-controls { padding: 8px 0; }
+/* 페이지 레벨 그룹 컨트롤(radar/usage)은 바깥 여백만 두고 안쪽 패딩을 제거. */
+.work-controls.radar-controls { gap: 14px; }
+.radar-controls > .work-controls, .usage-controls > .work-controls { padding-inline: 0; }
 .work-controls button, .search {
   min-height: 27px; padding: 2px 13px; border: 1px solid #506571; border-radius: 16px; background: #132532;
   white-space: nowrap; font-size: 13px;
@@ -228,7 +238,7 @@ progress::-moz-progress-bar { background: var(--cyan); border-radius: 9px; }
 .work-controls button[aria-pressed="true"] { background: var(--cyan); color: #021016; border-color: var(--cyan); font-weight: 700; }
 .search { display: inline-flex; align-items: center; gap: 6px; padding-inline: 8px; border-radius: 7px; background: #07131c; }
 .search input { width: 111px; background: transparent; border: 0; padding: 0; }
-.work-scroll { padding-inline: 9px; overflow: auto; }
+.work-scroll { padding: 6px 9px 10px; overflow: auto; }
 table { width: 100%; border-collapse: collapse; text-align: left; font-size: 12px; }
 .work-scroll table { table-layout: fixed; min-width: 432px; }
 .work-scroll th:nth-child(1) { width: 15%; }
@@ -238,17 +248,17 @@ table { width: 100%; border-collapse: collapse; text-align: left; font-size: 12p
 .work-scroll th:nth-child(5) { width: 11%; }
 .work-scroll th:nth-child(6) { width: 14%; }
 .work-scroll th:nth-child(7) { width: 11.5%; }
-th, td { padding: 4px; border-bottom: 1px solid #172d39; }
+th, td { padding: 6px 8px; border-bottom: 1px solid #172d39; }
 th { background: #08212c; height: 26px; font-weight: 500; }
 td { font-variant-numeric: tabular-nums; }
 .work-scroll td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 td progress { margin-top: 0; height: 5px; }
 td .pill { padding-inline: 6px; }
 
-.metrics-grid { grid-template-columns: 553fr 415fr 438fr; gap: 13px; margin-bottom: 9px; }
+.metrics-grid { grid-template-columns: 553fr 415fr 438fr; gap: 13px; margin-bottom: 14px; }
 .metric-panel { height: 169px; }
 .metric-panel .panel-head { border-bottom: 0; }
-.chart-svg { display: block; width: 100%; height: 132px; padding: 0 13px 3px; }
+.chart-svg { display: block; width: 100%; height: 132px; padding: 0 14px 4px; }
 .chart-svg text { fill: #d6e4ec; font-size: 13px; }
 .chart-grid { stroke: #28404a; stroke-width: .7; }
 .chart-axis { stroke: #8296a1; stroke-width: .8; fill: none; }
@@ -257,7 +267,7 @@ td .pill { padding-inline: 6px; }
 .chart-legend span { display: flex; gap: 5px; align-items: center; }
 .chart-legend i, .model-body li i { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
 .metric-empty { margin: auto; }
-.model-body { flex: 1; display: flex; justify-content: space-evenly; align-items: center; gap: 10px; padding: 0 8px 8px; }
+.model-body { flex: 1; display: flex; justify-content: space-evenly; align-items: center; gap: 10px; padding: 0 14px 10px; }
 .donut-wrap { position: relative; flex-shrink: 0; }
 .donut-center { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; align-items: center; font-size: 13px; }
 .donut-center strong { font-size: 21px; font-weight: 500; }
@@ -305,8 +315,7 @@ dialog::backdrop { background: #000b; }
   .panel-head h2 { font-size: 15px; }
   .panel-head > small { font-size: 11px; }
   .kpi-card { padding-inline: 10px; gap: 1px 3px; grid-template-columns: 33px minmax(0, 1fr); }
-  .kpi-label, .delta { font-size: 13px; }
-  .delta { padding-left: 11px; }
+  .kpi-label { font-size: 13px; }
   .chart-legend { gap: 6px; font-size: 10px; }
 }
 @media (max-width: 1340px) {
@@ -329,11 +338,10 @@ dialog::backdrop { background: #000b; }
   #root { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; }
   .topbar { padding: 8px 10px; flex-wrap: wrap; }
   .topbar-right { width: 100%; flex-wrap: wrap; margin: 0; }
-  .demo-label { position: static; }
   .sidebar { padding: 6px 10px; border-right: 0; }
   .sidebar nav { display: flex; flex-wrap: wrap; gap: 4px 10px; }
   .sidebar a { padding: 6px 10px; min-height: 0; font-size: 13px; }
-  .page { padding: 8px 10px 24px; }
+  .page { padding: 12px 14px 40px; }
   .page-head { padding: 0; }
 }
 @media (max-width: 760px) {
@@ -369,13 +377,14 @@ dialog::backdrop { background: #000b; }
   .brand-mark { width: 28px; }
   .panel-head { margin-inline: 9px; }
   .panel-head h2 { font-size: 14px; }
+  .panel-body, .hud-page .panel-body { padding-inline: 9px; }
   .chart-legend { flex-wrap: wrap; gap: 2px 6px; }
   .work-controls button { padding-inline: 10px; }
   .model-body li { gap: 5px; font-size: 12px; }
 }
 
 /* ---------- Skill Manager (로컬 스킬, spec 010) ---------- */
-.skills-tabs { display: flex; gap: 4px; margin-bottom: 10px; }
+.skills-tabs { display: flex; gap: 4px; margin-bottom: 14px; }
 .skills-tabs button {
   min-height: 27px; padding: 2px 14px; border: 1px solid #506571; border-radius: 16px;
   background: #132532; font-size: 13px;
@@ -501,7 +510,7 @@ dialog::backdrop { background: #000b; }
 .skills-table-wrap td .pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 
 /* ---------- Provider Quota HUD (spec 011) ---------- */
-.usage-tabs { margin-bottom: 10px; }
+.usage-tabs { margin-bottom: 14px; }
 .hud-page { display: grid; gap: 18px; }
 .hud-page .panel-body { padding: 12px 14px 14px; }
 .hud-latency { font-size: 11px; }

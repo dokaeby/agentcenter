@@ -82,9 +82,6 @@ export const ko: Record<string, string> = {
   "header.langToggle": "표시 언어 전환",
   "header.alerts": "알림 {n}건",
   "header.account": "계정",
-  "header.liveData": "운영 데이터 보기",
-  "header.mockData": "목업 데이터 보기",
-  "header.mockBadge": "목업 데이터",
 
   // ── 대시보드 ──────────────────────────────────────────
   "dash.titlePre": "AI 에이전트 실행 현황을 ",
@@ -106,9 +103,8 @@ export const ko: Record<string, string> = {
   "dash.eventsTitle": "실시간 이벤트 스트림",
   "dash.eventsSub": "(Live Event Stream)",
   "dash.eventsAll": "전체 로그",
-  "dash.mockAgents": "목업에 포함된 에이전트 {n}개",
 
-  // KPI 카드 (데모 고정값)
+  // KPI 카드
   "kpi.aria": "핵심 지표",
   "kpi.activeAgents": "활성 에이전트",
   "kpi.activeSessions": "실행 중 세션",
@@ -178,7 +174,6 @@ export const ko: Record<string, string> = {
   "agentStatus.unregistered": "미등록",
 
   // 스웜 그래프
-  "swarm.ariaDemo": "목업 에이전트 실행 그래프",
   "swarm.ariaReal": "워크플로 구성도",
   "swarm.userRequest": "사용자 요청",
   "swarm.caption": "워크플로 구성도 · ",
@@ -195,15 +190,12 @@ export const ko: Record<string, string> = {
   // 메트릭 패널
   "mp.empty": "집계 데이터 없음",
   "mp.throughput": "LLM 요청 & 토큰 처리량",
-  "mp.legendReq": "요청수 (RPS)",
-  "mp.legendTok": "토큰 (TPS)",
   "mp.legendReqDay": "일별 요청",
   "mp.legendTokDay": "일별 토큰 (M)",
   "mp.modelShare": "모델별 사용 비중",
   "mp.modelShareSub": "(요청수)",
   "mp.totalRequests": "총 요청",
   "mp.costTrend": "비용 추이",
-  "mp.costAria": "11월 22일부터 28일까지 비용, 마지막 날 18.42달러",
 
   // 페이지네이션
   "pager.prev": "이전",
@@ -986,4 +978,6 @@ export const ko: Record<string, string> = {
   "radar.sevHigh": "높음",
   "radar.sevMedium": "중간",
   "radar.sevLow": "낮음",
+  "radar.jobsLabel": "수집 작업",
+  "radar.jobError": "조회 실패",
 };

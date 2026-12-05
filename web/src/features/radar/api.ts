@@ -35,6 +35,19 @@ export interface RepoResponse { item?: RadarRepoDetail }
 export interface StatusResponse { platforms?: string[] }
 export interface RunResponse { job_ids?: string[]; platforms?: string[] }
 
+/** GET /api/v1/jobs/{id} — 비동기 작업 상태. state는
+ *  queued/running/completed/failed/cancelled(서버 _VISIBLE_STATES). */
+export interface RadarJob {
+  id: string;
+  kind?: string;
+  resource_id?: string;
+  state?: string;
+  attempts?: number | null;
+  error_code?: string;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
 /** 스킬 액션 — 서버 skill_actions 큐의 행. result는 액션 종류별 상이
  *  (install: installed_to/files, scan: findings/files_scanned). */
 export interface SkillTarget {
@@ -117,6 +130,9 @@ export const radarApi = {
   },
   run(): string {
     return "/api/v1/radar/run";
+  },
+  job(id: string): string {
+    return `/api/v1/jobs/${encodeURIComponent(id)}`;
   },
   skillTargets(): string {
     return "/api/v1/radar/skill-targets";

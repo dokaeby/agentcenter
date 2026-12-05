@@ -3,7 +3,6 @@ import { t } from "../i18n";
 import { Icon, LogoMark } from "./icons";
 
 interface HeaderProps {
-  demo: boolean;
   live: boolean;
   hours: number;
   section: string;
@@ -11,15 +10,14 @@ interface HeaderProps {
   lang: "ko" | "en";
   setLive: (value: boolean) => void;
   setHours: (value: number) => void;
-  onMode: () => void;
   onAlerts: () => void;
   onLang: (lang: "ko" | "en") => void;
 }
 
-export default function Header({ demo, live, hours, section, alertCount, lang, setLive, setHours, onMode, onAlerts, onLang }: HeaderProps) {
-  const health = useApi<{ status: string }>(demo ? null : "/api/v1/health", live ? 10000 : false);
-  const account = useApi<{ user: { display_name: string; email: string } }>(demo ? null : "/api/v1/me", false);
-  const online = demo || (!health.error && health.data?.status === "ok");
+export default function Header({ live, hours, section, alertCount, lang, setLive, setHours, onAlerts, onLang }: HeaderProps) {
+  const health = useApi<{ status: string }>("/api/v1/health", live ? 10000 : false);
+  const account = useApi<{ user: { display_name: string; email: string } }>("/api/v1/me", false);
+  const online = !health.error && health.data?.status === "ok";
   const healthLabel = online
     ? t("header.online")
     : health.loading
@@ -31,7 +29,7 @@ export default function Header({ demo, live, hours, section, alertCount, lang, s
     <div className="office">{section}</div>
     <div className="topbar-right">
       <span className={`online-badge ${online ? "" : "offline"}`} role="status"><i />{healthLabel}</span>
-      <span className="header-chip"><Icon name="latency" size={15} />{t("header.latency")} {demo ? "48ms" : health.error || health.latency == null ? "–" : `${health.latency}ms`}</span>
+      <span className="header-chip"><Icon name="latency" size={15} />{t("header.latency")} {health.error || health.latency == null ? "–" : `${health.latency}ms`}</span>
       <button className="header-chip" type="button" role="switch" aria-label={t("header.live")} aria-checked={live} onClick={() => setLive(!live)}>
         <Icon name="refresh" size={16} />{t("header.live")} <strong>{live ? "ON" : "OFF"}</strong><i className="switch-track" />
       </button>
@@ -53,10 +51,8 @@ export default function Header({ demo, live, hours, section, alertCount, lang, s
         <summary className="icon-btn" aria-label={t("header.account")}><Icon name="user" /></summary>
         <div className="profile-menu">
           {account.data ? <span>{account.data.user.display_name || account.data.user.email}</span> : <a href="/api/v1/auth/oidc/login">{t("common.login")}</a>}
-          <button onClick={onMode}>{demo ? t("header.liveData") : t("header.mockData")}</button>
         </div>
       </details>
-      {demo && <span className="demo-label">{t("header.mockBadge")}</span>}
     </div>
   </header>;
 }

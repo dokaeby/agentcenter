@@ -19,10 +19,10 @@ const edges = [
   "M424 80V115",
 ];
 
-export default function SwarmGraph({ demo, run }: { demo: boolean; run?: Run }) {
+export default function SwarmGraph({ run }: { run?: Run }) {
   return <div className="swarm-wrap">
-    <svg className={`swarm-svg ${demo ? "" : "topology"}`} viewBox="0 0 482 235" role="img"
-      aria-label={demo ? t("swarm.ariaDemo") : t("swarm.ariaReal")}>
+    <svg className="swarm-svg topology" viewBox="0 0 482 235" role="img"
+      aria-label={t("swarm.ariaReal")}>
       <defs><marker id="arrowhead" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto-start-reverse">
         <path d="M0 0L6 3 0 6Z" fill="#00d9ed" />
       </marker></defs>
@@ -33,7 +33,6 @@ export default function SwarmGraph({ demo, run }: { demo: boolean; run?: Run }) 
         <rect width={node.w} height="38" rx="10" />
         <g transform="translate(11 8)"><Icon name={node.icon} size={22} /></g>
         <text x="43" y="15">{node.name}</text><text className="node-detail" x="41" y="30">{t(node.detailKey)}</text>
-        {demo && <circle cx={node.w - 7} cy="0" r="4.5" fill="#00e598" />}
       </g>)}
       <g className="swarm-center">
         <ellipse cx="211" cy="109" rx="64" ry="45" />
@@ -41,6 +40,6 @@ export default function SwarmGraph({ demo, run }: { demo: boolean; run?: Run }) 
         <text x="211" y="119" textAnchor="middle">Main Agent</text><text x="211" y="135" textAnchor="middle">(Orchestrator)</text>
       </g>
     </svg>
-    {!demo && <p className="graph-caption">{t("swarm.caption")}{run ? t("swarm.recentRun", { id: run.client_name || run.external_run_id || run.id }) : t("swarm.noRun")}</p>}
+    <p className="graph-caption">{t("swarm.caption")}{run ? t("swarm.recentRun", { id: run.client_name || run.external_run_id || run.id }) : t("swarm.noRun")}</p>
   </div>;
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { apiPost, ApiError, newIdempotencyKey } from "../../api/client";
 import { useApi } from "../../api/hooks";
 import {
@@ -6,6 +6,7 @@ import {
   type DatesResponse,
   type ItemList,
   type Period,
+  type RadarJob,
   type RadarRepoDetail,
   type RelatedResponse,
   type RepoResponse,
@@ -59,6 +60,8 @@ export default function SkillRadar() {
   const [refreshMsg, setRefreshMsg] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
+  // 최근 수집 run의 job id들 — GET /api/v1/jobs/{id}로 상태를 폴링 표시한다.
+  const [jobIds, setJobIds] = useState<string[]>([]);
   // 스킬 액션 대상 머신 — 유효 커넥터가 있는 머신만 선택지에 나온다.
   const [machineId, setMachineId] = useState("");
 
@@ -149,6 +152,7 @@ export default function SkillRadar() {
         { idempotencyKey: newIdempotencyKey() },
       );
       setRefreshMsg(t("radar.runRegistered", { jobs: (r.job_ids ?? []).join(", ") || "-" }));
+      setJobIds(r.job_ids ?? []);
       setRefreshTick((t) => t + 1);
     } catch (e) {
       setRefreshMsg(e instanceof ApiError ? t("radar.collectFailHttp", { status: e.status }) : t("radar.collectFail"));
@@ -167,6 +171,17 @@ export default function SkillRadar() {
         <p>{t("radar.desc")}</p>
       </div>
       {refreshMsg && <p className="notice" role="status">{refreshMsg}</p>}
+      {jobIds.length > 0 && (
+        <p className="panel-sub" role="status">
+          {t("radar.jobsLabel")}{" "}
+          {jobIds.map((id, i) => (
+            <span key={id}>
+              {i > 0 && " · "}
+              <JobStatus jobId={id} onSettled={() => setRefreshTick((t) => t + 1)} />
+            </span>
+          ))}
+        </p>
+      )}
       {authNeeded ? (
         <section className="panel"><div className="panel-body">
           <p className="notice"><a href="/api/v1/auth/oidc/login">{t("common.login")}</a>{t("radar.loginPost")}</p>
@@ -346,6 +361,35 @@ export default function SkillRadar() {
         </>
       )}
     </>
+  );
+}
+
+const JOB_POLL_MS = 5000;
+const JOB_TERMINAL = new Set(["completed", "failed", "cancelled"]);
+const JOB_STATES = ["queued", "running", "completed", "failed", "cancelled", "unknown"] as const;
+
+/** 수집 job 1건의 상태 — 종료 상태를 볼 때까지 폴링하고 이후 중지한다.
+ *  job state 어휘는 runStatus.* 라벨 집합의 부분집합이라 그대로 재사용한다. */
+function JobStatus({ jobId, onSettled }: { jobId: string; onSettled?: () => void }) {
+  const [settled, setSettled] = useState(false);
+  const settledRef = useRef(false);
+  const q = useApi<RadarJob>(radarApi.job(jobId), settled ? false : JOB_POLL_MS);
+  useEffect(() => {
+    if (!settledRef.current && q.data?.state && JOB_TERMINAL.has(q.data.state)) {
+      settledRef.current = true;
+      setSettled(true);
+      onSettled?.();
+    }
+  }, [q.data, onSettled]);
+  const state = q.data?.state;
+  const label = state && (JOB_STATES as readonly string[]).includes(state)
+    ? t(`runStatus.${state}`)
+    : state || "–";
+  return (
+    <span>
+      {jobId.slice(0, 8)}… {q.error && !q.data ? t("radar.jobError") : label}
+      {q.data?.error_code ? ` (${q.data.error_code})` : ""}
+    </span>
   );
 }
 

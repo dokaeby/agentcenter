@@ -1,5 +1,4 @@
 import type { Agent } from "../api/metrics";
-import { MOCK_AGENTS } from "../api/mock";
 import { labelMap, t } from "../i18n";
 import { Icon } from "./icons";
 
@@ -9,8 +8,8 @@ const labels: Record<string, string> = labelMap(
 );
 const icons = ["spark", "layers", "code", "infinity", "box"] as const;
 
-export default function AgentStatus({ demo, agents }: { demo: boolean; agents: Agent[] }) {
-  const rows = demo ? MOCK_AGENTS : agents.map((agent) => ({
+export default function AgentStatus({ agents }: { agents: Agent[] }) {
+  const rows = agents.map((agent) => ({
     id: agent.id,
     name: agent.display_name || agent.client_name,
     model: agent.response_model || agent.model_label || t("agent.modelUnknown"),
