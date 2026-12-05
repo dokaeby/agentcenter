@@ -73,6 +73,22 @@ function renderMachines(items, details) {
   </tr></thead><tbody>${rows}</tbody></table>`;
 }
 
+const PROVIDER_BY_CLIENT = [
+  [/claude|anthropic/i, "Anthropic"],
+  [/codex|openai|gpt/i, "OpenAI"],
+  [/opencode/i, "OpenCode"],
+  [/gemini|google/i, "Google"],
+  [/grok|xai/i, "xAI"],
+  [/cursor/i, "Cursor"],
+  [/devin/i, "Devin"],
+];
+function providerName(agent) {
+  if (agent.provider_family) return agent.provider_family;
+  const hay = `${agent.client_name || ""} ${agent.model_label || ""} ${agent.response_model || ""}`;
+  for (const [re, name] of PROVIDER_BY_CLIENT) if (re.test(hay)) return name;
+  return "–";
+}
+
 function renderAgents(data, runs) {
   const items = data.items || [];
   const runByAgent = new Map();
@@ -84,7 +100,7 @@ function renderAgents(data, runs) {
   const rows = items.map((a) => `<tr>
     <td>${esc(a.display_name || a.client_name || a.id)}</td>
     <td>${esc(a.client_name || "–")}</td>
-    <td>${esc(a.provider_family || "–")}</td>
+    <td>${esc(providerName(a))}</td>
     <td>${esc(a.response_model || a.model_label || runByAgent.get(a.id)?.response_model || runByAgent.get(a.id)?.requested_model || "–")}</td>
     <td>${pill(a.connection_state)}</td>
     <td>${esc(label(a.reported_work_status || a.connection_state))}</td>
