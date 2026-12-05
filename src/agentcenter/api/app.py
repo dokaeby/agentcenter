@@ -439,6 +439,19 @@ def create_app(
     if _web_dist.is_dir():
         app.mount("/app", _WebStaticFiles(directory=_web_dist, html=True), name="web_app")
 
+    # v2 — 수집기 연동 정보를 보여주는 경량 대시보드(빌드 없는 정적 파일).
+    _v2_dir = Path(__file__).resolve().parents[3] / "v2"
+
+    class _V2StaticFiles(_WebStaticFiles):
+        # v2 자산은 해시 파일명이 아니므로 항상 재검증한다.
+        async def get_response(self, path: str, scope: Scope) -> Response:
+            response = await super().get_response(path, scope)
+            response.headers["Cache-Control"] = "no-cache"
+            return response
+
+    if _v2_dir.is_dir():
+        app.mount("/v2", _V2StaticFiles(directory=_v2_dir, html=True), name="web_v2")
+
         @app.get("/", include_in_schema=False)
         def _root_to_app() -> RedirectResponse:
             # 상대경로 — Traefik이 /agentcenter 프리픽스를 strip하므로

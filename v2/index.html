@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" />
+  <title>AgentCenter v2</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="mark" aria-hidden="true"></span>
+      <strong>AgentCenter</strong><span class="ver">v2</span>
+    </div>
+    <div class="top-right">
+      <span id="health" class="chip">연결 확인 중…</span>
+      <span id="updated" class="muted">–</span>
+      <button id="refresh" type="button" class="btn">새로고침</button>
+    </div>
+  </header>
+
+  <main id="main">
+    <p id="notice" class="notice" hidden></p>
+
+    <section class="kpis" aria-label="핵심 지표">
+      <div class="kpi"><span>온라인 에이전트</span><b id="kpi-agents">–</b><small id="kpi-agents-sub"></small></div>
+      <div class="kpi"><span>활성 실행</span><b id="kpi-runs">–</b><small id="kpi-runs-sub"></small></div>
+      <div class="kpi"><span>최근 1시간 이벤트</span><b id="kpi-events">–</b><small>수집기 배치 기준</small></div>
+      <div class="kpi"><span>로컬 스킬</span><b id="kpi-skills">–</b><small id="kpi-skills-sub"></small></div>
+      <div class="kpi"><span>정체 작업</span><b id="kpi-stale">–</b><small>30분+ 무활동</small></div>
+    </section>
+
+    <section class="panel">
+      <h2>수집기 상태 <small>로컬 수집기가 보고한 머신/소스</small></h2>
+      <div id="machines" class="table-wrap"><p class="empty">불러오는 중…</p></div>
+    </section>
+
+    <div class="grid2">
+      <section class="panel">
+        <h2>에이전트 <small id="agents-sub"></small></h2>
+        <div id="agents" class="table-wrap"><p class="empty">불러오는 중…</p></div>
+      </section>
+      <section class="panel">
+        <h2>실행 <small id="runs-sub"></small></h2>
+        <div id="runs" class="table-wrap"><p class="empty">불러오는 중…</p></div>
+      </section>
+    </div>
+
+    <div class="grid2">
+      <section class="panel">
+        <h2>스킬 인벤토리 <small id="skills-sub"></small></h2>
+        <div id="skills" class="table-wrap"><p class="empty">불러오는 중…</p></div>
+      </section>
+      <section class="panel">
+        <h2>최근 이벤트 <small id="events-sub"></small></h2>
+        <div id="events" class="table-wrap"><p class="empty">불러오는 중…</p></div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="foot">
+    <span id="foot-note">로컬 수집기 → /api/v1 → 이 화면</span>
+  </footer>
+
+  <script src="./app.js"></script>
+</body>
+</html>
