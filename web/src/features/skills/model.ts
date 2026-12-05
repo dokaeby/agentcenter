@@ -51,6 +51,21 @@ export function topicStats(items: SkillItem[]): TopicStat[] {
   );
 }
 
+/* ---------------- 5×5 주제 아틀라스 ---------------- */
+
+export const ATLAS_COLS = 5;
+export const ATLAS_ROWS = 5;
+export const ATLAS_CELLS = ATLAS_COLS * ATLAS_ROWS;
+
+/** 아틀라스 슬롯 — topicStats를 25칸에 채우고 남는 칸은 null(빈 칸).
+
+ *  주제 수가 25를 넘으면 뒤쪽(소수 주제)은 잘린다 — 현재 분류는 12개다. */
+export function atlasCells(items: SkillItem[]): (TopicStat | null)[] {
+  const cells: (TopicStat | null)[] = topicStats(items).slice(0, ATLAS_CELLS);
+  while (cells.length < ATLAS_CELLS) cells.push(null);
+  return cells;
+}
+
 const TOPIC_LABEL: Record<string, { ko: string; en: string }> = {
   ...Object.fromEntries(TOPICS.map((tp) => [tp.key, { ko: tp.ko, en: tp.en }])),
   [OTHER_TOPIC]: { ko: "기타", en: "Other" },

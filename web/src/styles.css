@@ -423,26 +423,29 @@ dialog::backdrop { background: #000b; }
 }
 .skill-switch.on .skill-switch-knob { left: 18px; background: #fff; }
 
-/* 주제별 막대 차트 */
-.skill-bars { display: flex; flex-direction: column; gap: 8px; }
-.skill-bar-row { display: flex; align-items: center; gap: 10px; }
-.skill-bar-label { width: 92px; flex: none; display: grid; }
-.skill-bar-name { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.skill-bar-count { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.skill-bar-off { color: #ff9d76; }
-.skill-bar-track {
-  position: relative; flex: 1; height: 26px; min-width: 0; display: flex; align-items: stretch;
-  border: 1px solid #224252; border-radius: 6px; background: rgba(255,255,255,0.03); overflow: hidden;
+/* 주제 아틀라스 — 5×5 3D 막대 */
+.skills-atlas { overflow-x: auto; padding: 2px 2px 0; }
+.skills-atlas svg { display: block; min-width: 880px; width: 100%; height: auto; }
+.skills-atlas-cell { cursor: pointer; }
+.skills-atlas-cell:hover .atlas-front { fill-opacity: .72; }
+.skills-atlas-cell[aria-pressed="true"] .atlas-front { fill-opacity: .58; }
+.skills-atlas-cell:focus-visible .atlas-hit { stroke: var(--cyan); stroke-width: 2; }
+.skills-atlas-foot {
+  display: flex; justify-content: space-between; gap: 12px;
+  padding: 2px 4px 0; color: var(--muted);
 }
-.skill-bar-fill { display: flex; height: 100%; transition: width .3s; }
-.skill-bar-seg { height: 100%; }
-.skill-bar-total {
-  position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
-  font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums;
+.skills-atlas-selected { margin-top: 10px; padding-top: 10px; border-top: 1px solid #12313e; }
+.skills-atlas-selected strong { font-size: 12px; }
+.skills-atlas-selected ul {
+  list-style: none; margin: 6px 0 0; padding: 0; max-height: 190px; overflow: auto;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 2px 14px;
 }
-.skill-bar-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; padding-top: 8px; border-top: 1px solid #12313e; }
-.skill-bar-legend-item { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
-.skill-bar-legend-item i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.skills-atlas-selected li {
+  display: flex; justify-content: space-between; gap: 8px;
+  font-size: 11px; padding: 4px 0; border-bottom: 1px solid #0e2733;
+}
+.skills-atlas-selected code { overflow-wrap: anywhere; }
+.skills-atlas-selected .src { color: var(--muted); font-size: 10px; white-space: nowrap; }
 
 /* 3D 그래프 */
 .graph3d { position: relative; height: 560px; overflow: hidden; }

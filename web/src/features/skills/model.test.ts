@@ -12,6 +12,8 @@ import {
   sourceLabel,
   topicLabel,
   topicStats,
+  atlasCells,
+  ATLAS_CELLS,
 } from "./model";
 
 function item(overrides: Partial<SkillItem>): SkillItem {
@@ -148,5 +150,30 @@ describe("assignSourceColors", () => {
     expect(a.get("a")).toBe(b.get("a"));
     expect(a.get("a")).not.toBe(a.get("b"));
     expect(assignSourceColors([]).size).toBe(0);
+  });
+});
+
+describe("atlasCells", () => {
+  it("pads topic stats to the fixed 25-cell grid", () => {
+    const cells = atlasCells([
+      item({ name: "security-hunt", description: "owasp pentest" }),
+      item({ name: "cloud-deploy", description: "kubernetes terraform" }),
+    ]);
+    expect(cells).toHaveLength(ATLAS_CELLS);
+    expect(cells[0]?.key).toBe("security");
+    expect(cells[1]?.key).toBe("cloud");
+    expect(cells.slice(2).every((c) => c === null)).toBe(true);
+  });
+
+  it("keeps the other bucket last and merges same-topic skills", () => {
+    const cells = atlasCells([
+      item({ name: "security-audit", description: "security review" }),
+      item({ name: "security-hunt", description: "pentest" }),
+      item({ name: "misc-helper", description: "zzz" }),
+    ]);
+    expect(cells[0]?.key).toBe("security");
+    expect(cells[0]?.total).toBe(2);
+    const other = cells.find((c) => c?.key === "other");
+    expect(other?.total).toBe(1);
   });
 });
