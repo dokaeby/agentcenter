@@ -133,7 +133,6 @@ export default function App() {
               <SwarmGraph agents={agents} run={current} />
             </section>
             <WorkTable rows={work} hasMore={Boolean(data.runs.data?.next_cursor)} />
-            <StalePanel />
           </div>
           <div className="metrics-grid">
             <ThroughputPanel />
@@ -149,6 +148,7 @@ export default function App() {
               <div className="panel-body"><EventStream events={events.slice(0, 6)} /></div>
             </section>
           </div>
+          <StalePanel />
         </>}
       </main>
       {dialog && <Modal title={title} close={() => setDialog(null)}>
