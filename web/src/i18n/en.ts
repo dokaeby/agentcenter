@@ -195,6 +195,8 @@ export const en: Record<string, string> = {
   "mp.throughput": "LLM requests & token throughput",
   "mp.legendReq": "Requests (RPS)",
   "mp.legendTok": "Tokens (TPS)",
+  "mp.legendReqDay": "Requests/day",
+  "mp.legendTokDay": "Tokens/day (M)",
   "mp.modelShare": "Usage by model",
   "mp.modelShareSub": "(requests)",
   "mp.totalRequests": "Total requests",

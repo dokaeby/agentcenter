@@ -197,6 +197,8 @@ export const ko: Record<string, string> = {
   "mp.throughput": "LLM 요청 & 토큰 처리량",
   "mp.legendReq": "요청수 (RPS)",
   "mp.legendTok": "토큰 (TPS)",
+  "mp.legendReqDay": "일별 요청",
+  "mp.legendTokDay": "일별 토큰 (M)",
   "mp.modelShare": "모델별 사용 비중",
   "mp.modelShareSub": "(요청수)",
   "mp.totalRequests": "총 요청",
