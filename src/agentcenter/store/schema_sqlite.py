@@ -109,7 +109,10 @@ CREATE TABLE IF NOT EXISTS connectors (
   -- collector_status는 최신 상태 JSON, collector_status_at은 서버 수신 시각.
   agent_version TEXT,
   collector_status TEXT,
-  collector_status_at TEXT
+  collector_status_at TEXT,
+  -- install key로 enroll된 경우 그 키 id — 키 폐기 시 파생 credential
+  -- 추적·선별 회수의 근거. 일회용 토큰 enroll은 ''.
+  install_key_id TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_connectors_credential ON connectors(credential_hash);
 CREATE INDEX IF NOT EXISTS idx_connectors_machine ON connectors(machine_id);
@@ -130,6 +133,28 @@ CREATE TABLE IF NOT EXISTS connector_enrollments (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_connector_enrollments_token
   ON connector_enrollments(token_hash);
 CREATE INDEX IF NOT EXISTS idx_connector_enrollments_machine ON connector_enrollments(machine_id);
+
+-- 조직 단위 설치 키 — 상용 무인 배포용 재사용 enroll 키.
+-- 일회용 토큰과 달리 consumed_at 없이 revoked_at/expires_at으로만
+-- 무효화한다. expires_at NULL = 무기한.
+CREATE TABLE IF NOT EXISTS install_keys (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  key_hash TEXT NOT NULL,
+  label TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  expires_at TEXT,
+  revoked_at TEXT,
+  last_used_at TEXT,
+  -- 사용 횟수와 선택적 상한 — max_uses NULL이면 무제한(키 자체가
+  -- 이미 bearer secret이라 상한은 운영자 재량). use_count는 claim할
+  -- 때마다 원자적으로 증가한다.
+  use_count INTEGER NOT NULL DEFAULT 0,
+  max_uses INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_install_keys_hash ON install_keys(key_hash);
+CREATE INDEX IF NOT EXISTS idx_install_keys_org ON install_keys(organization_id);
 
 -- capability 레코드 — 서비스 공통 메타데이터 또는 조직별 override(07 §3)
 -- organization_id가 비어 있으면 전역(공개) capability.

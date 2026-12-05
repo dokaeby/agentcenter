@@ -22,13 +22,22 @@ from __future__ import annotations
 import re
 import secrets
 from collections.abc import Mapping
+from datetime import timedelta
 from typing import Any
 
 from ..ops import recovery_epoch as epoch_ctl
 from ..security import hash_token, new_api_key
 from ..store.db import Store
+from ..store.util import _now
 
 ENROLLMENT_TTL_MINUTES = 10
+
+# install key 평문 형식 — `acik_` 접두로 식별(일회용 토큰 `ac_`와 구분은
+# 저장소 해시라 의미 없지만 운영자가 원문을 볼 때 구분용).
+INSTALL_KEY_PREFIX = "acik_"
+# ttl_days=None → 무기한 키. 상한은 두지 않는다 — 폐기는 revoked_at이 담당.
+INSTALL_KEY_MAX_TTL_DAYS = 3650
+INSTALL_KEY_MAX_USES = 100000
 
 # enroll machine 메타데이터 검증 한계 — contracts/self-enroll.md·
 # data-model.md "검증 규칙" (name 1~128자, os ≤64자, 제어문자 제거).
@@ -157,23 +166,32 @@ def enroll_with_token(
     credential 철회 경로를 쓴다(06_API §1.2, spec Edge Cases)."""
     if not plain_token:
         return None
+    token_hash = hash_token(plain_token)
     # 토큰 소비와 커넥터 생성을 단일 tx로 묶는다 — consume만 커밋되고
     # create가 실패하면 일회용 토큰이 소실돼 복구 불가가 된다. consume의
     # 내부 tx는 이 바깥 tx 안에서 savepoint로 중첩된다.
     with store.tx(immediate=True):
-        enrollment = store.consume_connector_enrollment(hash_token(plain_token))
+        enrollment = store.consume_connector_enrollment(token_hash)
+        install_key: dict[str, Any] | None = None
         if enrollment is None:
-            return None
-        bound_machine_id = enrollment.get("machine_id")
+            # 일회용 토큰이 아니면 조직 설치 키를 시도 — 상용 무인 배포용
+            # 재사용 키. claim은 revoked·만료·max_uses를 원자적으로 검사하고
+            # use_count를 올린다 — machine 생성 실패 시 tx 롤백으로 되돌아간다.
+            install_key = store.claim_install_key(token_hash)
+            if install_key is None:
+                return None
+            org_id = str(install_key["organization_id"])
+            bound_machine_id = None
+        else:
+            org_id = str(enrollment["organization_id"])
+            bound_machine_id = enrollment.get("machine_id")
         if bound_machine_id:
             machine_id = str(bound_machine_id)
         else:
-            # 미바인딩 토큰 — 서버가 머신 행을 자동 생성하고 org는
+            # 미바인딩 토큰/설치 키 — 서버가 머신 행을 자동 생성하고 org는
             # 토큰 행의 organization_id만 신뢰한다.
             name, os_name = _machine_meta(machine)
-            created = _create_self_enrolled_machine(
-                store, str(enrollment["organization_id"]), name, os_name
-            )
+            created = _create_self_enrolled_machine(store, org_id, name, os_name)
             machine_id = str(created["id"])
         credential_plain, _prefix, credential_hash = new_api_key()
         # 등록 시점의 recovery_epoch를 credential에 결합한다 — 복원으로
@@ -181,12 +199,72 @@ def enroll_with_token(
         # 차단된다(빈 값='미기록'으로 두면 과거 세대 credential이 새
         # epoch의 command를 claim할 수 있다 — 15 §7).
         connector = store.create_connector(
-            str(enrollment["organization_id"]),
+            org_id,
             machine_id,
             credential_hash,
             recovery_epoch=str(epoch_ctl.current_epoch(settings) or 1),
+            install_key_id=str(install_key["id"]) if install_key is not None else "",
         )
     return connector, credential_plain
+
+
+def issue_install_key(
+    store: Store,
+    organization_id: str,
+    *,
+    label: str = "",
+    created_by: str = "",
+    ttl_days: int | None = None,
+    max_uses: int | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """조직 설치 키 발급 — (평문 키, install_keys 행) 반환.
+
+    평문은 `acik_`+token_urlsafe(32). ttl_days=None이면 무기한,
+    max_uses=None이면 사용 횟수 무제한. DB에는 SHA-256 해시만 저장된다.
+    무기한·무제한 키는 폐기(revoke)만이 회수 경로다."""
+    if ttl_days is not None and not (1 <= ttl_days <= INSTALL_KEY_MAX_TTL_DAYS):
+        raise ValueError(f"ttl_days must be 1-{INSTALL_KEY_MAX_TTL_DAYS} or null")
+    if max_uses is not None and not (1 <= max_uses <= INSTALL_KEY_MAX_USES):
+        raise ValueError(f"max_uses must be 1-{INSTALL_KEY_MAX_USES} or null")
+    token = INSTALL_KEY_PREFIX + secrets.token_urlsafe(32)
+    expires_at = None
+    if ttl_days is not None:
+        expires_at = _now() + timedelta(days=ttl_days)
+    row = store.create_install_key(
+        organization_id,
+        hash_token(token),
+        label=label,
+        created_by=created_by,
+        expires_at=expires_at,
+        max_uses=max_uses,
+    )
+    return token, row
+
+
+def list_install_keys(
+    store: Store, organization_id: str
+) -> list[dict[str, Any]]:
+    """조직 스코프 설치 키 목록 — key_hash는 제거해 반환한다."""
+    rows = store.list_install_keys(organization_id)
+    return [{k: v for k, v in r.items() if k != "key_hash"} for r in rows]
+
+
+def revoke_install_key(
+    store: Store, organization_id: str, key_id: str
+) -> dict[str, Any] | None:
+    """조직 스코프 설치 키 폐기 — revoke_connector와 같은 404 의미."""
+    rows = {
+        str(r.get("id")): r for r in store.list_install_keys(organization_id)
+    }
+    row = rows.get(str(key_id))
+    if row is None:
+        return None
+    store.revoke_install_key(str(key_id))
+    updated = next(
+        (r for r in store.list_install_keys(organization_id) if str(r.get("id")) == str(key_id)),
+        row,
+    )
+    return {k: v for k, v in updated.items() if k != "key_hash"}
 
 
 def revoke_connector(

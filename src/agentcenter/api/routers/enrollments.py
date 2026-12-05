@@ -29,6 +29,9 @@ from ...services.connectors import (
     EnrollMachineError,
     enroll_with_token,
     issue_enrollment,
+    issue_install_key,
+    list_install_keys,
+    revoke_install_key,
 )
 from ..deps import org_resource, principal_id, require_org
 
@@ -47,6 +50,16 @@ def _parse_json_object(
             422, "validation_failed", "request body must be a JSON object", request
         )
     return payload, None
+
+
+def _optional_int(raw: Any, field: str) -> tuple[int | None, str | None]:
+    """JSON 선택 정수 필드 — bool/float/문자열은 거부(int() 암묵 변환 금지:
+    true→1, 1.9→1 같은 조용한 변형 방지). (값, 실패 필드명) 반환."""
+    if raw is None:
+        return None, None
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return None, field
+    return raw, None
 
 
 def register(app: FastAPI, ctx: Any) -> None:
@@ -102,9 +115,113 @@ def register(app: FastAPI, ctx: Any) -> None:
             },
         )
 
+    @app.post("/api/v1/install-keys")
+    async def create_install_key(request: Request) -> Any:
+        """조직 설치 키 발급 — 상용 무인 배포용 재사용 enroll 키 (operator+).
+
+        body: {label?, ttl_days?} — ttl_days 생략/null이면 무기한.
+        평문 키는 이 응답 1회에만 포함되고 DB에는 해시만 저장된다.
+        enroll 시 일회용 토큰과 동일하게 machine{name,os}로 머신이
+        자동 생성되지만 키는 소비되지 않고 반복 사용 가능하다."""
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="operator")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        body = await request.body()
+        payload, err = _parse_json_object(request, body, ctx)
+        if err is not None:
+            return err
+        assert payload is not None
+        label = str(payload.get("label") or "").strip()[:200]
+        ttl_days, bad_field = _optional_int(payload.get("ttl_days"), "ttl_days")
+        if bad_field is not None:
+            return ctx.err(
+                422, "validation_failed",
+                f"{bad_field} must be an integer or null", request,
+                details={"field": bad_field},
+            )
+        max_uses, bad_field = _optional_int(payload.get("max_uses"), "max_uses")
+        if bad_field is not None:
+            return ctx.err(
+                422, "validation_failed",
+                f"{bad_field} must be an integer or null", request,
+                details={"field": bad_field},
+            )
+        try:
+            key, row = issue_install_key(
+                store,
+                scope.org_id,
+                label=label,
+                created_by=principal_id(scope),
+                ttl_days=ttl_days,
+                max_uses=max_uses,
+            )
+        except ValueError as exc:
+            field = "ttl_days" if "ttl_days" in str(exc) else "max_uses"
+            return ctx.err(
+                422, "validation_failed", str(exc), request,
+                details={"field": field},
+            )
+        ctx._audit(
+            request,
+            "install_key_created",
+            organization_id=scope.org_id,
+            actor_type=scope.kind,
+            actor_id=principal_id(scope),
+            details={
+                "install_key_id": row.get("id"),
+                "label": row.get("label"),
+                "expires_at": row.get("expires_at"),
+            },
+        )
+        return JSONResponse(
+            status_code=201,
+            content={
+                "install_key_id": row.get("id"),
+                "label": row.get("label"),
+                "key": key,
+                "expires_at": row.get("expires_at"),
+                "max_uses": row.get("max_uses"),
+                "created_at": row.get("created_at"),
+            },
+        )
+
+    @app.get("/api/v1/install-keys")
+    async def get_install_keys(request: Request) -> Any:
+        """조직 설치 키 목록 — key_hash는 포함하지 않는다 (operator+)."""
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="operator")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        rows = list_install_keys(store, scope.org_id)
+        return {"items": rows}
+
+    @app.post("/api/v1/install-keys/{key_id}/revoke")
+    async def revoke_install_key_endpoint(request: Request, key_id: str) -> Any:
+        """설치 키 폐기 — 이후 enroll 시도는 401 (operator+)."""
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="operator")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        row = revoke_install_key(store, scope.org_id, key_id)
+        if row is None:
+            return ctx.err(404, "not_found", "install key not found", request)
+        ctx._audit(
+            request,
+            "install_key_revoked",
+            organization_id=scope.org_id,
+            actor_type=scope.kind,
+            actor_id=principal_id(scope),
+            details={"install_key_id": key_id},
+        )
+        return {"install_key": row}
+
     @app.post("/api/v1/connectors/enroll")
     async def enroll_connector(request: Request) -> Any:
-        """등록 토큰 소비 → 머신 결합 connector 자격증명 발급 (1회용)."""
+        """등록 토큰/설치 키 소비 → 머신 결합 connector 자격증명 발급."""
         store = request.app.state.store
         body = await request.body()
         payload, err = _parse_json_object(request, body, ctx)
@@ -139,6 +256,13 @@ def register(app: FastAPI, ctx: Any) -> None:
             )
         if result is None:
             # 미존재·만료·이미 소비를 구분하지 않는다 — 토큰 오라클 방지.
+            # rate limit은 실패한 시도에만 적용한다 — 유효 토큰/설치 키의
+            # 정상 등록(NAT 뒤 대량 설치)은 카운트되지 않아야 한다.
+            ip = request.client.host if request.client else "-"
+            if ctx._rate_hit("connector_enroll", f"ip:{ip}", 60.0, 30):
+                return ctx.err(
+                    429, "too_many_attempts", "rate limit exceeded", request
+                )
             return ctx.err(
                 401,
                 "invalid_enrollment",

@@ -10,7 +10,7 @@ client_installations/connectors/connector_enrollments/capability_records)과
 from __future__ import annotations
 
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from .util import _dt, _iso, _loads_list, _now
@@ -436,21 +436,109 @@ class IdentityStoreMixin:
             ).fetchone()
             return dict(fresh) if fresh else None
 
+    # ---------- install_keys (조직 단위 재사용 enroll 키) ----------
+
+    def create_install_key(
+        self,
+        organization_id: str,
+        key_hash: str,
+        label: str = "",
+        created_by: str = "",
+        expires_at: datetime | None = None,
+        max_uses: int | None = None,
+    ) -> dict[str, Any]:
+        """설치 키 행 생성 — key_hash만 저장(원문 미보관).
+
+        expires_at=None이면 무기한, max_uses=None이면 사용 횟수 무제한.
+        일회용 토큰과 달리 소비되지 않고 revoked_at/expires_at/
+        max_uses로만 무효화된다."""
+        kid = _new_id()
+        now = _now()
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO install_keys(id,organization_id,key_hash,label,"
+                "created_by,created_at,expires_at,max_uses) VALUES(?,?,?,?,?,?,?,?)",
+                (
+                    kid,
+                    organization_id,
+                    key_hash,
+                    label,
+                    created_by,
+                    _iso(now),
+                    _iso(expires_at),
+                    max_uses,
+                ),
+            )
+        row = self._conn.execute(
+            "SELECT * FROM install_keys WHERE id=?", (kid,)
+        ).fetchone()
+        assert row is not None
+        return dict(row)
+
+    def claim_install_key(self, key_hash: str) -> dict[str, Any] | None:
+        """설치 키 사용 claim — 유효하면 use_count+1·last_used_at 갱신 후 행 반환.
+
+        revoked·만료·max_uses 초과는 조건부 UPDATE가 원자적으로 걸러낸다 —
+        SELECT 후 별도 UPDATE는 revoke와 경합해 폐기 직후에도 enroll이
+        성공할 수 있다. 반드시 store.tx() 안에서 호출해 machine 생성·
+        credential 발급 실패 시 claim도 롤백된다."""
+        now_iso = _iso(_now())
+        r = self._conn.execute(
+            "UPDATE install_keys SET use_count=use_count+1, last_used_at=? "
+            "WHERE key_hash=? AND revoked_at IS NULL "
+            "AND (expires_at IS NULL OR expires_at>?) "
+            "AND (max_uses IS NULL OR use_count<max_uses) "
+            "RETURNING *",
+            (now_iso, key_hash, now_iso),
+        ).fetchone()
+        return dict(r) if r else None
+
+    def list_install_keys(self, organization_id: str) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM install_keys WHERE organization_id=? ORDER BY created_at DESC",
+            (organization_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def revoke_install_key(self, key_id: str) -> bool:
+        """설치 키 폐기 — revoked_at IS NULL 조건으로 한 번만 갱신."""
+        with self.tx() as c:
+            cur = c.execute(
+                "UPDATE install_keys SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
+                (_iso(_now()), key_id),
+            )
+            return int(getattr(cur, "rowcount", 0) or 0) > 0
+
     def create_connector(
         self,
         organization_id: str,
         machine_id: str,
         credential_hash: str,
         recovery_epoch: str = "",
+        install_key_id: str = "",
     ) -> dict[str, Any]:
-        """커넥터 생성 — credential_hash만 저장(자격증명 원문 금지)."""
+        """커넥터 생성 — credential_hash만 저장(자격증명 원문 금지).
+
+        install_key_id: 조직 설치 키로 enroll된 경우 그 키 id — 키 폐기
+        시 파생 credential을 추적·선별 회수하는 근거."""
         cid = _new_id()
         now = _iso(_now())
         with self.tx() as c:
             c.execute(
                 "INSERT INTO connectors(id,organization_id,machine_id,credential_hash,"
-                "recovery_epoch,version,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
-                (cid, organization_id, machine_id, credential_hash, recovery_epoch, 1, now, now),
+                "recovery_epoch,version,install_key_id,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                (
+                    cid,
+                    organization_id,
+                    machine_id,
+                    credential_hash,
+                    recovery_epoch,
+                    1,
+                    install_key_id,
+                    now,
+                    now,
+                ),
             )
         row = self._conn.execute("SELECT * FROM connectors WHERE id=?", (cid,)).fetchone()
         assert row is not None

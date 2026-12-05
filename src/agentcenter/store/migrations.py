@@ -76,6 +76,14 @@ class MigrationStoreMixin:
         없으므로 현재는 no-op이지만, 향후 도메인 테이블 추가 시 같은
         패턴을 사용한다."""
         tables = self._existing_tables()
+        if "connectors" in tables:
+            # install key enroll 추적 컬럼 — spec 도입 이전 DB 보강.
+            # create_connector INSERT가 이 컬럼을 항상 쓰므로 ALTER 없이는
+            # 모든 커넥터 생성이 실패한다.
+            self._ensure_columns(
+                "connectors",
+                {"install_key_id": "TEXT NOT NULL DEFAULT ''"},
+            )
         if "operation_targets" in tables:
             # spec 003 fix-diff R1 — 기존 DB의 operation_targets에
             # rollback_source_target_id 컬럼을 보강한다. SCHEMA의 부분 UNIQUE

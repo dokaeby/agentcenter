@@ -323,3 +323,214 @@ def test_api_bound_enrollment_unchanged(api_env) -> None:
         assert enrolled["organization_id"] == str(org["id"])
         # 자동 생성 머신이 생기지 않았다
         assert store.get_machine_by_name(str(org["id"]), "ignored") is None
+
+
+# ---------- install_keys: 조직 단위 재사용 enroll 키 ----------
+
+
+def test_install_key_enroll_is_reusable(store: Store) -> None:
+    """설치 키는 소비되지 않는다 — 같은 키로 여러 머신 enroll 가능."""
+    org = _org(store)
+    key, row = connector_svc.issue_install_key(store, org["id"], label="fleet")
+    assert key.startswith("acik_")
+    assert row["expires_at"] is None  # ttl_days=None → 무기한
+    assert row["key_hash"] == hash_token(key)
+
+    r1 = connector_svc.enroll_with_token(
+        store, key, machine={"name": "edge-1", "os": "linux"}
+    )
+    r2 = connector_svc.enroll_with_token(
+        store, key, machine={"name": "edge-2", "os": "linux"}
+    )
+    assert r1 is not None and r2 is not None
+    assert r1[0]["machine_id"] != r2[0]["machine_id"]
+    # last_used_at이 기록된다
+    keys = store.list_install_keys(str(org["id"]))
+    assert keys[0]["last_used_at"] is not None
+
+
+def test_install_key_missing_machine_keeps_key_usable(store: Store) -> None:
+    """machine 페이로드 검증 실패 → EnrollMachineError, 키는 폐기되지 않는다."""
+    org = _org(store)
+    key, _row = connector_svc.issue_install_key(store, org["id"])
+    with pytest.raises(EnrollMachineError):
+        connector_svc.enroll_with_token(store, key, machine=None)
+    # 롤백으로 last_used_at도 기록되지 않는다
+    assert store.list_install_keys(str(org["id"]))[0]["last_used_at"] is None
+    # 수정 후 같은 키로 재시도 성공
+    result = connector_svc.enroll_with_token(
+        store, key, machine={"name": "ok", "os": "macOS"}
+    )
+    assert result is not None
+
+
+def test_install_key_revoked_and_expired_rejected(store: Store) -> None:
+    """폐기·만료 키는 enroll 불가 — 일회용 토큰과 동일하게 None 반환."""
+    org = _org(store)
+    key, row = connector_svc.issue_install_key(store, org["id"])
+    assert store.revoke_install_key(str(row["id"])) is True
+    assert (
+        connector_svc.enroll_with_token(
+            store, key, machine={"name": "x", "os": "y"}
+        )
+        is None
+    )
+
+    key2, row2 = connector_svc.issue_install_key(
+        store, org["id"], ttl_days=1
+    )
+    # expires_at을 과거로 되돌려 만료 시뮬레이션
+    store._conn.execute(
+        "UPDATE install_keys SET expires_at='2000-01-01T00:00:00+00:00' WHERE id=?",
+        (str(row2["id"]),),
+    )
+    store._conn.commit()
+    assert (
+        connector_svc.enroll_with_token(
+            store, key2, machine={"name": "x", "os": "y"}
+        )
+        is None
+    )
+
+
+def test_install_key_ttl_validation(store: Store) -> None:
+    org = _org(store)
+    with pytest.raises(ValueError):
+        connector_svc.issue_install_key(store, org["id"], ttl_days=0)
+    with pytest.raises(ValueError):
+        connector_svc.issue_install_key(store, org["id"], ttl_days=99999)
+    # 유효 TTL은 expires_at이 설정된다
+    _k, row = connector_svc.issue_install_key(store, org["id"], ttl_days=30)
+    assert row["expires_at"] is not None
+
+
+def test_install_key_enroll_uses_key_org(store: Store) -> None:
+    """설치 키 enroll의 org는 키의 organization_id — machine 주장 불신."""
+    org = _org(store, "OrgKey")
+    _other = _org(store, "OrgOther")
+    key, _row = connector_svc.issue_install_key(store, org["id"])
+    result = connector_svc.enroll_with_token(
+        store, key, machine={"name": "m", "os": "linux"}
+    )
+    assert result is not None
+    connector, _cred = result
+    assert connector["organization_id"] == str(org["id"])
+
+
+def test_api_install_key_full_flow(api_env) -> None:
+    """API: 발급 → 목록(hash 미노출) → enroll 재사용 → 폐기 후 401."""
+    store, app = api_env
+    org, _user, sess = _operator_session(store, org_name="OrgKeyApi", sub="op-key")
+    with TestClient(app) as c:
+        c.cookies.set(SESSION_COOKIE, sess)
+        r = c.post("/api/v1/install-keys", json={"label": "fleet-a"})
+        assert r.status_code == 201
+        issued = r.json()
+        assert issued["key"].startswith("acik_")
+        assert issued["expires_at"] is None
+
+        # 목록 — key_hash가 노출되지 않는다
+        r = c.get("/api/v1/install-keys")
+        assert r.status_code == 200
+        items = r.json()["items"]
+        assert len(items) == 1
+        assert "key_hash" not in items[0]
+        assert items[0]["label"] == "fleet-a"
+
+        # 같은 키로 두 번 enroll — 각각 다른 머신/connector
+        for name in ("edge-a", "edge-b"):
+            r = c.post(
+                "/api/v1/connectors/enroll",
+                json={
+                    "token": issued["key"],
+                    "machine": {"name": name, "os": "linux"},
+                },
+            )
+            assert r.status_code == 201, r.text
+            assert r.json()["machine_name"] if "machine_name" in r.json() else True
+
+        # 폐기 → enroll 401
+        r = c.post(f"/api/v1/install-keys/{issued['install_key_id']}/revoke")
+        assert r.status_code == 200
+        r = c.post(
+            "/api/v1/connectors/enroll",
+            json={
+                "token": issued["key"],
+                "machine": {"name": "edge-c", "os": "linux"},
+            },
+        )
+        assert r.status_code == 401
+
+
+def test_install_key_max_uses_exhaustion(store: Store) -> None:
+    """max_uses 상한 — N회 성공 후 claim이 원자적으로 실패한다."""
+    org = _org(store)
+    key, row = connector_svc.issue_install_key(store, org["id"], max_uses=2)
+    machine = {"name": "m", "os": "linux"}
+    assert connector_svc.enroll_with_token(store, key, machine=machine) is not None
+    assert connector_svc.enroll_with_token(store, key, machine=machine) is not None
+    assert connector_svc.enroll_with_token(store, key, machine=machine) is None
+    # use_count는 성공한 claim만큼만 증가 (실패 시 롤백/조건 불일치)
+    keys = store.list_install_keys(str(org["id"]))
+    assert keys[0]["use_count"] == 2
+    assert keys[0]["max_uses"] == 2
+
+
+def test_install_key_connector_records_key_id(store: Store) -> None:
+    """설치 키 enroll의 connector에는 install_key_id가 기록된다 —
+    키 폐기 시 파생 credential 추적 근거."""
+    org = _org(store)
+    key, row = connector_svc.issue_install_key(store, org["id"])
+    result = connector_svc.enroll_with_token(
+        store, key, machine={"name": "m", "os": "linux"}
+    )
+    assert result is not None
+    connector, _cred = result
+    assert connector["install_key_id"] == str(row["id"])
+    # 일회용 토큰 enroll은 ''
+    token, _r = connector_svc.issue_enrollment(store, org["id"], None)
+    result2 = connector_svc.enroll_with_token(
+        store, token, machine={"name": "m2", "os": "linux"}
+    )
+    assert result2 is not None
+    assert result2[0]["install_key_id"] == ""
+
+
+def test_api_enroll_rate_limit_only_counts_failures(api_env) -> None:
+    """실패한 enroll만 rate limit에 카운트 — 유효 설치 키는 무제한 통과,
+    무효 토큰은 IP당 30회/분 후 429."""
+    store, app = api_env
+    _org_row, _user, sess = _operator_session(store, org_name="OrgRl", sub="op-rl")
+    key, _row = connector_svc.issue_install_key(store, _org_row["id"])
+    with TestClient(app) as c:
+        c.cookies.set(SESSION_COOKIE, sess)
+        # 무효 토큰 30회 → 401, 31회째 → 429
+        for i in range(30):
+            r = c.post("/api/v1/connectors/enroll", json={"token": "bogus"})
+            assert r.status_code == 401, (i, r.status_code)
+        r = c.post("/api/v1/connectors/enroll", json={"token": "bogus"})
+        assert r.status_code == 429
+        # 유효 설치 키 enroll은 rate limit과 무관하게 성공해야 한다
+        r = c.post(
+            "/api/v1/connectors/enroll",
+            json={"token": key, "machine": {"name": "ok", "os": "linux"}},
+        )
+        assert r.status_code == 201, r.text
+
+
+def test_api_install_key_rejects_non_integer_fields(api_env) -> None:
+    """ttl_days/max_uses에 bool·float·문자열 → 422 (int() 암묵 변환 금지)."""
+    store, app = api_env
+    _org_row, _user, sess = _operator_session(store, org_name="OrgInt", sub="op-int")
+    with TestClient(app) as c:
+        c.cookies.set(SESSION_COOKIE, sess)
+        for field in ("ttl_days", "max_uses"):
+            for bad in (True, 1.9, "10"):
+                r = c.post("/api/v1/install-keys", json={field: bad})
+                assert r.status_code == 422, (field, bad, r.status_code)
+                assert r.json()["error"]["details"]["field"] == field
+        # 정상 정수는 통과
+        r = c.post(
+            "/api/v1/install-keys", json={"ttl_days": 30, "max_uses": 5}
+        )
+        assert r.status_code == 201
