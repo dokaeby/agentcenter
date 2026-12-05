@@ -154,18 +154,27 @@ describe("assignSourceColors", () => {
 });
 
 describe("atlasCells", () => {
-  it("pads topic stats to the fixed 25-cell grid", () => {
+  it("always renders the fixed 25-cell taxonomy grid in classification order", () => {
     const cells = atlasCells([
       item({ name: "security-hunt", description: "owasp pentest" }),
       item({ name: "cloud-deploy", description: "kubernetes terraform" }),
     ]);
     expect(cells).toHaveLength(ATLAS_CELLS);
-    expect(cells[0]?.key).toBe("security");
-    expect(cells[1]?.key).toBe("cloud");
-    expect(cells.slice(2).every((c) => c === null)).toBe(true);
+    expect(cells.every((c) => c !== null)).toBe(true);
+    // 배열 순서 = 아틀라스 배치 순서(5개씩 5행).
+    expect(cells.slice(0, 5).map((c) => c?.key)).toEqual([
+      "security",
+      "supplychain",
+      "identity",
+      "network",
+      "cloudsec",
+    ]);
+    expect(cells[0]?.total).toBe(1);
+    expect(cells[1]?.total).toBe(0); // 데이터 없는 주제도 0으로 채운다
+    expect(cells[ATLAS_CELLS - 1]?.key).toBe("other");
   });
 
-  it("keeps the other bucket last and merges same-topic skills", () => {
+  it("merges same-topic skills and keeps the other bucket last", () => {
     const cells = atlasCells([
       item({ name: "security-audit", description: "security review" }),
       item({ name: "security-hunt", description: "pentest" }),

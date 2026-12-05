@@ -8,7 +8,7 @@ function item(overrides: Partial<SkillItem>): SkillItem {
 }
 
 describe("SkillsBarChart (5×5 atlas)", () => {
-  it("renders a fixed 25-cell grid with one focusable cell per topic", () => {
+  it("renders all 25 taxonomy cells even when most topics have no skills", () => {
     const html = renderToStaticMarkup(
       <SkillsBarChart
         items={[
@@ -17,9 +17,9 @@ describe("SkillsBarChart (5×5 atlas)", () => {
         ]}
       />,
     );
-    // 주제 2개 → 셀 2개, 나머지 23칸은 빈 칸.
-    expect(html.match(/class="skills-atlas-cell"/g) ?? []).toHaveLength(2);
-    expect(html.match(/빈 칸/g) ?? []).toHaveLength(23);
+    // 24개 주제 + 기타 = 25칸이 항상 채워진다(0개 주제 포함).
+    expect(html.match(/class="skills-atlas-cell"/g) ?? []).toHaveLength(25);
+    expect(html).not.toContain("빈 칸");
     expect(html).toContain('role="group"');
     expect(html).toContain('aria-pressed="false"');
     expect(html).toContain("5 × 5");

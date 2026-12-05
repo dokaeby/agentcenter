@@ -57,11 +57,16 @@ export const ATLAS_COLS = 5;
 export const ATLAS_ROWS = 5;
 export const ATLAS_CELLS = ATLAS_COLS * ATLAS_ROWS;
 
-/** 아틀라스 슬롯 — topicStats를 25칸에 채우고 남는 칸은 null(빈 칸).
-
- *  주제 수가 25를 넘으면 뒤쪽(소수 주제)은 잘린다 — 현재 분류는 12개다. */
+/** 아틀라스 슬롯 — 분류 배열 순서(5개씩 5행) 그대로 25칸을 채운다.
+ *
+ *  데이터가 없는 주제도 0으로 포함해 격자 모양이 항상 5×5로 유지된다.
+ *  (이전 구현은 등장한 주제만 채워 빈 칸이 생겼다.) */
 export function atlasCells(items: SkillItem[]): (TopicStat | null)[] {
-  const cells: (TopicStat | null)[] = topicStats(items).slice(0, ATLAS_CELLS);
+  const stats = new Map(topicStats(items).map((row) => [row.key, row]));
+  const order = [...TOPICS.map((tp) => tp.key), OTHER_TOPIC].slice(0, ATLAS_CELLS);
+  const cells: (TopicStat | null)[] = order.map(
+    (key) => stats.get(key) ?? { key, total: 0, enabled: 0, disabled: 0, bySource: new Map() },
+  );
   while (cells.length < ATLAS_CELLS) cells.push(null);
   return cells;
 }

@@ -29,6 +29,19 @@ describe("classifyTopic", () => {
 });
 
 describe("TOPICS", () => {
+  it("아틀라스 25칸 = 주제 24개 + 기타", () => {
+    expect(TOPICS).toHaveLength(24);
+    expect(TOPIC_COUNT).toBe(25);
+  });
+
+  it("세분화된 주제가 각각 분류된다", () => {
+    expect(classifyTopic("npm-typosquat-guard")).toBe("supplychain");
+    expect(classifyTopic("oauth-session-hardening")).toBe("identity");
+    expect(classifyTopic("rag-memory-helper")).toBe("retrieval");
+    expect(classifyTopic("eval-benchmark-runner")).toBe("evals");
+    expect(classifyTopic("k8s-deploy")).toBe("cloud");
+  });
+
   it("모든 주제 키가 유일하고 other를 포함한 카운트가 맞다", () => {
     const keys = TOPICS.map((tp) => tp.key);
     expect(new Set(keys).size).toBe(keys.length);

@@ -1,5 +1,8 @@
 /** 스킬 주제 분류 — name+description 키워드 규칙.
- *  workmateboard v2/features/skills/topics.ts 이식(verbatim). */
+ *  workmateboard v2/features/skills/topics.ts 이식 후 agentcenter 아틀라스
+ *  (5×5 고정 격자)에 맞춰 24개 주제 + 기타 = 25칸으로 세분화했다.
+ *  배열 순서가 곧 아틀라스 배치 순서다 — 5개씩 5행(보안/개발/AI/지식/운영).
+ *  첫 매칭 우선이므로 구체 주제를 앞에, 일반 주제를 뒤에 둔다. */
 
 /* ---------------- 주제 분류 ---------------- */
 
@@ -12,71 +15,164 @@ interface TopicDef {
 }
 
 export const TOPICS: TopicDef[] = [
+  // ---- 1행: 보안·신뢰 ----
   {
     key: "security",
     ko: "보안",
     en: "Security",
-    kw: ["보안", "취약점", "security", "pentest", "redteam", "red-team", "red team", "burp", "bugcrowd", "hunt", "owasp", "cve", "exploit", "apk", "android"],
+    kw: ["보안", "취약점", "security", "pentest", "redteam", "red-team", "red team", "burp", "bugcrowd", "hackerone", "hunt", "owasp", "cve", "exploit", "xss", "sqli", "ssrf", "injection", "csrf", "malware", "reverse engineering"],
   },
+  {
+    key: "supplychain",
+    ko: "공급망",
+    en: "Supply chain",
+    kw: ["공급망", "supply chain", "supplychain", "typosquat", "dependency confusion", "sbom", "provenance", "slsa", "signature", "서명", "license", "라이선스", "package registry", "pip-audit", "npm audit", "취약 의존성"],
+  },
+  {
+    key: "identity",
+    ko: "인증·권한",
+    en: "Identity",
+    kw: ["인증", "auth", "oauth", "oidc", "saml", "jwt", "sso", "mfa", "2fa", "session", "세션", "rbac", "abac", "acl", "keycloak", "okta", "entra", "로그인", "권한"],
+  },
+  {
+    key: "network",
+    ko: "네트워크",
+    en: "Network",
+    kw: ["네트워크", "dns", "tcp", "udp", "tls", "ssl", "http", "grpc", "websocket", "proxy", "cdn", "bgp", "vpn", "firewall", "방화벽", "packet", "패킷", "로드밸런서", "nginx", "caddy"],
+  },
+  {
+    key: "cloudsec",
+    ko: "클라우드 보안",
+    en: "Cloud security",
+    kw: ["iam", "kms", "secrets", "시크릿", "vault", "hardening", "misconfig", "설정 오류", "imds", "metadata service", "bucket", "s3", "security group", "보안 그룹", "최소 권한"],
+  },
+
+  // ---- 2행: 개발·품질 ----
+  {
+    key: "backend",
+    ko: "백엔드",
+    en: "Backend",
+    kw: ["backend", "백엔드", "api", "rest", "graphql", "fastapi", "django", "flask", "express", "nestjs", "spring", "rails", "laravel", "microservice", "마이크로서비스", "queue", "celery", "worker", "서버", "postgres", "mysql", "sqlite", "redis", "mongo", "migration", "마이그레이션", "orm", "database", "데이터베이스", "트랜잭션", "인덱스"],
+  },
+  {
+    key: "frontend",
+    ko: "프런트엔드",
+    en: "Frontend",
+    kw: ["frontend", "프런트", "react", "next.js", "nextjs", "vue", "nuxt", "svelte", "angular", "css", "tailwind", "html", "dom", "브라우저", "browser", "a11y", "접근성", "spa", "ssr", "storybook", "웹"],
+  },
+  {
+    key: "runtime",
+    ko: "언어·런타임",
+    en: "Language runtime",
+    kw: ["python", "rust", "golang", "java", "kotlin", "swift", "typescript", "javascript", "perl", "php", "ruby", "f#", "c#", "wasm", "컴파일", "concurrency", "async", "coroutine", "메모리 관리", "runtime", "런타임", "deno", "bun"],
+  },
+  {
+    key: "testing",
+    ko: "테스트",
+    en: "Testing",
+    kw: ["test", "테스트", "pytest", "vitest", "jest", "playwright", "cypress", "e2e", "coverage", "tdd", "fuzz", "property-based", "mock", "fixture", "회귀"],
+  },
+  {
+    key: "debugging",
+    ko: "디버그",
+    en: "Debugging",
+    kw: ["debug", "디버그", "breakpoint", "dap", "profiler", "profiling", "trace", "스택트레이스", "repro", "bisect", "gdb", "lldb", "valgrind", "sanitizer"],
+  },
+
+  // ---- 3행: AI·에이전트 ----
+  {
+    key: "agent",
+    ko: "에이전트",
+    en: "Agents",
+    kw: ["에이전트", "agent", "harness", "autonomous", "loop", "planner", "subagent", "swarm", "mcp", "computer use", "tool use", "오케스트레이션", "orchestration"],
+  },
+  {
+    key: "prompt",
+    ko: "프롬프트·맥락",
+    en: "Prompt & context",
+    kw: ["prompt", "프롬프트", "context", "컨텍스트", "compaction", "instruction", "few-shot", "chain-of-thought", "system prompt", "토큰 예산", "token budget"],
+  },
+  {
+    key: "retrieval",
+    ko: "검색·기억",
+    en: "Retrieval & memory",
+    kw: ["rag", "retrieval", "임베딩", "embedding", "vector", "벡터", "semantic search", "memory", "메모리", "recall", "knowledge base", "지식 베이스", "rerank", "graphrag", "chunk"],
+  },
+  {
+    key: "evals",
+    ko: "평가·관측",
+    en: "Evals & observability",
+    kw: ["eval", "평가", "benchmark", "벤치마크", "observability", "관측", "telemetry", "tracing", "latency", "지연", "token usage"],
+  },
+  {
+    key: "model",
+    ko: "모델·추론",
+    en: "Models & inference",
+    kw: ["모델", "model", "llm", "gpt", "claude", "gemini", "inference", "추론", "fine-tune", "파인튜닝", "quantization", "serving", "ollama", "vllm", "머신러닝", "딥러닝", "transformer"],
+  },
+
+  // ---- 4행: 지식·콘텐츠 ----
   {
     key: "spec",
-    ko: "스펙",
-    en: "Spec Kit",
-    kw: ["speckit", "spec-kit", "specify", "spec kit"],
-  },
-  {
-    key: "cloud",
-    ko: "클라우드",
-    en: "Cloud",
-    kw: ["cloud", "aws", "gcp", "azure", "vercel", "render", "deploy", "배포", "vps", "kubernetes", "k8s", "docker", "infra", "terraform", "iam"],
-  },
-  {
-    key: "web",
-    ko: "웹",
-    en: "Web",
-    kw: ["웹", "web", "frontend", "프론트", "ui/ux", "ux", "디자인", "design", "css", "tailwind", "react", "html", "웹사이트"],
+    ko: "기획·명세",
+    en: "Spec & planning",
+    kw: ["speckit", "spec-kit", "spec kit", "specify", "명세", "기획", "prd", "roadmap", "요구사항", "user story", "acceptance criteria", "rfc"],
   },
   {
     key: "writing",
     ko: "글쓰기",
     en: "Writing",
-    kw: ["글쓰기", "article", "beautiful", "report", "essay", "writing", "번역", "블로그", "리포트"],
+    kw: ["글쓰기", "writing", "article", "blog", "essay", "report", "리포트", "번역", "humanize", "copywriting", "카피", "뉴스레터", "newsletter"],
   },
   {
-    key: "automation",
-    ko: "자동화",
-    en: "Automation",
-    kw: ["자동화", "routine", "cron", "schedule", "스케줄", "automate", "workflow"],
+    key: "docs",
+    ko: "문서·위키",
+    en: "Docs & wiki",
+    kw: ["docs", "문서", "wiki", "위키", "adr", "changelog", "readme", "runbook", "문서화", "매뉴얼", "manual"],
   },
+  {
+    key: "research",
+    ko: "연구·분석",
+    en: "Research",
+    kw: ["research", "연구", "논문", "paper", "literature", "survey", "due diligence", "market", "경쟁사", "osint", "리서치"],
+  },
+  {
+    key: "design",
+    ko: "디자인·경험",
+    en: "Design & UX",
+    kw: ["디자인", "design", "ux", "ui", "figma", "typography", "타이포", "layout", "레이아웃", "color", "색상", "animation", "애니메이션", "mockup", "와이어프레임"],
+  },
+
+  // ---- 5행: 인프라·운영 ----
   {
     key: "data",
     ko: "데이터",
     en: "Data",
-    kw: ["데이터", "data", "분석", "chart", "그래프", "visualization", "metric", "sql"],
+    kw: ["데이터", "data", "sql", "etl", "pipeline", "warehouse", "spark", "pandas", "dataframe", "analytics", "시각화", "chart", "대시보드", "dashboard", "metric", "kpi", "통계"],
   },
   {
-    key: "mobile",
-    ko: "모바일",
-    en: "Mobile",
-    kw: ["android", "apk", "ios", "mobile", "adb", "emulator", "모바일"],
+    key: "cloud",
+    ko: "클라우드·배포",
+    en: "Cloud & deploy",
+    kw: ["cloud", "aws", "gcp", "azure", "vercel", "netlify", "render", "deploy", "배포", "vps", "terraform", "iac", "serverless", "heroku", "fly.io", "docker", "kubernetes", "k8s", "helm", "container", "컨테이너", "compose", "argo", "istio"],
+  },
+  {
+    key: "automation",
+    ko: "자동화·CI",
+    en: "Automation & CI",
+    kw: ["자동화", "automation", "ci", "cd", "github actions", "cron", "schedule", "스케줄", "workflow", "워크플로", "webhook", "hook", "task runner", "n8n", "zapier"],
   },
   {
     key: "devtools",
-    ko: "개발도구",
+    ko: "개발 도구",
     en: "DevTools",
-    // "cli"/"test" 단독은 paperclip·latest 등에 오탐 — 구체 키워드만 사용
-    kw: ["git", "github", "debug", "디버그", "command line", "terminal", "터미널", "lint", "빌드", "개발도구", "vscode", "code review", "pytest", "unittest"],
-  },
-  {
-    key: "agent",
-    ko: "에이전트",
-    en: "Agent",
-    kw: ["에이전트", "agent", "paperclip", "coding", "assistant", "어시스턴트"],
+    kw: ["git", "github", "gitlab", "cli", "terminal", "터미널", "shell", "bash", "zsh", "lint", "eslint", "ruff", "build", "빌드", "vscode", "editor", "code review", "shellcheck", "pre-commit", "husky"],
   },
 ];
 
 export const OTHER_TOPIC = "other";
-export const TOPIC_COUNT = TOPICS.length + 1; // + other
+/** 아틀라스 25칸 = 24개 주제 + 기타. */
+export const TOPIC_COUNT = TOPICS.length + 1;
 
 /** name + description의 키워드 규칙으로 주제를 분류. 첫 매칭 우선, 없으면 "other".
  *  짧은 ASCII 키워드(≤4자)는 단어 경계 매칭 — "git"이 digital/legitimate에 오탐하지 않도록. */
