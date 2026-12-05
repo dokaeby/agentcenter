@@ -326,6 +326,25 @@ def test_providers_view(api_env) -> None:
         assert r2.json()["providers"] == []
 
 
+def test_providers_view_hides_retired(api_env) -> None:
+    """카탈로그에서 제거된 프로바이더의 잔여 스냅샷은 뷰에서 제외된다."""
+    store, app = api_env
+    oid, mid, cid, cred, token = _seed(store)
+    _seed_price_table(store)
+    retired = ["windsurf", "ollama", "kilo", "kiro", "claude@old"]
+    snaps = [_snapshot()] + [
+        _snapshot(instance=p, provider=p, state="idle", windows=[])
+        for p in retired
+    ]
+    with TestClient(app) as c:
+        r = _post(c, cred, _report_body(snapshots=snaps))
+        assert r.status_code == 200, r.text
+        body = c.get(f"{BASE}/providers", headers=_cookie(token)).json()
+        instances = {p["instance"] for p in body["providers"]}
+        # claude@old는 base claude라 retired가 아니다 — profiles는 base로 판정.
+        assert instances == {"claude", "claude@old"}
+
+
 def test_tokens_view(api_env) -> None:
     store, app = api_env
     oid, _, cid, cred, token = _seed(store)

@@ -184,11 +184,6 @@ _PROVIDER_CATALOG: tuple[ProviderSpec, ...] = (
         billing_url="https://cursor.com/dashboard?tab=billing",
     ),
     _s(
-        "kiro", "Kiro", "Kr", "#7C3AED", ProviderCategory.EDITOR, _SCREEN,
-        _d("kiro", "kiro-cli", apps=("Kiro.app",), paths=(".kiro",)),
-        billing_url="https://app.kiro.dev/account/usage",
-    ),
-    _s(
         "warp", "Warp", "W", "#01A4FF", ProviderCategory.EDITOR, _SCREEN,
         _d(apps=("Warp.app",), paths=(".warp",)),
         billing_url="https://app.warp.dev/settings/billing",

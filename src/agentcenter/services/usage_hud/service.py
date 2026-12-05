@@ -937,6 +937,8 @@ def _merged_accounts_for_connector(
         if info is None:
             continue
         instance = str(row.get("provider_instance") or "")
+        if cat.is_retired(instance):
+            continue
         reading = screens.get(instance) or screens.get(cat.base_id(instance))
         screen_merge(info, reading)
         out.append((instance, info))
@@ -949,6 +951,8 @@ def _evaluate_alerts(store: Any, organization_id: str, connector_id: str, *, now
     by_instance = {str(r.get("provider_instance") or ""): r for r in rows}
     readings: list[QuotaReading] = []
     for instance, row in by_instance.items():
+        if cat.is_retired(instance):
+            continue
         _ws, stale = decode_snapshot(row)
         if stale:
             continue
@@ -1025,8 +1029,14 @@ def _narrate(
     def load(row: dict[str, Any]) -> ProviderSnapshot:
         return _decorate_windows(store, organization_id, _snapshot_obj(row), connector_id, now=now)
 
-    new_snaps = [load(r) for r in new_rows.values() if r is not None]
-    prev_snaps = {i: load(r) for i, r in prev_map.items() if r is not None}
+    new_snaps = [
+        load(r) for i, r in new_rows.items() if r is not None and not cat.is_retired(i)
+    ]
+    prev_snaps = {
+        i: load(r)
+        for i, r in prev_map.items()
+        if r is not None and not cat.is_retired(i)
+    }
 
     online = [s for s in new_snaps if s.windows]
     name_of = lambda s: s.info.name  # noqa: E731
@@ -1164,6 +1174,8 @@ def _accounts_by_instance(store: Any, organization_id: str) -> dict[str, tuple[s
     latest: dict[str, tuple[str, dict[str, Any]]] = {}
     for row in store.list_usage_accounts(organization_id):
         inst = str(row.get("provider_instance") or "")
+        if cat.is_retired(inst):
+            continue
         cur = latest.get(inst)
         if cur is None or str(row.get("updated_at") or "") >= str(cur[1].get("updated_at") or ""):
             latest[inst] = (str(row.get("connector_id") or ""), row)
@@ -1654,7 +1666,10 @@ def build_providers_view(
     """GET /usage/hud/providers — 스냅샷+forecast+sparkline+health+group+monthly."""
     now = now or _now()
     prefs = get_prefs(store, organization_id, user_id)
-    rows = store.list_usage_snapshots(organization_id)
+    rows = [
+        r for r in store.list_usage_snapshots(organization_id)
+        if not cat.is_retired(str(r.get("provider_instance") or ""))
+    ]
     if machine_id:
         rows = [r for r in rows if str(r.get("machine_id") or "") == machine_id]
     accounts = _accounts_by_instance(store, organization_id)
@@ -1879,7 +1894,10 @@ def _monthly_sums_for_org(store: Any, organization_id: str) -> dict[str, float]:
     """pricedIDs 로직으로 월 구독 합계 — accounts 뷰와 devstats ROI 공용."""
     accounts = _accounts_by_instance(store, organization_id)
     # pricedIDs는 "providers on screen" 기준 — 스냅샷이 있는 instance만.
-    rows = store.list_usage_snapshots(organization_id)
+    rows = [
+        r for r in store.list_usage_snapshots(organization_id)
+        if not cat.is_retired(str(r.get("provider_instance") or ""))
+    ]
     # prefs는 user 스코프 — 합계는 org 공통 값이라 hidden 미적용(전원 합계).
     providers = [
         {
@@ -1990,11 +2008,14 @@ def build_alerts_view(store: Any, *, organization_id: str, limit: int = 50) -> d
                 }
             )
         else:
+            provider_instance = str(r.get("provider_instance") or "")
+            if cat.is_retired(provider_instance):
+                continue
             alerts.append(
                 {
                     "id": str(r.get("id") or ""),
                     "kind": alerts_mod.api_kind(kind),
-                    "provider": str(r.get("provider_instance") or "") or None,
+                    "provider": provider_instance or None,
                     "window": str(r.get("window_label") or "") or None,
                     "title": str(r.get("title") or ""),
                     "body": str(r.get("body") or ""),
@@ -2014,7 +2035,7 @@ def build_status_view(store: Any, *, organization_id: str) -> dict[str, Any]:
     seen: set[str] = set()
     for r in rows:
         inst = str(r.get("provider_instance") or "")
-        if not inst or inst in seen:
+        if not inst or inst in seen or cat.is_retired(inst):
             continue
         seen.add(inst)
         h = health_for_provider(store, inst)

@@ -79,7 +79,6 @@ SOURCES: dict[str, LogoSource] = {
     "mistral": LogoSource(page="https://mistral.ai"),
     "deepseek": LogoSource(page="https://www.deepseek.com"),
     # 카탈로그 확장분
-    "kiro": LogoSource(page="https://kiro.dev"),
     "warp": LogoSource(page="https://warp.dev"),
     "jetbrains": LogoSource(page="https://www.jetbrains.com"),
     "zed": LogoSource(page="https://zed.dev"),

@@ -165,16 +165,6 @@ _SPECS: tuple[tuple[str, str, str, str, str, frozenset[str], StatusRef | None, s
         "https://cursor.com/dashboard?tab=billing",
     ),
     (
-        "kiro",
-        "Kiro",
-        "Kr",
-        "#7C3AED",
-        "editor",
-        frozenset({BILLING_SCREEN}),
-        None,
-        "https://app.kiro.dev/account/usage",
-    ),
-    (
         "warp",
         "Warp",
         "W",
@@ -337,6 +327,17 @@ BY_ID: dict[str, ProviderSpec] = _build()
 
 # ProviderInfo.lookup의 생성 팔레트 — Swift와 동일 순서.
 _GENERATED_PALETTE = ("#F59E0B", "#22D3EE", "#A3E635", "#F472B6", "#60A5FA", "#C084FC")
+
+
+# 카탈로그에서 제거된 프로바이더 — 과거 리포트가 남긴 스냅샷/계정 행이
+# 조회 뷰에 계속 표시되지 않도록 한다. 커스텀 providers.json 프로바이더는
+# 이 목록에 없으므로 영향 없음.
+RETIRED_BASES = frozenset({"windsurf", "ollama", "kilo", "kiro"})
+
+
+def is_retired(provider_id: str) -> bool:
+    """instance/id의 base가 제거된 프로바이더인지."""
+    return base_id(provider_id).lower() in RETIRED_BASES
 
 
 def base_id(provider_id: str) -> str:

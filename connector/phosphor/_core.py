@@ -667,18 +667,6 @@ _FALLBACK_CATALOG: tuple[ProviderSpec, ...] = (
         billing_url="https://cursor.com/dashboard?tab=billing",
     ),
     _spec(
-        "kiro",
-        "Kiro",
-        "Kr",
-        "#7C3AED",
-        _PC.EDITOR,
-        _SCREEN,
-        ("kiro", "kiro-cli"),
-        apps=("Kiro.app",),
-        paths=(".kiro",),
-        billing_url="https://app.kiro.dev/account/usage",
-    ),
-    _spec(
         "warp",
         "Warp",
         "W",
