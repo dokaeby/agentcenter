@@ -2,76 +2,63 @@ import type { Agent, Run } from "../api/metrics";
 import { labelMap, t } from "../i18n";
 import { Icon } from "./icons";
 
-/** 한 화면에 그릴 최대 노드 수 — 나머지는 캡션에 +N으로 표시. */
-export const SWARM_MAX_NODES = 6;
-const CENTER = { x: 241, y: 117 };
-const RADIUS = { x: 170, y: 92 };
-
-/** n개 노드를 중심 둘레에 고르게 배치 — 순수 계산(테스트 대상). */
-export function swarmLayout(count: number): { x: number; y: number }[] {
-  return Array.from({ length: Math.max(0, count) }, (_, i) => {
-    const angle = -Math.PI / 2 + (i * 2 * Math.PI) / count;
-    return {
-      x: CENTER.x + RADIUS.x * Math.cos(angle),
-      y: CENTER.y + RADIUS.y * Math.sin(angle),
-    };
-  });
-}
+// [x, y, w, 고유명, 라벨 키, 톤, 아이콘] — 실제 에이전트가 있으면 이 슬롯에
+// 이름·상태를 채우고, 없으면 단계 자리로 남긴다(레이아웃 원복).
+const nodes = [
+  { x: 53, y: 10, w: 116, name: "Planner", detailKey: "swarm.node1", tone: "purple", icon: "search" },
+  { x: 247, y: 10, w: 110, name: "Research", detailKey: "swarm.node2", tone: "blue", icon: "search" },
+  { x: 375, y: 36, w: 98, name: "Coder", detailKey: "swarm.node3", tone: "amber", icon: "code" },
+  { x: 375, y: 119, w: 103, name: "Tester", detailKey: "swarm.node4", tone: "green", icon: "ring" },
+  { x: 309, y: 186, w: 119, name: "Security", detailKey: "swarm.node5", tone: "purple", icon: "shield" },
+  { x: 162, y: 186, w: 113, name: "Reviewer", detailKey: "swarm.node6", tone: "purple", icon: "check" },
+  { x: 12, y: 186, w: 121, name: "Tool / MCP", detailKey: "swarm.node7", tone: "blue", icon: "layers" },
+] as const;
+const edges = [
+  "M105 108H145", "M193 64Q188 43 171 34", "M230 64Q233 44 247 34",
+  "M277 96C340 101 319 61 371 56", "M278 113C342 110 328 140 371 139",
+  "M266 136Q319 148 326 182", "M213 155V182", "M156 136Q90 145 81 181",
+  "M424 80V115",
+];
 
 const statusLabels: Record<string, string> = labelMap(
   ["running", "planning", "waiting", "idle", "online", "offline", "stale", "unregistered"] as const,
   "agentStatus",
 );
 
-function agentName(agent: Agent): string {
+function slotLabel(agent: Agent): string {
   const name = agent.display_name || agent.client_name || agent.id;
-  return name.length > 10 ? `${name.slice(0, 9)}…` : name;
+  return name.length > 12 ? `${name.slice(0, 11)}…` : name;
 }
 
-function agentTone(agent: Agent): string {
-  if (agent.connection_state !== "online") return "";
-  if (agent.reported_work_status === "waiting" || agent.reported_work_status === "planning") return "amber";
-  return "green";
-}
-
-/** 에이전트 스웜 — 실제 관측된 에이전트만 노드로 그린다.
- *  예전의 Planner/Research/Coder/Tester/Security 고정 토폴로지는 실제
- *  실행 데이터가 아니어서 제거했다. 엣지는 "에이전트 → 관제센터" 연결
- *  상태(connection_state)를 나타낸다. */
-export default function SwarmGraph({ agents, run, hasMore = false }: { agents: Agent[]; run?: Run; hasMore?: boolean }) {
-  const nodes = agents.slice(0, SWARM_MAX_NODES);
-  const points = swarmLayout(nodes.length);
-  // 첫 페이지만 받았으면 전체 수를 단정하지 않고 "N+"로 표시한다.
-  const extra = hasMore ? 0 : agents.length - nodes.length;
+export default function SwarmGraph({ agents, run }: { agents: Agent[]; run?: Run }) {
   return <div className="swarm-wrap">
     <svg className="swarm-svg topology" viewBox="0 0 482 235" role="img"
       aria-label={t("swarm.ariaReal")}>
-      {points.map((p, i) => nodes[i].connection_state === "online"
-        ? <line key={`e${i}`} className="swarm-edge" x1={CENTER.x} y1={CENTER.y} x2={p.x} y2={p.y} />
-        : null)}
+      <defs><marker id="arrowhead" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto-start-reverse">
+        <path d="M0 0L6 3 0 6Z" fill="#00d9ed" />
+      </marker></defs>
+      {edges.map((edge) => <path key={edge} className="swarm-edge" d={edge} markerEnd="url(#arrowhead)" />)}
+      <g className="swarm-node green"><rect x="4" y="90" width="99" height="33" rx="9" /><text x="31" y="111">{t("swarm.userRequest")}</text>
+        <g transform="translate(11 97)"><Icon name="user" size={18} /></g></g>
+      {nodes.map((node, index) => {
+        const agent = agents[index];
+        const tone = agent ? (agent.connection_state === "online" ? "green" : "") : node.tone;
+        const name = agent ? slotLabel(agent) : node.name;
+        const detail = agent
+          ? statusLabels[agent.reported_work_status ?? agent.connection_state] ?? agent.connection_state
+          : t("swarm.unobserved");
+        return <g key={node.name} className={`swarm-node ${tone}`} transform={`translate(${node.x} ${node.y})`}>
+          <rect width={node.w} height="38" rx="10" />
+          <g transform="translate(11 8)"><Icon name={node.icon} size={22} /></g>
+          <text x="43" y="15">{name}</text><text className="node-detail" x="41" y="30">{detail}</text>
+        </g>;
+      })}
       <g className="swarm-center">
-        <ellipse cx={CENTER.x} cy={CENTER.y} rx="64" ry="45" />
-        <g transform={`translate(${CENTER.x - 18} ${CENTER.y - 36})`}><Icon name="robot" size={36} /></g>
-        <text x={CENTER.x} y={CENTER.y + 10} textAnchor="middle">{t("swarm.center")}</text>
-        <text x={CENTER.x} y={CENTER.y + 26} textAnchor="middle">{t("swarm.agentCount", { n: hasMore ? `${agents.length}+` : agents.length })}</text>
+        <ellipse cx="211" cy="109" rx="64" ry="45" />
+        <g transform="translate(193 73)"><Icon name="robot" size={36} /></g>
+        <text x="211" y="119" textAnchor="middle">Main Agent</text><text x="211" y="135" textAnchor="middle">(Orchestrator)</text>
       </g>
-      {nodes.length === 0
-        ? <text x={CENTER.x} y={CENTER.y + 70} textAnchor="middle" className="node-detail">{t("swarm.noAgents")}</text>
-        : nodes.map((agent, i) => {
-          const p = points[i];
-          const status = agent.connection_state === "online" && agent.reported_work_status
-            ? agent.reported_work_status : agent.connection_state;
-          return <g key={agent.id} className={`swarm-node ${agentTone(agent)}`} transform={`translate(${p.x - 55} ${p.y - 19})`}>
-            <rect width="110" height="38" rx="10" />
-            <g transform="translate(9 8)"><Icon name="robot" size={22} /></g>
-            <text className="node-name" x="33" y="15">{agentName(agent)}</text>
-            <text className="node-detail" x="35" y="30">{statusLabels[status] ?? status}</text>
-          </g>;
-        })}
     </svg>
-    <p className="graph-caption">
-      {t("swarm.caption")}{run ? t("swarm.recentRun", { id: run.client_name || run.external_run_id || run.id }) : t("swarm.noRun")}
-      {extra > 0 ? ` · ${t("swarm.moreAgents", { n: extra })}` : ""}
-    </p>
+    <p className="graph-caption">{t("swarm.caption")}{run ? t("swarm.recentRun", { id: run.client_name || run.external_run_id || run.id }) : t("swarm.noRun")}</p>
   </div>;
 }

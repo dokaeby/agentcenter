@@ -130,7 +130,7 @@ export default function App() {
             </section>
             <section className="panel swarm-panel">
               <header className="panel-head"><h2>{t("dash.swarmTitle")} (Agent Swarm) <small>{t("dash.swarmSub")}</small></h2></header>
-              <SwarmGraph agents={agents} run={current} hasMore={Boolean(data.agents.data?.next_cursor)} />
+              <SwarmGraph agents={agents} run={current} />
             </section>
             <WorkTable rows={work} hasMore={Boolean(data.runs.data?.next_cursor)} />
             <StalePanel />
