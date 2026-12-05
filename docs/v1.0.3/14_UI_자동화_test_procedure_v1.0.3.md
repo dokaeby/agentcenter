@@ -6,7 +6,7 @@
 | 기준일 | 2026-12-06 |
 | 제품 | agentcenter |
 | 문서 상태 | AS-BUILT — 대상 UI 구현됐으나 브라우저 자동화 절차 미수행 |
-| 테스트 상태 | UI-001~UI-020 전부 **미실행**. vitest(model.test.ts 223건)는 있으나 e2e runner·테스트 코드·`tests/ui/` 없음 |
+| 테스트 상태 | UI-001~UI-020 전부 **미실행**. vitest(model.test.ts 269건)는 있으나 e2e runner·테스트 코드·`tests/ui/` 없음 |
 
 ## 1. 목적과 준비
 
@@ -15,7 +15,7 @@ SSE 클라이언트(`web/src/hooks/useEventStream.ts`)·API 훅(`web/src/api/hoo
 페이지별 `features/<name>/{api,model,Page}.tsx` 구조가 존재한다.
 
 v1.0.3에서 `web/package.json`에 `test: vitest run`이 추가돼
-`src/features/*/model.test.ts` 10개 파일 223건이 순수 로직을 검증한다
+`src/features/*/model.test.ts` 12개 파일 269건이 순수 로직을 검증한다
 (`cd web && npm test`, `npm run typecheck`, `npm run build`도 사용 가능).
 그러나 Playwright·Cypress 등 **브라우저** 자동화 러너와 e2e 테스트 파일은 없다.
 
@@ -36,7 +36,7 @@ v1.0.3에서 `web/package.json`에 `test: vitest run`이 추가돼
 4. 식별자 — 접근성 역할·텍스트 기반 조회를 우선하고, 필요 시 컴포넌트에 `data-testid`를 추가한다.
    v1.0.0이 상정한 testid(operation-state, events-resync 등)는 현재 `web/src`에 없으므로
    구현 시 추가하고 화면설계서와 정렬한다.
-5. 언어 상태 — `i18n.ts`의 localStorage `agentcenter-lang`(ko/en)를 fixture로 고정해
+5. 언어 상태 — `i18n/` 모듈의 localStorage `agentcenter-lang`(ko/en)를 fixture로 고정해
    시간 표기(`fmtTime`/`fmtClock`의 로컬 타임존+지역 약칭)와 UI 문구를 결정적으로 만든다.
 
 ## 2. 공통 실행 순서 (미수행 — 도입 후 적용)
@@ -164,5 +164,5 @@ v1.0.3 기준 수동 에이전트 등록 화면은 미구현이므로 케이스 
 - 재검증: 결함 수정 후 해당 ID와 연결된 UI 회귀 + 관련 IT(IT-017~019 등) 회귀를 우선 수행한다.
   `web`의 model.ts 변경 시 `npm test`(vitest) 회귀를 함께 수행한다.
 - 정리 실패: 임시 fixture·브라우저 프로필 잔여와 수동 확인 필요 사항을 기록한다.
-- 현재 결과: 전 케이스 미실행, 브라우저 runner 미구축. vitest 223건은 순수 로직 계층으로
+- 현재 결과: 전 케이스 미실행, 브라우저 runner 미구축. vitest 269건은 순수 로직 계층으로
   본 문서 판정과 별도 집계한다. 재개 조건은 §1의 준비물 충족.

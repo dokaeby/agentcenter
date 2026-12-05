@@ -154,4 +154,4 @@ manifest/hash 대조·삭제표식 반영·키 회전·과거 권한 재생 차�
   통과 분모에서 제외해 전체 완료처럼 보고하지 않는다.
 - 재검증: 결함 수정 후 해당 파일 우선 → `tests/integration`+`tests/contract` 회귀 → ruff/mypy.
 - 현재 결과: integration 159 + contract 41 통과(architecture 1 별도). IT-022 미실행, IT-023 전체 절차 blocked,
-  브라우저 UI 자동화 전체 미실행(vitest model 계층 223건은 `web`에서 별도 실행).
+  브라우저 UI 자동화 전체 미실행(vitest model 계층 269건은 `web`에서 별도 실행).

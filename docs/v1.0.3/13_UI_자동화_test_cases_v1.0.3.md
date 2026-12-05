@@ -6,16 +6,16 @@
 | 기준일 | 2026-12-06 |
 | 제품 | agentcenter |
 | 문서 상태 | AS-BUILT — 대상 UI(`web/`)는 11개 뷰로 확장됐으나 브라우저 자동화 테스트 미구축 |
-| 테스트 상태 | UI-001~UI-020 전부 **미실행**. `web/`에는 vitest 러너가 있으나 `features/*/model.test.ts` 순수 로직 223건만 커버 — 컴포넌트 렌더링·네트워크·SSE 브라우저 검증은 없다. e2e runner·`tests/ui/` 디렉터리 없음 |
+| 테스트 상태 | UI-001~UI-020 전부 **미실행**. `web/`에는 vitest 러너가 있으나 `features/*/model.test.ts` 순수 로직 269건만 커버 — 컴포넌트 렌더링·네트워크·SSE 브라우저 검증은 없다. e2e runner·`tests/ui/` 디렉터리 없음 |
 
 ## 1. 범위와 판정
 
 대상은 `web/`의 React+TypeScript SPA(Vite)다. v1.0.1 대비 화면이 대폭 확장됐다 —
 사이드바 4그룹(관제센터 / 실행 관측·실행 내역·세션·실행 분석 / 운영 관리·승인 센터·
 변경 운영·인프라·활동 로그 / 자산·분석·토큰 사용량·스킬 매니저·Skill Radar)과
-헤더 EN/KO 언어 토글(`i18n.ts`, localStorage `agentcenter-lang`)이 추가됐다(18 문서 참조).
+헤더 EN/KO 언어 토글(`i18n/` 모듈, localStorage `agentcenter-lang`)이 추가됐다(18 문서 참조).
 
-v1.0.3에서 `web`에 vitest가 도입돼 `features/*/model.test.ts` 10개 파일 223건이
+v1.0.3에서 `web`에 vitest가 도입돼 `features/*/model.test.ts` 12개 파일 269건이
 표시 포맷·집계·분류의 순수 로직을 검증한다(`cd web && npm test`). 그러나
 Playwright/Cypress 등 브라우저 자동화 러너와 e2e 테스트 코드는 없어
 아래 UI-001~UI-020은 전부 **미실행**이다. vitest model 통과를 브라우저 자동화 통과로
@@ -61,7 +61,7 @@ Playwright/Cypress 등 브라우저 자동화 러너와 e2e 테스트 코드는 
 - 전제: 영문·중문·한국어·부분 번역 응답.
 - 입력·절차: 언어 전환·원문 링크·코드 복사.
 - 기대결과·증거: 명령·경로·모델ID 보존; 출처·버전·해시·불완전 표시.
-  v1.0.3 비고: UI 언어 토글(EN/KO)은 표시 로케일(`i18n.ts`)이며 README 번역 언어와 별개다 —
+  v1.0.3 비고: UI 언어 토글(EN/KO)은 표시 로케일(`i18n/` 모듈)이며 README 번역 언어와 별개다 —
   혼동하지 않도록 검증 시 구분한다.
 
 ### UI-006 위험과 검사 한계
@@ -181,6 +181,6 @@ Playwright/Cypress 등 브라우저 자동화 러너와 e2e 테스트 코드는 
 실행일·구현 commit·환경·fixture 버전·실행자·실제 결과·증거 경로·결함 ID는 아직 없다.
 미실행을 통과로 집계하지 않으며 blocked는 차단 원인과 재개 조건을 별도 기록한다.
 분석 모델 응답은 결정적 정책 검증의 대체 증거가 아니다.
-vitest `model.test.ts` 통과(223건)는 순수 로직 검증이며 본 문서의 UI-001~020 판정과 무관하다.
+vitest `model.test.ts` 통과(269건)는 순수 로직 검증이며 본 문서의 UI-001~020 판정과 무관하다.
 재개 조건: 브라우저 자동화 runner 선정(후보: Playwright)·테스트 배치·
 모형 API/스트림 서버 구성 — 14 문서 §1 참조.

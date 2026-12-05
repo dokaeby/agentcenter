@@ -54,7 +54,7 @@ v1.0.3에서 조직 설치 키(`/install-keys`, enroll 폴백)가 §2에 추가�
 | POST | `/connector-enrollments` 발급 | operator+ | `{machine_id?}` → 201 `{enrollment_id, machine_id\|null, token, expires_at}`. `machine_id` 생략 시 **미바인딩 토큰** — enroll 시 `machine{name,os}`로 머신 자동 생성(spec 009 self-enroll). 토큰 원문은 응답 1회만, DB는 SHA-256 해시. 10분 만료 |
 | POST | `/connectors/enroll` | 등록 토큰·설치 키(자체 인증) | `{token, machine?:{name,os}}` → 201 `{connector_id, machine_id, organization_id, credential, recovery_epoch}`. 토큰 원자 1회 소비. **`token`이 유효한 일회용 토큰이 아니면 조직 설치 키(`acik_`)로 폴백** — 유효하면 미바인딩과 동일하게 `machine{name,os}`로 머신 자동 생성, `connectors.install_key_id`에 키 id 기록. 미바인딩 토큰/설치 키는 `machine.name`(1~128자)·`machine.os`(≤64자) 필수 — 누락 시 422 `validation_failed`; 바인딩 토큰은 `machine` 무시. 실패한 시도만 IP당 30회/분 rate limit(429 `too_many_attempts`) — 유효 키의 정상 등록은 카운트되지 않음 |
 | POST | `/install-keys` | operator+ | `{label?, ttl_days?, max_uses?}` → 201 `{install_key_id, label, key, expires_at, max_uses, created_at}`. `key`는 `acik_`+token_urlsafe(32) 평문 — **응답 1회만**, DB는 SHA-256 해시. `ttl_days` 생략/null=무기한(상한 3650일), `max_uses` 생략/null=무제한(상한 100000), bool·float·문자열은 422 |
-| GET | `/install-keys` | viewer+ | → `{items[]}` — key_hash 제외 목록(`id,label,created_by,created_at,expires_at,revoked_at,last_used_at,use_count,max_uses`) |
+| GET | `/install-keys` | operator+ | → `{items[]}` — key_hash 제외 목록(`id,label,created_by,created_at,expires_at,revoked_at,last_used_at,use_count,max_uses`) |
 | POST | `/install-keys/{key_id}/revoke` | operator+ | 키 폐기 → `{install_key}`. 이후 enroll은 401. 타 조직/미존재 404 |
 | POST | `/connectors/{connector_id}/revoke` | operator+ + Idempotency-Key | credential 철회 → `{connector_id, revoked, revoked_at}`. 재호출 200 수렴 |
 

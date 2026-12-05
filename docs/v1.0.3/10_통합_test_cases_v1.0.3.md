@@ -122,7 +122,7 @@ v1.0.3에서 `tests/architecture/test_layering.py`(계층 경계 1건)가 전체
 - 증거: `tests/integration/test_observability.py::test_events_stream_resume_and_expiry`,
   `tests/unit/test_observability_connection_sse.py`. 정상 cursor 재개·만료 410 후 snapshot 재동기화.
   클라이언트 측 재개 로직은 `web/src/hooks/useEventStream.ts`(브라우저 자동화 미실행 — 13/14 문서 §4 참조).
-  v1.0.3에서 해당 로직의 순수 부분은 `web/src/features/*/model.test.ts`(vitest 223건)가 커버한다.
+  v1.0.3에서 해당 로직의 순수 부분은 `web/src/features/*/model.test.ts`(vitest 269건)가 커버한다.
 
 ### IT-019 모델·사용량 근거
 - 요구: AC-OBS-01; 심각도: P1; 상태: **통과**.
@@ -181,4 +181,4 @@ v1.0.3에서 `tests/architecture/test_layering.py`(계층 경계 1건)가 전체
   `specs/003-change-operations/gate-review.md`, `specs/004-conflict-merge/G4_EVIDENCE.md`,
   `docs/ops/test-results.md`.
 - 미실행·blocked: IT-022(실 플랫폼 옵트인 미승인), IT-023 전체 절차(전용 PG 미확보),
-  브라우저 UI 자동화 전체(UI-001~020, 13/14 문서 — vitest model 단위 테스트 223건은 별도 계층).
+  브라우저 UI 자동화 전체(UI-001~020, 13/14 문서 — vitest model 단위 테스트 269건은 별도 계층).

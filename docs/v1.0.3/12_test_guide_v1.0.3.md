@@ -6,7 +6,7 @@
 | 기준일 | 2026-12-06 |
 | 제품 | agentcenter |
 | 문서 상태 | AS-BUILT — 실제 테스트 구조·실행 명령·검증 상태 반영 |
-| 테스트 상태 | 백엔드 1382건 통과(2026-12-06 실측), Rust 수집기 cargo test 115건 통과, 웹 vitest 223건 통과, ruff·mypy·tsc·vite build clean. 브라우저 UI 자동화 미구축 |
+| 테스트 상태 | 백엔드 1382건 통과(2026-12-06 실측), Rust 수집기 cargo test 115건 통과, 웹 vitest 313건 통과, ruff·mypy·tsc·vite build clean. 브라우저 UI 자동화 미구축 |
 
 ## 1. 현재 상태와 적용 범위
 
@@ -17,7 +17,7 @@
 
 프런트엔드는 `web/`의 React+TypeScript SPA(Vite)로, `web/package.json`에
 `dev`/`build`/`preview`/`typecheck`/`test`(vitest run) 스크립트가 있다.
-vitest는 `src/features/*/model.test.ts` 10개 파일의 순수 로직(포맷·집계·분류)을 검증한다 —
+vitest는 `src/**/*.test.ts` 20개 파일을 검증한다 — 그중 `src/features/*/model.test.ts` 12개 파일(269건)이 표시 포맷·집계·분류 순수 로직이고, 나머지는 API 훅·지표 헬퍼 등이다.
 컴포넌트 렌더링·네트워크·브라우저 동작은 커버하지 않는다.
 
 ## 2. 문서와 책임
@@ -30,7 +30,7 @@ vitest는 `src/features/*/model.test.ts` 10개 파일의 순수 로직(포맷·�
 | 계층 경계 | `tests/architecture/` | 1 | 통과 | store/services/workers 역참조 금지 AST 검사 (spec 008) |
 | 스모크·저장소 | `tests/test_*.py` | 19 | 통과 | 앱 조합·보안 기본·Store 계층 |
 | Rust 수집기 | `v2/collector/` (cargo) | 115 | 통과 | ac-* 크레이트 스냅샷 diff·파서·네트워크·상태·스킬 pathjail |
-| 웹 모델 단위 | `web/src/features/*/model.test.ts` | 223 (10 파일) | 통과 | 표시 포맷·집계·분류 순수 로직 (vitest) |
+| 웹 단위 | `web/src/**/*.test.ts` | 313 (20 파일, 그중 model.test.ts 269/12) | 통과 | 표시 포맷·집계·분류·API 훅 순수 로직 (vitest) |
 | UI 브라우저 자동화 | (없음) | 0 | 미구축 | 행동·표시 계약 — 13/14 설계만 존재 |
 
 개발자는 fixture와 테스트를 작성하고, 검증자는 pytest/vitest 출력·게이트 문서의 증거로 판정한다.
@@ -80,7 +80,7 @@ uv run --python 3.12 --extra dev mypy src/agentcenter
 
 # 웹 (web/ 디렉터리에서)
 cd web
-npm test            # vitest run — features/*/model.test.ts 223건
+npm test            # vitest run — 전체 313건(20 파일)
 npm run typecheck   # tsc --noEmit
 npm run build       # tsc --noEmit && vite build → dist/
 
@@ -93,7 +93,7 @@ cargo check --target x86_64-pc-windows-gnu   # Windows 타겟 정적 검증
 ```
 
 실측(2026-12-06): pytest 1382 passed / ruff All checks passed /
-mypy no issues / vitest 223 passed(10 files, ~0.2s) /
+mypy no issues / vitest 313 passed(20 files, ~0.3s) /
 `npx tsc --noEmit` clean / `npx vite build` 성공(dist 약 362KB JS) /
 cargo test 115 passed.
 
