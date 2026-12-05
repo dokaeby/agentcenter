@@ -29,6 +29,11 @@ from ..pagination import parse_limit as _parse_limit
 # equality 필터 — 값이 비어 있으면 조건을 추가하지 않는다.
 _EQUALITY_FILTERS = ("actor_type", "actor_id", "action", "decision", "request_id", "operation_id")
 
+# 대량 발생하는 커넥터 수집·heartbeat 감사 — 감사 로그의 상당 부분을
+# 차지해 관리자 결정·보안 사건이 묻힌다. include_noise=0 요청 시에만
+# 제외한다(기본은 전체 조회 — 기존 API 계약 유지).
+NOISE_ACTIONS = ("observability_heartbeat", "observability_events_batch")
+
 
 def _audit_json(row: dict[str, Any]) -> dict[str, Any]:
     raw = row.get("redacted_details")
@@ -62,6 +67,7 @@ def _query_audit_logs(
     machine_id: str = "",
     cursor: tuple[str, str] | None,
     limit: int,
+    include_noise: bool = True,
 ) -> list[dict[str, Any]]:
     """필터된 감사 로그 keyset 조회 — store.list_audit_logs는 조직+cursor만
     지원하므로 도메인 필터는 여기서 SQL을 구성한다. 모든 값은 `?` 바인딩 —
@@ -90,6 +96,9 @@ def _query_audit_logs(
             conds.append("machine_id=?")
             params.append(machine_id)
         sql += " AND " + " AND ".join(conds) + ")"
+    if not include_noise:
+        sql += " AND action NOT IN (" + ",".join("?" for _ in NOISE_ACTIONS) + ")"
+        params.extend(NOISE_ACTIONS)
     if cursor is not None:
         ts, rid = cursor
         sql += " AND (recorded_at < ? OR (recorded_at = ? AND id < ?))"
@@ -117,6 +126,11 @@ def register(app: FastAPI, ctx: Any) -> None:
         filters = {col: (request.query_params.get(col) or "") for col in _EQUALITY_FILTERS}
         project_id = (request.query_params.get("project_id") or "").strip()
         machine_id = (request.query_params.get("machine_id") or "").strip()
+        # include_noise=0/false/no → 수집·heartbeat 노이즈 제외.
+        # 미지정·기타 값은 전체 조회(기본 동작 불변).
+        include_noise = (
+            request.query_params.get("include_noise") or ""
+        ).strip().lower() not in ("0", "false", "no")
         rows = _query_audit_logs(
             store,
             scope.org_id,
@@ -125,6 +139,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             machine_id=machine_id,
             cursor=cursor,
             limit=limit,
+            include_noise=include_noise,
         )
         nc = next_cursor(
             rows,

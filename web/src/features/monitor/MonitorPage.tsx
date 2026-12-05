@@ -100,6 +100,15 @@ export default function MonitorPage() {
         <small className="usage-since">
           {t("monitor.summaryNote", { period: periodLabel })}
         </small>
+        {runs.data?.meta && (
+          <small className="usage-since">
+            {t("runs.collectMeta", {
+              shown: runs.data.meta.shown,
+              total: runs.data.meta.total,
+              last: fmtTime(runs.data.meta.last_observed_at),
+            })}
+          </small>
+        )}
       </div>
 
       {bootLoading ? (
@@ -245,7 +254,9 @@ export default function MonitorPage() {
                           <td>{model}</td>
                           <td className="num">{agg.total}</td>
                           <td className="num">
-                            {agg.terminal > 0 ? `${((agg.completed / agg.terminal) * 100).toFixed(1)}%` : "–"}
+                            {pct(agg.completed, agg.reported)}
+                            {" "}
+                            <small>{t("monitor.reportedOf", { n: agg.reported, total: agg.total })}</small>
                           </td>
                           <td className="num">{agg.failed}</td>
                           <td style={{ whiteSpace: "nowrap" }}>{fmtTime(agg.lastSeen)}</td>

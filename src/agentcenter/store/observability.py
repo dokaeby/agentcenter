@@ -478,6 +478,68 @@ class ObservabilityStoreMixin:
 
     # ---- runs ----
 
+    @staticmethod
+    def _run_filters(
+        sql: str,
+        params: list[Any],
+        *,
+        session_id: str = "",
+        project_id: str = "",
+        machine_id: str = "",
+        status: str = "",
+        model: str = "",
+        observed_from: str = "",
+        observed_to: str = "",
+        statuses: tuple[str, ...] = (),
+        observed_before: str = "",
+        exclude_session_ended: bool = False,
+    ) -> str:
+        """runs 목록/통계 공통 필터 — list_runs와 run_stats가 공유한다."""
+        if session_id:
+            sql += " AND r.session_id=?"
+            params.append(session_id)
+        if project_id:
+            sql += " AND s.project_id=?"
+            params.append(project_id)
+        if machine_id:
+            sql += " AND a.machine_id=?"
+            params.append(machine_id)
+        if status:
+            sql += " AND r.status=?"
+            params.append(status)
+        if model:
+            sql += " AND (r.requested_model LIKE ? OR r.response_model LIKE ?)"
+            like = f"%{model}%"
+            params += [like, like]
+        if observed_from:
+            sql += " AND r.last_observed_at >= ?"
+            params.append(observed_from)
+        if observed_to:
+            sql += " AND r.last_observed_at <= ?"
+            params.append(observed_to)
+        if statuses:
+            sql += f" AND r.status IN ({','.join('?' * len(statuses))})"
+            params.extend(statuses)
+        if observed_before:
+            # 마지막 활동 = last_observed_at(이벤트 투영마다 갱신), 미기록
+            # 행은 updated_at으로 폴백 — 빈 문자열은 어떤 cutoff보다 작아
+            # COALESCE로 반드시 폴백하게 한다.
+            sql += (
+                " AND COALESCE(NULLIF(r.last_observed_at,''), r.updated_at) < ?"
+            )
+            params.append(observed_before)
+        if exclude_session_ended:
+            # 세션이 종료된 run은 "정체"가 아니라 수명 종료된 것이다.
+            # (session_ended는 run 상태를 바꾸지 않으므로 status만으로는 제외 불가)
+            sql += " AND (s.ended_at IS NULL OR s.ended_at = '')"
+        return sql
+
+    _RUN_JOINS = (
+        " FROM runs r"
+        " JOIN agent_sessions s ON s.id = r.session_id"
+        " JOIN agents a ON a.id = s.agent_id"
+    )
+
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         r = self._conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
         return dict(r) if r else None
@@ -619,47 +681,43 @@ class ObservabilityStoreMixin:
         model: str = "",
         observed_from: str = "",
         observed_to: str = "",
+        statuses: tuple[str, ...] = (),
+        observed_before: str = "",
+        exclude_session_ended: bool = False,
         limit: int = 50,
         cursor: tuple[str, str] | None = None,
     ) -> list[dict[str, Any]]:
         """Run 목록 — last_observed_at,id DESC keyset 페이지.
 
         cursor는 라우터가 (last_observed_at,id) 2파트로 디코드해 넘긴다.
-        machine_id/project_id 필터는 agent_sessions·agents 조인으로 적용."""
+        machine_id/project_id 필터는 agent_sessions·agents 조인으로 적용.
+        statuses는 status 단일값 필터와 별개의 IN 목록(정체 큐 등 복수 상태
+        선택용), observed_before는 마지막 활동 시각 상한(ISO 문자열 비교)이다."""
         n = _clamp_limit(limit, default=50, maximum=1000)
         sql = (
             "SELECT r.*, s.external_session_id AS session_external_id,"
             " s.project_id AS session_project_id,"
+            " s.ended_at AS session_ended_at,"
             " a.id AS agent_id, a.machine_id AS agent_machine_id,"
             " a.client_name AS agent_client_name"
-            " FROM runs r"
-            " JOIN agent_sessions s ON s.id = r.session_id"
-            " JOIN agents a ON a.id = s.agent_id"
-            " WHERE r.organization_id=?"
+            + self._RUN_JOINS
+            + " WHERE r.organization_id=?"
         )
         params: list[Any] = [organization_id]
-        if session_id:
-            sql += " AND r.session_id=?"
-            params.append(session_id)
-        if project_id:
-            sql += " AND s.project_id=?"
-            params.append(project_id)
-        if machine_id:
-            sql += " AND a.machine_id=?"
-            params.append(machine_id)
-        if status:
-            sql += " AND r.status=?"
-            params.append(status)
-        if model:
-            sql += " AND (r.requested_model LIKE ? OR r.response_model LIKE ?)"
-            like = f"%{model}%"
-            params += [like, like]
-        if observed_from:
-            sql += " AND r.last_observed_at >= ?"
-            params.append(observed_from)
-        if observed_to:
-            sql += " AND r.last_observed_at <= ?"
-            params.append(observed_to)
+        sql = self._run_filters(
+            sql,
+            params,
+            session_id=session_id,
+            project_id=project_id,
+            machine_id=machine_id,
+            status=status,
+            model=model,
+            observed_from=observed_from,
+            observed_to=observed_to,
+            statuses=statuses,
+            observed_before=observed_before,
+            exclude_session_ended=exclude_session_ended,
+        )
         if cursor is not None:
             ts, rid = cursor
             sql += " AND (r.last_observed_at < ? OR (r.last_observed_at = ? AND r.id < ?))"
@@ -668,6 +726,52 @@ class ObservabilityStoreMixin:
         params.append(n + 1)
         rows = self._conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows[:n]]
+
+    def run_stats(
+        self,
+        organization_id: str,
+        *,
+        session_id: str = "",
+        project_id: str = "",
+        machine_id: str = "",
+        status: str = "",
+        model: str = "",
+        observed_from: str = "",
+        observed_to: str = "",
+        statuses: tuple[str, ...] = (),
+        observed_before: str = "",
+        exclude_session_ended: bool = False,
+    ) -> dict[str, Any]:
+        """runs 집계 메타 — 필터 조건 전체의 총 건수와 마지막 관측 시각.
+
+        커서·limit과 무관하게 같은 필터의 전체 규모를 돌려준다 —
+        목록 API의 meta.total/last_observed_at 용도."""
+        sql = (
+            "SELECT COUNT(*) AS total, MAX(r.last_observed_at) AS last_observed_at"
+            + self._RUN_JOINS
+            + " WHERE r.organization_id=?"
+        )
+        params: list[Any] = [organization_id]
+        sql = self._run_filters(
+            sql,
+            params,
+            session_id=session_id,
+            project_id=project_id,
+            machine_id=machine_id,
+            status=status,
+            model=model,
+            observed_from=observed_from,
+            observed_to=observed_to,
+            statuses=statuses,
+            observed_before=observed_before,
+            exclude_session_ended=exclude_session_ended,
+        )
+        row = self._conn.execute(sql, params).fetchone()
+        r = dict(row) if row else {}
+        return {
+            "total": int(r.get("total") or 0),
+            "last_observed_at": r.get("last_observed_at"),
+        }
 
     # ---- events ----
 
@@ -813,6 +917,42 @@ class ObservabilityStoreMixin:
         params.append(n + 1)
         rows = self._conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows[:n]]
+
+    def event_stats(
+        self,
+        organization_id: str,
+        *,
+        run_id: str = "",
+        machine_id: str = "",
+        type: str = "",  # noqa: A002
+        session_id: str = "",
+        resolved_run_id: str = "",
+    ) -> dict[str, Any]:
+        """events 집계 메타 — 필터 조건 전체의 총 건수와 마지막 수신 시각.
+
+        커서·limit과 무관 — 목록 API의 meta.total/last_received_at 용도."""
+        sql = (
+            "SELECT COUNT(*) AS total, MAX(e.received_at) AS last_received_at"
+            " FROM events e"
+            " LEFT JOIN connectors c ON c.id = e.connector_id"
+            " WHERE e.organization_id=?"
+        )
+        params: list[Any] = [organization_id]
+        sql = self._event_filters(
+            sql,
+            params,
+            run_id=run_id,
+            machine_id=machine_id,
+            type=type,
+            session_id=session_id,
+            resolved_run_id=resolved_run_id,
+        )
+        row = self._conn.execute(sql, params).fetchone()
+        r = dict(row) if row else {}
+        return {
+            "total": int(r.get("total") or 0),
+            "last_received_at": r.get("last_received_at"),
+        }
 
     def min_receive_cursor(self, organization_id: str) -> int | None:
         """조직의 보존 이벤트 최소 receive_cursor — SSE 410 판정 기준."""

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { EventView } from "../../api/types";
-import { fmtCost, payloadSummary, pick, pickRaw, pickTime, sortHistory } from "./model";
+import { fmtCost, parseRunFromHash, payloadSummary, pick, pickRaw, pickTime, runHref, sortHistory } from "./model";
 
 function event(overrides: Partial<EventView>): EventView {
   return {
@@ -149,5 +149,38 @@ describe("sortHistory", () => {
     expect(sortHistory([])).toEqual([]);
     const single = [event({ receive_cursor: 5 })];
     expect(sortHistory(single).map((e) => e.receive_cursor)).toEqual([5]);
+  });
+});
+
+describe("runHref", () => {
+  it("builds the #runs?run= deep link with encoded ids", () => {
+    expect(runHref("run-1")).toBe("#runs?run=run-1");
+    expect(runHref("a/b c")).toBe("#runs?run=a%2Fb%20c");
+  });
+
+  it("round-trips through parseRunFromHash", () => {
+    expect(parseRunFromHash(runHref("run-1"))).toBe("run-1");
+    expect(parseRunFromHash(runHref("a/b c"))).toBe("a/b c");
+  });
+});
+
+describe("parseRunFromHash", () => {
+  it("returns the run id for #runs?run=<id>", () => {
+    expect(parseRunFromHash("#runs?run=abc")).toBe("abc");
+    expect(parseRunFromHash("runs?run=abc")).toBe("abc");
+    expect(parseRunFromHash("#runs?status=running&run=abc")).toBe("abc");
+  });
+
+  it("returns null when there is no run param", () => {
+    expect(parseRunFromHash("#runs")).toBeNull();
+    expect(parseRunFromHash("#runs?run=")).toBeNull();
+    expect(parseRunFromHash("#runs?status=running")).toBeNull();
+    expect(parseRunFromHash("")).toBeNull();
+    expect(parseRunFromHash("#")).toBeNull();
+  });
+
+  it("ignores run params on other views", () => {
+    expect(parseRunFromHash("#usage?run=abc")).toBeNull();
+    expect(parseRunFromHash("#runswrong?run=abc")).toBeNull();
   });
 });

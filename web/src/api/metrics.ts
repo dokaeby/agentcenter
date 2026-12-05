@@ -1,7 +1,15 @@
 import { useApi } from "./hooks";
 import { useEventStream, type ObservabilityEvent } from "../hooks/useEventStream";
 
-export interface Page<T> { items: T[]; next_cursor: string | null }
+/** 목록 응답의 수집 메타 — 서버는 runs/events만 내려준다(다른 목록은 없음). */
+export interface PageMeta {
+  total: number;
+  shown: number;
+  limit: number;
+  last_observed_at?: string | null;
+  last_received_at?: string | null;
+}
+export interface Page<T> { items: T[]; next_cursor: string | null; meta?: PageMeta }
 export interface Agent {
   id: string;
   display_name: string;
@@ -22,10 +30,38 @@ export interface Run {
   created_at: string;
   updated_at: string;
   last_observed_at: string | null;
+  /** 연결된 세션의 ended_at — run 상태와 별개로 세션 종료 여부를 보여준다. */
+  session_ended_at?: string | null;
 }
 
 export const terminal = new Set(["completed", "failed", "cancelled"]);
 export const active = new Set(["running", "waiting_input", "waiting_approval"]);
+
+export interface SuccessStats {
+  /** completed / (completed + failed). 결과 보고가 없으면 null(null≠0). */
+  success: number | null;
+  reported: number;
+  total: number;
+  cancelled: number;
+  /** 세션은 종료됐지만 run 상태는 terminal이 아닌 건 — 결과 미보고. */
+  sessionEndedOpen: number;
+}
+
+/** 성공률은 "결과가 보고된 run"(completed/failed)만 분모로 센다.
+ *  cancelled와 세션 종료 후 미보고 run은 성공/실패 데이터가 아니므로
+ *  분모에서 빼되 별도 커버리지로 노출한다. complete=false면(페이지가
+ *  잘렸으면) 분모가 전체가 아니므로 비율을 내지 않는다. */
+export function successStats(runs: Run[], complete: boolean): SuccessStats {
+  const reported = runs.filter((run) => run.status === "completed" || run.status === "failed");
+  const completed = reported.filter((run) => run.status === "completed").length;
+  return {
+    success: complete && reported.length > 0 ? completed / reported.length : null,
+    reported: reported.length,
+    total: runs.length,
+    cancelled: runs.filter((run) => run.status === "cancelled").length,
+    sessionEndedOpen: runs.filter((run) => run.session_ended_at && !terminal.has(run.status)).length,
+  };
+}
 
 export function useDashboardMetrics(live: boolean, hours: number, enabled = true) {
   const poll = live ? 15000 : false;

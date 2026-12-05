@@ -7,6 +7,7 @@ usage + 이벤트 이력. 다른 조직 리소스는 404(존재 비공개).
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -27,6 +28,16 @@ from ...pagination import (
     query_param as _q,
 )
 from ._common import _event_view, _run_view
+
+# 정체 작업 큐(?stale=1) 판정 — "단순 경과 시간"이 아니라 마지막 활동 시각
+# (runs.last_observed_at, 상태 무관 모든 투영 이벤트마다 갱신) 기준 무활동
+# 시간만 본다. runs/agent_sessions에는 예상 소요 시간 필드가 없고, ops
+# approvals는 run이 아닌 operation 도메인이라 run↔승인 조인이 불가하다 —
+# 대신 waiting_input/waiting_approval 상태 자체가 "명시적 대기"라 정상
+# 대기로 보고 정체 대상에서 제외한다(승인 대기 run은 status가 곧 승인
+# 링크다). terminal(completed/failed/cancelled)도 당연히 제외.
+STALE_RUN_INACTIVE_MINUTES = 30
+STALE_RUN_STATUSES = ("unknown", "idle", "queued", "running")
 
 
 def register(app: FastAPI, ctx: Any) -> None:
@@ -55,6 +66,17 @@ def register(app: FastAPI, ctx: Any) -> None:
         model = _q(request, "model")
         observed_from = _q(request, "from", 64)
         observed_to = _q(request, "to", 64)
+        stale = _q(request, "stale", 8)
+        stale_statuses: tuple[str, ...] = ()
+        stale_before = ""
+        exclude_session_ended = False
+        if stale in ("1", "true"):
+            stale_statuses = STALE_RUN_STATUSES
+            stale_before = (
+                datetime.now(UTC) - timedelta(minutes=STALE_RUN_INACTIVE_MINUTES)
+            ).isoformat()
+            # session_ended는 run.status를 바꾸지 않으므로 별도 제외 필요.
+            exclude_session_ended = True
 
         # session_id 필터: 내부 id 또는 외부 session id 모두 허용.
         internal_session_id = ""
@@ -81,6 +103,9 @@ def register(app: FastAPI, ctx: Any) -> None:
             model=model,
             observed_from=observed_from,
             observed_to=observed_to,
+            statuses=stale_statuses,
+            observed_before=stale_before,
+            exclude_session_ended=exclude_session_ended,
             limit=limit + 1,
             cursor=cursor,
         )
@@ -89,7 +114,32 @@ def register(app: FastAPI, ctx: Any) -> None:
             limit,
             key=lambda r: (str(r.get("last_observed_at") or ""), str(r.get("id") or "")),
         )
-        return {"items": [_run_view(r) for r in rows[:limit]], "next_cursor": nc}
+        # 수집 메타 — 커서·limit과 무관한 필터 전체 규모. 클라이언트가
+        # "표시 N건 / 전체 M건"과 마지막 관측 시각을 함께 보여 신뢰도를
+        # 표현할 수 있게 한다(실행 분석·세션 상세 공용).
+        stats = store.run_stats(
+            scope.org_id,
+            session_id=internal_session_id,
+            project_id=project_id,
+            machine_id=machine_id,
+            status=status,
+            model=model,
+            observed_from=observed_from,
+            observed_to=observed_to,
+            statuses=stale_statuses,
+            observed_before=stale_before,
+            exclude_session_ended=exclude_session_ended,
+        )
+        return {
+            "items": [_run_view(r) for r in rows[:limit]],
+            "next_cursor": nc,
+            "meta": {
+                "total": stats["total"],
+                "shown": min(len(rows), limit),
+                "limit": limit,
+                "last_observed_at": stats["last_observed_at"],
+            },
+        }
 
     @app.get("/api/v1/runs/{run_id}")
     def get_run(request: Request, run_id: str) -> Any:
@@ -105,6 +155,7 @@ def register(app: FastAPI, ctx: Any) -> None:
         joined = store._conn.execute(
             "SELECT r.*, s.external_session_id AS session_external_id,"
             " s.project_id AS session_project_id,"
+            " s.ended_at AS session_ended_at,"
             " a.id AS agent_id, a.machine_id AS agent_machine_id,"
             " a.client_name AS agent_client_name"
             " FROM runs r"

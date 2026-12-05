@@ -14,6 +14,7 @@ emits:
   (미해결 interactive tool_use(AskUserQuestion/ExitPlanMode)가 있으면
   waiting_input — 일반 tool_use 미해결은 running/idle)
 - usage_reported — 세션별 누적 토큰이 증가했을 때 델타만 전송
+- run_step — transcript tail의 tool_use/tool_result 쌍(최대 100개)
 
 실행::
 
@@ -36,8 +37,10 @@ import logging
 import os
 import sys
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 if __package__ in (None, ""):
     # `python connector/claude_code_collector.py` 직접 실행 대비 — 리포 루트를
@@ -50,6 +53,7 @@ from connector.collector_common import (
     SessionSnapshot,
     _alive,
     _base_status,
+    _blocks,
     _clip,
     _env_float,
     _env_int,
@@ -69,6 +73,12 @@ logger = logging.getLogger("agentcenter.claude_code_collector")
 
 _CLAUDE_HEAD_BYTES = 128 * 1024
 _CLAUDE_TAIL_BYTES = 512 * 1024
+
+# 한 사이클에서 파싱할 최대 tool_use/tool_result 쌍 — 큰 transcript의
+# 앞부분을 전부 파싱하지 않기 위한 상한(가장 최근 것만).
+_CLAUDE_STEP_LIMIT = 100
+# 파일 본문을 그대로 반환하는 tool의 결과 첫 줄은 요약으로 남기지 않는다.
+_CLAUDE_STEP_SUMMARY_SKIP = frozenset({"read", "notebookread"})
 
 
 # ---------------------------------------------------------------------------
@@ -129,6 +139,125 @@ def _claude_tokens(entries: Iterable[dict]) -> tuple[int | None, int | None]:
         tout += o or 0
         seen = True
     return (tin, tout) if seen else (None, None)
+
+
+def _step_text(content: object) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(
+            b.get("text")
+            for b in content
+            if isinstance(b, dict) and isinstance(b.get("text"), str)
+        )
+    if isinstance(content, dict) and isinstance(content.get("text"), str):
+        return content["text"]
+    return ""
+
+
+def _first_line(text: str) -> str:
+    for line in text.splitlines():
+        if line.strip():
+            return line.strip()
+    return ""
+
+
+def _parse_iso(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value.strip() or len(value) > 64:
+        return None
+    try:
+        return datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _claude_steps(entries: Iterable[dict]) -> list[dict]:
+    """assistant tool_use ↔ user tool_result를 id로 매칭해 run_step payload 생성.
+
+    스캔 범위(entries) 안에서만 매칭한다 — 파일 앞부분이 윈도우 밖이면
+    그 tool_use의 결과를 못 찾아 조용히 빠진다(부분 관측). 결과가 아직
+    도착하지 않은 tool_use는 '완료'로 주장하지 않고 생략한다."""
+    uses: list[dict] = []
+    results: dict[str, dict] = {}
+    seen: dict[str, int] = {}
+    for e in entries:
+        if e.get("isSidechain"):
+            continue
+        etype = e.get("type")
+        raw_msg = e.get("message")
+        msg = raw_msg if isinstance(raw_msg, dict) else {}
+        content = msg.get("content")
+        ts = e.get("timestamp")
+        ts = ts if isinstance(ts, str) else None
+        if etype == "assistant":
+            for b in _blocks(content):
+                if b.get("type") != "tool_use":
+                    continue
+                name = _clip(str(b.get("name") or "tool"), 200)
+                attempt = seen.get(name, 0)
+                seen[name] = attempt + 1
+                tid = b.get("id")
+                key = (
+                    _clip(tid, 200)
+                    if isinstance(tid, str) and tid.strip()
+                    else _clip(f"{name}:{attempt}", 200)
+                )
+                uses.append({"key": key, "name": name, "attempt": attempt, "ts": ts})
+        elif etype == "user":
+            for b in _blocks(content):
+                if b.get("type") != "tool_result":
+                    continue
+                rid = b.get("tool_use_id")
+                if isinstance(rid, str) and rid:
+                    results[rid] = {
+                        "ts": ts,
+                        "content": b.get("content"),
+                        "is_error": bool(b.get("is_error")),
+                    }
+
+    steps: list[dict] = []
+    for u in uses[-_CLAUDE_STEP_LIMIT:]:
+        r = results.get(u["key"])
+        if r is None:
+            continue
+        start_raw, end_raw = u["ts"], r["ts"]
+        start_dt, end_dt = _parse_iso(start_raw), _parse_iso(end_raw)
+        duration: int | None = None
+        if start_dt is not None and end_dt is not None:
+            try:
+                ms = int((end_dt - start_dt).total_seconds() * 1000)
+            except TypeError:  # naive/aware 혼합
+                ms = -1
+            if ms >= 0:
+                duration = ms
+        first = _clip(_first_line(_step_text(r["content"])), 300)
+        failed = r["is_error"]
+        steps.append(
+            {
+                "step_key": u["key"],
+                "name": u["name"],
+                "kind": "tool",
+                "status": "failed" if failed else "completed",
+                "started_at": start_raw if start_dt is not None else None,
+                "ended_at": end_raw if end_dt is not None else None,
+                "duration_ms": duration,
+                "attempt": u["attempt"],
+                "error": (first or None) if failed else None,
+                "result_summary": (
+                    None
+                    if failed or u["name"].lower() in _CLAUDE_STEP_SUMMARY_SKIP
+                    else (_clip(first, 200) or None)
+                ),
+            }
+        )
+    return steps
+
+
+@dataclass
+class _ClaudeSnapshot(SessionSnapshot):
+    """스캔 스냅샷 + 이번 윈도우에서 파싱한 run_step 목록."""
+
+    steps: list[dict] = field(default_factory=list)
 
 
 # usage 누적합은 파일 전체를 봐야 정확하다 — 크기 상한을 두면 상한을
@@ -257,8 +386,13 @@ def scan_claude(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessi
             logger.debug("claude token scan failed %s: %s", path, e)
 
         status = "decision" if decision else _base_status(mtime, now)
+        try:
+            steps = _claude_steps(entries)
+        except Exception as e:  # step 파싱 실패는 조용히 생략 — 기존 동작 불변
+            logger.debug("claude step scan failed %s: %s", path, e)
+            steps = []
         states.append(
-            SessionSnapshot(
+            _ClaudeSnapshot(
                 session_key=path.stem,
                 project=project,
                 title=title,
@@ -271,6 +405,7 @@ def scan_claude(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessi
                 path=str(path),
                 requests=requests or None,
                 tool_calls=tool_calls or None,
+                steps=steps,
             )
         )
 
@@ -318,6 +453,27 @@ def scan_claude(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessi
 # ---------------------------------------------------------------------------
 
 
+class _StepPassthroughAdapter(ClaudeCodeAdapter):
+    """run_step 레코드의 계약 payload를 그대로 통과시킨다.
+
+    상위 DevinAdapter는 payload에 화이트리스트 필드만 남기므로 step
+    필드가 전부 사라진다 — 이 kind만 원본 payload를 쓴다."""
+
+    def normalize(self, record: dict[str, Any]) -> dict[str, Any]:
+        event = super().normalize(record)
+        if record.get("kind") == "run_step":
+            event["type"] = "run_step"
+            payload = record.get("payload")
+            # client_name은 다른 이벤트와 동일하게 payload에 넣어야 서버가
+            # connector-agent를 해석한다(_resolve_agent).
+            event["payload"] = (
+                {**payload, "client_name": self.client_name}
+                if isinstance(payload, dict)
+                else {"client_name": self.client_name}
+            )
+        return event
+
+
 class ClaudeCodeCollector(CollectorEngine):
     """scan_claude 결과를 diff해 events/batch로 emit한다."""
 
@@ -327,11 +483,57 @@ class ClaudeCodeCollector(CollectorEngine):
     surface = "claude-code"
     evidence = "claude-code"
     event_prefix = "claude-"
-    session_cls = SessionSnapshot
-    adapter_cls = ClaudeCodeAdapter
+    session_cls = _ClaudeSnapshot
+    adapter_cls = _StepPassthroughAdapter
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._scan_states: list = []
+        self._seen_steps: set[str] = set()
 
     def _scan_sessions(self, now: float) -> list[SessionSnapshot]:
-        return scan_claude(self.data_dir, now, max_sessions=self.max_sessions)
+        states = scan_claude(self.data_dir, now, max_sessions=self.max_sessions)
+        self._scan_states = states
+        return states
+
+    def cycle(self) -> dict[str, int]:
+        counts = super().cycle()
+        counts["steps"] = self._emit_steps()
+        return counts
+
+    def _emit_steps(self) -> int:
+        """스냅샷별 run_step 추가 emit — event_id가 stable이라 재전송은
+        서버 dedupe로 흡수된다. 같은 프로세스 안에서는 seen 집합으로 재전송도
+        막는다."""
+        records: list[dict[str, Any]] = []
+        current: set[str] = set()
+        for st in self._scan_states:
+            for step in getattr(st, "steps", ()):
+                eid = f"step:{st.session_key}:{step['step_key']}"
+                current.add(eid)
+                if eid in self._seen_steps:
+                    continue
+                records.append(
+                    {
+                        "id": eid,
+                        "kind": "run_step",
+                        "occurred_at": step["ended_at"] or step["started_at"] or st.event_at,
+                        "session_id": st.session_key,
+                        "run_id": st.session_key,
+                        "payload": step,
+                    }
+                )
+        if not records:
+            # 윈도우를 벗어난 step id는 버려 집합 크기를 현재 스캔 범위로 제한.
+            self._seen_steps = current
+            return 0
+        events = [self.adapter.normalize(rec) for rec in records]
+        if self.http.post_batch(events) is None:
+            # 전송 실패 — 다음 사이클이 같은 id로 재시도(서버 dedupe 안전).
+            self._seen_steps = current - {rec["id"] for rec in records}
+            return 0
+        self._seen_steps = current
+        return len(records)
 
 
 def main() -> int:

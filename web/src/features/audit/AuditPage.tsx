@@ -40,12 +40,15 @@ export default function AuditPage() {
   const [action, setAction] = useState("");
   const [decision, setDecision] = useState("");
   const [search, setSearch] = useState("");
+  // 기본은 노이즈 제외 — 커넥터 heartbeat·이벤트 수집 감사가 페이지를
+  // 채우지 않도록 서버측 필터로 첫 화면을 관리 결정·보안 사건 위주로 둔다.
+  const [includeNoise, setIncludeNoise] = useState(false);
   const { cursor, canPrev, push, pop, reset } = useCursorStack();
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
 
   const list = useApi<Page<AuditItem>>(
-    auditApi.list({ actorType, action, decision, cursor, refreshTick }),
+    auditApi.list({ actorType, action, decision, cursor, refreshTick, includeNoise }),
     AUDIT_POLL_MS,
   );
 
@@ -133,6 +136,14 @@ export default function AuditPage() {
           <datalist id="audit-decision-suggestions">
             {DECISION_SUGGESTIONS.map((s) => <option key={s} value={s} />)}
           </datalist>
+          <label>
+            <input
+              type="checkbox"
+              checked={includeNoise}
+              onChange={(event) => { setIncludeNoise(event.target.checked); reset(); }}
+            />{" "}
+            {t("audit.includeNoise")}
+          </label>
           <span className="search">
             <input
               value={search}

@@ -98,6 +98,10 @@ def _run_view(run: dict[str, Any]) -> dict[str, Any]:
         "response_model": run.get("response_model"),
         "model_evidence": run.get("model_evidence"),
         "status": run.get("status"),
+        # 세션 수명 종료 시각 — run 상태가 terminal이 아니어도 세션이
+        # 끝났으면 UI가 "세션 종료(결과 미보고)"로 파생 표시할 수 있게
+        # 조인 필드를 그대로 내린다(runs.status enum은 건드리지 않는다).
+        "session_ended_at": run.get("session_ended_at"),
         "last_source_epoch": run.get("last_source_epoch"),
         "last_source_sequence": run.get("last_source_sequence"),
         "last_observed_at": run.get("last_observed_at"),

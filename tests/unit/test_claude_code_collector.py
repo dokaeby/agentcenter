@@ -50,14 +50,17 @@ def _assistant(
     model: str = "claude-x",
     usage: dict | None = None,
     tools: list[str] | None = None,
+    tool_ids: list[str] | None = None,
+    timestamp: str | None = None,
     cwd: str = "/repo/proj",
 ) -> dict:
     content: list[dict] = []
     if text:
         content.append({"type": "text", "text": text})
-    for name in tools or []:
-        content.append({"type": "tool_use", "id": "tu1", "name": name, "input": {}})
-    return {
+    for i, name in enumerate(tools or []):
+        tid = tool_ids[i] if tool_ids else "tu1"
+        content.append({"type": "tool_use", "id": tid, "name": name, "input": {}})
+    e = {
         "type": "assistant",
         "isSidechain": False,
         "cwd": cwd,
@@ -68,17 +71,40 @@ def _assistant(
             "usage": usage or {},
         },
     }
+    if timestamp:
+        e["timestamp"] = timestamp
+    return e
 
 
-def _tool_result() -> dict:
-    return {
+def _tool_result(
+    *,
+    tool_use_id: str = "tu1",
+    content: object = "ok",
+    is_error: bool = False,
+    timestamp: str | None = None,
+) -> dict:
+    e = {
         "type": "user",
         "isSidechain": False,
         "message": {
             "role": "user",
-            "content": [{"type": "tool_result", "tool_use_id": "tu1", "content": "ok"}],
+            "content": [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": tool_use_id,
+                    "content": content,
+                    "is_error": is_error,
+                }
+            ],
         },
     }
+    if timestamp:
+        e["timestamp"] = timestamp
+    return e
+
+
+def _step_events(http_batches: list[list[dict]]) -> list[dict]:
+    return [e for batch in http_batches for e in batch if e["type"] == "run_step"]
 
 
 # ---------------------------------------------------------------------------
@@ -533,3 +559,127 @@ def test_cycle_multiple_sessions_isolated(tmp_path):
     assert sessions == {"a", "b"}
     assert c.state.sessions["a"].seq > 0
     assert c.state.sessions["b"].seq > 0
+
+
+# ---------------------------------------------------------------------------
+# run_step — tool_use/tool_result 파싱
+# ---------------------------------------------------------------------------
+
+T0 = "2026-12-05T10:00:00.000Z"
+T1 = "2026-12-05T10:00:01.500Z"
+
+
+def test_run_step_completed_with_duration(tmp_path):
+    http = FakeHTTP()
+    c, root, _ = _collector(tmp_path, http)
+    _write_jsonl(
+        root,
+        "-repo-proj",
+        "s1",
+        [
+            _user("run it"),
+            _assistant("on it", tools=["Bash"], tool_ids=["tu1"], timestamp=T0),
+            _tool_result(tool_use_id="tu1", content="ok\nsecond line", timestamp=T1),
+        ],
+    )
+    counts = c.cycle()
+    assert counts["steps"] == 1
+    (ev,) = _step_events(http.batches)
+    assert ev["type"] == "run_step"
+    assert ev["session_id"] == "s1" and ev["run_id"] == "s1"
+    assert ev["occurred_at"] == T1
+    p = ev["payload"]
+    assert p["step_key"] == "tu1"
+    assert p["name"] == "Bash"
+    assert p["kind"] == "tool"
+    assert p["status"] == "completed"
+    assert p["started_at"] == T0
+    assert p["ended_at"] == T1
+    assert p["duration_ms"] == 1500
+    assert p["attempt"] == 0
+    assert p["error"] is None
+    assert p["result_summary"] == "ok"
+
+
+def test_run_step_failed_error_clipped(tmp_path):
+    http = FakeHTTP()
+    c, root, _ = _collector(tmp_path, http)
+    _write_jsonl(
+        root,
+        "-repo-proj",
+        "s1",
+        [
+            _user("go"),
+            _assistant("", tools=["Bash"], tool_ids=["tu1"], timestamp=T0),
+            _tool_result(
+                tool_use_id="tu1",
+                content="boom " + "x" * 400,
+                is_error=True,
+                timestamp=T1,
+            ),
+        ],
+    )
+    c.cycle()
+    (ev,) = _step_events(http.batches)
+    p = ev["payload"]
+    assert p["status"] == "failed"
+    assert p["error"].startswith("boom")
+    assert len(p["error"]) <= 300
+    assert p["result_summary"] is None
+
+
+def test_run_step_attempt_per_name(tmp_path):
+    http = FakeHTTP()
+    c, root, _ = _collector(tmp_path, http)
+    _write_jsonl(
+        root,
+        "-repo-proj",
+        "s1",
+        [
+            _user("go"),
+            _assistant("", tools=["Bash", "Read"], tool_ids=["tu1", "tu2"], timestamp=T0),
+            _assistant("", tools=["Bash"], tool_ids=["tu3"], timestamp=T1),
+            _tool_result(tool_use_id="tu1", content="a", timestamp=T1),
+            _tool_result(tool_use_id="tu2", content="b", timestamp=T1),
+            _tool_result(tool_use_id="tu3", content="c", timestamp=T1),
+        ],
+    )
+    c.cycle()
+    got = [(e["payload"]["name"], e["payload"]["attempt"]) for e in _step_events(http.batches)]
+    assert got == [("Bash", 0), ("Read", 0), ("Bash", 1)]
+
+
+def test_run_step_event_id_stable_across_scans(tmp_path):
+    http = FakeHTTP()
+    c, root, _ = _collector(tmp_path, http)
+    _write_jsonl(
+        root,
+        "-repo-proj",
+        "s1",
+        [
+            _user("go"),
+            _assistant("", tools=["Bash"], tool_ids=["tu1"], timestamp=T0),
+            _tool_result(tool_use_id="tu1", content="ok", timestamp=T1),
+        ],
+    )
+    c.cycle()
+    ids = [e["id"] for e in _step_events(http.batches)]
+    assert ids == ["step:s1:tu1"]
+    # 같은 스캔 재실행 — 같은 프로세스에서는 재emit 없음
+    c.cycle()
+    assert [e["id"] for e in _step_events(http.batches)] == ids
+
+    # 새 프로세스(빈 seen 집합)로 재스캔해도 id는 동일 — 서버 dedupe 전제
+    http2 = FakeHTTP()
+    c2 = ClaudeCodeCollector(
+        base_url="http://localhost:9",
+        token="tok",
+        data_dir=root,
+        state_path=tmp_path / "state.json",
+        heartbeat_seconds=3600.0,
+        max_sessions=50,
+        http=http2,
+        clock=lambda: NOW,
+    )
+    c2.cycle()
+    assert [e["id"] for e in _step_events(http2.batches)] == ids

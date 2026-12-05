@@ -38,3 +38,17 @@ export function pickTime(row: Record<string, unknown> | null, key: string): stri
 export function sortHistory(events: EventView[]): EventView[] {
   return [...events].sort((a, b) => a.receive_cursor - b.receive_cursor);
 }
+
+/** 실행 상세 딥링크 — App.tsx의 viewFromHash가 "#runs?run=..."을 허용하는 계약. */
+export function runHref(runId: string): string {
+  return `#runs?run=${encodeURIComponent(runId)}`;
+}
+
+/** location.hash에서 실행 id를 꺼낸다 — "#runs?run=<id>" 외에는 null. */
+export function parseRunFromHash(hash: string): string | null {
+  const raw = hash.startsWith("#") ? hash.slice(1) : hash;
+  const [view, query = ""] = raw.split("?", 2);
+  if (view !== "runs") return null;
+  const runId = new URLSearchParams(query).get("run");
+  return runId ? runId : null;
+}

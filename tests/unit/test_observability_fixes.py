@@ -64,6 +64,36 @@ def test_validate_rejects_bad_occurred_at_and_long_ids() -> None:
     ) is not None
 
 
+def _step(**over: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "step_key": "call-1",
+        "name": "Bash",
+        "status": "completed",
+        "kind": "tool",
+        "duration_ms": 12,
+        "attempt": 0,
+    }
+    payload.update(over)
+    return _item(type="run_step", payload=payload)
+
+
+def test_validate_accepts_run_step_contract() -> None:
+    assert ingestion.validate_event_item(_step(), max_payload_bytes=4096) is None
+
+
+def test_validate_run_step_rejects_bad_shape() -> None:
+    for bad in (
+        _step(status="running"),
+        _step(step_key=""),
+        _step(error="x" * 301),
+        _step(duration_ms=-1),
+        _step(duration_ms=True),
+        _step(attempt=True),
+        _item(type="run_step", payload="not json"),
+    ):
+        assert ingestion.validate_event_item(bad, max_payload_bytes=4096) is not None
+
+
 # ---------------- payload_hash 정규화 ----------------
 
 

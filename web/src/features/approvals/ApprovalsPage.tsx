@@ -10,6 +10,7 @@ import type {
 } from "../../api/types";
 import { DECISION_LABELS, fmtTime, shortHash } from "../../components/common";
 import { t } from "../../i18n";
+import { runHref } from "../runs/model";
 import {
   approvalsApi,
   APPROVALS_POLL_MS,
@@ -128,7 +129,9 @@ export default function ApprovalsPage() {
                 {runItems.map((run) => (
                   <tr key={run.id}>
                     <td title={run.id}>
-                      {run.external_run_id || run.id}
+                      <a href={runHref(run.id)} title={t("approvals.runOpen")}>
+                        {run.external_run_id || run.id}
+                      </a>
                     </td>
                     <td title={run.session_external_id || run.session_id || ""}>
                       {run.session_external_id || run.session_id || "–"}

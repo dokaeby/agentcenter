@@ -1,11 +1,13 @@
 import { useApi } from "../../api/hooks";
 import { useState } from "react";
-import { fmtTokens } from "../../components/common";
+import { fmtTime, fmtTokens } from "../../components/common";
 import { LineChart, Donut, StackedBars } from "../../components/charts";
 import { Icon } from "../../components/icons";
 import { t } from "../../i18n";
-import { usageApi, USAGE_POLL_MS, type UsageSummary } from "./api";
+import { usageApi, USAGE_POLL_MS, type UsageDay, type UsageSummary } from "./api";
 import HudPage from "./hud/HudPage";
+import { hudApi, type HudTokensResponse } from "./hud/api";
+import { fmtUsd } from "./hud/model";
 import {
   dailyChart,
   donutSegments,
@@ -24,6 +26,13 @@ export default function UsagePage() {
     tab === "aggregate" ? usageApi.summary(days) : null,
     USAGE_POLL_MS,
   );
+  // 비용 폴백용 — usage_records.estimated_cost는 보고한 실행만 채워져
+  // '–'로 나오는 경우가 많다. HUD 토큰 뷰는 서버 가격표로 USD를 계산하므로
+  // 같은 기간의 대체 수치를 여기서 함께 가져온다(쿼터 화면과 동일 출처).
+  const hudTokens = useApi<HudTokensResponse>(
+    tab === "aggregate" ? hudApi.tokens(days) : null,
+    USAGE_POLL_MS,
+  );
 
   if (status === 401 || status === 403) {
     return (
@@ -37,6 +46,33 @@ export default function UsagePage() {
   }
 
   const totals = data?.totals;
+  // 일별 HUD 비용 — cost_usd가 기록된 행만 합산한다(null은 미가격이지
+  // 0원이 아니므로 0으로 합산하면 "$0.00"으로 오표시된다).
+  const hudCostByDay = new Map<string, number>();
+  for (const d of hudTokens.data?.daily ?? []) {
+    if (d.cost_usd == null) continue;
+    const v = Number(d.cost_usd);
+    if (!Number.isFinite(v)) continue;
+    hudCostByDay.set(d.day, (hudCostByDay.get(d.day) ?? 0) + v);
+  }
+  const hudWindowCost = [...hudCostByDay.values()].reduce((a, b) => a + b, 0);
+  const hasRecordedCost = totals ? Object.keys(totals.cost_by_currency).length > 0 : false;
+  const estCostValue = hasRecordedCost
+    ? fmtCost(totals!.cost_by_currency)
+    : hudCostByDay.size > 0
+      ? fmtUsd(hudWindowCost)
+      : "–";
+  const estCostSub = hasRecordedCost
+    ? t("usage.costSrcRecorded", { days: data?.days ?? days })
+    : t("usage.costSrcHud", { days: data?.days ?? days });
+  /** 일별 표의 비용 셀 — 기록된 estimated_cost가 없으면 같은 날의
+   *  HUD 가격표 추정치(USD)로 대체한다. */
+  const dayCost = (d: UsageDay): string => {
+    const recorded = fmtCost(d.cost_by_currency);
+    if (recorded !== "–") return recorded;
+    const hud = hudCostByDay.get(d.date);
+    return hud != null ? fmtUsd(hud) : "–";
+  };
   const daily = data?.daily ?? [];
   const { labels, inputSeries, outputSeries, maxTokens } = dailyChart(daily);
   const totalTokens = totals ? tokenTotal(totals) : 0;
@@ -91,6 +127,23 @@ export default function UsagePage() {
         {data && <small className="usage-since">{t("usage.since", { since: data.since })}</small>}
       </div>
 
+      {data?.meta && (
+        <p className="usage-since">
+          {t("usage.metaLine", {
+            days: data.meta.days,
+            records: data.meta.record_count,
+            last: fmtTime(data.meta.last_collected_at),
+          })}
+          {data.meta.missing_model_count + data.meta.missing_provider_count + data.meta.missing_cost_count > 0
+            ? ` · ${t("usage.metaMissing", {
+              model: data.meta.missing_model_count,
+              provider: data.meta.missing_provider_count,
+              cost: data.meta.missing_cost_count,
+            })}`
+            : ""}
+        </p>
+      )}
+
       {loading && !data ? (
         <p className="empty" role="status">{t("common.loading")}</p>
       ) : error && !data ? (
@@ -109,7 +162,7 @@ export default function UsagePage() {
             <KpiCard icon="message" tone="blue" label={t("usage.inputTokens")} value={fmtTokens(totals.input_tokens)} />
             <KpiCard icon="spark" tone="purple" label={t("usage.outputTokens")} value={fmtTokens(totals.output_tokens)} />
             <KpiCard icon="refresh" tone="green" label={t("usage.cacheTokens")} value={fmtTokens(totals.cached_tokens)} />
-            <KpiCard icon="dollar" tone="purple" label={t("usage.estCost")} value={fmtCost(totals.cost_by_currency)} />
+            <KpiCard icon="dollar" tone="purple" label={t("usage.estCost")} value={estCostValue} sub={estCostSub} />
             <KpiCard icon="layers" tone="cyan" label={t("usage.records")} value={String(totals.records)} />
             <KpiCard
               icon="calendar"
@@ -312,7 +365,7 @@ export default function UsagePage() {
                       <td>{fmtTokens(d.input_tokens)}</td>
                       <td>{fmtTokens(d.output_tokens)}</td>
                       <td>{fmtTokens(d.cached_tokens)}</td>
-                      <td>{fmtCost(d.cost_by_currency)}</td>
+                      <td>{dayCost(d)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -332,11 +385,14 @@ function KpiCard({
   tone,
   label,
   value,
+  sub,
 }: {
   icon: "message" | "spark" | "refresh" | "dollar" | "layers" | "calendar";
   tone: string;
   label: string;
   value: string;
+  /** 비용처럼 출처·기간 설명이 필요한 카드의 보조 문구. */
+  sub?: string;
 }) {
   return (
     <article className={`kpi-card ${tone}`}>
@@ -344,6 +400,7 @@ function KpiCard({
       <div>
         <div className="kpi-label">{label}</div>
         <div className="kpi-value">{value}</div>
+        {sub ? <small>{sub}</small> : null}
       </div>
     </article>
   );

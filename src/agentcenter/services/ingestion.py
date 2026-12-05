@@ -52,6 +52,43 @@ _KNOWN_FIELDS = {
     "project_id",
 }
 
+# run_step payload 계약 — 단계 추적 표시에 필요한 최소 필드.
+_RUN_STEP_REQUIRED = ("step_key", "name", "status")
+_RUN_STEP_STATUSES = ("completed", "failed")
+_RUN_STEP_STR_MAX = {"step_key": 200, "name": 200, "error": 300,
+                     "result_summary": 200}
+
+
+def _validate_run_step_payload(payload: Any) -> str | None:
+    """run_step payload 최소 검증 — 위반 메시지 또는 None.
+
+    payload가 JSON 문자열로 와도 dict로 해석해 검증한다(해시 정규화와
+    동일한 관용)."""
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (TypeError, ValueError):
+            return "run_step payload must be an object"
+    if not isinstance(payload, dict):
+        return "run_step payload must be an object"
+    for f in _RUN_STEP_REQUIRED:
+        v = payload.get(f)
+        if not isinstance(v, str) or not v.strip():
+            return f"run_step payload missing required field: {f}"
+    if payload["status"] not in _RUN_STEP_STATUSES:
+        return f"run_step status must be one of {list(_RUN_STEP_STATUSES)}"
+    for f, cap in _RUN_STEP_STR_MAX.items():
+        v = payload.get(f)
+        if v is not None and (not isinstance(v, str) or len(v) > cap):
+            return f"run_step {f} must be a string <= {cap} chars"
+    for f in ("duration_ms", "attempt"):
+        v = payload.get(f)
+        if v is not None and (
+            isinstance(v, bool) or not isinstance(v, int) or v < 0
+        ):
+            return f"run_step {f} must be a non-negative integer or null"
+    return None
+
 
 def _canonical_payload_hash(payload: Any) -> str:
     """멱등 충돌 판정용 정규화 해시 — 키 정렬 직렬화.
@@ -112,6 +149,10 @@ def validate_event_item(item: Any, *, max_payload_bytes: int) -> str | None:
         return "payload is not JSON-serializable"
     if len(blob) > max_payload_bytes:
         return f"payload exceeds {max_payload_bytes} bytes"
+    if etype == "run_step":
+        step_err = _validate_run_step_payload(payload)
+        if step_err:
+            return step_err
     seq = item.get("source_sequence")
     # bool은 int의 서브클래스라 명시 배제. BIGINT 범위를 넘는 값은
     # PG int8 오버플로(DataError)로 배치 전체를 깨므로 수집 단계에서 거부.
@@ -398,9 +439,15 @@ def process_event(
             )
 
         # 세션 수명주기 이벤트는 run 해석 없이 세션 필드만 갱신한다.
+        # session_started는 ended_at을 지운다 — 종료됐다가 재등장한
+        # 세션(같은 external_session_id)이 "ended"로 영구 고정되는 것을
+        # 막는다. collector는 재등장 시 session_started부터 다시 보낸다.
         if etype == "session_started":
             store.touch_agent_session(
-                session_row["id"], started_at=str(item.get("occurred_at")))
+                session_row["id"],
+                started_at=str(item.get("occurred_at")),
+                ended_at=None,
+            )
         elif etype == "session_ended":
             store.touch_agent_session(
                 session_row["id"], ended_at=str(item.get("occurred_at")))

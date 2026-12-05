@@ -14,12 +14,15 @@ import {
 import { t } from "../../i18n";
 import { Pager } from "../../components/Pager";
 import { runsApi, RUNS_POLL_MS, type RunDetail } from "./api";
-import { fmtCost, payloadSummary, pick, pickTime, sortHistory } from "./model";
+import { fmtCost, parseRunFromHash, pick, pickTime, runHref } from "./model";
+import StepTrace from "./StepTrace";
 
 export default function RunsPage() {
   const [status, setStatus] = useState("");
   const { cursor, canPrev, push, pop, reset } = useCursorStack();
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(() =>
+    parseRunFromHash(location.hash),
+  );
   const [goneNotice, setGoneNotice] = useState(false);
 
   const list = useApi<Page<RunView>>(
@@ -37,8 +40,28 @@ export default function RunsPage() {
     if (detail.status === 404 && selectedId) {
       setSelectedId(null);
       setGoneNotice(true);
+      window.history.replaceState(null, "", "#runs");
     }
   }, [detail.status, selectedId]);
+
+  // 딥링크 동기화 — "#runs?run=..." 진입/이동 시 선택을 맞춘다.
+  useEffect(() => {
+    const sync = () => setSelectedId(parseRunFromHash(location.hash));
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, []);
+
+  const openRun = (id: string) => {
+    setSelectedId(id);
+    setGoneNotice(false);
+    // replaceState — 뒤로가기에 선택 이력이 쌓이지 않게.
+    window.history.replaceState(null, "", runHref(id));
+  };
+
+  const closeRun = () => {
+    setSelectedId(null);
+    window.history.replaceState(null, "", "#runs");
+  };
 
   const denied = list.status === 401 || list.status === 403 || detail.status === 401 || detail.status === 403;
   if (denied) {
@@ -55,13 +78,21 @@ export default function RunsPage() {
   const items = list.data?.items ?? [];
   const next = list.data?.next_cursor ?? null;
   const run = detail.data?.run ?? null;
-  const history = sortHistory(detail.data?.history ?? []);
 
   return (
     <>
       <div className="page-head">
         <h1>{t("runs.titlePre")}<em>{t("runs.titleEm")}</em></h1>
         <p>{t("runs.desc")}</p>
+        {list.data?.meta && (
+          <small className="usage-since">
+            {t("runs.collectMeta", {
+              shown: list.data.meta.shown,
+              total: list.data.meta.total,
+              last: fmtTime(list.data.meta.last_observed_at),
+            })}
+          </small>
+        )}
       </div>
 
       <section className="panel">
@@ -122,7 +153,7 @@ export default function RunsPage() {
                 {items.map((item) => (
                   <tr
                     key={item.id}
-                    onClick={() => { setSelectedId(item.id); setGoneNotice(false); }}
+                    onClick={() => openRun(item.id)}
                     style={{ cursor: "pointer" }}
                     aria-selected={selectedId === item.id}
                   >
@@ -158,7 +189,7 @@ export default function RunsPage() {
             <h2>
               {t("runs.detailTitle")} <small>– {run ? (run.external_run_id || run.id) : selectedId}</small>
             </h2>
-            <button className="panel-link" onClick={() => setSelectedId(null)}>{t("common.close")}</button>
+            <button className="panel-link" onClick={closeRun}>{t("common.close")}</button>
           </header>
           <div className="panel-body">
             {detail.loading && !detail.data ? (
@@ -241,33 +272,7 @@ export default function RunsPage() {
                   </table>
                 )}
 
-                <h3 style={{ fontSize: 14, margin: "12px 0 4px" }}>
-                  {t("runs.eventsTitle")} <small>{t("runs.eventsSub", { n: history.length })}</small>
-                </h3>
-                {history.length === 0 ? (
-                  <p className="empty">{t("runs.eventsEmpty")}</p>
-                ) : (
-                  <table className="usage-table">
-                    <thead>
-                      <tr>
-                        <th>{t("runs.th.timeUtc")}</th>
-                        <th>{t("runs.th.type")}</th>
-                        <th>{t("runs.th.payload")}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {history.map((event) => (
-                        <tr key={event.id}>
-                          <td style={{ whiteSpace: "nowrap" }}>{fmtTime(event.occurred_at || event.received_at)}</td>
-                          <td>{dash(event.type)}</td>
-                          <td title={payloadSummary(event.payload)} style={{ overflowWrap: "anywhere" }}>
-                            {payloadSummary(event.payload)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
+                <StepTrace events={detail.data!.history} />
                 {detail.error && (
                   <p className="notice" role="status">{t("common.staleDetail")}</p>
                 )}

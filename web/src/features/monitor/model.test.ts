@@ -293,6 +293,7 @@ describe("aggregateByModel", () => {
     const [[, agg]] = aggregateByModel(items);
     expect(agg.completed).toBe(1);
     expect(agg.terminal).toBe(2);
+    expect(agg.reported).toBe(1); // cancelled는 결과 미보고 — 성공률 분모에서 제외
     expect(agg.failed).toBe(0);
   });
 

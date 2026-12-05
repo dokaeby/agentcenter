@@ -15,6 +15,9 @@ steps.step_payload는 protobuf blob) + ``../conversation_summaries.db``
   기반 working/rest 뿐 — decision 판정 없음)
 - usage_reported — antigravity-cli 대화 db에는 누적 토큰 필드를
   확인하지 못했으므로 현재 emit하지 않는다(스키마 안정화 후 추가).
+- run_step — steps.step_type=132(도구 실행) 행의 metadata protobuf에서
+  call_id/도구명을 읽어 완료(3)/실패(7) 단계를 emit한다. 결과 본문은
+  암호문이라 result_summary는 비운다(에러는 error_details에서 읽는다).
 
 실행::
 
@@ -42,7 +45,8 @@ import os
 import re
 import sqlite3
 import sys
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 if __package__ in (None, ""):
@@ -61,11 +65,29 @@ from connector.collector_common import (
     _env_int,
     _iso,
     _mtime,
+    _now_iso,
     acquire_instance_lock,
     load_env_file,
 )
 
 logger = logging.getLogger("agentcenter.gemini_collector")
+
+_STEP_MAX = 100
+_STEP_KEY_MAX = 200
+# steps.step_type — 실측 conversations/*.db에서 132가 도구 실행(metadata 필드 4에
+# call_id·도구명·인자가 들어 있다). 14/15/17/101은 메시지/사고 단계다.
+_GEMINI_TOOL_STEP = 132
+# steps.status — 3=성공, 7=실패(error_details 존재). 6은 중단으로 보이며
+# completed/failed 어느 쪽으로도 단정할 수 없어 건너뛴다.
+_GEMINI_STEP_STATUS = {3: "completed", 7: "failed"}
+
+
+@dataclass
+class _StepSnapshot(SessionSnapshot):
+    """스캔 스냅샷 + run_step 승격 후보(scan_gemini → Collector)."""
+
+    steps: list[dict] = field(default_factory=list)
+    steps_unmatched: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -142,6 +164,136 @@ def _gemini_db_mtime(path: Path) -> float:
     return latest
 
 
+def _pb_varint(data: bytes, i: int) -> tuple[int | None, int]:
+    value = shift = 0
+    while i < len(data):
+        b = data[i]
+        i += 1
+        value |= (b & 0x7F) << shift
+        if not b & 0x80:
+            return value, i
+        shift += 7
+        if shift > 63:
+            break
+    return None, i
+
+
+def _pb_fields(data: bytes) -> dict[int, bytes | int]:
+    """스키마 없이 protobuf wire 포맷의 최상위 필드만 best-effort 디코드."""
+    out: dict[int, bytes | int] = {}
+    i = 0
+    while i < len(data):
+        key, i = _pb_varint(data, i)
+        if key is None or key >> 3 <= 0:
+            break
+        field_no, wire = key >> 3, key & 7
+        if wire == 0:
+            value, i = _pb_varint(data, i)
+            if value is None:
+                break
+            out.setdefault(field_no, value)
+        elif wire == 2:
+            size, i = _pb_varint(data, i)
+            if size is None or i + size > len(data):
+                break
+            out.setdefault(field_no, data[i : i + size])
+            i += size
+        elif wire == 1:
+            i += 8
+        elif wire == 5:
+            i += 4
+        else:
+            break
+    return out
+
+
+def _pb_time(field_value: object) -> float | None:
+    """google.protobuf.Timestamp 유사 필드 {1: seconds, 2: nanos}."""
+    if not isinstance(field_value, (bytes, bytearray)):
+        return None
+    fields = _pb_fields(bytes(field_value))
+    seconds, nanos = fields.get(1), fields.get(2)
+    if not isinstance(seconds, int) or seconds <= 0:
+        return None
+    return seconds + (nanos if isinstance(nanos, int) else 0) / 1e9
+
+
+def _iso_ts(value: float) -> str:
+    return datetime.fromtimestamp(value, UTC).isoformat(timespec="milliseconds").replace(
+        "+00:00", "Z"
+    )
+
+
+def _first_line(text: str) -> str:
+    for line in (text or "").splitlines():
+        if line.strip():
+            return line.strip()
+    return ""
+
+
+def _gemini_error_text(blob: object) -> str | None:
+    if not isinstance(blob, (bytes, bytearray)) or not blob:
+        return None
+    raw = _pb_fields(bytes(blob)).get(2)
+    text = raw.decode("utf-8", "ignore") if isinstance(raw, bytes) else ""
+    return _clip(_first_line(text), 300) or None
+
+
+def _gemini_steps(con: sqlite3.Connection) -> tuple[list[dict], int]:
+    """마지막 100개 도구 실행 행 → run_step payload. 결과 본문은 암호문이라
+    result_summary는 비운다(본문/비밀값 유출 방지)."""
+    rows = con.execute(
+        "SELECT idx, status, metadata, error_details FROM steps"
+        " WHERE step_type = ? ORDER BY idx DESC LIMIT ?",
+        (_GEMINI_TOOL_STEP, _STEP_MAX),
+    ).fetchall()
+    steps: list[dict] = []
+    attempts: dict[str, int] = {}
+    missing = 0
+    for idx, status, metadata, error_details in reversed(rows):
+        top = _pb_fields(bytes(metadata or b""))
+        raw_call = top.get(4)
+        call = _pb_fields(bytes(raw_call)) if isinstance(raw_call, (bytes, bytearray)) else {}
+        name_raw = call.get(2)
+        if not isinstance(name_raw, bytes) or not name_raw:
+            missing += 1
+            continue
+        name = name_raw.decode("utf-8", "replace")
+        attempt = attempts.get(name, 0)
+        attempts[name] = attempt + 1
+        mapped = _GEMINI_STEP_STATUS.get(status)
+        if mapped is None:
+            missing += 1
+            continue
+        call_id = call.get(1)
+        call_id_s = call_id.decode("utf-8", "replace") if isinstance(call_id, bytes) else ""
+        started_ts = _pb_time(top.get(6))
+        ended_ts = _pb_time(top.get(8))
+        duration_ms = None
+        if started_ts is not None and ended_ts is not None:
+            duration_ms = max(0, int((ended_ts - started_ts) * 1000))
+        key = call_id_s or f"{name}:{idx}"
+        steps.append(
+            {
+                "step_key": key[:_STEP_KEY_MAX],
+                "name": name[:_STEP_KEY_MAX],
+                "kind": "tool",
+                "status": mapped,
+                "started_at": _iso_ts(started_ts) if started_ts is not None else None,
+                "ended_at": _iso_ts(ended_ts) if ended_ts is not None else None,
+                "duration_ms": duration_ms,
+                "attempt": attempt,
+                "error": _gemini_error_text(error_details) if mapped == "failed" else None,
+                "result_summary": None,
+            }
+        )
+    return steps, missing
+
+
+def _step_event_id(session_key: str, step_key: str) -> str:
+    return f"step:{session_key}:{step_key}"[:256]
+
+
 def scan_gemini(root: Path, now: float, *, max_sessions: int = 50) -> list[SessionSnapshot]:
     """root = ~/.gemini/antigravity-cli/conversations 디렉터리.
 
@@ -163,6 +315,8 @@ def scan_gemini(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessi
             continue
         mtimes[path.stem] = mtime
         doing = "gemini session"
+        steps: list[dict] = []
+        steps_unmatched = 0
         try:
             con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
             try:
@@ -178,6 +332,7 @@ def scan_gemini(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessi
                     ).fetchone()
                     if row:
                         doing = _blob_snippet(row[0]) or doing
+                    steps, steps_unmatched = _gemini_steps(con)
             finally:
                 con.close()
         except sqlite3.Error as e:
@@ -185,7 +340,7 @@ def scan_gemini(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessi
 
         meta = summaries.get(path.stem) or {}
         states.append(
-            SessionSnapshot(
+            _StepSnapshot(
                 session_key=path.stem,
                 project=meta.get("project", ""),
                 title=meta.get("title", ""),
@@ -193,6 +348,8 @@ def scan_gemini(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessi
                 doing=doing,
                 event_at=_iso(mtime),
                 path=str(path),
+                steps=steps,
+                steps_unmatched=steps_unmatched,
             )
         )
 
@@ -258,8 +415,74 @@ class GeminiCollector(CollectorEngine):
     session_cls = SessionSnapshot
     adapter_cls = GeminiAdapter
 
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._scan_steps: dict[str, list[dict]] = {}
+        self._steps_missing = 0
+        self._emitted_steps: set[str] = set()
+
     def _scan_sessions(self, now: float) -> list[SessionSnapshot]:
-        return scan_gemini(self.data_dir, now, max_sessions=self.max_sessions)
+        states = scan_gemini(self.data_dir, now, max_sessions=self.max_sessions)
+        for state in states:
+            steps = getattr(state, "steps", None)
+            if steps:
+                self._scan_steps[state.session_key] = steps
+            self._steps_missing += getattr(state, "steps_unmatched", 0)
+        return states
+
+    def cycle(self) -> dict[str, int]:
+        self._scan_steps = {}
+        self._steps_missing = 0
+        counts = super().cycle()
+        counts["steps"] = self._emit_steps()
+        if self._steps_missing:
+            self._log.debug("run_step skipped: %d tool steps without verdict", self._steps_missing)
+        return counts
+
+    def _emit_steps(self) -> int:
+        events: list[dict] = []
+        event_ids: list[str] = []
+        seq0: dict[str, int] = {}
+        for skey, steps in self._scan_steps.items():
+            tr = self.state.sessions.get(skey)
+            if tr is None or tr.seq == 0:
+                continue
+            for step in steps:
+                eid = _step_event_id(skey, step["step_key"])
+                if eid in self._emitted_steps:
+                    continue
+                if skey not in seq0:
+                    seq0[skey] = tr.seq
+                rec = {
+                    "kind": "run_step",
+                    "id": eid,
+                    "occurred_at": step["ended_at"] or step["started_at"] or _now_iso(),
+                    "session_id": skey,
+                    "run_id": skey,
+                    "source_sequence": self._alloc_seq(skey),
+                    "title": tr.title,
+                    "doing": _clip(step["name"], 80),
+                    "project": tr.project,
+                    "provider_family": self.provider_family,
+                    "surface": self.surface,
+                    "evidence": self.evidence,
+                }
+                env = self.adapter.normalize(rec)
+                env["type"] = "run_step"
+                env["payload"].update(step)
+                events.append(env)
+                event_ids.append(eid)
+        if not events:
+            return 0
+        resp = self.http.post_batch(events)
+        if resp is None:
+            for key, seq in seq0.items():
+                self.state.sessions[key].seq = seq
+            self._log.warning("run_step emit failed — will retry next cycle")
+            return 0
+        self._emitted_steps.update(event_ids)
+        self._maybe_save()
+        return len(events)
 
 
 def main() -> int:

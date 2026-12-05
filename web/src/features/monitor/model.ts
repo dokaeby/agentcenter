@@ -85,6 +85,8 @@ export function summarizeRuns(runItems: RunView[]): RunSummary {
 export interface ModelAgg {
   total: number;
   completed: number;
+  /** 결과를 보고한 run 수(completed+failed) — 성공률의 분모. */
+  reported: number;
   terminal: number;
   failed: number;
   lastSeen: string | null;
@@ -100,9 +102,10 @@ export function aggregateByModel(runItems: RunView[]): [string, ModelAgg][] {
   const modelMap = new Map<string, ModelAgg>();
   for (const r of runItems) {
     const key = modelOf(r, t("common.unknown"));
-    const agg = modelMap.get(key) ?? { total: 0, completed: 0, terminal: 0, failed: 0, lastSeen: null };
+    const agg = modelMap.get(key) ?? { total: 0, completed: 0, reported: 0, terminal: 0, failed: 0, lastSeen: null };
     agg.total += 1;
     if (r.status === "completed") agg.completed += 1;
+    if (r.status === "completed" || r.status === "failed") agg.reported += 1;
     if (terminal.has(r.status)) agg.terminal += 1;
     if (r.status === "failed") agg.failed += 1;
     const seen = r.last_observed_at || r.updated_at;

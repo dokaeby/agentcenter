@@ -34,6 +34,68 @@ def _make_conv_db(path: Path, payloads: list[bytes]) -> Path:
     return path
 
 
+def _varint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def _pb_bytes(field: int, data: bytes) -> bytes:
+    return _varint(field << 3 | 2) + _varint(len(data)) + data
+
+
+def _pb_int(field: int, value: int) -> bytes:
+    return _varint(field << 3) + _varint(value)
+
+
+def _pb_ts(seconds: int, nanos: int = 0) -> bytes:
+    return _pb_int(1, seconds) + (_pb_int(2, nanos) if nanos else b"")
+
+
+def _tool_metadata(
+    call_id: str,
+    name: str,
+    *,
+    started: int,
+    ended: int,
+) -> bytes:
+    """steps.metadata — 필드 4(도구 호출), 6(시작), 8(종료) 실측 구조."""
+    call = _pb_bytes(1, call_id.encode()) + _pb_bytes(2, name.encode())
+    call += _pb_bytes(3, b"{}") + _pb_bytes(7, b"encrypted-result")
+    return (
+        _pb_bytes(4, call)
+        + _pb_bytes(6, _pb_ts(started))
+        + _pb_bytes(8, _pb_ts(ended, 500_000_000))
+    )
+
+
+def _make_tool_db(path: Path, rows: list[tuple]) -> Path:
+    """rows: (idx, status, metadata, error_details). 실측 스키마 전체 사용."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(path)
+    con.execute(
+        "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL,"
+        " status INTEGER NOT NULL, metadata BLOB, error_details BLOB, step_payload BLOB)"
+    )
+    for idx, status, metadata, error_details in rows:
+        con.execute(
+            "INSERT INTO steps (idx, step_type, status, metadata, error_details)"
+            " VALUES (?,132,?,?,?)",
+            (idx, status, metadata, error_details),
+        )
+    con.commit()
+    con.close()
+    ts = NOW - 10
+    os.utime(path, (ts, ts))
+    return path
+
+
 def _write_summaries(root: Path, rows: list[tuple]) -> Path:
     """root = conversations dir → summaries db는 root.parent에 둔다."""
     db = root.parent / "conversation_summaries.db"
@@ -323,11 +385,67 @@ def _types(events):
     return [e["type"] for e in events]
 
 
+def _steps(http):
+    return [e for b in http.batches for e in b if e["type"] == "run_step"]
+
+
 def _make_session(root: Path, stem: str = "conv-1") -> Path:
     return _make_conv_db(
         root / f"{stem}.db",
         [b"\x00\x01working on the task\x00"],
     )
+
+
+def test_run_step_completed(tmp_path):
+    http = FakeHTTP()
+    c, root, _ = _collector(tmp_path, http)
+    _make_tool_db(
+        root / "conv-1.db",
+        [(0, 3, _tool_metadata("call_1", "read_file", started=1795097009, ended=1795097009), b"")],
+    )
+    counts = c.cycle()
+    assert counts["steps"] == 1
+    p = _steps(http)[0]["payload"]
+    assert p["step_key"] == "call_1" and p["name"] == "read_file" and p["kind"] == "tool"
+    assert p["status"] == "completed"
+    assert p["started_at"] == "2026-11-19T14:03:29.000Z"
+    assert p["ended_at"] == "2026-11-19T14:03:29.500Z"
+    assert p["duration_ms"] == 500
+    assert p["attempt"] == 0
+    assert p["error"] is None
+    assert p["result_summary"] is None  # 결과 본문은 암호문 — 비운다
+
+
+def test_run_step_failed_and_attempts(tmp_path):
+    http = FakeHTTP()
+    c, root, _ = _collector(tmp_path, http)
+    err = _pb_bytes(2, b"file does not exist")
+    _make_tool_db(
+        root / "conv-1.db",
+        [
+            (
+                0,
+                3,
+                _tool_metadata("call_1", "run_command", started=1795097009, ended=1795097009),
+                b"",
+            ),
+            (
+                1,
+                7,
+                _tool_metadata("call_2", "run_command", started=1795097010, ended=1795097010),
+                err,
+            ),
+        ],
+    )
+    c.cycle()
+    steps = _steps(http)
+    assert [(s["payload"]["name"], s["payload"]["attempt"]) for s in steps] == [
+        ("run_command", 0),
+        ("run_command", 1),
+    ]
+    assert steps[0]["payload"]["status"] == "completed"
+    assert steps[1]["payload"]["status"] == "failed"
+    assert steps[1]["payload"]["error"] == "file does not exist"
 
 
 def test_cycle_first_emit(tmp_path):

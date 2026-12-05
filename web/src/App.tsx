@@ -7,6 +7,7 @@ import { ThroughputPanel, ModelPanel, CostPanel } from "./components/MetricPanel
 import Pipeline from "./components/Pipeline";
 import EventStream, { toEventRow } from "./components/EventStream";
 import WorkTable, { toWorkRow } from "./components/WorkTable";
+import StalePanel from "./features/stale/StalePanel";
 import SkillManager from "./features/skills/SkillManager";
 import SkillRadar from "./features/radar/SkillRadar";
 import UsagePage from "./features/usage/UsagePage";
@@ -18,7 +19,7 @@ import OperationsPage from "./features/ops/OperationsPage";
 import AuditPage from "./features/audit/AuditPage";
 import InfraPage from "./features/infra/InfraPage";
 import { Icon } from "./components/icons";
-import { active, terminal, useDashboardMetrics, type Agent, type Page } from "./api/metrics";
+import { active, successStats, useDashboardMetrics, type Agent, type Page } from "./api/metrics";
 import { useApi, useCursorStack } from "./api/hooks";
 import { Pager } from "./components/Pager";
 import { Modal } from "./components/common";
@@ -32,7 +33,7 @@ const viewFromHash = (): View =>
   location.hash === "#radar" ? "radar"
     : location.hash === "#skills" ? "skills"
     : location.hash === "#usage" ? "usage"
-    : location.hash === "#runs" ? "runs"
+    : (location.hash === "#runs" || location.hash.startsWith("#runs?run=")) ? "runs"
     : location.hash === "#approvals" ? "approvals"
     : location.hash === "#monitor" ? "monitor"
     : location.hash === "#sessions" ? "sessions"
@@ -56,10 +57,9 @@ export default function App() {
   const sessionCount = data.runs.data
     ? new Set(runs.filter((run) => active.has(run.status) && run.session_id).map((run) => run.session_id)).size
     : null;
-  const ended = runs.filter((run) => terminal.has(run.status));
-  const success = data.runs.data && !data.runs.data.next_cursor && ended.length
-    ? ended.filter((run) => run.status === "completed").length / ended.length
-    : null;
+  const completeRuns = Boolean(data.runs.data) && !data.runs.data?.next_cursor;
+  const runStats = successStats(runs, completeRuns);
+  const success = runStats.success;
   const current = runs.find((run) => active.has(run.status)) ?? runs[0];
   const events = data.events.map(toEventRow);
   const alerts = events.filter((event) => event.level === "WARN" || event.level === "ERROR");
@@ -117,7 +117,7 @@ export default function App() {
           </div>
           {accessError && <div className="notice" role="status">{t("dash.loginPre")}<a href="/api/v1/auth/oidc/login">{t("common.login")}</a>{t("dash.loginPost")}</div>}
           {dataError && !accessError && <p className="notice" role="status">{t("dash.loadFail")}</p>}
-          <KpiCards success={success}
+          <KpiCards success={success} successCoverage={completeRuns ? runStats : null}
             agentCount={agentCount == null ? null : `${agentCount}${data.agents.data?.next_cursor ? "+" : ""}`}
             sessionCount={sessionCount == null ? null : `${sessionCount}${data.runs.data?.next_cursor ? "+" : ""}`} />
           <div className="main-grid">
@@ -133,6 +133,7 @@ export default function App() {
               <SwarmGraph run={current} />
             </section>
             <WorkTable rows={work} hasMore={Boolean(data.runs.data?.next_cursor)} />
+            <StalePanel />
           </div>
           <div className="metrics-grid">
             <ThroughputPanel />

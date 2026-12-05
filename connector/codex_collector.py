@@ -15,6 +15,8 @@ POST /api/v1/heartbeats)으로 포팅한 독립 실행형 커넥터다.
   task_complete가 마지막 신호면 idle)
 - usage_reported — 세션별 누적 토큰이 증가했을 때 델타만 전송
   (token_count의 total_token_usage는 누적값 — 마지막 것을 취한다)
+- run_step — 도구 호출(call)과 output이 짝지어진 경우 완료/실패 단계.
+  output이 없는 호출은 상태를 확정할 수 없어 emit하지 않는다.
 
 실행::
 
@@ -43,6 +45,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -65,6 +68,7 @@ from connector.collector_common import (
     _iso,
     _iter_jsonl,
     _mtime,
+    _now_iso,
     _read_edges,
     _usage_int,
     acquire_instance_lock,
@@ -77,6 +81,22 @@ _CODEX_HEAD_BYTES = 64 * 1024
 _CODEX_TAIL_BYTES = 256 * 1024
 
 _CODEX_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+# 마지막 100개 호출만 단계로 승격한다 — tail 스캔 범위와 무관하게 상한 고정.
+_STEP_MAX = 100
+_STEP_KEY_MAX = 200
+# output 텍스트의 명시적 종료코드 표기 — 추정이 아니라 로그가 말한 신호만 쓴다.
+_EXIT_CODE_RE = re.compile(
+    r"(?im)^\s*(?:exit code|process exited with code|exit status)\s*[:=]?\s*(-?\d+)"
+)
+
+
+@dataclass
+class _StepSnapshot(SessionSnapshot):
+    """스캔 스냅샷 + run_step 승격 후보(scan_codex → Collector)."""
+
+    steps: list[dict] = field(default_factory=list)
+    steps_unmatched: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -232,6 +252,113 @@ def _codex_tokens(entries: Iterable[dict]) -> tuple[int | None, int | None]:
     return tokens_in, tokens_out
 
 
+def _first_line(text: str) -> str:
+    for line in (text or "").splitlines():
+        if line.strip():
+            return line.strip()
+    return ""
+
+
+def _parse_ts(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _codex_output_text(payload: dict) -> str:
+    out = payload.get("output")
+    if isinstance(out, str):
+        return out
+    if isinstance(out, list):
+        parts = [
+            b["text"]
+            for b in out
+            if isinstance(b, dict) and isinstance(b.get("text"), str)
+        ]
+        return "\n".join(parts)
+    if isinstance(out, dict):
+        for key in ("output", "text", "content", "stdout"):
+            v = out.get(key)
+            if isinstance(v, str):
+                return v
+    return ""
+
+
+def _codex_output_failed(payload: dict, text: str) -> bool:
+    if payload.get("is_error") is True:
+        return True
+    status = payload.get("status")
+    if isinstance(status, str) and status.lower() in ("failed", "error", "failure"):
+        return True
+    out = payload.get("output")
+    if isinstance(out, dict):
+        if out.get("is_error") is True:
+            return True
+        exit_code = out.get("exit_code")
+        if isinstance(exit_code, int) and not isinstance(exit_code, bool) and exit_code != 0:
+            return True
+    elif isinstance(out, list):
+        if any(
+            isinstance(b, dict) and b.get("type") in ("error", "tool_error") for b in out
+        ):
+            return True
+    exit_code = payload.get("exit_code")
+    if isinstance(exit_code, int) and not isinstance(exit_code, bool) and exit_code != 0:
+        return True
+    m = _EXIT_CODE_RE.search(text or "")
+    return bool(m and int(m.group(1)) != 0)
+
+
+def _codex_steps(calls: list[dict]) -> tuple[list[dict], int]:
+    """call/output 쌍을 run_step payload로 승격 — output 없는 호출은 제외."""
+    steps: list[dict] = []
+    attempts: dict[str, int] = {}
+    unmatched = 0
+    for call in calls[-_STEP_MAX:]:
+        name = call["name"]
+        attempt = attempts.get(name, 0)
+        attempts[name] = attempt + 1
+        output = call["output"]
+        if output is None:
+            unmatched += 1
+            continue
+        text = _codex_output_text(output)
+        failed = _codex_output_failed(output, text)
+        started_dt = _parse_ts(call["started"])
+        ended_dt = _parse_ts(call["ended"])
+        started = call["started"] if started_dt is not None else None
+        ended = call["ended"] if ended_dt is not None else None
+        duration_ms = None
+        if started_dt is not None and ended_dt is not None:
+            duration_ms = max(0, int((ended_dt - started_dt).total_seconds() * 1000))
+        summary = _clip(_first_line(text), 200) or None
+        error = _clip(_first_line(text), 300) if failed else None
+        # call_id가 없으면 이름+시작시각(없으면 순번)으로 안정 키를 만든다.
+        key = call["call_id"] or f"{name}:{started or attempt}"
+        steps.append(
+            {
+                "step_key": key[:_STEP_KEY_MAX],
+                "name": name[:_STEP_KEY_MAX],
+                "kind": "tool",
+                "status": "failed" if failed else "completed",
+                "started_at": started,
+                "ended_at": ended,
+                "duration_ms": duration_ms,
+                "attempt": attempt,
+                "error": error,
+                "result_summary": summary,
+            }
+        )
+    return steps, unmatched
+
+
+def _step_event_id(session_key: str, step_key: str) -> str:
+    return f"step:{session_key}:{step_key}"[:256]
+
+
 def scan_codex(root: Path, now: float, *, max_sessions: int = 50) -> list[SessionSnapshot]:
     """root = ~/.codex/sessions 디렉터리."""
     states: list[SessionSnapshot] = []
@@ -292,6 +419,9 @@ def scan_codex(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessio
         last_signal = ""  # assistant | call | output | task_complete
         requests = 0
         tool_calls = 0
+        step_calls: list[dict] = []
+        step_by_id: dict[str, dict] = {}
+        open_steps: list[dict] = []
         for e in entries:
             etype = e.get("type")
             p = _payload(e)
@@ -330,6 +460,17 @@ def scan_codex(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessio
                     title = _clip(text, 60)
             elif ptype in ("function_call", "custom_tool_call", "local_shell_call"):
                 pending_calls.append((str(p.get("name") or "tool"), str(p.get("call_id") or "")))
+                call = {
+                    "name": str(p.get("name") or "tool"),
+                    "call_id": str(p.get("call_id") or ""),
+                    "started": e.get("timestamp"),
+                    "ended": None,
+                    "output": None,
+                }
+                step_calls.append(call)
+                if call["call_id"]:
+                    step_by_id[call["call_id"]] = call
+                open_steps.append(call)
                 last_signal = "call"
             elif isinstance(ptype, str) and ptype.endswith("_output"):
                 cid = str(p.get("call_id") or "")
@@ -337,8 +478,16 @@ def scan_codex(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessio
                     pending_calls = [c for c in pending_calls if c[1] != cid]
                 elif pending_calls:
                     pending_calls.pop()
+                # call_id가 없는 output은 가장 최근 미해소 호출과 짝짓는다.
+                target = step_by_id.get(cid) if cid else (open_steps[-1] if open_steps else None)
+                if target is not None and target["output"] is None:
+                    target["output"] = p
+                    target["ended"] = e.get("timestamp")
+                    if target in open_steps:
+                        open_steps.remove(target)
                 last_signal = "output"
 
+        steps, steps_unmatched = _codex_steps(step_calls)
         pending_call = pending_calls[-1][0] if pending_calls else ""
         decision = bool(pending_call) and _is_decision_tool(pending_call) and last_signal == "call"
         if decision:
@@ -357,7 +506,7 @@ def scan_codex(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessio
         skey = _codex_session_key(path.name)
         key_mtimes[skey] = mtime
         states.append(
-            SessionSnapshot(
+            _StepSnapshot(
                 session_key=skey,
                 project=project,
                 title=title,
@@ -370,6 +519,8 @@ def scan_codex(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessio
                 path=str(path),
                 requests=requests or None,
                 tool_calls=tool_calls or None,
+                steps=steps,
+                steps_unmatched=steps_unmatched,
             )
         )
 
@@ -477,8 +628,81 @@ class CodexCollector(CollectorEngine):
     session_cls = SessionSnapshot
     adapter_cls = CodexAdapter
 
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        # 스캔 1회의 run_step 후보 — 세션 상태 emit 성공 후 배치로 보낸다.
+        self._scan_steps: dict[str, list[dict]] = {}
+        self._steps_missing = 0
+        # 프로세스 수명 내 중복 emit 방지. 재시작 시에는 동일 event_id로
+        # 재전송되어 서버 dedupe가 중복을 흡수한다.
+        self._emitted_steps: set[str] = set()
+
     def _scan_sessions(self, now: float) -> list[SessionSnapshot]:
-        return scan_codex(self.data_dir, now, max_sessions=self.max_sessions)
+        states = scan_codex(self.data_dir, now, max_sessions=self.max_sessions)
+        for state in states:
+            steps = getattr(state, "steps", None)
+            if steps:
+                self._scan_steps[state.session_key] = steps
+            self._steps_missing += getattr(state, "steps_unmatched", 0)
+        return states
+
+    def cycle(self) -> dict[str, int]:
+        self._scan_steps = {}
+        self._steps_missing = 0
+        counts = super().cycle()
+        counts["steps"] = self._emit_steps()
+        if self._steps_missing:
+            self._log.debug(
+                "run_step skipped: %d tool calls without output/status", self._steps_missing
+            )
+        return counts
+
+    def _emit_steps(self) -> int:
+        events: list[dict] = []
+        event_ids: list[str] = []
+        seq0: dict[str, int] = {}
+        for skey, steps in self._scan_steps.items():
+            tr = self.state.sessions.get(skey)
+            # 세션 시작 배치가 아직 커밋되지 않은 경우(첫 배치 실패 등)
+            # 다음 사이클로 미룬다 — 미해석 세션에 단계만 보내지 않는다.
+            if tr is None or tr.seq == 0:
+                continue
+            for step in steps:
+                eid = _step_event_id(skey, step["step_key"])
+                if eid in self._emitted_steps:
+                    continue
+                if skey not in seq0:
+                    seq0[skey] = tr.seq
+                rec = {
+                    "kind": "run_step",
+                    "id": eid,
+                    "occurred_at": step["ended_at"] or step["started_at"] or _now_iso(),
+                    "session_id": skey,
+                    "run_id": skey,
+                    "source_sequence": self._alloc_seq(skey),
+                    "title": tr.title,
+                    "doing": _clip(step["name"], 80),
+                    "project": tr.project,
+                    "provider_family": self.provider_family,
+                    "surface": self.surface,
+                    "evidence": self.evidence,
+                }
+                env = self.adapter.normalize(rec)
+                env["type"] = "run_step"
+                env["payload"].update(step)
+                events.append(env)
+                event_ids.append(eid)
+        if not events:
+            return 0
+        resp = self.http.post_batch(events)
+        if resp is None:
+            for key, seq in seq0.items():
+                self.state.sessions[key].seq = seq
+            self._log.warning("run_step emit failed — will retry next cycle")
+            return 0
+        self._emitted_steps.update(event_ids)
+        self._maybe_save()
+        return len(events)
 
 
 def main() -> int:

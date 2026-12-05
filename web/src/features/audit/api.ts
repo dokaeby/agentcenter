@@ -26,8 +26,13 @@ export const auditApi = {
     cursor?: string;
     refreshTick?: number;
     limit?: number;
+    /** false면 서버가 heartbeat·이벤트 수집 감사(NOISE_ACTIONS)를 제외한다. */
+    includeNoise?: boolean;
   } = {}): string {
     const query = new URLSearchParams({ limit: String(params.limit ?? AUDIT_LIMIT) });
+    if (params.includeNoise != null) {
+      query.set("include_noise", params.includeNoise ? "1" : "0");
+    }
     if (params.actorType) query.set("actor_type", params.actorType);
     if (params.action?.trim()) query.set("action", params.action.trim());
     if (params.decision?.trim()) query.set("decision", params.decision.trim());

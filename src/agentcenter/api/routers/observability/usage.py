@@ -87,7 +87,23 @@ def register(app: FastAPI, ctx: Any) -> None:
         day_prov: dict[tuple[str, str], int] = {}
         totals: dict[str, Any] = {"records": 0, **{k: None for k in token_keys}}
         cost_by_currency: dict[str, Decimal] = {}
+        # 수집 품질 메타 — 조인 미해석(빈 키)·비용 미수집·마지막 수집 시각.
+        # LEFT JOIN 실패는 provider_key/model_key가 ''가 되고, 비용은
+        # estimated_cost가 None이면 "미수집"이다(0이 아님 — null≠0).
+        missing_model = 0
+        missing_provider = 0
+        missing_cost = 0
+        last_collected_at: str | None = None
         for r in rows:
+            created = str(r.get("created_at") or "")
+            if created and (last_collected_at is None or created > last_collected_at):
+                last_collected_at = created
+            if not str(r.get("model_key") or ""):
+                missing_model += 1
+            if not str(r.get("provider_key") or ""):
+                missing_provider += 1
+            if r.get("estimated_cost") in (None, ""):
+                missing_cost += 1
             day = str(r.get("created_at") or "")[:10]
             # 미해석(LEFT JOIN 실패)은 빈 키 — 실제 "unknown" 이름의
             # provider/model과 충돌하지 않도록 구분한다.
@@ -227,4 +243,16 @@ def register(app: FastAPI, ctx: Any) -> None:
             "by_model": by_model,
             "providers_daily": [providers_daily[x] for x in sorted(providers_daily)],
             "trend": trend,
+            # 수집 범위·누락 메타 — 이 엔드포인트는 기간 내 전체 행을
+            # 집계하므로 truncated는 항상 False다(건수 상한 없음).
+            "meta": {
+                "days": days,
+                "since": since[:10],
+                "record_count": totals["records"],
+                "missing_model_count": missing_model,
+                "missing_provider_count": missing_provider,
+                "missing_cost_count": missing_cost,
+                "last_collected_at": last_collected_at,
+                "truncated": False,
+            },
         }

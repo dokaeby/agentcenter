@@ -62,17 +62,24 @@ def _msg(role: str, text: str) -> dict:
     }
 
 
-def _call(name: str, call_id: str = "call_1") -> dict:
+def _call(name: str, call_id: str = "call_1", ts: str = "2026-11-27T05:23:00.000Z") -> dict:
     return {
+        "timestamp": ts,
         "type": "response_item",
         "payload": {"type": "function_call", "name": name, "call_id": call_id, "arguments": "{}"},
     }
 
 
-def _output(call_id: str = "call_1") -> dict:
+def _output(
+    call_id: str = "call_1",
+    text: str = "ok",
+    ts: str = "2026-11-27T05:23:01.500Z",
+    **payload,
+) -> dict:
     return {
+        "timestamp": ts,
         "type": "response_item",
-        "payload": {"type": "function_call_output", "call_id": call_id, "output": "ok"},
+        "payload": {"type": "function_call_output", "call_id": call_id, "output": text, **payload},
     }
 
 
@@ -276,6 +283,102 @@ def test_helpers():
 
 
 # ---------------------------------------------------------------------------
+# run_step — call/output 승격
+# ---------------------------------------------------------------------------
+
+
+def test_run_step_completed(tmp_path):
+    http = FakeHTTP()
+    c, root, _ = _collector(tmp_path, http)
+    _write_rollout(
+        root,
+        [_meta(), _msg("user", "run ls"), _call("shell", "call_1"), _output()],
+    )
+    counts = c.cycle()
+    assert counts["steps"] == 1
+    event = _steps(http)[0]
+    assert event["id"] == f"step:{UUID}:call_1"
+    p = event["payload"]
+    assert p["step_key"] == "call_1"
+    assert p["name"] == "shell"
+    assert p["kind"] == "tool"
+    assert p["status"] == "completed"
+    assert p["started_at"] == "2026-11-27T05:23:00.000Z"
+    assert p["ended_at"] == "2026-11-27T05:23:01.500Z"
+    assert p["duration_ms"] == 1500
+    assert p["attempt"] == 0
+    assert p["error"] is None
+    assert p["result_summary"] == "ok"
+
+
+def test_run_step_failed_signal(tmp_path):
+    http = FakeHTTP()
+    c, root, _ = _collector(tmp_path, http)
+    _write_rollout(
+        root,
+        [
+            _meta(),
+            _msg("user", "run ls"),
+            _call("shell", "call_1"),
+            _output(is_error=True, text="permission denied\nretry later"),
+        ],
+    )
+    c.cycle()
+    p = _steps(http)[0]["payload"]
+    assert p["status"] == "failed"
+    assert p["error"] == "permission denied"
+    assert p["result_summary"] == "permission denied"
+
+
+def test_run_step_same_name_attempts(tmp_path):
+    http = FakeHTTP()
+    c, root, _ = _collector(tmp_path, http)
+    _write_rollout(
+        root,
+        [
+            _meta(),
+            _msg("user", "run twice"),
+            _call("shell", "call_1"),
+            _output("call_1"),
+            _call("shell", "call_2", ts="2026-11-27T05:23:02.000Z"),
+            _output("call_2", ts="2026-11-27T05:23:03.000Z"),
+        ],
+    )
+    c.cycle()
+    steps = _steps(http)
+    assert [(s["payload"]["name"], s["payload"]["attempt"]) for s in steps] == [
+        ("shell", 0),
+        ("shell", 1),
+    ]
+
+
+def test_run_step_missing_output_omitted(tmp_path):
+    http = FakeHTTP()
+    c, root, _ = _collector(tmp_path, http)
+    _write_rollout(root, [_meta(), _msg("user", "run ls"), _call("shell", "call_1")])
+    counts = c.cycle()
+    assert counts["steps"] == 0
+    assert _steps(http) == []
+
+
+def test_run_step_event_id_stable_across_rescan(tmp_path):
+    http = FakeHTTP()
+    c, root, _ = _collector(tmp_path, http)
+    _write_rollout(
+        root,
+        [_meta(), _msg("user", "run ls"), _call("shell", "call_1"), _output()],
+    )
+    c.cycle()
+    first_ids = [e["id"] for e in _steps(http)]
+
+    # 재시작(새 인스턴스, 같은 state) — 동일 로그를 다시 스캔해도 같은 id.
+    http2 = FakeHTTP()
+    c2, _, _ = _collector(tmp_path, http2)
+    c2.cycle()
+    assert [e["id"] for e in _steps(http2)] == first_ids
+
+
+# ---------------------------------------------------------------------------
 # Collector.cycle — HTTP 목킹
 # ---------------------------------------------------------------------------
 
@@ -320,6 +423,10 @@ def _collector(tmp_path, http, *, heartbeat_seconds=3600.0, now=None):
 
 def _types(events):
     return [e["type"] for e in events]
+
+
+def _steps(http):
+    return [e for b in http.batches for e in b if e["type"] == "run_step"]
 
 
 def _sess_entries(i: int = 100, o: int = 40):

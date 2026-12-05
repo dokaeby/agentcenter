@@ -44,6 +44,18 @@ export interface UsageTrend {
   month_projection: number | null;
 }
 
+/** 수집 범위·누락 메타 — usage_records에서 직접 센 값. */
+export interface UsageMeta {
+  days: number;
+  since: string;
+  record_count: number;
+  missing_model_count: number;
+  missing_provider_count: number;
+  missing_cost_count: number;
+  last_collected_at: string | null;
+  truncated: boolean;
+}
+
 export interface UsageSummary {
   days: number;
   since: string;
@@ -53,6 +65,7 @@ export interface UsageSummary {
   by_model: ModelGroup[];
   providers_daily: ProviderDay[];
   trend: UsageTrend;
+  meta: UsageMeta;
 }
 
 export const USAGE_POLL_MS = 60000;

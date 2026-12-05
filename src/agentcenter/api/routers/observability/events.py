@@ -89,7 +89,25 @@ def register(app: FastAPI, ctx: Any) -> None:
         nc = None
         if len(rows) > limit and page:
             nc = str(page[-1].get("receive_cursor") or "")
-        return {"items": [_event_view(r) for r in page], "next_cursor": nc}
+        # 수집 메타 — 커서·limit과 무관한 필터 전체 규모와 마지막 수신 시각.
+        stats = store.event_stats(
+            scope.org_id,
+            run_id=external_run_id,
+            machine_id=machine_id,
+            type=etype,
+            session_id=session_id,
+            resolved_run_id=resolved_run_id,
+        )
+        return {
+            "items": [_event_view(r) for r in page],
+            "next_cursor": nc,
+            "meta": {
+                "total": stats["total"],
+                "shown": len(page),
+                "limit": limit,
+                "last_received_at": stats["last_received_at"],
+            },
+        }
 
     @app.get("/api/v1/events/stream")
     async def stream_events(request: Request) -> Any:
