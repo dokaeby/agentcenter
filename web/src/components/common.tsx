@@ -29,16 +29,13 @@ export function fmtTime(iso: string | null | undefined): string {
       });
 }
 
-/** 시각만 — 이벤트 스트림 등 좁은 공간용. 로컬 타임존+지역 약칭 포함. */
+/** 시각만 — 이벤트 스트림 등 좁은 공간용. HH:MM:SS 한 줄 표기. */
 export function fmtClock(iso: string | null | undefined): string {
   if (!iso) return "–";
   const date = new Date(iso);
   return Number.isNaN(date.getTime())
     ? "–"
-    : date.toLocaleTimeString(localeTag(), {
-        hour12: false,
-        timeZoneName: "short",
-      });
+    : date.toLocaleTimeString(localeTag(), { hour12: false });
 }
 
 export function fmtTokens(n: number | null | undefined): string {

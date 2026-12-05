@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useApi } from "../../../api/hooks";
-import { fmtClock } from "../../../components/common";
+import { fmtClock, fmtTime } from "../../../components/common";
 import { t } from "../../../i18n";
 import {
   hudApi,
@@ -80,7 +80,7 @@ export function AlertsFeed({
                     <span className="hud-alert-kind">{a.kind}</span>
                     {a.provider && <span className="hud-alert-provider">{a.provider}</span>}
                     {a.window && <span className="hud-tag">{a.window}</span>}
-                    <time>{a.fired_at ? fmtClock(a.fired_at) : ""}</time>
+                    <time dateTime={a.fired_at ?? undefined} title={a.fired_at ? fmtTime(a.fired_at) : undefined}>{a.fired_at ? fmtClock(a.fired_at) : ""}</time>
                   </div>
                   <strong>{a.title}</strong>
                   {a.body && <p>{a.body}</p>}
@@ -93,7 +93,7 @@ export function AlertsFeed({
               <ul>
                 {activity.slice(0, 30).map((ev, i) => (
                   <li key={i} className={`hud-act hud-act-${ev.kind}`}>
-                    <time>{ev.at ? fmtClock(ev.at) : ""}</time>
+                    <time dateTime={ev.at ?? undefined} title={ev.at ? fmtTime(ev.at) : undefined}>{ev.at ? fmtClock(ev.at) : ""}</time>
                     <span>{ev.text}</span>
                   </li>
                 ))}

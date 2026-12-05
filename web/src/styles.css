@@ -282,7 +282,7 @@ td .pill { padding-inline: 6px; }
 .pipeline-step.active svg { color: #ffb600; stroke-dasharray: 3 3; }
 .stream-list { display: grid; align-content: start; font-size: 12px; }
 .stream-row { display: grid; grid-template-columns: 64px 48px 67px minmax(0, 1fr); gap: 7px; padding: 1px 7px; line-height: 15px; }
-.stream-row time { font-variant-numeric: tabular-nums; }
+.stream-row time { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .stream-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stream-level { color: var(--cyan); text-align: center; }
 .stream-row.plan .stream-level { color: #e67bf6; }
@@ -343,7 +343,7 @@ dialog::backdrop { background: #000b; }
   .pipeline-step { font-size: 11px; }
   .pipeline-step + .pipeline-step::before { display: none; }
   .pipeline-summary { white-space: normal; }
-  .stream-row { grid-template-columns: 51px 40px minmax(0, 1fr); gap: 2px 4px; padding: 3px 2px; }
+  .stream-row { grid-template-columns: minmax(51px, max-content) 40px minmax(0, 1fr); gap: 2px 4px; padding: 3px 2px; }
   .stream-row > span:last-child { grid-column: 1 / -1; white-space: normal; overflow-wrap: anywhere; }
   .main-grid > .work-panel { height: auto; }
   .work-scroll { max-height: 440px; padding-bottom: 8px; }
