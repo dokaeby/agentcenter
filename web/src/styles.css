@@ -358,6 +358,10 @@ dialog::backdrop { background: #000b; }
   td[data-label]::before { content: attr(data-label); color: var(--muted); }
   .work-scroll td .pill { justify-self: start; }
   .work-scroll td progress { grid-column: 2; }
+  .panel-body:has(.usage-table) { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .usage-grid { grid-template-columns: minmax(0, 1fr); }
+  .usage-legend { min-width: 0; }
+  .usage-legend li { min-width: 0; overflow-wrap: anywhere; }
 }
 @media (max-width: 390px) {
   .office { font-size: 15px; }

@@ -76,6 +76,17 @@ export default function App() {
     return () => window.removeEventListener("hashchange", update);
   }, []);
 
+  useEffect(() => {
+    const mark = () => {
+      document.querySelectorAll<HTMLElement>(".panel-body:has(.usage-table)")
+        .forEach((el) => { if (!el.hasAttribute("tabindex")) el.tabIndex = 0; });
+    };
+    mark();
+    const mo = new MutationObserver(mark);
+    mo.observe(document.body, { childList: true, subtree: true });
+    return () => mo.disconnect();
+  }, []);
+
   function changeMode() {
     const url = new URL(location.href);
     const next = demo ? "0" : "1";
