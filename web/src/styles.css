@@ -41,7 +41,6 @@ svg { flex-shrink: 0; }
 }
 .brand { display: flex; align-items: center; gap: 8px; font-size: 25px; text-decoration: none; }
 .office { border-left: 1px solid #5a6670; padding-left: 26px; font-size: 23px; line-height: 1.05; white-space: nowrap; }
-.office small { display: block; margin-top: 4px; font-size: 12px; letter-spacing: 1px; }
 .topbar-right { display: flex; align-items: center; gap: 10px; margin-left: auto; }
 .online-badge, .header-chip {
   display: inline-flex; align-items: center; gap: 6px; min-height: 35px; padding: 0 12px;
@@ -366,7 +365,6 @@ dialog::backdrop { background: #000b; }
 }
 @media (max-width: 390px) {
   .office { font-size: 15px; }
-  .office small { font-size: 9px; }
   .brand { font-size: 19px; }
   .brand-mark { width: 28px; }
   .panel-head { margin-inline: 9px; }
@@ -489,6 +487,7 @@ dialog::backdrop { background: #000b; }
 }
 .skills-table-wrap { overflow-x: auto; min-width: 0; }
 @media (min-width: 761px) {
+  .radar-card .skill-actions button { min-height: 19px; padding: 0 9px; font-size: 12px; }
   .skills-table-wrap table { min-width: 720px; table-layout: fixed; }
   .skills-table-wrap th:nth-child(1) { width: 36%; }
   .skills-table-wrap th:nth-child(2) { width: 15%; }

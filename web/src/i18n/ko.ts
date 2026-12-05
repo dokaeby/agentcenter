@@ -56,7 +56,7 @@ export const ko: Record<string, string> = {
   "nav.audit": "활동 로그",
   "nav.usage": "토큰 사용량",
   "nav.skills": "스킬 매니저",
-  "nav.radar": "Skill Radar",
+  "nav.radar": "스킬 레이더",
 
   "section.dashboard": "관제센터",
   "section.runs": "실행 내역",
@@ -68,7 +68,7 @@ export const ko: Record<string, string> = {
   "section.audit": "활동 로그",
   "section.usage": "토큰 사용량",
   "section.skills": "스킬 매니저",
-  "section.radar": "Skill Radar",
+  "section.radar": "스킬 레이더",
 
   "header.online": "시스템 정상 (ONLINE)",
   "header.checking": "시스템 상태 확인 중",
@@ -923,8 +923,8 @@ export const ko: Record<string, string> = {
   "skills.op.forbidden": "이 작업을 수행할 권한이 없습니다 (operator 이상 필요)",
 
   // ── Skill Radar ────────────────────────────────────────
-  "radar.desc": "AI skill · plugin trending — GitHub Search · 일일 Top · LLM 요약",
-  "radar.loginPost": "하면 Skill Radar를 조회할 수 있습니다.",
+  "radar.desc": "AI 스킬 · 플러그인 트렌딩 — GitHub Search · 일일 Top · LLM 요약",
+  "radar.loginPost": "하면 스킬 레이더를 조회할 수 있습니다.",
   "radar.daily": "일간",
   "radar.weekly": "주간",
   "radar.monthly": "월간",
@@ -935,6 +935,14 @@ export const ko: Record<string, string> = {
   "radar.collect": "수집",
   "radar.taxonomy": "분류",
   "radar.taxonomyAria": "분류 필터",
+  "radar.tax.agents": "에이전트",
+  "radar.tax.mcp": "MCP",
+  "radar.tax.skills": "스킬",
+  "radar.tax.plugins": "플러그인",
+  "radar.tax.devtools": "개발 도구",
+  "radar.tax.automation": "자동화",
+  "radar.tax.data": "데이터",
+  "radar.tax.other": "기타",
   "radar.minStars": "최소 스타",
   "radar.minStarsAria": "최소 스타",
   "radar.topicsTitle": "관심 주제",

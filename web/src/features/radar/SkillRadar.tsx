@@ -35,6 +35,10 @@ import {
  *  필터 + 주제 탐색 + 저장소 상세. dev_review 실행은 agentcenter에 해당 API가 없어 제외. */
 
 const TAXONOMIES = ["all", "agents", "mcp", "skills", "plugins", "devtools", "automation", "data", "other"];
+const TAXONOMY_VALUES = TAXONOMIES.filter((x) => x !== "all");
+function taxLabel(x: string): string {
+  return (TAXONOMY_VALUES as readonly string[]).includes(x) ? t(`radar.tax.${x}`) : x;
+}
 const LANGS = [
   { value: "ko", label: "한국어" },
   { value: "en", label: "English" },
@@ -159,7 +163,7 @@ export default function SkillRadar() {
   return (
     <>
       <div className="page-head">
-        <h1>Skill Radar</h1>
+        <h1>{t("nav.radar")}</h1>
         <p>{t("radar.desc")}</p>
       </div>
       {refreshMsg && <p className="notice" role="status">{refreshMsg}</p>}
@@ -216,7 +220,7 @@ export default function SkillRadar() {
             <label className="search">
               {t("radar.taxonomy")}
               <select value={taxFilter} onChange={(e) => setTaxFilter(e.target.value)} aria-label={t("radar.taxonomyAria")}>
-                {TAXONOMIES.map((x) => <option key={x} value={x}>{x === "all" ? t("common.all") : x}</option>)}
+                {TAXONOMIES.map((x) => <option key={x} value={x}>{x === "all" ? t("common.all") : taxLabel(x)}</option>)}
               </select>
             </label>
             <label className="search">
@@ -305,9 +309,10 @@ export default function SkillRadar() {
                         {it.description && <p className="radar-desc">{it.description}</p>}
                         <div className="work-controls">
                           {it.platform && <span className="pill online">{it.platform}</span>}
-                          {it.taxonomy && <span className="pill stale">{it.taxonomy}</span>}
+                          {it.taxonomy && <span className="pill stale">{taxLabel(it.taxonomy)}</span>}
                           {(it.appearances ?? 1) > 1 && <span className="pill stale">{t("radar.appearances", { n: it.appearances ?? 0 })}</span>}
                           {n && <SkillActionButtons repo={n} machineId={machineId} noMachine={noMachine} />}
+                          {u && <a className="panel-link" href={u} target="_blank" rel="noopener noreferrer">GitHub ↗</a>}
                         </div>
                         <div className="work-controls">
                           {it.license
@@ -331,7 +336,6 @@ export default function SkillRadar() {
                             ))}
                           </div>
                         )}
-                        {u && <a className="panel-link" href={u} target="_blank" rel="noopener noreferrer">GitHub ↗</a>}
                       </article>
                     );
                   })}
@@ -372,7 +376,7 @@ function RepoDetail({ item, lang, machineId, noMachine, onBack, onTopic }: {
         <div className="work-controls">
           {item.snapshot_platform && <span className="pill online">{item.snapshot_platform}</span>}
           {item.collected_date && <span className="panel-sub">{t("radar.collectedDate", { date: item.collected_date })}</span>}
-          {item.taxonomy && <span className="pill stale">{item.taxonomy}</span>}
+          {item.taxonomy && <span className="pill stale">{taxLabel(item.taxonomy)}</span>}
           {item.language && <span className="pill stale">{item.language}</span>}
           <span className="num">★ {fmtStars(item.stars)}</span>
           {item.license

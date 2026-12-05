@@ -28,7 +28,7 @@ export default function Header({ demo, live, hours, section, alertCount, lang, s
 
   return <header className="topbar">
     <a className="brand" href="#"><LogoMark /><span>AgentCenter</span></a>
-    <div className="office">Agent Office | {section}<small>AI AGENT OPERATION CENTER</small></div>
+    <div className="office">{section}</div>
     <div className="topbar-right">
       <span className={`online-badge ${online ? "" : "offline"}`} role="status"><i />{healthLabel}</span>
       <span className="header-chip"><Icon name="latency" size={15} />{t("header.latency")} {demo ? "48ms" : health.error || health.latency == null ? "–" : `${health.latency}ms`}</span>
