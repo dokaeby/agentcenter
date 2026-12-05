@@ -24,10 +24,73 @@ pub fn health_seconds() -> f64 {
 /// 수집 가능한 모든 지표 — Python은 부분 dict를 반환하므로 여기서도
 /// 비어있지 않은 항목만 채운 Map을 돌려준다.
 pub fn collect_host_health() -> Map<String, Value> {
+    #[cfg(windows)]
+    {
+        windows_metrics()
+    }
+    #[cfg(not(windows))]
+    {
+        let mut out = Map::new();
+        cpu_metrics(&mut out);
+        mem_metrics(&mut out);
+        disk_metrics(&mut out);
+        out
+    }
+}
+
+/// Windows — loadavg//proc/vm_stat/df가 없으므로 CIM 한 번 호출로
+/// cpu·mem·disk를 함께 가져온다(300s 주기라 spawn 비용 무시 가능).
+/// load1에 해당하는 지표는 Windows에 없어 생략한다.
+#[cfg(windows)]
+fn windows_metrics() -> Map<String, Value> {
     let mut out = Map::new();
-    cpu_metrics(&mut out);
-    mem_metrics(&mut out);
-    disk_metrics(&mut out);
+    let script = concat!(
+        "$os = Get-CimInstance Win32_OperatingSystem; ",
+        "$cpu = (Get-CimInstance Win32_Processor | ",
+        "Measure-Object LoadPercentage -Average).Average; ",
+        "$disk = Get-CimInstance Win32_LogicalDisk -Filter \"DeviceID='$env:SystemDrive'\"; ",
+        "[pscustomobject]@{ ",
+        "cpu_load=$cpu; cpu_count=[int]$env:NUMBER_OF_PROCESSORS; ",
+        "mem_total_mb=[math]::Round($os.TotalVisibleMemorySize/1024,1); ",
+        "mem_avail_mb=[math]::Round($os.FreePhysicalMemory/1024,1); ",
+        "disk_size_gb=[math]::Round($disk.Size/1GB,1); ",
+        "disk_free_gb=[math]::Round($disk.FreeSpace/1GB,1) ",
+        "} | ConvertTo-Json -Compress"
+    );
+    let Some(json) = crate::procscan::powershell_json(script) else {
+        return out;
+    };
+    let num = |k: &str| json.get(k).and_then(|v| v.as_f64());
+    if let Some(load) = num("cpu_load") {
+        if load.is_finite() {
+            put(&mut out, "cpu_load_pct", (load * 10.0).round() / 10.0);
+        }
+    }
+    if let Some(n) = num("cpu_count") {
+        if n > 0.0 {
+            out.insert("cpu_count".to_string(), Value::from(n as u64));
+        }
+    }
+    if let (Some(total), Some(avail)) = (num("mem_total_mb"), num("mem_avail_mb")) {
+        if total > 0.0 {
+            put(&mut out, "mem_total_mb", (total * 10.0).round() / 10.0);
+            put(
+                &mut out,
+                "mem_used_pct",
+                (((total - avail) / total) * 1000.0).round() / 10.0,
+            );
+        }
+    }
+    if let (Some(size), Some(free)) = (num("disk_size_gb"), num("disk_free_gb")) {
+        if size > 0.0 {
+            put(
+                &mut out,
+                "disk_used_pct",
+                (((size - free) / size) * 1000.0).round() / 10.0,
+            );
+            put(&mut out, "disk_total_gb", (size * 10.0).round() / 10.0);
+        }
+    }
     out
 }
 
@@ -37,6 +100,7 @@ fn put(map: &mut Map<String, Value>, key: &str, value: f64) {
 }
 
 /// load average + cpu 수 — Python `os.getloadavg`+`os.cpu_count` 대응.
+#[cfg(not(windows))]
 fn cpu_metrics(out: &mut Map<String, Value>) {
     let Some(load1) = loadavg1() else { return };
     let ncpu = std::thread::available_parallelism()
@@ -53,6 +117,7 @@ fn cpu_metrics(out: &mut Map<String, Value>) {
 }
 
 /// Linux /proc/loadavg 첫 필드, macOS `sysctl -n vm.loadavg`("{ a b c }").
+#[cfg(not(windows))]
 fn loadavg1() -> Option<f64> {
     #[cfg(target_os = "linux")]
     if let Ok(text) = std::fs::read_to_string("/proc/loadavg") {
@@ -76,6 +141,7 @@ fn loadavg1() -> Option<f64> {
 }
 
 /// Linux /proc/meminfo → MemTotal/MemAvailable.
+#[cfg(not(windows))]
 fn meminfo_metrics(out: &mut Map<String, Value>) -> bool {
     let Ok(text) = std::fs::read_to_string("/proc/meminfo") else {
         return false;
@@ -113,6 +179,7 @@ fn meminfo_metrics(out: &mut Map<String, Value>) -> bool {
 
 /// macOS vm_stat + sysctl hw.memsize — Python `_vm_stat_metrics` 포팅.
 /// used ≈ active + wired + compressor 페이지(공식 pressure와 다른 근사치).
+#[cfg(not(windows))]
 fn vm_stat_metrics(out: &mut Map<String, Value>) -> bool {
     let stat = std::process::Command::new("vm_stat").output().ok();
     let mem = std::process::Command::new("sysctl")
@@ -187,6 +254,7 @@ fn vm_stat_metrics(out: &mut Map<String, Value>) -> bool {
     true
 }
 
+#[cfg(not(windows))]
 fn mem_metrics(out: &mut Map<String, Value>) {
     // Linux /proc/meminfo 우선, 없으면 macOS vm_stat 경로(Python과 동일 순서).
     let _ = meminfo_metrics(out) || vm_stat_metrics(out);
@@ -194,6 +262,7 @@ fn mem_metrics(out: &mut Map<String, Value>) {
 
 /// `df -kP /` — POSIX 출력의 1024-blocks/Used/Available 컬럼.
 /// Python shutil.disk_usage 대응: used = total - available(f_bavail).
+#[cfg(not(windows))]
 fn disk_metrics(out: &mut Map<String, Value>) {
     let Ok(result) = std::process::Command::new("df").args(["-kP", "/"]).output() else {
         return;

@@ -22,9 +22,12 @@ pub const MAX_INFOS: usize = 20;
 
 const DISABLED_VALUES: [&str; 5] = ["off", "none", "0", "false", "-"];
 
-/// comm basename → 비교용 소문자.
+/// comm basename → 비교용 소문자. Windows는 `claude.exe` 형태로 보이므로
+/// `.exe` 접미사도 벗긴다(unix 바이너리명과 충돌할 일은 사실상 없음).
 fn comm_basename(comm: &str) -> String {
-    comm.trim().rsplit('/').next().unwrap_or("").to_lowercase()
+    let base = comm.trim().rsplit(['/', '\\']).next().unwrap_or("");
+    let lower = base.to_lowercase();
+    lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
 }
 
 fn env_disabled(name: &str) -> bool {
@@ -86,6 +89,7 @@ pub struct AgentProcessInfo {
 }
 
 /// ps etime([[dd-]hh:]mm:ss) → 초.
+#[cfg(not(windows))]
 fn parse_ps_etime(text: &str) -> Option<f64> {
     let s = text.trim();
     let (days, s) = match s.split_once('-') {
@@ -107,8 +111,10 @@ fn parse_ps_etime(text: &str) -> Option<f64> {
 
 /// `ps -axo pid=,%cpu=,%mem=,rss=,etime=,comm=` 1행 파싱.
 /// comm은 마지막 컬럼 — 공백 포함 가능, 앞 5개 필드만 분리한다.
+#[cfg(not(windows))]
 type PsRow = (u32, f64, f64, Option<i64>, Option<f64>, String);
 
+#[cfg(not(windows))]
 fn parse_ps_detail_line(line: &str) -> Option<PsRow> {
     // Python line.split(None, 5) 대응 — 공백 런을 무시하고 앞 5필드+나머지 comm.
     let mut rest = line.trim_start();
@@ -129,13 +135,13 @@ fn parse_ps_detail_line(line: &str) -> Option<PsRow> {
     Some((pid, cpu, mem, rss_kb, etime, rest.to_string()))
 }
 
-/// ps 실행 — Python `timeout=5` 대응. 타임아웃 시 kill하고 None.
-/// stdout을 별도 스레드에서 읽는다 — ps -ax 출력이 파이프 버퍼(64KB)를
+/// 외부 명령 실행 — Python `timeout=5` 대응. 타임아웃 시 kill하고 None.
+/// stdout을 별도 스레드에서 읽는다 — 출력이 파이프 버퍼(64KB)를
 /// 넘으면 자식이 write 블록으로 멈춰 try_wait가 영원히 None을 반환하는
 /// 데드락이 발생하므로, 종료 대기와 출력 읽기를 분리해야 한다.
-fn run_ps(args: &[&str]) -> Option<String> {
+pub(crate) fn run_capture(program: &str, args: &[&str]) -> Option<String> {
     use std::io::Read;
-    let mut child = Command::new("ps")
+    let mut child = Command::new(program)
         .args(args)
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -167,7 +173,32 @@ fn run_ps(args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&buf).to_string())
 }
 
+#[cfg(not(windows))]
+fn run_ps(args: &[&str]) -> Option<String> {
+    run_capture("ps", args)
+}
+
+/// PowerShell 한 번 호출 — Windows는 `ps`가 없으므로 Get-Process/CIM을
+/// JSON으로 받아 파싱한다. 스크립트는 -EncodedCommand로 넘겨 인용 문제를
+/// 원천 차단한다(이름 목록은 JSON으로 이스케이프해 스크립트에 삽입).
+#[cfg(windows)]
+pub(crate) fn powershell_json(script: &str) -> Option<serde_json::Value> {
+    use base64::Engine;
+    // -EncodedCommand는 UTF-16LE base64를 요구한다.
+    let mut bytes = Vec::new();
+    for u in script.encode_utf16() {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let out = run_capture(
+        "powershell",
+        &["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded],
+    )?;
+    serde_json::from_str(out.trim()).ok()
+}
+
 /// 비Linux ps 경로 — metrics=False면 comm 전용 스캔.
+#[cfg(not(windows))]
 fn ps_process_details(allowed: &[String], metrics: bool) -> Vec<AgentProcessInfo> {
     if !metrics {
         let Some(stdout) = run_ps(&["-axo", "comm="]) else {
@@ -209,6 +240,102 @@ fn ps_process_details(allowed: &[String], metrics: bool) -> Vec<AgentProcessInfo
             etime_seconds: etime,
             cwd_base: String::new(),
         });
+    }
+    infos
+}
+
+/// Windows — `Get-Process` JSON 스캔. ps가 없으므로 PowerShell 한 번 호출로
+/// 이름/지표를 받는다. cpu_pct는 CPU초/경과초의 생애 평균(ps %cpu와 같은
+/// 근사치), mem_pct는 총메모리 조회 비용을 피해 생략(rss_mb만).
+#[cfg(windows)]
+fn windows_process_details(allowed: &[String], metrics: bool) -> Vec<AgentProcessInfo> {
+    // env/설정에서 온 이름이 스크립트에 들어간다 — 제어문자만 거부하고
+    // 나머지는 허용하되, PS 작은따옴표 리터럴 안에 넣으므로 '는 ''로
+    // 이스케이프한다(base64 인코딩 자체는 임의 바이트를 안전하게 운반).
+    let names: Vec<&str> = allowed
+        .iter()
+        .map(String::as_str)
+        .filter(|n| !n.is_empty() && n.len() <= 260 && !n.chars().any(|c| c.is_control()))
+        .collect();
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let names_json = serde_json::to_string(&names).unwrap_or_else(|_| "[]".into());
+    // JSON 안의 '만 PS 리터럴 이스케이프 — 나머지 문자는 '...' 안에서 안전.
+    let names_json = names_json.replace('\'', "''");
+    let (fields, collect_st) = if metrics {
+        ("cpu=$_.CPU; ws=$_.WorkingSet64", "$true")
+    } else {
+        ("cpu=$null; ws=$null", "$false")
+    };
+    let script = format!(
+        "$names = ConvertFrom-Json '{names_json}'; \
+         $collectSt = {collect_st}; \
+         Get-Process | Where-Object {{ $n = $_.Name.ToLower(); $names -contains $n }} | \
+         ForEach-Object {{ $st = $null; if ($collectSt) {{ try {{ $st = $_.StartTime }} catch {{}} }}; \
+         [pscustomobject]@{{ n=$_.Name.ToLower(); id=$_.Id; {fields}; st=$st }} }} | \
+         ConvertTo-Json -Compress"
+    );
+    let Some(json) = powershell_json(&script) else {
+        return Vec::new();
+    };
+    // ConvertTo-Json은 단일 항목이면 객체, 복수면 배열, 없으면 null.
+    let items: Vec<&serde_json::Value> = match &json {
+        serde_json::Value::Array(a) => a.iter().collect(),
+        serde_json::Value::Object(_) => vec![&json],
+        _ => Vec::new(),
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    let mut infos = Vec::new();
+    for item in items {
+        let name = item
+            .get("n")
+            .and_then(|v| v.as_str())
+            .map(comm_basename)
+            .unwrap_or_default();
+        let pid = item.get("id").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+        if name.is_empty() || pid == 0 {
+            continue;
+        }
+        let cpu_s = item.get("cpu").and_then(|v| v.as_f64());
+        let ws = item.get("ws").and_then(|v| v.as_f64());
+        // StartTime은 ISO 문자열 — 파싱 실패 시 지표는 생략(best-effort).
+        let start_epoch = item
+            .get("st")
+            .and_then(|v| v.as_str())
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|d| d.timestamp() as f64);
+        let (cpu_pct, etime) = match (cpu_s, start_epoch) {
+            (Some(c), Some(st)) if now > st + 1.0 => (
+                Some((c / (now - st) * 100.0 * 10.0).round() / 10.0),
+                Some(now - st),
+            ),
+            _ => (None, None),
+        };
+        infos.push(AgentProcessInfo {
+            name,
+            pid,
+            cpu_pct,
+            rss_mb: ws.map(|b| b / (1024.0 * 1024.0)),
+            etime_seconds: etime,
+            ..Default::default()
+        });
+    }
+    if !metrics {
+        // 지표 해제 시 이름만 남긴다 — ps 경로의 dedup과 동일하게 프로세스
+        // 수·pid·시작시각을 노출하지 않는다.
+        let mut seen = std::collections::BTreeSet::new();
+        infos.retain(|i| seen.insert(i.name.clone()));
+        for info in &mut infos {
+            info.pid = 0;
+            info.cpu_pct = None;
+            info.mem_pct = None;
+            info.rss_mb = None;
+            info.etime_seconds = None;
+        }
     }
     infos
 }
@@ -342,8 +469,16 @@ pub fn scan_agent_process_details() -> Vec<AgentProcessInfo> {
     if Path::new("/proc").is_dir() {
         return proc_process_details(&allowed, metrics, cwd);
     }
-    let _ = cwd; // ps 경로는 cwd를 수집하지 않는다(Python과 동일).
-    ps_process_details(&allowed, metrics)
+    #[cfg(windows)]
+    {
+        let _ = cwd; // Windows 경로도 cwd를 수집하지 않는다(Python과 동일).
+        windows_process_details(&allowed, metrics)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cwd; // ps 경로는 cwd를 수집하지 않는다(Python과 동일).
+        ps_process_details(&allowed, metrics)
+    }
 }
 
 /// 이름별 그룹 요약 — "claude×2(cpu 12% mem 340MB) codex×1" 형태.
@@ -512,6 +647,7 @@ mod tests {
         assert_eq!(comm_basename(""), "");
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn parse_ps_etime_variants() {
         assert_eq!(parse_ps_etime("01:23"), Some(83.0));
@@ -520,6 +656,7 @@ mod tests {
         assert_eq!(parse_ps_etime("bogus"), None);
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn parse_ps_detail_line_splits_first_five_fields() {
         let line = "  123  4.5  0.2  51200  01:02:03 /opt/homebrew/bin/claude";

@@ -15,5 +15,9 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 thiserror.workspace = true
 regex = "1"
 
+# Windows 전용 — PowerShell -EncodedCommand용 UTF-16LE base64.
+[target.'cfg(windows)'.dependencies]
+base64 = "0.22"
+
 [dev-dependencies]
 tempfile.workspace = true

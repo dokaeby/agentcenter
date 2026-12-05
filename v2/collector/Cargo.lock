@@ -82,6 +82,7 @@ version = "0.1.0"
 dependencies = [
  "ac-core",
  "ac-state",
+ "base64 0.22.1",
  "chrono",
  "regex",
  "rusqlite",
