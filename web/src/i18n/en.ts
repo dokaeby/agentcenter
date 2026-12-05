@@ -110,7 +110,7 @@ export const en: Record<string, string> = {
   "kpi.tokens": "Token usage",
   "kpi.llmRequests1d": "LLM requests · last 1d",
   "kpi.tokens1d": "Token usage · last 1d",
-  "kpi.cost": "Est. cost · 30d price list",
+  "kpi.cost": "Est. cost",
   "kpi.successRate": "Success rate",
   "kpi.successCoverage": "Reported {reported}/{total}",
   "kpi.successCancelled": "cancelled {n}",

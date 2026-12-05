@@ -112,7 +112,7 @@ export const ko: Record<string, string> = {
   "kpi.tokens": "토큰 사용량",
   "kpi.llmRequests1d": "LLM 요청수 · 최근 1일",
   "kpi.tokens1d": "토큰 사용량 · 최근 1일",
-  "kpi.cost": "예상 비용 · 최근 30일 가격표",
+  "kpi.cost": "예상 비용",
   "kpi.successRate": "성공률",
   "kpi.successCoverage": "결과 보고 {reported}/{total}",
   "kpi.successCancelled": "취소 {n}",
