@@ -221,6 +221,7 @@ progress::-moz-progress-bar { background: var(--cyan); border-radius: 9px; }
 .swarm-node.amber { --node: #ffbf4c; }
 .swarm-node rect, .swarm-center ellipse { stroke: currentColor; stroke-width: 1.4; fill: #05151e; filter: drop-shadow(0 0 5px color-mix(in srgb, currentColor, transparent 30%)); }
 .swarm-node text, .swarm-center text { fill: #f1f7fa; font-size: 14px; }
+.swarm-node.unobserved { opacity: .45; }
 .swarm-node .node-detail { fill: #c8d5df; font-size: 12px; }
 .swarm-center { color: var(--cyan); }
 .swarm-center ellipse { stroke-width: 2; }

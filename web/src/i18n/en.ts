@@ -201,6 +201,7 @@ export const en: Record<string, string> = {
   "swarm.noAgents": "No observed agents",
   "swarm.moreAgents": "+{n} more",
   "swarm.ariaCount": "Workflow diagram — {online}/{total} online",
+  "swarm.runAgentMissing": "selected run agent not in list",
   "swarm.userRequest": "User request",
   "swarm.caption": "Workflow diagram · ",
   "swarm.recentRun": "selected run {id}",

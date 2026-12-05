@@ -1,4 +1,4 @@
-import { terminal, type Run } from "../api/metrics";
+import { active, terminal, type Run } from "../api/metrics";
 import { t } from "../i18n";
 import { RUN_STATUS_LABELS } from "./common";
 import { Icon } from "./icons";
@@ -17,15 +17,20 @@ const stepDefs = [
 
 export default function Pipeline({ run }: { run?: Run }) {
   const id = run?.session_external_id || run?.session_id || "–";
-  // 세션이 종료됐으면 run 상태가 running이어도 경과 시간을 멈춘다.
+  // 세션이 종료됐거나 진행이 확인되지 않는(unknown/idle) run은 시간을 멈춘다.
+  const ticking = run ? !run.session_ended_at && (active.has(run.status) || run.status === "queued") : false;
   const endedAt = run
     ? terminal.has(run.status)
       ? run.last_observed_at || run.session_ended_at || run.updated_at
-      : run.session_ended_at || null
+      : run.session_ended_at || (ticking ? null : run.last_observed_at || run.updated_at)
     : null;
   const time = run ? elapsed(run.created_at, endedAt ?? Date.now()) : "–";
   const pct = run?.status === "completed" ? 100 : null;
-  const statusLabel = run ? RUN_STATUS_LABELS[run.status] ?? run.status : null;
+  const statusLabel = run
+    ? Object.prototype.hasOwnProperty.call(RUN_STATUS_LABELS, run.status)
+      ? RUN_STATUS_LABELS[run.status]
+      : String(run.status)
+    : null;
   // 단계 데이터(Planner/Coder/Review…)는 수집되지 않는다 — 완료만 마지막
   // 단계에 표시하고, 실패/취소는 상태 배지로만 알린다(실패 지점 추정 금지).
   const lastState = run?.status === "completed" ? "done" : "";

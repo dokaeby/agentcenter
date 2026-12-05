@@ -59,19 +59,26 @@ function AgentAvatar({ agent }: { agent: Agent }) {
   return <span className="agent-avatar" aria-hidden="true">{letter}</span>;
 }
 
+/** 프로토타입 키(__proto__/toString)로 인한 객체 렌더 크래시 방지. */
+function statusLabel(key: string): string {
+  return Object.prototype.hasOwnProperty.call(labels, key) ? labels[key] : String(key);
+}
+
 export default function AgentStatus({ agents }: { agents: Agent[] }) {
   return <div className="agent-list">
     {agents.length === 0 && <p className="empty">{t("agent.empty")}</p>}
     {agents.map((agent) => {
       const name = agent.display_name || agent.client_name;
       const model = agent.response_model || agent.model_label || t("agent.modelUnknown");
-      const status = agent.connection_state === "online" && agent.reported_work_status && labels[agent.reported_work_status]
+      const status = agent.connection_state === "online"
+        && agent.reported_work_status
+        && Object.prototype.hasOwnProperty.call(labels, agent.reported_work_status)
         ? agent.reported_work_status : agent.connection_state;
       return <article className="agent-card" key={agent.id}>
         <AgentAvatar agent={agent} />
         <div className="agent-info"><strong title={name}>{name}</strong><span title={model}>{model}</span></div>
         <div className="agent-state">
-          <div><span className={`pill ${status}`}>{labels[status] ?? status}</span><span>–</span></div>
+          <div><span className={`pill ${status}`}>{statusLabel(status)}</span><span>–</span></div>
         </div>
       </article>;
     })}

@@ -203,6 +203,7 @@ export const ko: Record<string, string> = {
   "swarm.noAgents": "관측된 에이전트가 없습니다",
   "swarm.moreAgents": "+{n}개 더",
   "swarm.ariaCount": "워크플로 구성도 — 온라인 {online}/{total}",
+  "swarm.runAgentMissing": "선택 실행의 에이전트가 목록에 없음",
   "swarm.userRequest": "사용자 요청",
   "swarm.caption": "워크플로 구성도 · ",
   "swarm.recentRun": "선택 실행 {id}",

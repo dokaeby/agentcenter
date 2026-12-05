@@ -6,12 +6,12 @@ import { Icon } from "./icons";
 // 이름·상태를 채우고, 없으면 단계 자리로 남긴다(레이아웃 원복).
 const nodes = [
   { x: 53, y: 10, w: 116, name: "Planner", detailKey: "swarm.node1", tone: "purple", icon: "search" },
-  { x: 247, y: 10, w: 110, name: "Research", detailKey: "swarm.node2", tone: "blue", icon: "search" },
+  { x: 247, y: 10, w: 118, name: "Research", detailKey: "swarm.node2", tone: "blue", icon: "search" },
   { x: 375, y: 36, w: 98, name: "Coder", detailKey: "swarm.node3", tone: "amber", icon: "code" },
   { x: 375, y: 119, w: 103, name: "Tester", detailKey: "swarm.node4", tone: "green", icon: "ring" },
   { x: 309, y: 186, w: 119, name: "Security", detailKey: "swarm.node5", tone: "purple", icon: "shield" },
   { x: 162, y: 186, w: 113, name: "Reviewer", detailKey: "swarm.node6", tone: "purple", icon: "check" },
-  { x: 12, y: 186, w: 121, name: "Tool / MCP", detailKey: "swarm.node7", tone: "blue", icon: "layers" },
+  { x: 12, y: 186, w: 128, name: "Tool / MCP", detailKey: "swarm.node7", tone: "blue", icon: "layers" },
 ] as const;
 // [사용자→중앙, 중앙→슬롯0..6, Coder→Tester] 순서.
 const edges = [
@@ -61,22 +61,23 @@ export default function SwarmGraph({ agents, run }: { agents: Agent[]; run?: Run
   const slots = nodes.map((_, i) => ordered[i]);
   const online = (i: number) => slots[i]?.connection_state === "online";
   // 연결선은 실제 online 슬롯에만 그린다 — 미관측/오프라인을 연결된 것처럼
-  // 보이지 않게 한다.
+  // 보이지 않게 한다. 노드 간 임의 관계선(Coder→Tester)은 근거가 없어 그리지 않는다.
   const visibleEdges = [
     edges[0],
     ...nodes.map((_, i) => (online(i) ? edges[i + 1] : null)),
-    online(2) && online(3) ? edges[8] : null,
   ].filter((e): e is string => Boolean(e));
-  const onlineCount = ordered.filter((a) => a.connection_state === "online").length;
+  const visible = slots.filter((a): a is Agent => Boolean(a));
+  const onlineVisible = visible.filter((a) => a.connection_state === "online").length;
   const overflow = ordered.length - nodes.length;
+  const runAgentShown = !run?.agent_id || ordered.some((a) => a.id === run.agent_id);
   return <div className="swarm-wrap">
     <svg className="swarm-svg topology" viewBox="0 0 482 235" role="img"
-      aria-label={t("swarm.ariaCount", { online: onlineCount, total: ordered.length })}>
+      aria-label={t("swarm.ariaCount", { online: onlineVisible, total: visible.length })}>
       <defs><marker id="arrowhead" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto-start-reverse">
         <path d="M0 0L6 3 0 6Z" fill="#00d9ed" />
       </marker></defs>
       {visibleEdges.map((edge) => <path key={edge} className="swarm-edge" d={edge} markerEnd="url(#arrowhead)" />)}
-      <g className="swarm-node green"><rect x="4" y="90" width="99" height="33" rx="9" /><text x="31" y="111">{ellipsize(t("swarm.userRequest"), 66, 14)}</text>
+      <g className="swarm-node green"><rect x="4" y="90" width="128" height="33" rx="9" /><text x="31" y="111">{ellipsize(t("swarm.userRequest"), 91, 14)}</text>
         <g transform="translate(11 97)"><Icon name="user" size={18} /></g></g>
       {nodes.map((node, index) => {
         const agent = slots[index];
@@ -88,9 +89,11 @@ export default function SwarmGraph({ agents, run }: { agents: Agent[]; run?: Run
             ? (agent.reported_work_status ?? "online")
             : agent.connection_state;
         const detail = status
-          ? statusLabels[status] ?? status
+          ? Object.prototype.hasOwnProperty.call(statusLabels, status)
+            ? statusLabels[status]
+            : String(status)
           : t("swarm.unobserved");
-        return <g key={node.name} className={`swarm-node ${tone}`} transform={`translate(${node.x} ${node.y})`}>
+        return <g key={node.name} className={`swarm-node ${tone}${agent ? "" : " unobserved"}`} transform={`translate(${node.x} ${node.y})`}>
           <rect width={node.w} height="38" rx="10" />
           <g transform="translate(11 8)"><Icon name={node.icon} size={22} /></g>
           <title>{name}</title>
@@ -106,6 +109,7 @@ export default function SwarmGraph({ agents, run }: { agents: Agent[]; run?: Run
     </svg>
     <p className="graph-caption">
       {t("swarm.caption")}{run ? t("swarm.recentRun", { id: run.client_name || run.external_run_id || run.id }) : t("swarm.noRun")}
+      {!runAgentShown ? ` · ${t("swarm.runAgentMissing")}` : ""}
       {overflow > 0 ? ` · ${t("swarm.moreAgents", { n: overflow })}` : ""}
     </p>
   </div>;
