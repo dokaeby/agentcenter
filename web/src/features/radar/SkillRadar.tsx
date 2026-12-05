@@ -307,6 +307,7 @@ export default function SkillRadar() {
                           {it.platform && <span className="pill online">{it.platform}</span>}
                           {it.taxonomy && <span className="pill stale">{it.taxonomy}</span>}
                           {(it.appearances ?? 1) > 1 && <span className="pill stale">{t("radar.appearances", { n: it.appearances ?? 0 })}</span>}
+                          {n && <SkillActionButtons repo={n} machineId={machineId} noMachine={noMachine} />}
                         </div>
                         <div className="work-controls">
                           {it.license
@@ -331,7 +332,6 @@ export default function SkillRadar() {
                           </div>
                         )}
                         {u && <a className="panel-link" href={u} target="_blank" rel="noopener noreferrer">GitHub ↗</a>}
-                        {n && <SkillActionButtons repo={n} machineId={machineId} noMachine={noMachine} />}
                       </article>
                     );
                   })}

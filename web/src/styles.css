@@ -96,6 +96,7 @@ svg { flex-shrink: 0; }
 .radar-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .radar-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
 .radar-card { padding: 10px 12px; gap: 6px; }
+.radar-card .skill-actions { padding: 0; min-width: 0; }
 .radar-card-head { display: flex; align-items: baseline; gap: 8px; }
 .radar-rank { color: var(--muted); font-size: 13px; min-width: 20px; }
 .radar-repo { border: 0; background: none; padding: 0; color: var(--cyan); font-size: 13px; font-weight: 700; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
