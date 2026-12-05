@@ -16,6 +16,7 @@ data
 tests
 docs
 specs
+v2/collector
 *.md
 !README.md
 __pycache__

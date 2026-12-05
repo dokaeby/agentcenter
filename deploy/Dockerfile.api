@@ -26,6 +26,8 @@ WORKDIR /app
 COPY --from=py /opt/venv /opt/venv
 COPY src ./src
 COPY --from=web /build/dist ./web/dist
+# v2 경량 대시보드(빌드 없는 정적 파일) — collector/는 .dockerignore로 제외.
+COPY v2 ./v2
 ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONPATH="/app/src" \
     AGENTCENTER_ARTIFACT_ROOT="/data/artifacts"
