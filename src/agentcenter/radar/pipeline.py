@@ -190,15 +190,15 @@ def fallback_summaries(description: str | None, full_name: str) -> dict[str, lis
     return {"en": lines[:3], "zh": lines[:3], "ko": lines[:3]}
 
 
-# --- ko 번역 폴백 (MyMemory — 외부 API, 실패 시 원문 보존) ---
+# --- 번역 폴백 (MyMemory — 외부 API, 실패 시 원문 보존) ---
 
 _TRANSLATE_INTERVAL = 1.1
 
 
-def _tr_mymemory(text: str) -> str:
+def _tr_mymemory(text: str, *, langpair: str = "en|ko") -> str:
     response = httpx.get(
         "https://api.mymemory.translated.net/get",
-        params={"q": text, "langpair": "en|ko"},
+        params={"q": text, "langpair": langpair},
         timeout=10,
     )
     response.raise_for_status()
@@ -207,6 +207,35 @@ def _tr_mymemory(text: str) -> str:
     if data.get("responseStatus") != 200 or not isinstance(result, str) or not result.strip():
         raise ValueError("translation unavailable")
     return result
+
+
+def _has_cjk(text: str) -> bool:
+    return any(_has_hangul(ch) or "\u4e00" <= ch <= "\u9fff" for ch in text)
+
+
+def translate_lines_en(lines: list[str], *, enabled: bool = True) -> list[str]:
+    """비영어(CJK) 라인을 영어로 번역. 실패/비활성 시 원문 보존."""
+    import time
+
+    if not lines or not enabled or not any(_has_cjk(line) for line in lines):
+        return lines
+    joined = "\n".join(lines)
+    if _has_hangul(joined):
+        src = "ko"
+    elif _has_kana(joined):
+        src = "ja"
+    else:
+        src = "zh-CN"  # kanji-only Japanese는 구분 불가(잔여 리스크)
+    try:
+        time.sleep(_TRANSLATE_INTERVAL)
+        out = _tr_mymemory(joined, langpair=f"{src}|en")
+        parts = [p.strip() for p in out.split("\n") if p.strip()]
+        if len(parts) == len(lines):
+            return parts
+        return [_tr_mymemory(line, langpair=f"{src}|en") for line in lines]
+    except Exception as exc:  # noqa: BLE001 - 번역 실패는 치명적이지 않다
+        logger.warning("영어 번역 폴백 실패, 원문 사용: %s", type(exc).__name__)
+        return list(lines)
 
 
 def translate_lines_ko(lines: list[str], *, enabled: bool = True) -> list[str]:
@@ -234,14 +263,27 @@ def translate_lines_ko(lines: list[str], *, enabled: bool = True) -> list[str]:
 def fallback_summaries_translated(
     description: str | None, full_name: str, *, translate: bool = True
 ) -> dict[str, list[str]]:
-    """description 폴백 + ko는 en 라인을 번역해 생성."""
+    """description 폴백. 비영어 원문은 en을 영어로 번역하고 ko는 원문/번역을 유지."""
     fb = fallback_summaries(description, full_name)
-    fb["ko"] = translate_lines_ko(fb["en"], enabled=translate)
+    src = list(fb["en"])
+    if any(_has_cjk(line) for line in src):
+        fb["en"] = translate_lines_en(src, enabled=translate)
+        joined = "\n".join(src)
+        fb["ko"] = src if _has_hangul(joined) else translate_lines_ko(fb["en"], enabled=translate)
+    else:
+        fb["ko"] = translate_lines_ko(fb["en"], enabled=translate)
     return fb
 
 
 def _has_hangul(text: str) -> bool:
     return any("가" <= ch <= "힣" for ch in text)
+
+
+def _has_kana(text: str) -> bool:
+    return any(
+        ("ぁ" <= ch <= "ゟ") or ("゠" <= ch <= "ヿ") or ("㐀" <= ch <= "䶿")
+        for ch in text
+    )
 
 
 def normalize_summary(data: dict[str, Any]) -> RadarSummary3 | None:
@@ -443,6 +485,11 @@ def summarize_repo(
     if normalized is None:
         logger.warning("radar summary format error repo=%s", full_name)
         return None, "failed"
+    # 모델이 en을 비영어로 출력한 경우 영어로 보정
+    if any(_has_cjk(line) for line in normalized.summary_en):
+        normalized.summary_en = translate_lines_en(
+            list(normalized.summary_en), enabled=translate_ko
+        )
     # 모델이 ko를 비한국어로 출력한 경우 en 라인을 번역해 보정 (원본 동일 규칙)
     if not any(_has_hangul(line) for line in normalized.summary_ko):
         normalized.summary_ko = translate_lines_ko(

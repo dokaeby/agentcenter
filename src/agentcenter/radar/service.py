@@ -175,7 +175,7 @@ def _summarize(
             r["sanitized_readme"] = sanitized
             r["readme_excerpt"] = sanitized[:3000]
             r["content_hash"] = pl.content_hash(r.get("description"), sanitized)
-            fb = pl.fallback_summaries(r.get("description"), name)
+            fb = pl.fallback_summaries_translated(r.get("description"), name, translate=translate)
             r.update(
                 {
                     "summary_en": "\n".join(fb["en"]),
