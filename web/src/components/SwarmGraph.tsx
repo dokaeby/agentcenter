@@ -27,8 +27,25 @@ const statusLabels: Record<string, string> = labelMap(
 );
 
 function slotLabel(agent: Agent): string {
-  const name = agent.display_name || agent.client_name || agent.id;
-  return name.length > 12 ? `${name.slice(0, 11)}…` : name;
+  return agent.display_name || agent.client_name || agent.id;
+}
+
+/** SVG 텍스트가 노드 폭을 넘지 않도록 말줄임한다.
+ *  CJK는 폰트 크기, ASCII는 대략 0.55배로 폭을 추정한다. */
+export function ellipsize(text: string, available: number, fontSize: number): string {
+  const widthOf = (ch: string) => (ch.charCodeAt(0) > 0x2e80 ? fontSize : fontSize * 0.55);
+  let total = 0;
+  for (const ch of text) total += widthOf(ch);
+  if (total <= available) return text;
+  const ellipsis = "…";
+  let out = "";
+  let used = 0;
+  for (const ch of text) {
+    if (used + widthOf(ch) + widthOf(ellipsis) > available) break;
+    out += ch;
+    used += widthOf(ch);
+  }
+  return `${out}${ellipsis}`;
 }
 
 /** 슬롯 배치 순서 — 현재 run의 에이전트, online, 나머지 순으로 id 정렬.
@@ -59,7 +76,7 @@ export default function SwarmGraph({ agents, run }: { agents: Agent[]; run?: Run
         <path d="M0 0L6 3 0 6Z" fill="#00d9ed" />
       </marker></defs>
       {visibleEdges.map((edge) => <path key={edge} className="swarm-edge" d={edge} markerEnd="url(#arrowhead)" />)}
-      <g className="swarm-node green"><rect x="4" y="90" width="99" height="33" rx="9" /><text x="31" y="111">{t("swarm.userRequest")}</text>
+      <g className="swarm-node green"><rect x="4" y="90" width="99" height="33" rx="9" /><text x="31" y="111">{ellipsize(t("swarm.userRequest"), 66, 14)}</text>
         <g transform="translate(11 97)"><Icon name="user" size={18} /></g></g>
       {nodes.map((node, index) => {
         const agent = slots[index];
@@ -76,7 +93,9 @@ export default function SwarmGraph({ agents, run }: { agents: Agent[]; run?: Run
         return <g key={node.name} className={`swarm-node ${tone}`} transform={`translate(${node.x} ${node.y})`}>
           <rect width={node.w} height="38" rx="10" />
           <g transform="translate(11 8)"><Icon name={node.icon} size={22} /></g>
-          <text x="43" y="15">{name}</text><text className="node-detail" x="41" y="30">{detail}</text>
+          <title>{name}</title>
+          <text x="43" y="15">{ellipsize(name, node.w - 49, 14)}</text>
+          <text className="node-detail" x="41" y="30">{ellipsize(detail, node.w - 47, 12)}</text>
         </g>;
       })}
       <g className="swarm-center">

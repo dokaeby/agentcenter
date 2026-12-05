@@ -21,3 +21,17 @@ describe("orderedAgents", () => {
     expect(orderedAgents(agents).map((a) => a.id)).toEqual(["a", "b"]);
   });
 });
+
+import { ellipsize } from "./SwarmGraph";
+
+describe("ellipsize", () => {
+  it("leaves short text untouched", () => {
+    expect(ellipsize("Planner", 67, 14)).toBe("Planner");
+  });
+  it("truncates Korean text with an ellipsis", () => {
+    expect(ellipsize("아주긴한글이름입니다", 67, 14)).toBe("아주긴한…");
+  });
+  it("truncates long ASCII names", () => {
+    expect(ellipsize("very-long-agent-name", 67, 14)).toBe("very-lo…");
+  });
+});
