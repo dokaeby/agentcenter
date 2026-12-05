@@ -1,32 +1,79 @@
+import { useState } from "react";
 import type { Agent } from "../api/metrics";
+import { hudApi } from "../features/usage/hud/api";
 import { labelMap, t } from "../i18n";
-import { Icon } from "./icons";
 
 const labels: Record<string, string> = labelMap(
   ["running", "planning", "waiting", "idle", "online", "offline", "stale", "unregistered"] as const,
   "agentStatus",
 );
-const icons = ["spark", "layers", "code", "infinity", "box"] as const;
+
+/** 프로바이더 문자열 → HUD 로고 id. 매칭 안 되면 null(모노그램 폴백). */
+const LOGO_HINTS: [RegExp, string][] = [
+  [/antigravity/i, "antigravity"],
+  [/claude|anthropic/i, "claude"],
+  [/codex|openai|gpt/i, "codex"],
+  [/gemini|google/i, "gemini"],
+  [/grok|xai/i, "grok"],
+  [/cursor/i, "cursor"],
+  [/devin/i, "devin"],
+  [/copilot/i, "copilot"],
+  [/perplexity/i, "perplexity"],
+  [/openrouter/i, "openrouter"],
+  [/mistral/i, "mistral"],
+  [/deepseek/i, "deepseek"],
+  [/kimi|moonshot/i, "kimi"],
+  [/opencode/i, "opencode"],
+  [/aider/i, "aider"],
+  [/cline/i, "cline"],
+  [/roo/i, "roo"],
+  [/amp/i, "amp"],
+  [/zed/i, "zed"],
+  [/warp/i, "warp"],
+  [/jetbrains/i, "jetbrains"],
+  [/lm ?studio/i, "lmstudio"],
+  [/minimax/i, "minimax"],
+];
+
+export function providerIconId(agent: Agent): string | null {
+  // 필드 우선순위로 각각 매칭한다 — 문자열을 합치면 client="opencode",
+  // model="claude-…"일 때 클라이언트가 아니라 모델 로고가 잡힌다.
+  const candidates = [agent.client_name, agent.provider_family, agent.model_label, agent.response_model];
+  for (const value of candidates) {
+    if (!value) continue;
+    for (const [re, id] of LOGO_HINTS) if (re.test(value)) return id;
+  }
+  return null;
+}
+
+/** 프로바이더 로고 — 서버에 아이콘이 없거나 로드 실패 시 모노그램으로 폴백. */
+function AgentAvatar({ agent }: { agent: Agent }) {
+  const [failedId, setFailedId] = useState<string | null>(null);
+  const id = providerIconId(agent);
+  const failed = id != null && failedId === id;
+  if (id && !failed) {
+    return <img className="agent-avatar hud-logo" src={hudApi.icon(id)} alt="" loading="lazy"
+      onError={() => setFailedId(id)} />;
+  }
+  const letter = (agent.provider_family || agent.client_name || agent.display_name || "?").slice(0, 1).toUpperCase();
+  return <span className="agent-avatar" aria-hidden="true">{letter}</span>;
+}
 
 export default function AgentStatus({ agents }: { agents: Agent[] }) {
-  const rows = agents.map((agent) => ({
-    id: agent.id,
-    name: agent.display_name || agent.client_name,
-    model: agent.response_model || agent.model_label || t("agent.modelUnknown"),
-    status: agent.connection_state === "online" && agent.reported_work_status && labels[agent.reported_work_status]
-      ? agent.reported_work_status : agent.connection_state,
-    progress: null,
-  }));
-
   return <div className="agent-list">
-    {rows.length === 0 && <p className="empty">{t("agent.empty")}</p>}
-    {rows.map((agent, i) => <article className="agent-card" key={agent.id}>
-      <span className={`agent-avatar avatar-${i % icons.length}`}><Icon name={icons[i % icons.length]} size={23} /></span>
-      <div className="agent-info"><strong title={agent.name}>{agent.name}</strong><span title={agent.model}>{agent.model}</span></div>
-      <div className="agent-state">
-        <div><span className={`pill ${agent.status}`}>{labels[agent.status] ?? agent.status}</span><span>{agent.progress == null ? "–" : `${agent.progress}%`}</span></div>
-        {agent.progress != null && <progress aria-label={t("agent.progressAria", { name: agent.name })} max={100} value={agent.progress} />}
-      </div>
-    </article>)}
+    {agents.length === 0 && <p className="empty">{t("agent.empty")}</p>}
+    {agents.map((agent) => {
+      const name = agent.display_name || agent.client_name;
+      const model = agent.response_model || agent.model_label || t("agent.modelUnknown");
+      const status = agent.connection_state === "online" && agent.reported_work_status && labels[agent.reported_work_status]
+        ? agent.reported_work_status : agent.connection_state;
+      return <article className="agent-card" key={agent.id}>
+        <AgentAvatar agent={agent} />
+        <div className="agent-info"><strong title={name}>{name}</strong><span title={model}>{model}</span></div>
+        <div className="agent-state">
+          <div><span className={`pill ${status}`}>{labels[status] ?? status}</span><span>–</span></div>
+        </div>
+      </article>;
+    })}
   </div>;
 }

@@ -14,6 +14,8 @@ export interface Agent {
   id: string;
   display_name: string;
   client_name: string;
+  /** 프로바이더 계열(anthropic/openai/google…). API는 이미 내려준다. */
+  provider_family?: string | null;
   model_label: string | null;
   response_model: string | null;
   connection_state: string;
