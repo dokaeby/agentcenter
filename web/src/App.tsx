@@ -19,7 +19,7 @@ import OperationsPage from "./features/ops/OperationsPage";
 import AuditPage from "./features/audit/AuditPage";
 import InfraPage from "./features/infra/InfraPage";
 import { Icon } from "./components/icons";
-import { active, successStats, useDashboardMetrics, type Agent, type Page } from "./api/metrics";
+import { active, successStats, useDashboardMetrics, type Agent, type Page, type Run } from "./api/metrics";
 import { useApi, useCursorStack } from "./api/hooks";
 import { Pager } from "./components/Pager";
 import { Modal } from "./components/common";
@@ -42,6 +42,11 @@ const viewFromHash = (): View =>
     : location.hash === "#infra" ? "infra"
     : "dashboard";
 
+/** 세션이 끝난 run은 run 상태가 뒤처져 있어도 진행 중이 아니다. */
+export function isLiveRun(run: Run): boolean {
+  return active.has(run.status) && !run.session_ended_at;
+}
+
 export default function App() {
   const [view, setView] = useState<View>(viewFromHash);
   const [live, setLive] = useState(true);
@@ -55,12 +60,12 @@ export default function App() {
   const runs = data.recentRuns;
   const agentCount = data.agents.data ? agents.filter((agent) => agent.connection_state === "online").length : null;
   const sessionCount = data.runs.data
-    ? new Set(runs.filter((run) => active.has(run.status) && run.session_id).map((run) => run.session_id)).size
+    ? new Set(runs.filter((run) => isLiveRun(run) && run.session_id).map((run) => run.session_id)).size
     : null;
   const completeRuns = Boolean(data.runs.data) && !data.runs.data?.next_cursor;
   const runStats = successStats(runs, completeRuns);
   const success = runStats.success;
-  const current = runs.find((run) => active.has(run.status)) ?? runs[0];
+  const current = runs.find(isLiveRun) ?? runs[0];
   const events = data.events.map(toEventRow);
   const alerts = events.filter((event) => event.level === "WARN" || event.level === "ERROR");
   const dataError = data.agents.error || data.runs.error || data.history.error;

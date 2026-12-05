@@ -328,11 +328,12 @@ function InstallDialog({ sources, onClose, onOp, onDone }: {
       const payload: Record<string, unknown> = {
         source_id: sId ?? sourceId,
         machine_id: mId ?? "",
-        repo_url: repoUrl.trim(),
+        url: repoUrl.trim(),
       };
       if (name.trim()) payload.name = name.trim();
-      if (git.trim()) payload.git = git.trim();
-      await onOp("install_git", payload);
+      if (git.trim()) payload.ref = git.trim();
+      const rec = await onOp("install_git", payload);
+      if (!rec) { setErr(t("skills.op.forbidden")); return; }
       onDone();
       onClose();
     } catch (e) {
@@ -402,12 +403,13 @@ function UploadDialog({ sources, onClose, onOp, onDone }: {
     setErr("");
     try {
       const [mId, sId] = sourceId.split("|");
-      await onOp("upload", {
+      const rec = await onOp("upload", {
         source_id: sId ?? sourceId,
         machine_id: mId ?? "",
         name: name.trim(),
         files: [{ path: "SKILL.md", content: skillMd }],
       });
+      if (!rec) { setErr(t("skills.op.forbidden")); return; }
       onDone();
       onClose();
     } catch (e) {

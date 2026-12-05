@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import secrets
+import time
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from agentcenter.api.app import create_app
+from agentcenter.api.routers import radar as radar_router
 from agentcenter.config import Settings
 from agentcenter.radar import pipeline as pl
 from agentcenter.radar import service
@@ -210,6 +213,55 @@ def test_handle_radar_job(store: Store, settings: Settings) -> None:
         monkey.undo()
     assert result["status"] == "published"
     assert "claude" in result["written"]
+
+
+def test_summary_lines_deadline_expired_skips_translation(monkeypatch) -> None:
+    """예산이 이미 지났으면 외부 번역 호출 없이 원문을 그대로 반환한다."""
+    calls: list[str] = []
+    monkeypatch.setattr(pl, "_tr_mymemory", lambda *a, **kw: calls.append(a[0]) or "x")
+    pl._EN_CACHE.clear()
+    lines = ["안녕하세요", "테스트입니다", "세 줄 요약"]
+    out = radar_router._summary_lines(
+        {"summary_en": "\n".join(lines)}, "en", deadline=time.monotonic() - 1
+    )
+    assert out == lines
+    assert calls == []
+
+
+def test_summary_lines_translation_failure_returns_original_in_budget(monkeypatch) -> None:
+    """번역이 실패해도 예산 안에서 끝나고 원문이 반환된다."""
+    monkeypatch.setattr(pl, "_TRANSLATE_INTERVAL", 0)
+    monkeypatch.setattr(
+        pl,
+        "_tr_mymemory",
+        lambda *a, **kw: (_ for _ in ()).throw(httpx.ConnectTimeout("slow")),
+    )
+    pl._EN_CACHE.clear()
+    lines = ["안녕하세요", "테스트입니다"]
+    start = time.monotonic()
+    out = radar_router._summary_lines(
+        {"summary_en": "\n".join(lines)}, "en", deadline=time.monotonic() + 2.5
+    )
+    assert out == lines
+    assert time.monotonic() - start < 2.5
+
+
+def test_translate_lines_en_normalizes_to_english_and_caches(monkeypatch) -> None:
+    """정상 번역은 영어를 반환하고, 같은 원문은 캐시 히트로 재호출하지 않는다."""
+    calls: list[str] = []
+    monkeypatch.setattr(pl, "_TRANSLATE_INTERVAL", 0)
+    pl._EN_CACHE.clear()
+
+    def fake(text: str, *, langpair: str = "en|ko", timeout: float = 10) -> str:
+        calls.append(text)
+        return "Hello\nWorld"
+
+    monkeypatch.setattr(pl, "_tr_mymemory", fake)
+    first = pl.translate_lines_en(["안녕", "세계"], timeout=1.5)
+    second = pl.translate_lines_en(["안녕", "세계"], timeout=1.5)
+    assert first == ["Hello", "World"]
+    assert second == first
+    assert len(calls) == 1
 
 
 # ---------- 라우터 스모크 ----------

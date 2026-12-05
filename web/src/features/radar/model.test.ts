@@ -252,15 +252,15 @@ describe("radarApi URL builders", () => {
     expect(url).toContain("limit=20");
     expect(url).toContain("_r=2");
   });
-  it("relatedTopics encodes the topic param", () => {
-    expect(radarApi.relatedTopics("llm agents")).toBe("/api/v1/radar/related-topics?topic=llm+agents");
+  it("relatedTopics encodes the topic param and pins refreshTick", () => {
+    expect(radarApi.relatedTopics("llm agents", 3)).toBe("/api/v1/radar/related-topics?topic=llm+agents&_r=3");
   });
   it("repo encodes the repo name path segment", () => {
     expect(radarApi.repo("owner/re po", "ko")).toBe("/api/v1/radar/repo/owner%2Fre%20po?lang=ko");
   });
   it("static endpoints", () => {
     expect(radarApi.status()).toBe("/api/v1/radar/status");
-    expect(radarApi.topics()).toBe("/api/v1/radar/topics");
+    expect(radarApi.topics(4)).toBe("/api/v1/radar/topics?_r=4");
     expect(radarApi.run()).toBe("/api/v1/radar/run");
     expect(radarApi.dates("claude", 5)).toBe("/api/v1/radar/dates?platform=claude&_r=5");
   });

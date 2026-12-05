@@ -1,6 +1,6 @@
 /** HUD(spec 011) 순수 로직 — 카운트다운/예측 문구/정렬/차트 시리즈.
  *  phosphor-hud Forecast·RowOrdering·UsageChart 동작을 계약 필드 기준으로 포팅. */
-import { t } from "../../../i18n";
+import { localeTag, t } from "../../../i18n";
 import type {
   HudAccount,
   HudPrefs,
@@ -90,7 +90,7 @@ export function forecastText(win: HudWindow): string | null {
 export function fmtClockTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "–";
-  return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
+  return d.toLocaleTimeString(localeTag(), { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
 // ── 정렬·숨김·그룹 (RowOrdering 포팅) ──────────────────
@@ -285,12 +285,25 @@ export function fmtUsd(v: string | number | null | undefined): string {
 /** 계정 월 가격 — "US$100" / "₩290,000" 형태. */
 export function fmtAccountPrice(account: HudAccount): string | null {
   if (account.monthly_price == null) return null;
-  const cur = account.currency ?? "";
+  // 통화는 대소문자 혼용("usd")이 올 수 있어 정규화한다.
+  const cur = (account.currency ?? "").toUpperCase();
   const n = account.monthly_price;
   const amount = Number.isInteger(n) ? String(n) : n.toFixed(2);
   if (cur === "KRW") return `₩${Number(n).toLocaleString("ko-KR")}`;
   if (cur === "USD") return `$${amount}`;
   return `${cur} ${amount}`.trim();
+}
+
+/** 표시 계정의 월 가격을 통화별로 합산 — 통화 키를 정규화해
+ *  "usd"/"USD"가 별도 합계로 갈라지지 않게 한다. 금액이 없으면 undefined. */
+export function sumMonthlyPrices(accounts: HudAccount[]): Record<string, number> | undefined {
+  const sums: Record<string, number> = {};
+  for (const acc of accounts) {
+    if (acc.monthly_price == null) continue;
+    const cur = (acc.currency || "USD").toUpperCase();
+    sums[cur] = (sums[cur] ?? 0) + Number(acc.monthly_price);
+  }
+  return Object.keys(sums).length ? sums : undefined;
 }
 
 /** 월 구독 합계 — 통화별 합산을 "USD 320 / KRW 290,000" 형태로. */

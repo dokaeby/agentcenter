@@ -156,6 +156,10 @@ export function hasStepDetailGap(events: EventView[]): boolean {
   );
 }
 
+/** 서버가 실행 상세의 event history를 200건으로 자른다 — 상한에 닿으면
+ *  이전 단계가 생략됐음을 알린다. */
+export const HISTORY_LIMIT = 200;
+
 /** 실행 이벤트를 시간순 단계 표로 보여 주고, 원문 payload는 접어서 유지한다. */
 export default function StepTrace({ events }: { events: EventView[] }) {
   const steps = buildSteps(events);
@@ -171,6 +175,9 @@ export default function StepTrace({ events }: { events: EventView[] }) {
         <>
           {steps.length === 1 && (
             <p className="notice" role="status">{t("runs.stepsSingle", { n: steps.length })}</p>
+          )}
+          {events.length >= HISTORY_LIMIT && (
+            <p className="notice" role="status">{t("runs.stepsTruncated", { n: HISTORY_LIMIT })}</p>
           )}
           <table className="usage-table">
             <thead>

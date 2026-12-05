@@ -1754,12 +1754,17 @@ def build_providers_view(
     )
     providers = [p for i in order if i in by_instance for p in by_instance[i]]
 
-    # groups — ProviderFamilies 멤버가 응답에 있을 때만.
+    # groups — ProviderFamilies 멤버가 응답에 있을 때만. 같은 instance가 머신별로
+    # 여러 행이어도 members는 instance 기준으로 중복 없이(순서 유지) 담는다.
     groups: list[dict[str, Any]] = []
     for fam in ProviderFamilies.all:
-        members = [
-            p["instance"] for p in providers if cat.base_id(str(p["instance"])) in fam.members
-        ]
+        members = list(
+            dict.fromkeys(
+                p["instance"]
+                for p in providers
+                if cat.base_id(str(p["instance"])) in fam.members
+            )
+        )
         if members:
             groups.append({"key": fam.key, "name": fam.name, "members": members})
 
@@ -1826,7 +1831,7 @@ def build_tokens_view(
         )
         cur = agg.setdefault(
             key,
-            {"tokens": 0, "cost": 0.0, "unpriced": 0},
+            {"tokens": 0, "cost": 0.0, "unpriced": 0, "priced": 0},
         )
         u = TokenUsage(
             input=int(r.get("input_tokens") or 0),
@@ -1841,15 +1846,17 @@ def build_tokens_view(
             cur["unpriced"] += u.total
         else:
             cur["cost"] += c
+            cur["priced"] += 1
 
-    # cost_usd는 가격 유무와 무관하게 계산된 합계를 표시한다(Swift와 동일).
+    # 가격이 없어 unpriced로만 계산된 행은 "0"이 아니라 null — 웹 차트가
+    # null을 제외하므로 미가격 토큰이 $0으로 과소 합산되지 않는다.
     daily = [
         {
             "day": k[0],
             "source": k[1],
             "model": k[2],
             "tokens": v["tokens"],
-            "cost_usd": _cost_usd_str(v["cost"]),
+            "cost_usd": _cost_usd_str(v["cost"]) if v["priced"] or not v["unpriced"] else None,
             "unpriced_tokens": v["unpriced"],
         }
         for k, v in sorted(agg.items())
@@ -1861,15 +1868,17 @@ def build_tokens_view(
         tokens = 0
         cost = 0.0
         unpriced = 0
+        priced = 0
         for (day, _s, _m), v in agg.items():
             if day < cutoff or day > today_key:
                 continue
             tokens += v["tokens"]
             cost += v["cost"]
             unpriced += v["unpriced"]
+            priced += v["priced"]
         return {
             "tokens": tokens,
-            "cost_usd": _cost_usd_str(cost),
+            "cost_usd": _cost_usd_str(cost) if priced or not unpriced else None,
             "unpriced_tokens": unpriced,
         }
 

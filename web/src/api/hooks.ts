@@ -9,6 +9,11 @@ export interface ApiState<T> {
   latency?: number;
 }
 
+/** 401/403 — 세션·권한 문제라 재요청해도 같은 응답이다. */
+export function isAuthStatus(status: number | undefined): boolean {
+  return status === 401 || status === 403;
+}
+
 export function useApi<T>(path: string | null, intervalMs: number | false = 15000): ApiState<T> {
   const [result, setResult] = useState<{ path: string; state: ApiState<T> }>();
   const settledPath = useRef<string | null>(null);
@@ -32,17 +37,21 @@ export function useApi<T>(path: string | null, intervalMs: number | false = 1500
         setResult({ path, state: { data, loading: false, error: false, latency: Math.round(performance.now() - start) } });
       } catch (error) {
         if (controller.signal.aborted) return;
-        settledPath.current = path;
+        // 에러는 settled로 기록하지 않는다 — 일회성 쿼리가 다시 트리거될 때
+        // 같은 경로를 재시도할 수 있어야 한다.
         const status = error instanceof ApiError ? error.status : undefined;
         setResult((previous) => ({
           path,
           state: {
-            data: status !== 401 && status !== 403 && previous?.path === path ? previous.state.data : null,
+            data: !isAuthStatus(status) && previous?.path === path ? previous.state.data : null,
             loading: false,
             error: true,
             status,
           },
         }));
+        // 401/403은 폴링을 멈춘다 — 로그인 링크가 페이지를 다시 열 때까지
+        // 같은 거부 응답을 무한 반복하지 않는다.
+        if (isAuthStatus(status)) return;
       }
       if (intervalMs !== false) timer = setTimeout(load, intervalMs);
     };

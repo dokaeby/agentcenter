@@ -624,3 +624,26 @@ def test_create_skill_op_and_get(api_env) -> None:
         # 감사 로그 — skill_op_created
         rows = store.list_audit_logs(oid, limit=50)
         assert any(r_.get("action") == "skill_op_created" for r_ in rows)
+
+
+def test_install_git_payload_contract() -> None:
+    """프론트 계약(url/ref/name)을 검증하고 repo_url 같은 구 키는 거부한다."""
+    from agentcenter.services.local_skills import SkillValidationError, validate_op_payload
+
+    out = validate_op_payload(
+        "install_git",
+        {"source_id": "s1", "url": "https://github.com/o/r", "ref": "main", "name": "my-skill"},
+    )
+    assert out == {
+        "source_id": "s1",
+        "url": "https://github.com/o/r",
+        "ref": "main",
+        "name": "my-skill",
+    }
+    with pytest.raises(SkillValidationError):
+        validate_op_payload("install_git", {"source_id": "s1", "repo_url": "https://github.com/o/r"})
+    with pytest.raises(SkillValidationError):
+        validate_op_payload(
+            "install_git",
+            {"source_id": "s1", "url": "https://github.com/o/r", "name": "../escape"},
+        )

@@ -23,8 +23,9 @@ export function PrefsBar({
   // onSavePrefs는 patch를 받는다 — HudPage가 최신 prefs에 머지해 PUT한다.
   const save = (patch: HudPrefs) => onSavePrefs(patch);
 
-  // 숨김과 무관하게 전체 행을 순서 편집 대상으로 쓴다.
-  const rows = hudRows(providers, groups, { ...(prefs ?? {}), hidden: [] });
+  // 숨김과 무관하게 전체 행을 순서 편집 대상으로 쓴다 — 빈 hidden은
+  // 기본 표시 세트 필터로 해석되므로 show-all sentinel을 쓴다.
+  const rows = hudRows(providers, groups, { ...(prefs ?? {}), hidden: [SHOW_ALL_HIDDEN_SENTINEL] });
   // row_order는 instance/그룹 키 단위 — React key는 머신 복합키(providerKey).
   const orderKey = (r: HudRow) => (r.type === "group" ? r.key : r.provider.instance);
   const reactKey = (r: HudRow) => (r.type === "group" ? r.key : providerKey(r.provider));

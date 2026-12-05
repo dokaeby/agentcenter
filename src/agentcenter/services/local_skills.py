@@ -307,6 +307,11 @@ def _validate_install_git(payload: dict[str, Any]) -> dict[str, Any]:
         if not _GIT_REF_RE.fullmatch(ref):
             raise SkillValidationError("invalid ref")
         out["ref"] = ref
+    name = _clean_str(payload.get("name"), max_len=_NAME_MAX)
+    if name:
+        if not valid_skill_name(name):
+            raise SkillValidationError("invalid name")
+        out["name"] = name
     return out
 
 

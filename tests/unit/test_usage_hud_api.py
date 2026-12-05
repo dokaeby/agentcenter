@@ -379,6 +379,57 @@ def test_tokens_view(api_env) -> None:
         assert data["prices_fetched_at"]
 
 
+def test_tokens_view_unpriced_daily_cost_is_null(api_env) -> None:
+    """가격표에 없는 모델만 있으면 cost_usd는 0이 아니라 null(웹 차트 제외)."""
+    store, app = api_env
+    _oid, _, _cid, cred, token = _seed(store)
+    _seed_price_table(store)
+    today = datetime.now(UTC).strftime("%Y-%m-%d")
+    body = _report_body(
+        token_daily=[
+            {
+                "day": today,
+                "source": "claude",
+                "model": "mystery-model-1",
+                "input": 1000,
+                "output": 500,
+                "cache_read": 0,
+                "cache_write": 0,
+                "logged_cost": None,
+            }
+        ]
+    )
+    with TestClient(app) as c:
+        assert _post(c, cred, body).status_code == 200
+        data = c.get(f"{BASE}/tokens?days=14", headers=_cookie(token)).json()
+        d = data["daily"][0]
+        assert d["cost_usd"] is None
+        assert d["unpriced_tokens"] == 1500
+        assert data["summary"]["today"]["cost_usd"] is None
+
+
+def test_providers_groups_dedupe_instances(api_env) -> None:
+    """같은 instance가 머신/커넥터별로 중복 보고돼도 groups members는 유일하다."""
+    store, app = api_env
+    oid, mid, _cid, cred, token = _seed(store)
+    _seed_price_table(store)
+    cred2 = "conn-hud-" + secrets.token_urlsafe(16)
+    store.create_connector(oid, mid, hash_token(cred2))
+    with TestClient(app) as c:
+        assert (
+            _post(c, cred, _report_body(snapshots=[_snapshot(instance="gemini")])).status_code
+            == 200
+        )
+        assert (
+            _post(c, cred2, _report_body(snapshots=[_snapshot(instance="gemini")])).status_code
+            == 200
+        )
+        body = c.get(f"{BASE}/providers", headers=_cookie(token)).json()
+        assert [p["instance"] for p in body["providers"]].count("gemini") == 2
+        group = next(g for g in body["groups"] if g["key"] == "group:google")
+        assert group["members"] == ["gemini"]
+
+
 def test_accounts_alerts_devstats_status_events_prefs(api_env) -> None:
     store, app = api_env
     oid, _, cid, cred, token = _seed(store)

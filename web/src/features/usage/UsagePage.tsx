@@ -162,7 +162,8 @@ export default function UsagePage() {
             <KpiCard icon="message" tone="blue" label={t("usage.inputTokens")} value={fmtTokens(totals.input_tokens)} />
             <KpiCard icon="spark" tone="purple" label={t("usage.outputTokens")} value={fmtTokens(totals.output_tokens)} />
             <KpiCard icon="refresh" tone="green" label={t("usage.cacheTokens")} value={fmtTokens(totals.cached_tokens)} />
-            <KpiCard icon="dollar" tone="purple" label={t("usage.estCost")} value={estCostValue} sub={estCostSub} />
+            <KpiCard icon="dollar" tone="purple" label={t("usage.estCost")} value={estCostValue}
+              sub={estCostValue === "–" ? undefined : estCostSub} />
             <KpiCard icon="layers" tone="cyan" label={t("usage.records")} value={String(totals.records)} />
             <KpiCard
               icon="calendar"

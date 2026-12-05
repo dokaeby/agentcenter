@@ -2,7 +2,7 @@ import { useApi } from "../../../api/hooks";
 import { fmtTime } from "../../../components/common";
 import { t } from "../../../i18n";
 import { hudApi, HUD_SLOW_POLL_MS, type HudAccount, type HudAccountsResponse, type HudPrefs, type HudProvider } from "./api";
-import { fmtAccountPrice, fmtMonthlySums, iconIdFor, isDefaultVisibleProvider, isShowAllHidden } from "./model";
+import { fmtAccountPrice, fmtMonthlySums, iconIdFor, isDefaultVisibleProvider, isShowAllHidden, sumMonthlyPrices } from "./model";
 import { ProviderBadge } from "./ProviderBadge";
 
 /** 계정 정보 패널 — plan/월 가격/다음 결제일/크레딧 목록 + staleness 경고
@@ -28,15 +28,7 @@ export function AccountsPanel({ providers, icons, prefs }: { providers: HudProvi
     return !hidden.has(key);
   };
   const accounts = Object.entries(data?.accounts ?? {}).filter(([key]) => visibleAccount(key));
-  const visibleMonthlySums = (() => {
-    const sums: Record<string, number> = {};
-    for (const [, acc] of accounts) {
-      if (acc.monthly_price == null) continue;
-      const cur = acc.currency ?? "USD";
-      sums[cur] = (sums[cur] ?? 0) + Number(acc.monthly_price);
-    }
-    return Object.keys(sums).length ? sums : undefined;
-  })();
+  const visibleMonthlySums = sumMonthlyPrices(accounts.map(([, acc]) => acc));
 
   return (
     <section className="panel">

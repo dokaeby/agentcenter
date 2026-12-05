@@ -195,11 +195,11 @@ def fallback_summaries(description: str | None, full_name: str) -> dict[str, lis
 _TRANSLATE_INTERVAL = 1.1
 
 
-def _tr_mymemory(text: str, *, langpair: str = "en|ko") -> str:
+def _tr_mymemory(text: str, *, langpair: str = "en|ko", timeout: float = 10) -> str:
     response = httpx.get(
         "https://api.mymemory.translated.net/get",
         params={"q": text, "langpair": langpair},
-        timeout=10,
+        timeout=timeout,
     )
     response.raise_for_status()
     data = response.json()
@@ -213,12 +213,30 @@ def _has_cjk(text: str) -> bool:
     return any(_has_hangul(ch) or "\u4e00" <= ch <= "\u9fff" for ch in text)
 
 
-def translate_lines_en(lines: list[str], *, enabled: bool = True) -> list[str]:
-    """비영어(CJK) 라인을 영어로 번역. 실패/비활성 시 원문 보존."""
+# read path 번역 캐시 — 같은 원문 라인이 여러 요청/머신에서 반복되므로 재호출을 막는다.
+_EN_CACHE: dict[tuple[str, ...], tuple[str, ...]] = {}
+_EN_CACHE_MAX = 256
+
+
+def translate_lines_en(
+    lines: list[str],
+    *,
+    enabled: bool = True,
+    timeout: float = 10,
+    deadline: float | None = None,
+) -> list[str]:
+    """비영어(CJK) 라인을 영어로 번역. 실패/비활성/예산 초과 시 원문 보존.
+
+    read path는 짧은 timeout과 deadline(time.monotonic)을 넘겨 요청 예산을
+    지킨다. 성공 결과만 캐시하고 실패·예산 초과는 캐시하지 않는다."""
     import time
 
     if not lines or not enabled or not any(_has_cjk(line) for line in lines):
         return lines
+    key = tuple(lines)
+    cached = _EN_CACHE.get(key)
+    if cached is not None:
+        return list(cached)
     joined = "\n".join(lines)
     if _has_hangul(joined):
         src = "ko"
@@ -226,16 +244,43 @@ def translate_lines_en(lines: list[str], *, enabled: bool = True) -> list[str]:
         src = "ja"
     else:
         src = "zh-CN"  # kanji-only Japanese는 구분 불가(잔여 리스크)
+
+    def budget_timeout() -> float | None:
+        if deadline is None:
+            return timeout
+        left = deadline - time.monotonic()
+        # httpx timeout은 connect/read/write/pool 각 단계에 적용된다 —
+        # 남은 예산을 4로 나눠 단계 합계가 예산을 넘지 않게 한다.
+        return None if left <= 0 else min(timeout, left / 4)
+
     try:
-        time.sleep(_TRANSLATE_INTERVAL)
-        out = _tr_mymemory(joined, langpair=f"{src}|en")
+        wait = _TRANSLATE_INTERVAL
+        if deadline is not None:
+            wait = min(wait, max(0.0, deadline - time.monotonic()))
+        time.sleep(wait)
+        t = budget_timeout()
+        if t is None:
+            return list(lines)
+        out = _tr_mymemory(joined, langpair=f"{src}|en", timeout=t)
         parts = [p.strip() for p in out.split("\n") if p.strip()]
-        if len(parts) == len(lines):
-            return parts
-        return [_tr_mymemory(line, langpair=f"{src}|en") for line in lines]
+        if len(parts) != len(lines):
+            parts = []
+            for line in lines:
+                t = budget_timeout()
+                if t is None:
+                    return list(lines)
+                parts.append(_tr_mymemory(line, langpair=f"{src}|en", timeout=t))
     except Exception as exc:  # noqa: BLE001 - 번역 실패는 치명적이지 않다
         logger.warning("영어 번역 폴백 실패, 원문 사용: %s", type(exc).__name__)
         return list(lines)
+    # 번역 서비스가 원문(CJK)을 그대로 돌려준 경우는 캐시하지 않는다 —
+    # 캐시하면 이후 재시도 없이 잘못된 요약이 고정된다.
+    if any(_has_cjk(part) for part in parts):
+        return list(parts)
+    if len(_EN_CACHE) >= _EN_CACHE_MAX:
+        _EN_CACHE.clear()
+    _EN_CACHE[key] = tuple(parts)
+    return list(parts)
 
 
 def translate_lines_ko(lines: list[str], *, enabled: bool = True) -> list[str]:

@@ -12,6 +12,8 @@ import {
   hudModelBreakdown,
   hudRows,
   isGroupCollapsed,
+  SHOW_ALL_HIDDEN_SENTINEL,
+  sumMonthlyPrices,
   windowKind,
 } from "./model";
 
@@ -125,6 +127,12 @@ describe("hudRows", () => {
     if (g?.type === "group") expect(g.members.map((m) => m.instance)).toEqual(["antigravity"]);
   });
 
+  it("show-all sentinel exposes every row, including non-default providers", () => {
+    const rows = hudRows(providers, groups, { hidden: [SHOW_ALL_HIDDEN_SENTINEL] });
+    const members = rows.flatMap((r) => (r.type === "group" ? r.members.map((m) => m.instance) : [r.provider.instance]));
+    expect(members).toEqual(["antigravity", "gemini", "claude", "codex"]);
+  });
+
   it("row_order overrides default order", () => {
     const rows = hudRows(providers, groups, { row_order: ["codex"] });
     const first = rows[0];
@@ -186,8 +194,18 @@ describe("fmt helpers", () => {
 
   it("fmtAccountPrice", () => {
     expect(fmtAccountPrice({ monthly_price: 100, currency: "USD" })).toBe("$100");
+    expect(fmtAccountPrice({ monthly_price: 100, currency: "usd" })).toBe("$100");
     expect(fmtAccountPrice({ monthly_price: 290000, currency: "KRW" })).toContain("290,000");
     expect(fmtAccountPrice({})).toBeNull();
+  });
+
+  it("sumMonthlyPrices normalizes currency keys", () => {
+    expect(sumMonthlyPrices([
+      { monthly_price: 20, currency: "usd" },
+      { monthly_price: 30, currency: "USD" },
+      { monthly_price: null },
+    ])).toEqual({ USD: 50 });
+    expect(sumMonthlyPrices([{}])).toBeUndefined();
   });
 
   it("fmtMonthlySums", () => {

@@ -90,7 +90,7 @@ export default function SkillRadar() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [datesQ.data]);
 
-  const topicsQ = useApi<TopicsResponse>(radarApi.topics(), false);
+  const topicsQ = useApi<TopicsResponse>(radarApi.topics(refreshTick), false);
   const allTopics = topicsQ.data?.topics ?? [];
 
   const inList = !topic && !repoName;
@@ -113,7 +113,7 @@ export default function SkillRadar() {
     false,
   );
   const relatedQ = useApi<RelatedResponse>(
-    topic ? radarApi.relatedTopics(topic) : null,
+    topic ? radarApi.relatedTopics(topic, refreshTick) : null,
     false,
   );
   const repoQ = useApi<RepoResponse>(
@@ -286,7 +286,12 @@ export default function SkillRadar() {
 
               {repoName ? (
                 repoQ.loading ? <section className="panel"><div className="panel-body"><p className="empty">{t("radar.loading")}</p></div></section>
-                  : repoQ.error || !repoQ.data?.item ? (
+                  : repoQ.error ? (
+                    <section className="panel"><div className="panel-body">
+                      <p className="empty">{t("radar.repoFail")}</p>
+                      <button onClick={() => setRepoName(null)}>{t("radar.backToTrending")}</button>
+                    </div></section>
+                  ) : !repoQ.data?.item ? (
                     <section className="panel"><div className="panel-body">
                       <p className="empty">{t("radar.repoNotCollected")}</p>
                       <button onClick={() => setRepoName(null)}>{t("radar.backToTrending")}</button>
@@ -400,6 +405,7 @@ function RepoDetail({ item, lang, machineId, noMachine, onBack, onTopic }: {
   const summaries = item.summaries ?? {};
   const langs = Object.keys(summaries);
   const [pane, setPane] = useState<Lang>(langs.includes(lang) ? lang : (langs[0] as Lang) || "ko");
+  const lines = summaries[pane] ?? [];
   const repoName_ = name(item);
   const repoUrl = safeHttp(link(item));
   return (
@@ -440,8 +446,7 @@ function RepoDetail({ item, lang, machineId, noMachine, onBack, onTopic }: {
           </div>
         )}
         <ul className="radar-summary">
-          {(summaries[pane] ?? []).map((l, i) => <li key={i}>· {l}</li>)}
-          {langs.length === 0 && <li>–</li>}
+          {lines.length === 0 ? <li>–</li> : lines.map((l, i) => <li key={i}>· {l}</li>)}
         </ul>
 
         {item.readme_excerpt && (

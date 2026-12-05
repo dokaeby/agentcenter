@@ -11,6 +11,7 @@ jobMate api/routers/radar.py 포팅. 차이점:
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -28,13 +29,22 @@ _RADAR_TOPIC_WINDOW_DAYS = 30
 _RADAR_TOPIC_MAX = 50
 _RADAR_RANKING_PERIODS = {"week": 7, "month": 30}
 _RADAR_LANGS = ("ko", "en", "zh")
+# read path 번역 예산 — 프론트 8s 타임아웃 안에서 끝나도록 요청당 총 예산을 둔다.
+_READ_TRANSLATE_BUDGET = 2.5
+_READ_TRANSLATE_TIMEOUT = 1.5
+
+
+def _read_deadline() -> float:
+    return time.monotonic() + _READ_TRANSLATE_BUDGET
 
 
 def _radar_since(days: int) -> str:
     return (datetime.now(_KST).date() - timedelta(days=days)).isoformat()
 
 
-def _summary_lines(row: dict[str, Any], lang: str, *, translate: bool = True) -> list[str]:
+def _summary_lines(
+    row: dict[str, Any], lang: str, *, translate: bool = True, deadline: float | None = None
+) -> list[str]:
     lang_key = {"ko": "summary_ko", "en": "summary_en", "zh": "summary_zh"}.get(lang, "summary_ko")
     raw = row.get(lang_key) or ""
     lines = raw.splitlines() if raw else []
@@ -43,11 +53,18 @@ def _summary_lines(row: dict[str, Any], lang: str, *, translate: bool = True) ->
         lines = (row.get("summary_ko") or "").splitlines()
     # 기존 캐시에 잘못 저장된 비영어 summary_en을 응답 시 보정(쓰기 없음).
     if lang == "en" and lines and any(_has_cjk(line) for line in lines):
-        lines = translate_lines_en(lines, enabled=translate)
+        lines = translate_lines_en(
+            lines,
+            enabled=translate,
+            timeout=_READ_TRANSLATE_TIMEOUT if deadline is not None else 10,
+            deadline=deadline,
+        )
     return lines
 
 
-def _radar_item_json(row: dict[str, Any], lang: str, *, translate: bool = True) -> dict[str, Any]:
+def _radar_item_json(
+    row: dict[str, Any], lang: str, *, translate: bool = True, deadline: float | None = None
+) -> dict[str, Any]:
     return {
         "rank": row.get("rank"),
         "repo": row.get("repo_full_name"),
@@ -65,7 +82,7 @@ def _radar_item_json(row: dict[str, Any], lang: str, *, translate: bool = True) 
         "rank_score": row.get("rank_score"),
         "summary_status": row.get("summary_status"),
         "platform": row.get("platform"),
-        "summary": _summary_lines(row, lang, translate=translate),
+        "summary": _summary_lines(row, lang, translate=translate, deadline=deadline),
     }
 
 
@@ -128,6 +145,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             return JSONResponse(content={"items": [], "date": date_str})
         items = store.radar_items(int(snap["id"]))
         translate = bool(getattr(request.app.state.settings, "mymemory_translate", True))
+        deadline = _read_deadline()
         return JSONResponse(
             content={
                 "platform": platform,
@@ -143,8 +161,12 @@ def register(app: FastAPI, ctx: Any) -> None:
                         "stars_today": i["stars_today"],
                         "language": i["language"],
                         "license": i["license"],
+                        "topics": json.loads(i.get("topics_json") or "[]"),
                         "taxonomy": i["taxonomy"],
-                        "summary": _summary_lines(i, lang, translate=translate),
+                        "platform": i.get("platform") or platform,
+                        "summary": _summary_lines(
+                            i, lang, translate=translate, deadline=deadline
+                        ),
                     }
                     for i in items
                 ],
@@ -220,12 +242,16 @@ def register(app: FastAPI, ctx: Any) -> None:
             reverse=True,
         )[:limit]
         translate = bool(getattr(settings, "mymemory_translate", True))
+        deadline = _read_deadline()
         return JSONResponse(
             content={
                 "platform": platform,
                 "date": datetime.now(_KST).date().isoformat(),
                 "lang": lang,
-                "items": [_radar_item_json(r, lang, translate=translate) for r in ranked],
+                "items": [
+                    _radar_item_json(r, lang, translate=translate, deadline=deadline)
+                    for r in ranked
+                ],
             }
         )
 
@@ -297,9 +323,10 @@ def register(app: FastAPI, ctx: Any) -> None:
             reverse=True,
         )[:30]
         translate = bool(getattr(settings, "mymemory_translate", True))
+        deadline = _read_deadline()
         items = []
         for idx, a in enumerate(ranked, 1):
-            payload = _radar_item_json(a["row"], lang, translate=translate)
+            payload = _radar_item_json(a["row"], lang, translate=translate, deadline=deadline)
             payload["rank"] = idx
             payload["appearances"] = a["appearances"]
             items.append(payload)
@@ -335,10 +362,11 @@ def register(app: FastAPI, ctx: Any) -> None:
                 co[t] = co.get(t, 0) + 1
         related = [t for t, _c in sorted(co.items(), key=lambda kv: (-kv[1], kv[0]))[:8]]
         translate = bool(getattr(request.app.state.settings, "mymemory_translate", True))
-        payload = _radar_item_json(row, lang, translate=translate)
+        deadline = _read_deadline()
+        payload = _radar_item_json(row, lang, translate=translate, deadline=deadline)
         en_lines = payload["summary"]
         if lang != "en":
-            en_lines = _summary_lines(row, "en", translate=translate)
+            en_lines = _summary_lines(row, "en", translate=translate, deadline=deadline)
         payload.update(
             {
                 "readme_excerpt": row.get("readme_excerpt") or "",

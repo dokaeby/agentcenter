@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Run } from "../../api/metrics";
-import { idleLabel, lastActivityAt, runHref, staleApiPath, workLabel } from "./model";
+import type { Page, Run } from "../../api/metrics";
+import { idleLabel, lastActivityAt, runHref, staleApiPath, staleMoreLabel, workLabel } from "./model";
 
 function run(overrides: Partial<Run>): Run {
   return {
@@ -23,7 +23,28 @@ describe("staleApiPath", () => {
     const path = staleApiPath();
     expect(path).toContain("/api/v1/runs?");
     expect(path).toContain("stale=1");
-    expect(path).toContain("limit=20");
+    expect(path).toContain("limit=50");
+  });
+});
+
+describe("staleMoreLabel", () => {
+  const page = (items: Run[], next_cursor: string | null, total?: number): Page<Run> => ({
+    items,
+    next_cursor,
+    ...(total == null ? {} : { meta: { total, shown: items.length, limit: 50 } }),
+  });
+
+  it("reports the number of rows cut off using meta.total", () => {
+    expect(staleMoreLabel(page([run({})], "c2", 3))).toContain("2");
+  });
+
+  it("falls back to a 'more' note when only next_cursor exists", () => {
+    expect(staleMoreLabel(page([run({})], "c2"))).toBeTruthy();
+  });
+
+  it("returns null when everything is shown", () => {
+    expect(staleMoreLabel(page([run({})], null, 1))).toBeNull();
+    expect(staleMoreLabel(null)).toBeNull();
   });
 });
 

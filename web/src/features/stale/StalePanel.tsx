@@ -3,13 +3,14 @@ import type { Page, Run } from "../../api/metrics";
 import { dash, fmtTime, RUN_STATUS_LABELS, runPillClass } from "../../components/common";
 import { Icon } from "../../components/icons";
 import { t } from "../../i18n";
-import { idleLabel, lastActivityAt, runHref, STALE_AFTER_MINUTES, STALE_POLL_MS, staleApiPath, workLabel } from "./model";
+import { idleLabel, lastActivityAt, runHref, STALE_AFTER_MINUTES, STALE_POLL_MS, staleApiPath, staleMoreLabel, workLabel } from "./model";
 
 /** 대시보드 정체 작업 큐 — 서버가 ?stale=1로 걸러 준 run만 표시한다.
  *  작업명은 실행 상세 딥링크(#runs?run=...)로 연결한다. */
 export default function StalePanel() {
   const { data, loading, error } = useApi<Page<Run>>(staleApiPath(), STALE_POLL_MS);
   const items = data?.items ?? [];
+  const more = staleMoreLabel(data);
 
   return (
     <section className="panel stale-panel">
@@ -57,6 +58,7 @@ export default function StalePanel() {
             </tbody>
           </table>
         )}
+        {more && <p className="usage-since">{more}</p>}
         {error && data && <p className="notice" role="status">{t("common.staleList")}</p>}
       </div>
     </section>

@@ -94,8 +94,8 @@ export const radarApi = {
   dates(platform: string, refreshTick: number): string {
     return `/api/v1/radar/dates?platform=${platform}&_r=${refreshTick}`;
   },
-  topics(): string {
-    return "/api/v1/radar/topics";
+  topics(refreshTick: number): string {
+    return `/api/v1/radar/topics?_r=${refreshTick}`;
   },
   trending(params: { platform: string; lang: string; date?: string; refreshTick: number }): string {
     return `/api/v1/radar/trending?${qs({
@@ -122,8 +122,8 @@ export const radarApi = {
       _r: String(params.refreshTick),
     })}`;
   },
-  relatedTopics(topic: string): string {
-    return `/api/v1/radar/related-topics?${qs({ topic })}`;
+  relatedTopics(topic: string, refreshTick: number): string {
+    return `/api/v1/radar/related-topics?${qs({ topic, _r: String(refreshTick) })}`;
   },
   repo(repoName: string, lang: string): string {
     return `/api/v1/radar/repo/${encodeURIComponent(repoName)}?${qs({ lang })}`;

@@ -18,8 +18,8 @@ interface Props {
 const cards: { labelKey: string; icon: ComponentProps<typeof Icon>["name"]; tone: string }[] = [
   { labelKey: "kpi.activeAgents", icon: "layers", tone: "cyan" },
   { labelKey: "kpi.activeSessions", icon: "play", tone: "blue" },
-  { labelKey: "kpi.llmRequests", icon: "message", tone: "blue" },
-  { labelKey: "kpi.tokens", icon: "layers", tone: "cyan" },
+  { labelKey: "kpi.llmRequests1d", icon: "message", tone: "blue" },
+  { labelKey: "kpi.tokens1d", icon: "layers", tone: "cyan" },
   { labelKey: "kpi.cost", icon: "dollar", tone: "purple" },
   { labelKey: "kpi.successRate", icon: "shield", tone: "green" },
 ];

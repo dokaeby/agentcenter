@@ -27,6 +27,7 @@ export default function HudPage() {
 
   // 서버 폴링값과 로컬 낙관적 수정을 합성 — PUT 응답/에러 시 재조회된다.
   const [prefsLocal, setPrefsLocal] = useState<HudPrefs | null>(null);
+  const [saveError, setSaveError] = useState(false);
   const serverPrefs = useMemo<HudPrefs | null>(() => {
     const raw = prefsRes.data;
     if (!raw) return null;
@@ -54,11 +55,13 @@ export default function HudPage() {
       .then((saved) => {
         prefsRef.current = saved;
         setPrefsLocal(saved);
+        setSaveError(false);
       })
       .catch(() => {
         // 저장 실패 — 다음 폴링(120s) 때 서버 값으로 자연 복귀.
         prefsRef.current = serverPrefs;
         setPrefsLocal(serverPrefs);
+        setSaveError(true);
       });
   };
 
@@ -155,7 +158,7 @@ export default function HudPage() {
               collapsed={collapsed}
               onToggleGroup={toggleGroup}
               onToggleEnabled={toggleEnabled}
-              monthlyTotal={providersRes.data?.monthly_total}
+              monthlyTotal={(prefs?.hidden?.length ?? 0) > 0 ? providersRes.data?.monthly_total : undefined}
               icons={iconIds}
             />
           )}
@@ -181,6 +184,7 @@ export default function HudPage() {
 
       {prefs?.show_devstats !== false && <DevStatsStrip />}
 
+      {saveError && <p className="notice" role="status">{t("usage.hud.prefsSaveFail")}</p>}
       <PrefsBar providers={effProviders} groups={groups} prefs={prefs} onSavePrefs={savePrefs} />
     </div>
   );
