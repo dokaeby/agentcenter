@@ -56,21 +56,26 @@ pub struct ApiClient {
     http: reqwest::Client,
 }
 
+/// CA 파일(사설 CA)을 반영한 HTTP 클라이언트를 만든다. `new`/`enroll`이 공유한다.
+fn build_http_client(ca_file: Option<&str>) -> Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none());
+    if let Some(path) = ca_file.filter(|p| !p.is_empty()) {
+        let pem = std::fs::read(path).map_err(|e| NetError::Config(e.to_string()))?;
+        let cert =
+            reqwest::Certificate::from_pem(&pem).map_err(|e| NetError::Config(e.to_string()))?;
+        builder = builder.add_root_certificate(cert);
+    }
+    builder
+        .build()
+        .map_err(|e| NetError::Transport(e.to_string()))
+}
+
 impl ApiClient {
     pub fn new(base: &str, token: &str, ca_file: Option<&str>) -> Result<Self> {
-        let mut builder = reqwest::Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(REQUEST_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none());
-        if let Some(path) = ca_file.filter(|p| !p.is_empty()) {
-            let pem = std::fs::read(path).map_err(|e| NetError::Config(e.to_string()))?;
-            let cert = reqwest::Certificate::from_pem(&pem)
-                .map_err(|e| NetError::Config(e.to_string()))?;
-            builder = builder.add_root_certificate(cert);
-        }
-        let http = builder
-            .build()
-            .map_err(|e| NetError::Transport(e.to_string()))?;
+        let http = build_http_client(ca_file)?;
         Ok(Self {
             base: base.trim_end_matches('/').into(),
             token: token.into(),
@@ -78,13 +83,13 @@ impl ApiClient {
         })
     }
 
-    pub async fn enroll(base: &str, token: &str, machine_name: &str) -> Result<EnrollResponse> {
-        let client = reqwest::Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(REQUEST_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| NetError::Transport(e.to_string()))?;
+    pub async fn enroll(
+        base: &str,
+        token: &str,
+        machine_name: &str,
+        ca_file: Option<&str>,
+    ) -> Result<EnrollResponse> {
+        let client = build_http_client(ca_file)?;
         let url = format!("{}/api/v1/connectors/enroll", base.trim_end_matches('/'));
         let body = serde_json::json!({
             "token": token,
@@ -314,6 +319,14 @@ mod http_tests {
     #[test]
     fn missing_ca_file_is_a_config_error() {
         assert!(ApiClient::new("http://127.0.0.1", "t", Some("/nope/ca.pem")).is_err());
+    }
+
+    #[tokio::test]
+    async fn enroll_missing_ca_file_is_a_config_error() {
+        assert!(matches!(
+            ApiClient::enroll("http://127.0.0.1", "t", "m", Some("/nope/ca.pem")).await,
+            Err(NetError::Config(_))
+        ));
     }
 }
 

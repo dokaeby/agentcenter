@@ -3,6 +3,7 @@
 #
 # 사용:
 #   scripts/install-collector.sh --server https://agentcenter.example.com --token <enrollment-token>
+#   scripts/install-collector.sh --server https://agentcenter.example.com --token-file <path>
 #   scripts/install-collector.sh --server URL --token TOK --dir ~/.agentcenter/pc-collector
 #   scripts/install-collector.sh --uninstall
 #   scripts/install-collector.sh --status
@@ -12,6 +13,8 @@
 # 생성 → OS별 백그라운드 데몬 등록(launchd/systemd --user) → 기동.
 #
 # 토큰은 enrollment token(10분·일회용) — 관리자가 관제센터에서 발급.
+# --token은 프로세스 목록(ps)에 노출된다 — --token-file 또는
+# AGENTCENTER_ENROLL_TOKEN 환경변수 사용을 권장한다.
 # 자격증명 원문은 collector.env(0600)에만 저장되고 로그에 남지 않는다.
 
 set -eu
@@ -20,6 +23,8 @@ set -eu
 # 형태를 지원한다(명시 플래그가 우선).
 SERVER="${AGENTCENTER_SERVER_URL:-}"
 TOKEN="${AGENTCENTER_ENROLL_TOKEN:-${AGENTCENTER_ENROLLMENT_TOKEN:-}}"
+TOKEN_FILE=""
+TOKEN_ARG_WARNED=0
 DIR=""
 UNINSTALL=0
 STATUS=0
@@ -32,13 +37,20 @@ info() { echo "==> $*"; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --server) SERVER="$2"; shift 2 ;;
-    --token) TOKEN="$2"; shift 2 ;;
+    --token)
+      TOKEN="$2"
+      if [ "$TOKEN_ARG_WARNED" = 0 ]; then
+        echo "warning: 토큰이 프로세스 목록에 노출됩니다 — AGENTCENTER_ENROLL_TOKEN 환경변수 사용 권장" >&2
+        TOKEN_ARG_WARNED=1
+      fi
+      shift 2 ;;
+    --token-file) TOKEN_FILE="$2"; shift 2 ;;
     --dir) DIR="$2"; shift 2 ;;
     --repo) REPO_URL="$2"; shift 2 ;;
     --branch) BRANCH="$2"; shift 2 ;;
     --uninstall) UNINSTALL=1; shift ;;
     --status) STATUS=1; shift ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
     *) die "unknown arg: $1" ;;
   esac
 done
@@ -75,6 +87,10 @@ if [ "$STATUS" = 1 ]; then
   exec "$PY" connector/pc_collector.py --status
 fi
 
+if [ -n "$TOKEN_FILE" ]; then
+  TOKEN="$(cat "$TOKEN_FILE" 2>/dev/null)" || die "cannot read token file: $TOKEN_FILE"
+fi
+
 [ -n "$SERVER" ] || die "--server or AGENTCENTER_SERVER_URL required"
 [ -n "$TOKEN" ] || die "--token or AGENTCENTER_ENROLL_TOKEN required"
 [ -n "$DIR" ] || DIR="$HOME/.agentcenter/pc-collector"
@@ -90,9 +106,36 @@ case "$SERVER" in
   *[[:space:]\"\'\$\`\\\;\|\&\<\>\(\)\{\}\*\?\[\]\!]*)
     die "server URL contains unsafe characters" ;;
 esac
-# DIR은 env 파일에 그대로 기록되므로 공백·인용부호를 허용하지 않는다.
+# DIR은 collector.env에 무인용 기록 후 run.sh가 source하고 launchd/systemd에
+# 무이스케이프 보간되므로 셸/XML 메타문자를 차단한다.
 case "$DIR" in
-  *[[:space:]\"\'\$\`\\]*) die "install dir contains unsafe characters: $DIR" ;;
+  *[[:space:]\"\'\$\`\\\;\|\&\<\>\(\)\{\}\*\?\[\]\!]*)
+    die "install dir contains unsafe characters: $DIR" ;;
+esac
+
+# 저장소 URL은 https + 신뢰 호스트만 허용한다(git 옵션 주입·평문 전송 차단).
+case "$REPO_URL" in
+  -*) die "repo URL must not start with '-': $REPO_URL" ;;
+  https://*) ;;
+  *) die "repo must be an https:// URL: $REPO_URL" ;;
+esac
+REPO_HOST="${REPO_URL#https://}"
+REPO_HOST="${REPO_HOST%%/*}"
+REPO_HOST="${REPO_HOST##*@}"
+REPO_HOST="${REPO_HOST%%:*}"
+case "$REPO_HOST" in
+  github.com|*.github.com|gitlab.com|*.gitlab.com|bitbucket.org|*.bitbucket.org) ;;
+  *) die "repo host not allowed (github.com/gitlab.com/bitbucket.org): $REPO_HOST" ;;
+esac
+
+# 브랜치는 refspec/옵션 주입을 막기 위해 영숫자 시작·제한 문자만 허용한다.
+[ "${#BRANCH}" -le 200 ] || die "branch too long (max 200): $BRANCH"
+case "$BRANCH" in
+  [A-Za-z0-9]*) ;;
+  *) die "branch must start with an alphanumeric character: $BRANCH" ;;
+esac
+case "$BRANCH" in
+  *[!A-Za-z0-9._/-]*) die "branch contains unsafe characters: $BRANCH" ;;
 esac
 
 # --- python3.12+ 확인 -------------------------------------------------------
@@ -110,10 +153,13 @@ info "python: $($PY --version 2>&1)"
 mkdir -p "$DIR"
 if [ -d "$DIR/repo/.git" ]; then
   info "repo exists: $DIR/repo — git pull"
-  git -C "$DIR/repo" fetch --depth 1 origin "$BRANCH" && git -C "$DIR/repo" reset --hard FETCH_HEAD
+  # 두 명령을 && 리스트로 묶으면 fetch 실패 시 set -e가 무시되고(stale 코드로
+  # enroll 진행) 실패가 은폐된다 — 개별 명령으로 분리해 실패 시 즉시 중단한다.
+  git -C "$DIR/repo" fetch --depth 1 origin -- "$BRANCH"
+  git -C "$DIR/repo" reset --hard FETCH_HEAD
 else
   info "cloning $REPO_URL ($BRANCH)"
-  git clone --depth 1 --branch "$BRANCH" "$REPO_URL" "$DIR/repo"
+  git clone --depth 1 --branch "$BRANCH" -- "$REPO_URL" "$DIR/repo"
 fi
 
 # --- enroll → credential ----------------------------------------------------
@@ -121,9 +167,9 @@ HOST_NAME="$(hostname -s 2>/dev/null || hostname)"
 OS_NAME="$(uname -s)-$(uname -m)"
 info "enrolling machine: $HOST_NAME ($OS_NAME)"
 
-# 토큰은 argv가 아니라 환경변수로 전달 — 같은 PC의 다른 사용자가 ps로
-# enroll 토큰을 읽어 선점하는 것을 막는다(10분·일회용이라도 credential
-# 탈취로 이어질 수 있다).
+# 토큰은 argv가 아니라 환경변수로 자식 python에 전달한다 — 같은 PC의 다른
+# 사용자가 ps로 python 프로세스에서 토큰을 읽는 것을 막는다. 다만 --token으로
+# 받은 값 자체는 이 설치 스크립트의 argv에 남으므로 --token-file/환경변수를 권장한다.
 RESP="$(ENROLL_TOKEN="$TOKEN" "$PY" - "$SERVER" "$HOST_NAME" "$OS_NAME" <<'PYEOF'
 import json, os, sys, urllib.request
 server, name, os_name = sys.argv[1:4]

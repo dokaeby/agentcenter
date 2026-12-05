@@ -43,6 +43,45 @@ const GIT_HOSTS: &[&str] = &["github.com", "gitlab.com", "bitbucket.org"];
 const MAX_UPLOAD_FILES: usize = 20;
 const MAX_UPLOAD_BYTES: usize = 5 * 1024 * 1024;
 const MAX_FILE_BYTES: usize = 512 * 1024;
+// Python connector/skill_actions.py와 동일한 트리 상한.
+const MAX_TREE_FILES: usize = 20_000;
+const MAX_TREE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// 클론된 스킬 트리를 검사한다. 심볼릭 링크(따라가지 않음)와 파일 수·총 바이트
+/// 상한 초과를 거부한다. `.git` 메타데이터 디렉터리는 제외한다.
+fn check_tree(root: &Path, max_files: usize, max_bytes: u64) -> Result<(), String> {
+    let mut stack = vec![root.to_path_buf()];
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    while let Some(dir) = stack.pop() {
+        let entries = fs::read_dir(&dir).map_err(|e| format!("read dir failed: {e}"))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("read dir failed: {e}"))?;
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path).map_err(|e| format!("stat failed: {e}"))?;
+            let file_type = meta.file_type();
+            if file_type.is_symlink() {
+                return Err(format!("tree contains a symlink: {}", path.display()));
+            }
+            if file_type.is_dir() {
+                if entry.file_name() == ".git" {
+                    continue;
+                }
+                stack.push(path);
+                continue;
+            }
+            files += 1;
+            bytes = bytes.saturating_add(meta.len());
+            if files > max_files {
+                return Err(format!("tree exceeds {max_files} files"));
+            }
+            if bytes > max_bytes {
+                return Err(format!("tree exceeds {max_bytes} bytes"));
+            }
+        }
+    }
+    Ok(())
+}
 
 fn clean_str(v: Option<&Value>, max: usize) -> String {
     v.and_then(Value::as_str)
@@ -301,6 +340,11 @@ fn op_install_git(dirs: &BTreeMap<String, PathBuf>, payload: &Value) -> OpOutcom
                 .collect::<String>()
         ));
     }
+    // SKILL.md 확인 전에 트리 자체를 검사한다(심링크·크기 상한).
+    if let Err(e) = check_tree(&tmp, MAX_TREE_FILES, MAX_TREE_BYTES) {
+        let _ = fs::remove_dir_all(&tmp);
+        return OpOutcome::failed(format!("tree check failed: {e}"));
+    }
     // SKILL.md 확인
     if !tmp.join("SKILL.md").is_file() {
         let _ = fs::remove_dir_all(&tmp);
@@ -513,5 +557,36 @@ mod more_tests {
             &dirs(dir.path()),
         );
         assert_eq!(out.status, OpStatus::Failed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn check_tree_rejects_symlink() {
+        let dir = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("SKILL.md"), "x").unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("link")).unwrap();
+        assert!(check_tree(dir.path(), 20_000, 256 * 1024 * 1024).is_err());
+    }
+
+    #[test]
+    fn check_tree_enforces_file_limit() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("a.md"), "x").unwrap();
+        std::fs::write(dir.path().join("b.md"), "x").unwrap();
+        assert!(check_tree(dir.path(), 1, 256 * 1024 * 1024).is_err());
+    }
+
+    #[test]
+    fn check_tree_accepts_normal_tree() {
+        let dir = TempDir::new().unwrap();
+        std::fs::create_dir_all(dir.path().join("scripts")).unwrap();
+        std::fs::write(dir.path().join("SKILL.md"), "x").unwrap();
+        std::fs::write(dir.path().join("scripts/run.sh"), "x").unwrap();
+        // .git 디렉터리는 검사 대상에서 제외된다(파일 상한 초과여도 통과).
+        std::fs::create_dir_all(dir.path().join(".git/objects")).unwrap();
+        std::fs::write(dir.path().join(".git/objects/a"), "x").unwrap();
+        std::fs::write(dir.path().join(".git/objects/b"), "x").unwrap();
+        assert!(check_tree(dir.path(), 2, 256 * 1024 * 1024).is_ok());
     }
 }

@@ -97,10 +97,36 @@ pub fn resolve_skill_path(
         candidate.push(validate_relative(rel)?);
     }
 
-    if let Ok(meta) = std::fs::symlink_metadata(&candidate) {
+    // 아직 없는 경로(설치 대상)도 root 내부인지 확인한다.
+    if !candidate.starts_with(&root) {
+        return Err(PathJailError::Escape);
+    }
+    // 존재 여부와 무관하게 root→leaf 순으로 모든 컴포넌트를 lstat한다.
+    // 최종 경로가 존재하면 기존 분기가 먼저 반환하므로, 중간 컴포넌트
+    // 심링크 검사가 누락되던 구멍을 막는다(링크가 root 내부를 가리켜도
+    // 다른 스킬 디렉터리를 조작할 수 있으므로 항상 거부). 존재하는
+    // 컴포넌트는 canonicalize prefix도 확인한다.
+    let rel = candidate
+        .strip_prefix(&root)
+        .map_err(|_| PathJailError::Escape)?;
+    let mut probe = root.clone();
+    for component in rel.components() {
+        probe.push(component);
+        let Ok(meta) = std::fs::symlink_metadata(&probe) else {
+            break;
+        };
         if meta.file_type().is_symlink() {
             return Err(PathJailError::Symlink);
         }
+        let canonical = probe.canonicalize().map_err(|_| PathJailError::Escape)?;
+        if !canonical.starts_with(&root) {
+            return Err(PathJailError::Escape);
+        }
+    }
+    // 존재하는 최종 경로는 기존 계약대로 canonicalize 결과를 반환한다.
+    // 반환 직전에 다시 prefix를 확인한다 — 검사와 반환 사이에 컴포넌트가
+    // 심링크로 교체되는 TOCTOU 창에서도 root 밖 경로를 돌려주지 않는다.
+    if std::fs::symlink_metadata(&candidate).is_ok() {
         let canonical = candidate
             .canonicalize()
             .map_err(|_| PathJailError::Escape)?;
@@ -108,10 +134,6 @@ pub fn resolve_skill_path(
             return Err(PathJailError::Escape);
         }
         return Ok(canonical);
-    }
-    // 아직 없는 경로(설치 대상)도 root 내부인지 확인한다.
-    if !candidate.starts_with(&root) {
-        return Err(PathJailError::Escape);
     }
     Ok(candidate)
 }
@@ -156,6 +178,37 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), dir.path().join("link")).unwrap();
         assert_eq!(
             resolve_skill_path(dir.path(), "link", None),
+            Err(PathJailError::Symlink)
+        );
+    }
+
+    /// 링크가 root 내부를 가리키고 대상 파일이 이미 존재해도 거부해야 한다
+    /// (최종 경로가 존재하면 중간 심링크 검사를 건너뛰던 구멍).
+    #[cfg(unix)]
+    #[test]
+    fn rejects_existing_path_through_in_root_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("skill")).unwrap();
+        std::fs::create_dir_all(dir.path().join("other")).unwrap();
+        std::fs::write(dir.path().join("other/f.txt"), "x").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("other"), dir.path().join("skill/link"))
+            .unwrap();
+        assert_eq!(
+            resolve_skill_path(dir.path(), "skill", Some("link/f.txt")),
+            Err(PathJailError::Symlink)
+        );
+    }
+
+    /// 중간 컴포넌트가 심볼릭 링크면 최종 경로가 아직 없어도 거부해야 한다.
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_in_unresolved_intermediate_component() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("skill")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("skill/link")).unwrap();
+        assert_eq!(
+            resolve_skill_path(dir.path(), "skill", Some("link/new/nested.txt")),
             Err(PathJailError::Symlink)
         );
     }

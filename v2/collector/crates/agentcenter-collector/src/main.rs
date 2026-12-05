@@ -72,8 +72,8 @@ fn init_logging(config: &LocalConfig) {
     }
 }
 
-async fn enroll(url: &str, token: &str, name: &str) -> Result<()> {
-    let response = ApiClient::enroll(url, token, name).await?;
+async fn enroll(url: &str, token: &str, name: &str, ca_file: &str) -> Result<()> {
+    let response = ApiClient::enroll(url, token, name, Some(ca_file)).await?;
     let store = CredentialStore::new(paths::config_dir());
     store.save(&Credential {
         connector_id: response.connector_id.clone(),
@@ -442,7 +442,13 @@ async fn main() -> Result<()> {
 
     match cli.command {
         CliCommand::Enroll { url, token, name } => {
-            enroll(&url, &token, &name.unwrap_or_else(hostname)).await
+            enroll(
+                &url,
+                &token,
+                &name.unwrap_or_else(hostname),
+                config.ca_file.as_str(),
+            )
+            .await
         }
         CliCommand::Run => run(config).await,
         CliCommand::Status => status(&config),
