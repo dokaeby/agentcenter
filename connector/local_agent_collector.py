@@ -79,7 +79,7 @@ heartbeat 주기마다 run_state_changed가 emit되어, 서버에서 "이 머신
 AGENTCENTER_LOCAL_STATE_PATH, AGENTCENTER_LOCAL_POLL_SECONDS(기본 30),
 AGENTCENTER_LOCAL_HEARTBEAT_SECONDS(기본 60), AGENTCENTER_LOCAL_MAX_SESSIONS,
 AGENTCENTER_LOCAL_SOURCES(쉼표 목록: claude,codex,gemini,devin,opencode,
-goose,crush),
+goose,crush,omp),
 AGENTCENTER_LOCAL_PROCESS_NAMES(쉼표 목록, "none"이면 프로세스 스캔 해제),
 AGENTCENTER_LOCAL_PROCESS_METRICS("off"이면 cpu/mem/etime 수집 해제),
 AGENTCENTER_LOCAL_COLLECT_CWD("off"이면 /proc cwd basename 수집 해제),
@@ -91,7 +91,8 @@ AGENTCENTER_LOCAL_NOTIFY_AFTER(연속 POST 실패 알림 임계, 기본 5),
 AGENTCENTER_LOCAL_LOG_PATH(기동 시 로테이션 대상 로그, 기본 <state_dir>/collector.log),
 AGENTCENTER_LOCAL_LOG_MAX_MB(로그 로테이션 상한 MB, 기본 10),
 AGENTCENTER_LOCAL_OPENCODE_DIR / AGENTCENTER_LOCAL_GOOSE_DIR /
-AGENTCENTER_LOCAL_CRUSH_DIR(각 소스 데이터 디렉터리 override),
+AGENTCENTER_LOCAL_CRUSH_DIR / AGENTCENTER_LOCAL_OMP_DIR(각 소스 데이터
+디렉터리 override),
 AGENTCENTER_LOCAL_HEALTH_SECONDS(기본 300, 0 이하이면 host_metric 해제),
 AGENTCENTER_LOCAL_ACTIVITY("off"이면 세션 활동 집계 해제),
 AGENTCENTER_SKILL_ACTION_SECONDS(스킬 액션 폴링 간격, 기본 60, 0이면 해제),
@@ -158,7 +159,7 @@ from connector.collector_common import (
 )
 from connector.devin_collector import scan_devin
 from connector.gemini_collector import scan_gemini
-from connector.local_session_sources import scan_crush, scan_goose, scan_opencode
+from connector.local_session_sources import scan_crush, scan_goose, scan_omp, scan_opencode
 from connector.skill_actions import SkillActionRunner
 from connector.skill_inventory import SkillInventorySync
 from connector.skill_ops import SkillOpsRunner
@@ -181,7 +182,7 @@ class LocalSource:
     단일 기준이며, LocalSource에 복제해 두면 전용 커넥터와 값이 어긋날 때
     조용히 drift한다(실제로 gemini client_name 불일치 사례 발생)."""
 
-    name: str  # 내부 세션키 접두사 (claude|codex|gemini|devin)
+    name: str  # 내부 세션키 접두사 (claude|codex|gemini|devin|opencode|goose|crush|omp)
     root: Path
     scanner: Callable[..., Iterable[SessionSnapshot]]
 
@@ -273,6 +274,16 @@ _SOURCE_SPECS: tuple[_SourceSpec, ...] = (
         lambda: Path.home() / ".local" / "share" / "crush",
         scan_crush,
     ),
+    _SourceSpec(
+        "omp",
+        "omp",
+        "omp",
+        "omp-cli",
+        "omp-cli",
+        "AGENTCENTER_LOCAL_OMP_DIR",
+        lambda: Path.home() / ".omp" / "agent",
+        scan_omp,
+    ),
 )
 
 # 내부 세션키 첫 세그먼트(<tool>:<external>) → 서버 identity.
@@ -302,6 +313,7 @@ _DEFAULT_PROCESS_NAMES = frozenset(
         "opencode",
         "goose",
         "crush",
+        "omp",
         "amp",
         "cursor-agent",
         "plandex",

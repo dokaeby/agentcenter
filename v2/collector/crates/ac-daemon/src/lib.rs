@@ -11,8 +11,9 @@ use ac_net::{ApiClient, BatchResult};
 use ac_skills::{inventory::default_roots, run_op, scan_source};
 use ac_sources::{
     claude, codex, crush, devin, diff_snapshots, gemini, goose, health_seconds, hosthealth,
-    longrun_threshold_seconds, opencode, procscan, scan_claude_dir, scan_codex_dir, scan_crush,
-    scan_devin, scan_gemini, scan_goose, scan_opencode_db, LocalRunTracker, Snapshot,
+    longrun_threshold_seconds, omp, opencode, procscan, scan_claude_dir, scan_codex_dir,
+    scan_crush, scan_devin, scan_gemini, scan_goose, scan_omp, scan_opencode_db, LocalRunTracker,
+    Snapshot,
 };
 use ac_state::{InstanceLock, StateStore};
 use chrono::Utc;
@@ -28,6 +29,7 @@ pub struct Daemon {
     opencode_db: PathBuf,
     goose_root: PathBuf,
     crush_root: PathBuf,
+    omp_root: PathBuf,
     epoch: String,
     local: LocalConfig,
     config: Arc<RwLock<EffectiveConfig>>,
@@ -55,6 +57,7 @@ impl Daemon {
         opencode_db: PathBuf,
         goose_root: PathBuf,
         crush_root: PathBuf,
+        omp_root: PathBuf,
         local: LocalConfig,
     ) -> Self {
         // epoch는 프로세스 수명 동안 고정 — 틱마다 바꾸면 서버 워터마크가 흔들린다.
@@ -74,6 +77,7 @@ impl Daemon {
             opencode_db,
             goose_root,
             crush_root,
+            omp_root,
             epoch,
             local,
             config,
@@ -158,6 +162,9 @@ impl Daemon {
                         }
                         if let Err(err) = self.tick_crush().await {
                             tracing::warn!(error = %err, "crush tick failed");
+                        }
+                        if let Err(err) = self.tick_omp().await {
+                            tracing::warn!(error = %err, "omp tick failed");
                         }
                         if let Err(err) = self.tick_host().await {
                             tracing::warn!(error = %err, "host tick failed");
@@ -386,16 +393,43 @@ impl Daemon {
         self.flush("crush", diff, loaded.recovered).await
     }
 
+    /// omp는 미설치가 정상 상태 — sessions/가 없으면 빈 스캔(에러 아님).
+    async fn tick_omp(&self) -> anyhow::Result<()> {
+        let now = Utc::now().timestamp() as f64 + Utc::now().timestamp_subsec_nanos() as f64 / 1e9;
+        let mut snapshots = scan_omp(&self.omp_root, now);
+        // 사용량 계량은 전용 커넥터 소유 — Python local_agent 수집기와 동일하게
+        // 델타 입력을 비워 usage_reported를 발생시키지 않는다(이중 집계 방지).
+        for snap in &mut snapshots {
+            snap.tokens_in = None;
+            snap.tokens_out = None;
+            snap.requests = None;
+            snap.tool_calls = None;
+        }
+        self.run_tracker
+            .lock()
+            .expect("tracker lock")
+            .apply("omp", &mut snapshots, now);
+        let loaded = self.store.load("omp", &self.epoch)?;
+        let diff = diff_snapshots(
+            loaded.state,
+            &snapshots,
+            omp::OMP_PREFIX,
+            &self.epoch,
+            omp::OMP_CLIENT,
+        );
+        self.flush("omp", diff, loaded.recovered).await
+    }
+
     /// 호스트 생존 세션 — Python `local:host:<hostname>` pseudo-source 포팅.
     /// doing에 소스별 세션 수·감지 프로세스 요약을 싣는다.
     async fn tick_host(&self) -> anyhow::Result<()> {
         let host = procscan::hostname();
         let now = Utc::now();
         // 꺼진 소스의 stale track이 세션 수에 남지 않게 enabled 여부를 본다.
-        // opencode/goose/crush는 local_agent 게이트를 공유한다.
+        // opencode/goose/crush/omp는 local_agent 게이트를 공유한다.
         let enabled = self.config.read().expect("config lock").sources.clone();
         let is_on = |name: &str| {
-            let key = if matches!(name, "opencode" | "goose" | "crush") {
+            let key = if matches!(name, "opencode" | "goose" | "crush" | "omp") {
                 "local_agent"
             } else {
                 name
@@ -409,7 +443,7 @@ impl Daemon {
         // 트래커 prune/long-run 집계용 "<source>:<session_key>" 활성 키 집합.
         let mut live_keys: HashSet<String> = HashSet::new();
         for source in [
-            "claude", "codex", "devin", "gemini", "opencode", "goose", "crush",
+            "claude", "codex", "devin", "gemini", "opencode", "goose", "crush", "omp",
         ] {
             if !is_on(source) {
                 continue;
@@ -486,7 +520,7 @@ impl Daemon {
         self.flush("host", diff, loaded.recovered).await
     }
 
-    /// local_agent 비활성 시 소속 세션(opencode/goose/crush) + 호스트
+    /// local_agent 비활성 시 소속 세션(opencode/goose/crush/omp) + 호스트
     /// pseudo-session 종료 — 빈 스냅샷 diff가 SessionEnded를 emit한다.
     async fn tick_local_agent_end(&self) -> anyhow::Result<()> {
         for (source, prefix, client) in [
@@ -497,6 +531,7 @@ impl Daemon {
             ),
             ("goose", goose::GOOSE_PREFIX, goose::GOOSE_CLIENT),
             ("crush", crush::CRUSH_PREFIX, crush::CRUSH_CLIENT),
+            ("omp", omp::OMP_PREFIX, omp::OMP_CLIENT),
         ] {
             let loaded = self.store.load(source, &self.epoch)?;
             if loaded.state.sessions.values().all(|t| t.ended) {
@@ -679,7 +714,7 @@ impl Daemon {
                 "local_agent" => (
                     true,
                     opencode_error.as_deref(),
-                    sessions("opencode") + sessions("goose") + sessions("crush"),
+                    sessions("opencode") + sessions("goose") + sessions("crush") + sessions("omp"),
                 ),
                 _ => (false, None, 0),
             };

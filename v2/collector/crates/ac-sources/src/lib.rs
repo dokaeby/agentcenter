@@ -11,6 +11,7 @@ pub mod goose;
 pub mod hosthealth;
 pub mod localdb;
 pub mod longrun;
+pub mod omp;
 pub mod opencode;
 pub mod procscan;
 
@@ -24,6 +25,7 @@ pub use gemini::{scan_gemini, GEMINI_CLIENT, GEMINI_PREFIX, GEMINI_PROVIDER};
 pub use goose::{scan_goose, GOOSE_CLIENT, GOOSE_PREFIX, GOOSE_PROVIDER};
 pub use hosthealth::{collect_host_health, health_seconds, HEALTH_SECONDS_ENV};
 pub use longrun::{longrun_threshold_seconds, LocalRunTracker, LONGRUN_HOURS_ENV};
+pub use omp::{scan_omp, OMP_CLIENT, OMP_PREFIX, OMP_PROVIDER};
 pub use opencode::{scan_opencode_db, OPENCODE_CLIENT, OPENCODE_PREFIX};
 pub use procscan::{
     format_process_summary, host_doing, host_label, hostname, process_names, project_basenames,

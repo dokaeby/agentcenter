@@ -147,6 +147,11 @@ async fn run(config: LocalConfig) -> Result<()> {
     } else {
         PathBuf::from(&local.crush_root)
     };
+    let omp_root = if local.omp_root.is_empty() {
+        paths::default_omp_root()
+    } else {
+        PathBuf::from(&local.omp_root)
+    };
     let daemon = Daemon::new(
         client,
         &state_dir,
@@ -157,6 +162,7 @@ async fn run(config: LocalConfig) -> Result<()> {
         opencode_db,
         goose_root,
         crush_root,
+        omp_root,
         local,
     );
     daemon.run().await

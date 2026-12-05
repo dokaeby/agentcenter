@@ -245,7 +245,7 @@ def test_process_names_default_and_none(monkeypatch):
     monkeypatch.delenv("AGENTCENTER_LOCAL_PROCESS_NAMES", raising=False)
     names = _process_names()
     # 세션 소스 도구 + 프로세스 전용 도구(amp/cursor-agent 등) 포함
-    assert {"claude", "codex", "gemini", "devin", "opencode", "goose", "crush"} <= names
+    assert {"claude", "codex", "gemini", "devin", "opencode", "goose", "crush", "omp"} <= names
     assert {"amp", "cursor-agent", "plandex", "aider", "cline"} <= names
     monkeypatch.setenv("AGENTCENTER_LOCAL_PROCESS_NAMES", "off")
     assert _process_names() == frozenset()
@@ -268,7 +268,7 @@ def test_hostname_sanitized(monkeypatch):
 def test_default_sources_env_filter(monkeypatch):
     monkeypatch.delenv("AGENTCENTER_LOCAL_SOURCES", raising=False)
     names = {s.name for s in default_sources()}
-    assert names == {"claude", "codex", "gemini", "devin", "opencode", "goose", "crush"}
+    assert names == {"claude", "codex", "gemini", "devin", "opencode", "goose", "crush", "omp"}
     monkeypatch.setenv("AGENTCENTER_LOCAL_SOURCES", "claude, codex")
     assert {s.name for s in default_sources()} == {"claude", "codex"}
     monkeypatch.setenv("AGENTCENTER_LOCAL_SOURCES", "bogus,devin")

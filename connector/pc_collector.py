@@ -174,7 +174,7 @@ def _local_agent_pc_sources() -> list[LocalSource]:
     local_agent에서는 제외한다 — 같은 머신에서 두 경로가 같은 세션을
     스캔하면 event_id가 달라(내부 키 ``<tool>:<external>`` vs external)
     서버 dedupe가 흡수하지 못해 이벤트가 이중 기록된다. 남는 소스는
-    전용 수집기가 없는 opencode/goose/crush + 프로세스 스캔 + 호스트
+    전용 수집기가 없는 opencode/goose/crush/omp + 프로세스 스캔 + 호스트
     세션(local:host:<hostname>)이다. sources.<tool>을 개별로 끄면 해당
     도구 세션은 수집되지 않는다(통합 수집기 전환 전까지의 알려진 제약 —
     quickstart 마이그레이션 가이드 참조)."""

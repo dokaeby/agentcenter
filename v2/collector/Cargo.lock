@@ -84,6 +84,7 @@ dependencies = [
  "ac-state",
  "base64 0.22.1",
  "chrono",
+ "libc",
  "regex",
  "rusqlite",
  "serde",

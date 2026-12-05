@@ -352,9 +352,9 @@ def test_local_agent_engine_disables_inner_skill_polling(tmp_path):
     )
     # SkillActionLoop이 유일한 폴러 — 엔진 내부 폴링은 0으로 해제(T032).
     assert engine._skill_action_interval == 0.0
-    # 전용 4종 세션 소스는 제외 — opencode/goose/crush만 남는다.
+    # 전용 4종 세션 소스는 제외 — opencode/goose/crush/omp만 남는다.
     scanned = {s.name for s in engine._sources}
-    assert scanned <= {"opencode", "goose", "crush"}
+    assert scanned <= {"opencode", "goose", "crush", "omp"}
     assert not (scanned & {"claude", "codex", "gemini", "devin"})
 
 

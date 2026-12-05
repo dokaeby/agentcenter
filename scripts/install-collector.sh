@@ -96,21 +96,20 @@ fi
 [ -n "$DIR" ] || DIR="$HOME/.agentcenter/pc-collector"
 SERVER="${SERVER%/}"
 
-# --- 값 검증: collector.env는 셸이 source하므로 메타문자 차단 -----------------
-# 서버 URL은 스킴+호스트+경로에 필요한 문자만 허용한다(공백·인용·$·`·; 등 금지).
+# --- 값 검증: collector.env/run.sh/plist/systemd에 무인용 보간되므로 화이트리스트 ---
+# 금지 문자 나열 대신 허용 집합을 좁힌다. 브래킷 표현식 안의 `\]`는 dash에서
+# 클래스를 조기 종료하고, 탭/개행 같은 공백류는 누락되기 쉬우며 소싱 시 새 명령
+# 라인으로 분리된다.
 case "$SERVER" in
   http://*|https://*) ;;
   *) die "server must be http(s) URL: $SERVER" ;;
 esac
 case "$SERVER" in
-  *[[:space:]\"\'\$\`\\\;\|\&\<\>\(\)\{\}\*\?\[\]\!]*)
-    die "server URL contains unsafe characters" ;;
+  *[!A-Za-z0-9._~/:@%+=-]*) die "server URL contains unsafe characters: $SERVER" ;;
 esac
-# DIR은 collector.env에 무인용 기록 후 run.sh가 source하고 launchd/systemd에
-# 무이스케이프 보간되므로 셸/XML 메타문자를 차단한다.
+# DIR은 셸/XML 메타문자와 공백류를 모두 배제한다.
 case "$DIR" in
-  *[[:space:]\"\'\$\`\\\;\|\&\<\>\(\)\{\}\*\?\[\]\!]*)
-    die "install dir contains unsafe characters: $DIR" ;;
+  *[!A-Za-z0-9._~/-]*) die "install dir contains unsafe characters: $DIR" ;;
 esac
 
 # 저장소 URL은 https + 신뢰 호스트만 허용한다(git 옵션 주입·평문 전송 차단).
@@ -118,6 +117,12 @@ case "$REPO_URL" in
   -*) die "repo URL must not start with '-': $REPO_URL" ;;
   https://*) ;;
   *) die "repo must be an https:// URL: $REPO_URL" ;;
+esac
+# authority는 '/', '?', '#' 중 먼저 오는 곳에서 끝난다 — '#'/'?' 뒤에 신뢰 호스트를
+# 써 넣으면 아래 HOST 추출을 통과하면서 실제 접속 호스트는 달라진다(예:
+# https://evil.example#@github.com/x.git).
+case "$REPO_URL" in
+  *'?'*|*'#'*) die "repo URL must not contain '?' or '#': $REPO_URL" ;;
 esac
 REPO_HOST="${REPO_URL#https://}"
 REPO_HOST="${REPO_HOST%%/*}"
@@ -155,7 +160,9 @@ if [ -d "$DIR/repo/.git" ]; then
   info "repo exists: $DIR/repo — git pull"
   # 두 명령을 && 리스트로 묶으면 fetch 실패 시 set -e가 무시되고(stale 코드로
   # enroll 진행) 실패가 은폐된다 — 개별 명령으로 분리해 실패 시 즉시 중단한다.
-  git -C "$DIR/repo" fetch --depth 1 origin -- "$BRANCH"
+  # origin은 로컬에서 바뀔 수 있으므로 검증한 REPO_URL을 직접 사용한다
+  # (기존 origin을 쓰면 URL·호스트·https 검증이 재설치 경로에서 우회된다).
+  git -C "$DIR/repo" fetch --depth 1 -- "$REPO_URL" "$BRANCH"
   git -C "$DIR/repo" reset --hard FETCH_HEAD
 else
   info "cloning $REPO_URL ($BRANCH)"

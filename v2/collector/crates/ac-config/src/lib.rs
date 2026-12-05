@@ -33,6 +33,7 @@ pub struct LocalConfig {
     pub opencode_db: String,
     pub goose_root: String,
     pub crush_root: String,
+    pub omp_root: String,
     pub sources: LocalSources,
     pub skills: LocalSkills,
 }
@@ -52,6 +53,7 @@ impl Default for LocalConfig {
             opencode_db: String::new(),
             goose_root: String::new(),
             crush_root: String::new(),
+            omp_root: String::new(),
             sources: LocalSources::default(),
             skills: LocalSkills::default(),
         }

@@ -74,6 +74,13 @@ pub fn default_crush_root() -> PathBuf {
         .join(".local/share/crush")
 }
 
+/// omp (oh my pi) 데이터 디렉터리 — `sessions/<프로젝트>/*.jsonl`.
+pub fn default_omp_root() -> PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".omp/agent")
+}
+
 /// opencode 기본 DB 경로 — macOS/Linux는 XDG data, Windows는 LOCALAPPDATA.
 pub fn default_opencode_db() -> PathBuf {
     #[cfg(windows)]

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,6 +35,7 @@ from connector.collector_common import (
     _base_status,
     _clip,
     _iso,
+    _mtime,
     _usage_int,
 )
 
@@ -410,4 +412,226 @@ def scan_crush(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessio
             )
             if snap is not None:
                 states.append(snap)
+    return _trim_by_recency(states, max_sessions)
+
+
+# ---------------------------------------------------------------------------
+# omp (oh my pi) — <root>/sessions/<project-slug>/<ts>_<uuid>.jsonl
+# ---------------------------------------------------------------------------
+
+# 파싱 상한 — 비정상적으로 큰 트랜스크립트는 건너뛴다(세션당 수십 MB 가능).
+_OMP_MAX_FILE_BYTES = 64 * 1024 * 1024
+# 스캔 1회 상한 — 매 폴링에서 모든 트랜스크립트를 읽으면 파일 수에 비례해
+# 지연·메모리가 커진다. 최근 파일부터 세고 총 읽기 바이트에서 멈춘다.
+_OMP_SCAN_MAX_FILES = 500
+_OMP_SCAN_MAX_CANDIDATES = 2000
+_OMP_SCAN_MAX_BYTES = 64 * 1024 * 1024
+
+
+def _omp_session_id(stem: str) -> str:
+    """파일명 `<ISO>_<uuid>` → uuid. session 라인이 없을 때의 폴백."""
+    return stem.split("_", 1)[-1] if "_" in stem else stem
+
+
+def _read_capped(path: Path, max_bytes: int) -> tuple[bytes, int]:
+    """정확히 max_bytes까지만 읽고 (데이터, 읽은 바이트)를 반환한다.
+
+    O_NOFOLLOW로 최종 컴포넌트가 링크면 열지 않는다(루트 밖 읽기 차단).
+    읽기량이 상한을 1바이트도 넘지 않아 총 예산이 엄격히 지켜진다."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return b"", 0
+    try:
+        with os.fdopen(fd, "rb") as f:
+            data = f.read(max_bytes)
+    except OSError:
+        # 부분 읽기 후 오류 — 실제 읽은 양을 알 수 없으므로 최악값으로 청구해
+        # 총 예산 보장을 깨지 않는다.
+        return b"", max_bytes
+    return data, len(data)
+
+
+def _scan_omp_file(
+    path: Path, now: float, max_bytes: int = _OMP_MAX_FILE_BYTES
+) -> tuple[SessionSnapshot | None, int]:
+    """살아있는 omp 세션 jsonl 1개 → (스냅샷, 읽은 바이트).
+
+    읽기 상한은 min(파일 상한, 남은 스캔 예산) — 초과하면 (None, 0)이라
+    다음 파일이 예산을 이어 쓸 수 있다(큰 파일 하나가 스캔을 막지 않음)."""
+    try:
+        mtime = _mtime(path)
+    except OSError:
+        return None, 0
+    if not _alive(mtime, now):
+        return None, 0
+    cap = min(_OMP_MAX_FILE_BYTES, max_bytes)
+    if cap <= 0:
+        return None, 0
+    # 크기는 lstat로 먼저 본다 — 상한 초과 파일은 읽지 않고 건너뛰어
+    # 뒤의 작은 파일이 예산을 이어 쓰게 한다(링크는 따라가지 않음).
+    try:
+        if os.stat(path, follow_symlinks=False).st_size > cap:
+            return None, 0
+    except OSError:
+        return None, 0
+    raw, consumed = _read_capped(path, cap)
+    if not raw:
+        return None, consumed
+    lines = raw.decode("utf-8", errors="replace").splitlines()
+
+    session_id = ""
+    cwd = ""
+    title = ""
+    model = ""
+    doing = ""
+    tokens_in = 0
+    tokens_out = 0
+    requests = 0
+    tool_calls = 0
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if not isinstance(obj, dict):
+            continue
+        otype = obj.get("type")
+        if otype == "session":
+            session_id = _text(obj.get("id")) or session_id
+            cwd = _text(obj.get("cwd")) or cwd
+            title = _text(obj.get("title")) or title
+        elif otype == "title":
+            title = _text(obj.get("title")) or title
+        elif otype == "model_change":
+            model = _text(obj.get("model")) or model
+        elif otype == "model_usage":
+            requests += 1
+            model = _text(obj.get("model")) or model
+            usage = obj.get("usage")
+            if isinstance(usage, dict):
+                tin = usage.get("input")
+                tout = usage.get("output")
+                if isinstance(tin, int) and not isinstance(tin, bool) and tin >= 0:
+                    tokens_in += tin
+                if isinstance(tout, int) and not isinstance(tout, bool) and tout >= 0:
+                    tokens_out += tout
+        elif otype == "custom" and obj.get("customType") == "tool_execution_start":
+            tool_calls += 1
+            # data가 dict가 아닌 손상 라인이 파일 전체를 버리게 하지 않는다.
+            data = obj.get("data")
+            name = _text(data.get("toolName")) if isinstance(data, dict) else ""
+            if name:
+                doing = name
+        elif otype == "message":
+            msg = obj.get("message")
+            if not isinstance(msg, dict) or msg.get("role") != "assistant":
+                continue
+            content = msg.get("content")
+            if not isinstance(content, list):
+                continue
+            for part in content:
+                if (
+                    isinstance(part, dict)
+                    and part.get("type") == "text"
+                    and _text(part.get("text"))
+                ):
+                    doing = _clip(_text(part.get("text")), 80)
+                    break
+
+    if not session_id:
+        session_id = _omp_session_id(path.stem)
+    if not session_id:
+        return None, consumed
+    # 프로젝트는 session 라인의 cwd basename — 없으면 디렉터리 슬러그.
+    project = Path(cwd).name if cwd else path.parent.name
+    snap = SessionSnapshot(
+        session_key=session_id,
+        title=_clip(title, 60),
+        status=_base_status(mtime, now),
+        doing=doing,
+        model=_clip(model, 80),
+        tokens_in=tokens_in or None,
+        tokens_out=tokens_out or None,
+        requests=requests or None,
+        tool_calls=tool_calls or None,
+        event_at=_iso(mtime),
+        project=project,
+        path=str(path),
+    )
+    return snap, consumed
+
+
+def scan_omp(root: Path, now: float, *, max_sessions: int = 50) -> list[SessionSnapshot]:
+    """root = omp 데이터 디렉터리(`~/.omp/agent`, sessions/ 포함).
+
+    심볼릭 링크는 따라가지 않고(follow_symlinks=False), 최근 mtime 순으로
+    파일 수/총 바이트 상한까지 스캔한다 — 링크로 루트 밖 세션을 읽거나
+    파일 수에 비례해 폴링이 느려지는 것을 막는다."""
+    states: list[SessionSnapshot] = []
+    sessions_dir = root / "sessions"
+    # sessions 자체가 링크면 루트 밖 디렉터리를 수집하게 된다 — 따라가지 않는다.
+    try:
+        if sessions_dir.is_symlink():
+            return states
+    except OSError:
+        return states
+    candidates: list[tuple[float, Path]] = []
+    try:
+        project_dirs = os.scandir(sessions_dir)
+    except OSError:
+        return states
+    with project_dirs:
+        for proj_entry in project_dirs:
+            if len(candidates) >= _OMP_SCAN_MAX_CANDIDATES:
+                break
+            if not proj_entry.is_dir(follow_symlinks=False):
+                continue
+            try:
+                entries = os.scandir(proj_entry.path)
+            except OSError:
+                continue
+            with entries:
+                for entry in entries:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    name = entry.name
+                    if not name.endswith(".jsonl") or name.startswith("."):
+                        continue
+                    try:
+                        mtime = entry.stat(follow_symlinks=False).st_mtime
+                    except OSError:
+                        continue
+                    candidates.append((mtime, Path(entry.path)))
+                    if len(candidates) >= _OMP_SCAN_MAX_CANDIDATES:
+                        break
+    # 최근 파일 우선 — 상한에 걸려도 top-N recency가 최신 세션을 담는다.
+    # (후보 수집은 위 루프에서 이미 상한을 건다.)
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    budget = _OMP_SCAN_MAX_BYTES
+    scanned = 0
+    for _, path in candidates:
+        if budget <= 0 or scanned >= _OMP_SCAN_MAX_FILES:
+            break
+        try:
+            size = os.stat(path, follow_symlinks=False).st_size
+        except OSError:
+            continue
+        # 상한 초과 파일은 파일 수 한도에 포함하지 않고 건너뛴다 —
+        # 뒤의 작은 활성 세션이 슬롯·예산을 이어 쓰게 한다.
+        if size > min(_OMP_MAX_FILE_BYTES, budget):
+            continue
+        scanned += 1
+        try:
+            snap, consumed = _scan_omp_file(path, now, budget)
+        except Exception as e:  # 한 파일 실패가 전체 스캔을 죽이지 않게
+            logger.debug("omp session scan failed %s: %s", path, e)
+            continue
+        budget -= consumed
+        if snap is not None:
+            states.append(snap)
     return _trim_by_recency(states, max_sessions)

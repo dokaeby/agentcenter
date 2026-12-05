@@ -47,7 +47,7 @@ fn collect_cwd_enabled() -> bool {
 /// 감지 대상 프로세스 이름 집합 — env override 또는 기본값.
 /// "none"/"off"/"-"이면 스캔을 완전히 끈다.
 pub fn process_names() -> Vec<String> {
-    const DEFAULT_NAMES: [&str; 12] = [
+    const DEFAULT_NAMES: [&str; 13] = [
         "claude",
         "codex",
         "gemini",
@@ -55,6 +55,7 @@ pub fn process_names() -> Vec<String> {
         "opencode",
         "goose",
         "crush",
+        "omp",
         "amp",
         "cursor-agent",
         "plandex",

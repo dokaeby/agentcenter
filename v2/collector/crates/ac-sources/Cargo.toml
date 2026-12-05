@@ -15,6 +15,10 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 thiserror.workspace = true
 regex = "1"
 
+# Unix 전용 — O_NOFOLLOW로 심볼릭 링크 파일 열기를 원자적으로 차단.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # Windows 전용 — PowerShell -EncodedCommand용 UTF-16LE base64.
 [target.'cfg(windows)'.dependencies]
 base64 = "0.22"
