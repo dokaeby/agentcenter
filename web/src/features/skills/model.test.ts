@@ -3,6 +3,7 @@ import type { SkillItem, SkillSource } from "./api";
 import {
   applyFilters,
   assignSourceColors,
+  fmtMtimeShort,
   fmtSize,
   skillEnabled,
   skillKey,
@@ -120,6 +121,15 @@ describe("fmtSize", () => {
     expect(fmtSize(3 * 1024 * 1024)).toBe("3.0 MB");
     expect(fmtSize(undefined)).toBe("–");
     expect(fmtSize(-1)).toBe("–");
+  });
+});
+
+describe("fmtMtimeShort", () => {
+  it("유효 ISO는 MM.DD HH:mm 형태, 무효/없음은 –", () => {
+    expect(fmtMtimeShort("2026-12-04T13:39:32+09:00")).toMatch(/^[\d.\s:]+$/);
+    expect(fmtMtimeShort("2026-12-04T13:39:32+09:00")).not.toContain("32");
+    expect(fmtMtimeShort(undefined)).toBe("–");
+    expect(fmtMtimeShort("not-a-date")).toBe("–");
   });
 });
 

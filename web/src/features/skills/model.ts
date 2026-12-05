@@ -3,7 +3,7 @@
  *  (machine_id 포함, 서버측 q/source/enabled 필터)에 맞게 정리했다. */
 
 import { fmtTime } from "../../components/common";
-import { getLang } from "../../i18n";
+import { getLang, localeTag } from "../../i18n";
 import type { SkillItem, SkillSource } from "./api";
 import { classifyTopic, OTHER_TOPIC, TOPICS } from "./topics";
 
@@ -123,6 +123,18 @@ export function fmtSize(bytes: number | null | undefined): string {
 export function fmtMtime(iso: string | null | undefined): string {
   if (!iso || Number.isNaN(Date.parse(iso))) return "–";
   return fmtTime(iso);
+}
+
+/** 테이블 셀용 축약 형식 — 초/타임존 생략해 한 줄로 들어가게 한다. */
+export function fmtMtimeShort(iso: string | null | undefined): string {
+  if (!iso || Number.isNaN(Date.parse(iso))) return "–";
+  return new Date(iso).toLocaleString(localeTag(), {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
 }
 
 /** 소스 라벨 — machine_name이 있으면 "name (id)" 형태, 아니면 id. */

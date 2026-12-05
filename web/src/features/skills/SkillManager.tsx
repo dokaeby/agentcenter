@@ -24,6 +24,7 @@ const SkillsGraph3D = lazy(() =>
 import {
   applyFilters,
   fmtMtime,
+  fmtMtimeShort,
   fmtSize,
   skillEnabled,
   skillKey,
@@ -488,6 +489,19 @@ export default function SkillManager() {
   useEffect(() => { setVisibleCount(100); }, [q, source, enabledFilter]);
   const visibleItems = items.slice(0, visibleCount);
 
+  // 좁은 화면(≤1100px)에서는 상세 컬럼이 목록 아래에 쌓이므로 선택 시
+  // 화면으로 스크롤한다 — 데스크톱 2단 레이아웃에서는 옆에 보여 스크롤 불필요.
+  const selectSkill = (key: string | null) => {
+    setSelectedKey(key);
+    if (key && window.matchMedia("(max-width: 1100px)").matches) {
+      // React 커밋 후 DOM에 detail-col이 생기므로 한 틱 뒤에 스크롤.
+      setTimeout(
+        () => document.querySelector(".skills-detail-col")?.scrollIntoView({ block: "start" }),
+        60,
+      );
+    }
+  };
+
   const bump = () => setRefreshTick((v) => v + 1);
 
   /** op 생성 공통 래퍼 — 성공 시 목록 갱신+pending 안내, 실패는 예외 전파. */
@@ -641,7 +655,7 @@ export default function SkillManager() {
                             return (
                               <tr
                                 key={key}
-                                onClick={() => setSelectedKey(active ? null : key)}
+                                onClick={() => selectSkill(active ? null : key)}
                                 className={active ? "skills-row-active" : undefined}
                                 style={{ cursor: "pointer" }}
                               >
@@ -657,7 +671,7 @@ export default function SkillManager() {
                                 <td data-label={t("skills.col.version")}>{it.version || "–"}</td>
                                 <td data-label={t("skills.col.files")}>{it.file_count ?? "–"}</td>
                                 <td data-label={t("skills.col.size")}>{fmtSize(it.size_bytes)}</td>
-                                <td data-label={t("skills.col.updated")}>{fmtMtime(it.mtime)}</td>
+                                <td data-label={t("skills.col.updated")}>{fmtMtimeShort(it.mtime)}</td>
                                 <td data-label={t("skills.col.enabled")}>
                                   <EnabledSwitch
                                     enabled={skillEnabled(it)}
@@ -711,7 +725,7 @@ export default function SkillManager() {
                         <SkillsGraph3D
                           items={items}
                           selectedKey={selectedKey}
-                          onSelect={(it) => setSelectedKey(skillKey(it))}
+                          onSelect={(it) => selectSkill(skillKey(it))}
                         />
                       </Suspense>
                     )}
