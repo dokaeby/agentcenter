@@ -13,6 +13,7 @@ const nodes = [
   { x: 162, y: 186, w: 113, name: "Reviewer", detailKey: "swarm.node6", tone: "purple", icon: "check" },
   { x: 12, y: 186, w: 121, name: "Tool / MCP", detailKey: "swarm.node7", tone: "blue", icon: "layers" },
 ] as const;
+// [사용자→중앙, 중앙→슬롯0..6, Coder→Tester] 순서.
 const edges = [
   "M105 108H145", "M193 64Q188 43 171 34", "M230 64Q233 44 247 34",
   "M277 96C340 101 319 61 371 56", "M278 113C342 110 328 140 371 139",
@@ -30,22 +31,47 @@ function slotLabel(agent: Agent): string {
   return name.length > 12 ? `${name.slice(0, 11)}…` : name;
 }
 
+/** 슬롯 배치 순서 — 현재 run의 에이전트, online, 나머지 순으로 id 정렬.
+ *  폴링마다 자리가 바뀌지 않고, 7슬롯을 넘길 때 오프라인이 먼저 빠진다. */
+export function orderedAgents(agents: Agent[], run?: Run): Agent[] {
+  const rank = (a: Agent) =>
+    a.id === run?.agent_id ? 0 : a.connection_state === "online" ? 1 : 2;
+  return [...agents].sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id));
+}
+
 export default function SwarmGraph({ agents, run }: { agents: Agent[]; run?: Run }) {
+  const ordered = orderedAgents(agents, run);
+  const slots = nodes.map((_, i) => ordered[i]);
+  const online = (i: number) => slots[i]?.connection_state === "online";
+  // 연결선은 실제 online 슬롯에만 그린다 — 미관측/오프라인을 연결된 것처럼
+  // 보이지 않게 한다.
+  const visibleEdges = [
+    edges[0],
+    ...nodes.map((_, i) => (online(i) ? edges[i + 1] : null)),
+    online(2) && online(3) ? edges[8] : null,
+  ].filter((e): e is string => Boolean(e));
+  const onlineCount = ordered.filter((a) => a.connection_state === "online").length;
+  const overflow = ordered.length - nodes.length;
   return <div className="swarm-wrap">
     <svg className="swarm-svg topology" viewBox="0 0 482 235" role="img"
-      aria-label={t("swarm.ariaReal")}>
+      aria-label={t("swarm.ariaCount", { online: onlineCount, total: ordered.length })}>
       <defs><marker id="arrowhead" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto-start-reverse">
         <path d="M0 0L6 3 0 6Z" fill="#00d9ed" />
       </marker></defs>
-      {edges.map((edge) => <path key={edge} className="swarm-edge" d={edge} markerEnd="url(#arrowhead)" />)}
+      {visibleEdges.map((edge) => <path key={edge} className="swarm-edge" d={edge} markerEnd="url(#arrowhead)" />)}
       <g className="swarm-node green"><rect x="4" y="90" width="99" height="33" rx="9" /><text x="31" y="111">{t("swarm.userRequest")}</text>
         <g transform="translate(11 97)"><Icon name="user" size={18} /></g></g>
       {nodes.map((node, index) => {
-        const agent = agents[index];
+        const agent = slots[index];
         const tone = agent ? (agent.connection_state === "online" ? "green" : "") : node.tone;
         const name = agent ? slotLabel(agent) : node.name;
-        const detail = agent
-          ? statusLabels[agent.reported_work_status ?? agent.connection_state] ?? agent.connection_state
+        // 오프라인/미등록이면 남아 있는 작업 상태 대신 연결 상태를 보여준다.
+        const status = !agent ? null
+          : agent.connection_state === "online"
+            ? (agent.reported_work_status ?? "online")
+            : agent.connection_state;
+        const detail = status
+          ? statusLabels[status] ?? status
           : t("swarm.unobserved");
         return <g key={node.name} className={`swarm-node ${tone}`} transform={`translate(${node.x} ${node.y})`}>
           <rect width={node.w} height="38" rx="10" />
@@ -59,6 +85,9 @@ export default function SwarmGraph({ agents, run }: { agents: Agent[]; run?: Run
         <text x="211" y="119" textAnchor="middle">Main Agent</text><text x="211" y="135" textAnchor="middle">(Orchestrator)</text>
       </g>
     </svg>
-    <p className="graph-caption">{t("swarm.caption")}{run ? t("swarm.recentRun", { id: run.client_name || run.external_run_id || run.id }) : t("swarm.noRun")}</p>
+    <p className="graph-caption">
+      {t("swarm.caption")}{run ? t("swarm.recentRun", { id: run.client_name || run.external_run_id || run.id }) : t("swarm.noRun")}
+      {overflow > 0 ? ` · ${t("swarm.moreAgents", { n: overflow })}` : ""}
+    </p>
   </div>;
 }

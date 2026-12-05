@@ -135,6 +135,8 @@ svg { flex-shrink: 0; }
 .page { min-width: 0; padding: 16px 18px 48px; position: relative; }
 /* 페이지 레벨 세로 리듬 — 패널·컨트롤·그리드가 서로 붙지 않도록 균일 간격. */
 .page > .panel, .page > .notice, .page > .work-controls { margin-bottom: 14px; }
+/* 마지막 그리드 뒤에 오는 패널(정체 작업 큐)도 위 그리드와 같은 간격을 준다. */
+.page > .bottom-grid + .panel, .page > .metrics-grid + .panel { margin-top: 14px; }
 .page > .work-controls { padding-inline: 0; }
 .page::before {
   content: ""; position: absolute; pointer-events: none; inset: 0 0 auto; height: 190px;

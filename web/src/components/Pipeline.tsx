@@ -17,12 +17,18 @@ const stepDefs = [
 
 export default function Pipeline({ run }: { run?: Run }) {
   const id = run?.session_external_id || run?.session_id || "–";
-  const time = run ? elapsed(run.created_at, terminal.has(run.status) ? run.last_observed_at || run.updated_at : Date.now()) : "–";
+  // 세션이 종료됐으면 run 상태가 running이어도 경과 시간을 멈춘다.
+  const endedAt = run
+    ? terminal.has(run.status)
+      ? run.last_observed_at || run.session_ended_at || run.updated_at
+      : run.session_ended_at || null
+    : null;
+  const time = run ? elapsed(run.created_at, endedAt ?? Date.now()) : "–";
   const pct = run?.status === "completed" ? 100 : null;
   const statusLabel = run ? RUN_STATUS_LABELS[run.status] ?? run.status : null;
-  // 단계 데이터(Planner/Coder/Review…)는 수집되지 않는다 — 완료/실패만
-  // 실제 run 상태로 표시하고, 나머지 단계는 완료로 단정하지 않는다.
-  const lastState = run?.status === "completed" ? "done" : run?.status === "failed" || run?.status === "cancelled" ? "danger" : "";
+  // 단계 데이터(Planner/Coder/Review…)는 수집되지 않는다 — 완료만 마지막
+  // 단계에 표시하고, 실패/취소는 상태 배지로만 알린다(실패 지점 추정 금지).
+  const lastState = run?.status === "completed" ? "done" : "";
   return <section className="panel pipeline">
     <header className="panel-head"><h2>{t("pipe.title")} <small>{t("pipe.session", { id })}</small></h2>
       <div className="pipeline-summary">
