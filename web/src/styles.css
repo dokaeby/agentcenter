@@ -290,6 +290,7 @@ td .pill { padding-inline: 6px; }
 .pipeline-step.done { border-top-color: #00cd9a; background: transparent; }
 .pipeline-step.done svg, .pipeline-step.active::before { color: var(--cyan); }
 .pipeline-step.active { border-top-color: #ffb600; background: transparent; box-shadow: none; }
+.pipeline-step.danger { border-top-color: #ff626e; }
 .pipeline-step.active svg { color: #ffb600; stroke-dasharray: 3 3; }
 .stream-list { display: grid; align-content: start; font-size: 12px; }
 .stream-row { display: grid; grid-template-columns: 64px 48px 67px minmax(0, 1fr); gap: 7px; padding: 1px 7px; line-height: 15px; }
