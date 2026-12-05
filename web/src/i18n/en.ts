@@ -853,6 +853,8 @@ export const en: Record<string, string> = {
   "usage.hud.prefsHide": "Collapse",
   "usage.hud.prefsShow": "Expand",
   "usage.hud.orderTitle": "Row order",
+  "usage.hud.defaultVisible": "Default (Claude/Codex/Antigravity)",
+  "usage.hud.showAllProviders": "Show all",
   "usage.hud.orderHint": "Drag rows to reorder.",
   "usage.hud.showRow": "Show",
   "usage.hud.groupsTitle": "Groups",

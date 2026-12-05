@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from ...radar.pipeline import _has_cjk, translate_lines_en
 from ...radar.service import RADAR_JOB_KIND, radar_platforms
 from ..deps import principal_id, require_org
 from ..idempotency import IdempotencyGuard
@@ -33,8 +34,20 @@ def _radar_since(days: int) -> str:
     return (datetime.now(_KST).date() - timedelta(days=days)).isoformat()
 
 
-def _radar_item_json(row: dict[str, Any], lang: str) -> dict[str, Any]:
+def _summary_lines(row: dict[str, Any], lang: str, *, translate: bool = True) -> list[str]:
     lang_key = {"ko": "summary_ko", "en": "summary_en", "zh": "summary_zh"}.get(lang, "summary_ko")
+    raw = row.get(lang_key) or ""
+    lines = raw.splitlines() if raw else []
+    # 기존 동작 유지: 요청 언어 요약이 비어 있으면 ko로 폴백.
+    if not lines and lang != "ko":
+        lines = (row.get("summary_ko") or "").splitlines()
+    # 기존 캐시에 잘못 저장된 비영어 summary_en을 응답 시 보정(쓰기 없음).
+    if lang == "en" and lines and any(_has_cjk(line) for line in lines):
+        lines = translate_lines_en(lines, enabled=translate)
+    return lines
+
+
+def _radar_item_json(row: dict[str, Any], lang: str, *, translate: bool = True) -> dict[str, Any]:
     return {
         "rank": row.get("rank"),
         "repo": row.get("repo_full_name"),
@@ -52,7 +65,7 @@ def _radar_item_json(row: dict[str, Any], lang: str) -> dict[str, Any]:
         "rank_score": row.get("rank_score"),
         "summary_status": row.get("summary_status"),
         "platform": row.get("platform"),
-        "summary": (row.get(lang_key) or "").splitlines(),
+        "summary": _summary_lines(row, lang, translate=translate),
     }
 
 
@@ -114,9 +127,7 @@ def register(app: FastAPI, ctx: Any) -> None:
         if snap is None:
             return JSONResponse(content={"items": [], "date": date_str})
         items = store.radar_items(int(snap["id"]))
-        lang_key = {"ko": "summary_ko", "en": "summary_en", "zh": "summary_zh"}.get(
-            lang, "summary_ko"
-        )
+        translate = bool(getattr(request.app.state.settings, "mymemory_translate", True))
         return JSONResponse(
             content={
                 "platform": platform,
@@ -133,7 +144,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                         "language": i["language"],
                         "license": i["license"],
                         "taxonomy": i["taxonomy"],
-                        "summary": (i.get(lang_key) or i.get("summary_ko", "")).splitlines(),
+                        "summary": _summary_lines(i, lang, translate=translate),
                     }
                     for i in items
                 ],
@@ -208,12 +219,13 @@ def register(app: FastAPI, ctx: Any) -> None:
             ),
             reverse=True,
         )[:limit]
+        translate = bool(getattr(settings, "mymemory_translate", True))
         return JSONResponse(
             content={
                 "platform": platform,
                 "date": datetime.now(_KST).date().isoformat(),
                 "lang": lang,
-                "items": [_radar_item_json(r, lang) for r in ranked],
+                "items": [_radar_item_json(r, lang, translate=translate) for r in ranked],
             }
         )
 
@@ -284,9 +296,10 @@ def register(app: FastAPI, ctx: Any) -> None:
             key=lambda a: (a["gain"], a["appearances"], a["row"].get("stars") or 0),
             reverse=True,
         )[:30]
+        translate = bool(getattr(settings, "mymemory_translate", True))
         items = []
         for idx, a in enumerate(ranked, 1):
-            payload = _radar_item_json(a["row"], lang)
+            payload = _radar_item_json(a["row"], lang, translate=translate)
             payload["rank"] = idx
             payload["appearances"] = a["appearances"]
             items.append(payload)
@@ -321,12 +334,16 @@ def register(app: FastAPI, ctx: Any) -> None:
             for t in other_topics - topics:
                 co[t] = co.get(t, 0) + 1
         related = [t for t, _c in sorted(co.items(), key=lambda kv: (-kv[1], kv[0]))[:8]]
-        payload = _radar_item_json(row, lang)
+        translate = bool(getattr(request.app.state.settings, "mymemory_translate", True))
+        payload = _radar_item_json(row, lang, translate=translate)
+        en_lines = payload["summary"]
+        if lang != "en":
+            en_lines = _summary_lines(row, "en", translate=translate)
         payload.update(
             {
                 "readme_excerpt": row.get("readme_excerpt") or "",
                 "summaries": {
-                    "en": (row.get("summary_en") or "").splitlines(),
+                    "en": en_lines,
                     "zh": (row.get("summary_zh") or "").splitlines(),
                     "ko": (row.get("summary_ko") or "").splitlines(),
                 },

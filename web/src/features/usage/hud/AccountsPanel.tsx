@@ -1,18 +1,42 @@
 import { useApi } from "../../../api/hooks";
 import { fmtTime } from "../../../components/common";
 import { t } from "../../../i18n";
-import { hudApi, HUD_SLOW_POLL_MS, type HudAccount, type HudAccountsResponse, type HudProvider } from "./api";
-import { fmtAccountPrice, fmtMonthlySums, iconIdFor } from "./model";
+import { hudApi, HUD_SLOW_POLL_MS, type HudAccount, type HudAccountsResponse, type HudPrefs, type HudProvider } from "./api";
+import { fmtAccountPrice, fmtMonthlySums, iconIdFor, isDefaultVisibleProvider, isShowAllHidden } from "./model";
 import { ProviderBadge } from "./ProviderBadge";
 
 /** 계정 정보 패널 — plan/월 가격/다음 결제일/크레딧 목록 + staleness 경고
  *  + 월 구독 합계. Accounts.swift·ScreenReadings 포팅 결과 표시. */
-export function AccountsPanel({ providers, icons }: { providers: HudProvider[]; icons?: ReadonlySet<string> }) {
+export function AccountsPanel({ providers, icons, prefs }: { providers: HudProvider[]; icons?: ReadonlySet<string>; prefs?: HudPrefs | null }) {
   const { data, loading, error } = useApi<HudAccountsResponse>(hudApi.accounts(), HUD_SLOW_POLL_MS);
 
   const infoOf = (key: string) =>
     providers.find((p) => p.provider === key || p.instance === key)?.info;
-  const accounts = Object.entries(data?.accounts ?? {});
+  const hiddenList = prefs?.hidden ?? [];
+  const showAll = isShowAllHidden(hiddenList);
+  const useDefault = hiddenList.length === 0;
+  const hidden = new Set(hiddenList);
+  const visibleAccount = (key: string) => {
+    if (showAll) return true;
+    const p = providers.find((x) => x.provider === key || x.instance === key);
+    if (useDefault) {
+      if (p) return isDefaultVisibleProvider(p);
+      const id = key.toLowerCase();
+      return ["claude", "codex", "antigravity"].some((n) => id === n || id.startsWith(`${n}-`) || id.startsWith(`${n}_`));
+    }
+    if (p && (hidden.has(p.instance) || hidden.has(p.provider))) return false;
+    return !hidden.has(key);
+  };
+  const accounts = Object.entries(data?.accounts ?? {}).filter(([key]) => visibleAccount(key));
+  const visibleMonthlySums = (() => {
+    const sums: Record<string, number> = {};
+    for (const [, acc] of accounts) {
+      if (acc.monthly_price == null) continue;
+      const cur = acc.currency ?? "USD";
+      sums[cur] = (sums[cur] ?? 0) + Number(acc.monthly_price);
+    }
+    return Object.keys(sums).length ? sums : undefined;
+  })();
 
   return (
     <section className="panel">
@@ -22,9 +46,9 @@ export function AccountsPanel({ providers, icons }: { providers: HudProvider[]; 
           <small>{t("usage.hud.accountsSub", { n: accounts.length })}</small>
         </h2>
         <span className="hud-head-actions">
-          {data?.monthly_sums && Object.keys(data.monthly_sums).length > 0 && (
+          {visibleMonthlySums && (
             <small className="hud-monthly-sum">
-              {t("usage.hud.monthlySum")} <strong>{fmtMonthlySums(data.monthly_sums)}</strong>
+              {t("usage.hud.monthlySum")} <strong>{fmtMonthlySums(visibleMonthlySums)}</strong>
             </small>
           )}
           <a className="panel-link" href={hudApi.eventsExport()} download>

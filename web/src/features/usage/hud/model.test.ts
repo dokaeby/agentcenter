@@ -105,11 +105,14 @@ describe("hudRows", () => {
   ];
   const groups = [{ key: "group:google", name: "Google AI", members: ["antigravity", "gemini"] }];
 
-  it("groups members and leaves singles", () => {
+  it("groups members and leaves singles (default visible set when prefs null)", () => {
     const rows = hudRows(providers, groups, null);
+    // gemini는 기본 표시 세트 밖이라 prefs 미설정 시 숨김.
     expect(rows.map((r) => r.type)).toEqual(["group", "provider", "provider"]);
     const g = rows[0];
-    if (g.type === "group") expect(g.members.map((m) => m.instance)).toEqual(["antigravity", "gemini"]);
+    if (g.type === "group") expect(g.members.map((m) => m.instance)).toEqual(["antigravity"]);
+    const singles = rows.filter((r) => r.type === "provider").map((r) => r.type === "provider" ? r.provider.instance : "");
+    expect(singles).toEqual(["claude", "codex"]);
   });
 
   it("applies hidden prefs", () => {

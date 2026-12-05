@@ -175,7 +175,7 @@ export default function HudPage() {
       <TokensSection providers={visibleProviders} costDefault={prefs?.chart_cost === true} />
 
       <div className="hud-two-col">
-        <AccountsPanel providers={visibleProviders} icons={iconIds} />
+        <AccountsPanel providers={effProviders} icons={iconIds} prefs={prefs} />
         <AlertsFeed prefs={prefs} onSavePrefs={savePrefs} />
       </div>
 

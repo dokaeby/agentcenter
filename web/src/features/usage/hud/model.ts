@@ -107,6 +107,19 @@ export function iconIdFor(id: string): string {
   return id.split("@", 1)[0];
 }
 
+/** 기본 표시 프로바이더 — 사용자가 hidden 설정을 저장하지 않았을 때만 적용. */
+export const DEFAULT_VISIBLE_PROVIDER_IDS = ["claude", "codex", "antigravity"] as const;
+export const SHOW_ALL_HIDDEN_SENTINEL = "__show_all__";
+
+export function isDefaultVisibleProvider(p: HudProvider): boolean {
+  const id = (p.provider || p.instance || "").toLowerCase();
+  return DEFAULT_VISIBLE_PROVIDER_IDS.some((name) => id === name || id.startsWith(`${name}-`) || id.startsWith(`${name}_`));
+}
+
+export function isShowAllHidden(hidden: string[] | undefined): boolean {
+  return (hidden ?? []).includes(SHOW_ALL_HIDDEN_SENTINEL);
+}
+
 export type HudRow =
   | { type: "provider"; provider: HudProvider }
   | { type: "group"; key: string; name: string; members: HudProvider[] };
@@ -128,14 +141,22 @@ function byOrderThenName<T>(items: T[], order: string[] | undefined, keyOf: (ite
 }
 
 /** prefs(row_order/hidden/collapsed_groups)를 providers 응답에 적용해
- *  렌더 행 목록을 만든다. 숨김은 instance/provider 양쪽 키를 허용한다. */
+ *  렌더 행 목록을 만든다. 숨김은 instance/provider 양쪽 키를 허용한다.
+ *  hidden이 비어 있으면(미설정/서버 기본값 []) 기본 표시 세트만 노출. */
 export function hudRows(
   providers: HudProvider[],
   groups: { key: string; name: string; members: string[] }[] | undefined,
   prefs: HudPrefs | null | undefined,
 ): HudRow[] {
-  const hidden = new Set(prefs?.hidden ?? []);
-  const isHidden = (p: HudProvider) => hidden.has(p.instance) || hidden.has(p.provider);
+  const hiddenList = prefs?.hidden ?? [];
+  const showAll = isShowAllHidden(hiddenList);
+  const useDefault = hiddenList.length === 0;
+  const hidden = new Set(hiddenList);
+  const isHidden = (p: HudProvider) => {
+    if (showAll) return false;
+    if (useDefault) return !isDefaultVisibleProvider(p);
+    return hidden.has(p.instance) || hidden.has(p.provider);
+  };
   const visible = providers.filter((p) => !isHidden(p));
   const byInstance = new Map(visible.map((p) => [p.instance, p]));
   const byProvider = new Map(visible.map((p) => [p.provider, p]));

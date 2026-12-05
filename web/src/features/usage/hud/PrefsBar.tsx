@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { t } from "../../../i18n";
 import type { HudGroup, HudPrefs, HudProvider } from "./api";
-import { hudRows, isGroupCollapsed, providerKey, type HudRow } from "./model";
+import { hudRows, isDefaultVisibleProvider, isGroupCollapsed, isShowAllHidden, providerKey, SHOW_ALL_HIDDEN_SENTINEL, type HudRow } from "./model";
 
 /** HUD 표시 설정 바 — 행 순서(드래그), 숨김, 그룹 접기,
  *  More Providers(provider_overrides), 표시 플래그.
@@ -42,8 +42,23 @@ export function PrefsBar({
     save({ row_order: keys });
   }
 
+  function effectiveHiddenSet(): Set<string> {
+    const h = prefs?.hidden ?? [];
+    if (isShowAllHidden(h)) return new Set<string>();
+    if (h.length === 0) {
+      // 기본: claude/codex/antigravity만 표시.
+      return new Set(
+        providers
+          .filter((p) => !isDefaultVisibleProvider(p))
+          .flatMap((p) => [p.instance, p.provider].filter(Boolean) as string[]),
+      );
+    }
+    return new Set(h);
+  }
+
   function toggleHidden(instance: string, providerId: string, hidden: boolean) {
-    const set = new Set(prefs?.hidden ?? []);
+    const set = effectiveHiddenSet();
+    set.delete(SHOW_ALL_HIDDEN_SENTINEL);
     if (hidden) {
       set.add(instance);
       set.delete(providerId);
@@ -56,6 +71,8 @@ export function PrefsBar({
 
   function isHidden(p: HudProvider): boolean {
     const h = prefs?.hidden ?? [];
+    if (isShowAllHidden(h)) return false;
+    if (h.length === 0) return !isDefaultVisibleProvider(p);
     return h.includes(p.instance) || h.includes(p.provider);
   }
 
@@ -105,6 +122,10 @@ export function PrefsBar({
           <div className="hud-prefs-col">
             <h3>{t("usage.hud.orderTitle")}</h3>
             <p className="hud-prefs-hint">{t("usage.hud.orderHint")}</p>
+            <div className="work-controls" style={{ gap: 6, marginBottom: 8 }}>
+              <button type="button" className="hud-mini-btn" onClick={() => save({ hidden: [] })}>{t("usage.hud.defaultVisible")}</button>
+              <button type="button" className="hud-mini-btn" onClick={() => save({ hidden: [SHOW_ALL_HIDDEN_SENTINEL] })}>{t("usage.hud.showAllProviders")}</button>
+            </div>
             <ul className="hud-order-list">
               {rows.map((r) => {
                 const hidden = r.type === "provider" && isHidden(r.provider);

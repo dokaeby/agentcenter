@@ -855,6 +855,8 @@ export const ko: Record<string, string> = {
   "usage.hud.prefsHide": "접기",
   "usage.hud.prefsShow": "펼치기",
   "usage.hud.orderTitle": "행 순서",
+  "usage.hud.defaultVisible": "기본만 (Claude/Codex/Antigravity)",
+  "usage.hud.showAllProviders": "모두 표시",
   "usage.hud.orderHint": "드래그해서 순서를 바꿉니다.",
   "usage.hud.showRow": "표시",
   "usage.hud.groupsTitle": "그룹",
