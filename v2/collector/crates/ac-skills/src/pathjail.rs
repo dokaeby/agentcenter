@@ -34,20 +34,6 @@ pub fn validate_name(name: &str) -> Result<(), PathJailError> {
     Ok(())
 }
 
-#[cfg(windows)]
-fn is_reserved_name(name: &str) -> bool {
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or(name)
-        .trim_end_matches(['.', ' ']);
-    let upper = stem.to_ascii_uppercase();
-    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (upper.len() == 4
-            && (upper.starts_with("COM") || upper.starts_with("LPT"))
-            && upper.as_bytes()[3].is_ascii_digit())
-}
-
 // Windows 예약 이름은 어떤 OS에서 만든 스킬도 동기화 가능해야 하므로
 // 항상 거부한다(이식성).
 fn is_reserved_name(name: &str) -> bool {
