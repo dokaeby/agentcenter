@@ -444,7 +444,10 @@ def create_app(
 
     class _V2StaticFiles(_WebStaticFiles):
         # v2 자산은 해시 파일명이 아니므로 항상 재검증한다.
+        # collector/(Rust 워크스페이스)는 배포 산출물이 아니라 공개하면 안 된다.
         async def get_response(self, path: str, scope: Scope) -> Response:
+            if path == "collector" or path.startswith("collector/"):
+                return Response("Not Found", status_code=404)
             response = await super().get_response(path, scope)
             response.headers["Cache-Control"] = "no-cache"
             return response
