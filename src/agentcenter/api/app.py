@@ -421,10 +421,23 @@ def create_app(
     from pathlib import Path
 
     from fastapi.staticfiles import StaticFiles
+    from starlette.responses import Response
+    from starlette.types import Scope
+
+    class _WebStaticFiles(StaticFiles):
+        # SPA 진입점(index.html)은 항상 재검증 — 해시된 assets는 내용이
+        # 바뀌면 파일명이 바뀌므로 기본 캐시 동작을 유지한다.
+        # 304 재검증 응답에는 content-type이 없으므로 요청 경로로 판별한다
+        # (디렉터리 인덱스는 path="."로 들어온다).
+        async def get_response(self, path: str, scope: Scope) -> Response:
+            response = await super().get_response(path, scope)
+            if path == "." or path.endswith(".html"):
+                response.headers["Cache-Control"] = "no-cache"
+            return response
 
     _web_dist = Path(__file__).resolve().parents[3] / "web" / "dist"
     if _web_dist.is_dir():
-        app.mount("/app", StaticFiles(directory=_web_dist, html=True), name="web_app")
+        app.mount("/app", _WebStaticFiles(directory=_web_dist, html=True), name="web_app")
 
         @app.get("/", include_in_schema=False)
         def _root_to_app() -> RedirectResponse:
