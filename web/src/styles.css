@@ -183,9 +183,10 @@ svg { flex-shrink: 0; }
 /* 넓은 테이블은 패널 본문 안에서 가로 스크롤 — 페이지 전체 오버플로 방지. */
 .panel-body:has(.usage-table) { overflow-x: auto; }
 .panel-link, .agent-more { display: inline-flex; align-items: center; justify-content: center; gap: 5px; border: 0; background: none; color: #9de5ef; white-space: nowrap; font-size: 13px; }
-.main-grid { grid-template-columns: 394fr 497fr 525fr; margin-bottom: 14px; }
+.main-grid { grid-template-columns: 335fr 522fr 578fr; margin-bottom: 14px; }
 .main-grid > .panel { height: 330px; }
-.agent-list { display: grid; gap: 2px; }
+.agent-list { display: grid; gap: 2px; overflow: hidden; }
+.agent-state .pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .agent-card {
   display: grid; grid-template-columns: 38px minmax(0, 1fr) 35%; gap: 12px; align-items: center;
   border: 1px solid #172c37; border-radius: 8px; padding: 3px 8px; min-height: 44px;
@@ -315,7 +316,7 @@ dialog::backdrop { background: #000b; }
 .dialog-content .stream-row span { white-space: normal; overflow-wrap: anywhere; }
 
 @media (max-width: 1450px) {
-  .main-grid { grid-template-columns: minmax(250px, .84fr) minmax(290px, 1fr) minmax(320px, 1.12fr); }
+  .main-grid { grid-template-columns: minmax(250px, .71fr) minmax(290px, 1.05fr) minmax(320px, 1.23fr); }
   .panel-head h2 { font-size: 15px; }
   .panel-head > small { font-size: 11px; }
   .kpi-card { padding-inline: 10px; gap: 1px 3px; grid-template-columns: 33px minmax(0, 1fr); }
