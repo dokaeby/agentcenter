@@ -10,6 +10,11 @@ export interface Agent {
   response_model: string | null;
   connection_state: string;
   reported_work_status: string | null;
+  surface?: string;
+  machine_name?: string;
+  machine_os?: string;
+  last_observed_model?: string | null;
+  model_observed_at?: string | null;
 }
 export interface Run {
   id: string;

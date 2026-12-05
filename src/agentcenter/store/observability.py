@@ -41,6 +41,20 @@ def _new_id() -> str:
 
 
 class ObservabilityStoreMixin:
+    def latest_observed_model_for_agent(
+        self, organization_id: str, agent_id: str
+    ) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT r.response_model, r.last_observed_at FROM runs r"
+            " JOIN agent_sessions s ON s.id=r.session_id"
+            " WHERE r.organization_id=? AND s.organization_id=? AND s.agent_id=?"
+            " AND r.model_evidence='observed'"
+            " AND r.response_model IS NOT NULL AND r.response_model<>''"
+            " ORDER BY r.last_observed_at DESC, r.id DESC LIMIT 1",
+            (organization_id, organization_id, agent_id),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
     # ---- domain_counters (전역 단조 카운터 — receive_cursor용) ----
 
     _EVENTS_CURSOR_COUNTER = "events.receive_cursor"

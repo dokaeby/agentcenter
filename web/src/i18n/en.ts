@@ -164,6 +164,11 @@ export const en: Record<string, string> = {
   // agent status
   "agent.empty": "No agents to show.",
   "agent.modelUnknown": "Model unknown",
+  "agent.hostCollector": "PC status collector",
+  "agent.noModel": "Collects PC metrics such as CPU and memory · No AI model",
+  "agent.desktop": "Desktop app",
+  "agent.surfaceUnknown": "Unknown interface",
+  "agent.recentModel": "Last collected model: {model} · {time}",
   "agent.progressAria": "{name} progress",
   "agentStatus.running": "Running",
   "agentStatus.planning": "Planning",

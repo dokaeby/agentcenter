@@ -94,6 +94,34 @@ def _batch(events: list[dict[str, Any]]) -> dict[str, Any]:
 # ---------------- US1: heartbeat + events/batch ----------------
 
 
+def test_agent_cards_include_machine_and_latest_observed_model(env) -> None:
+    store, app, _ = env
+    org, user = _org_user(store, org_name="Cards", role="viewer", sub="cards")
+    oid = str(org["id"])
+    machine = _machine(store, oid, "WSL Ubuntu")
+    _connector(store, oid, str(machine["id"]))
+    with TestClient(app) as client:
+        event = _event("card-model", payload={
+            "status": "completed", "client_name": "codex",
+            "surface": "codex-cli", "response_model": "observed-model",
+            "requested_model": "configured-model", "evidence": "observed",
+        })
+        response = client.post(
+            "/api/v1/events/batch", json=_batch([event]),
+            headers={**_auth(), "Idempotency-Key": "card-model"},
+        )
+        assert response.status_code == 200
+        client.cookies.set(SESSION_COOKIE, _session_token(store, str(user["id"]), oid))
+        cards = client.get("/api/v1/agents").json()["items"]
+        card = cards[0]
+        assert card["machine_name"] == "WSL Ubuntu"
+        assert card["surface"] == "codex-cli"
+        assert card["last_observed_model"] == "observed-model"
+        assert card["model_observed_at"]
+        assert card["response_model"] is None
+        assert store.latest_observed_model_for_agent("other-org", card["id"]) is None
+
+
 def test_heartbeat_updates_seen_only(env) -> None:
     store, app, _ = env
     org, user = _org_user(store, org_name="OrgA", role="viewer", sub="u1")

@@ -166,6 +166,11 @@ export const ko: Record<string, string> = {
   // 에이전트 상태
   "agent.empty": "표시할 에이전트가 없습니다.",
   "agent.modelUnknown": "모델 미확인",
+  "agent.hostCollector": "PC 상태 수집기",
+  "agent.noModel": "CPU·메모리 등 PC 상태 수집 · AI 모델 사용 안 함",
+  "agent.desktop": "데스크톱 앱",
+  "agent.surfaceUnknown": "실행 방식 미확인",
+  "agent.recentModel": "최근 수집 모델: {model} · {time}",
   "agent.progressAria": "{name} 진행률",
   "agentStatus.running": "실행중",
   "agentStatus.planning": "계획중",
