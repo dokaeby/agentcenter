@@ -82,11 +82,11 @@ export const en: Record<string, string> = {
   "header.alerts": "{n} alerts",
   "header.account": "Account",
   "header.install": "Install",
-  "header.installHint": "Download the local collector for Mac or Windows — platform auto-detected",
+  "header.installHint": "Download the local collector for Mac, Windows, or Linux — platform auto-detected",
   "header.installTitle": "Install local collector",
   "header.installBody": "This collector periodically gathers the operating status, session info, and system metrics of AI agents running on this computer and sends them to the AgentCenter server for monitoring. What is collected and how often is governed by server settings.",
   "header.installDetected": "Detected platform: {os}",
-  "header.installPlatforms": "Supported: macOS (Apple Silicon & Intel universal) · Windows x64 — Linux not supported",
+  "header.installPlatforms": "Supported: macOS (Apple Silicon & Intel universal) · Windows x64 · Linux x86_64/arm64",
   "header.installDownload": "Download collector",
 
   // ── dashboard ──────────────────────────────────────────

@@ -8,19 +8,37 @@ import { Icon, LogoMark } from "./icons";
 const COLLECTOR_DOWNLOADS = {
   macos: "https://github.com/dokaeby/agentcenter/releases/download/collector-v0.1.0/agentcenter-collector-macos-universal",
   windows: "https://github.com/dokaeby/agentcenter/releases/download/collector-v0.1.0/agentcenter-collector-windows-x86_64.exe",
+  linuxX64: "https://github.com/dokaeby/agentcenter/releases/download/collector-v0.1.0/agentcenter-collector-linux-x86_64",
+  linuxArm: "https://github.com/dokaeby/agentcenter/releases/download/collector-v0.1.0/agentcenter-collector-linux-aarch64",
   page: "https://github.com/dokaeby/agentcenter/releases/tag/collector-v0.1.0",
 };
 
-interface CollectorTarget { url: string; os: "macOS" | "Windows" | "" }
+interface CollectorTarget { url: string; os: "macOS" | "Windows" | "Linux" | "" }
 
 function collectorTarget(): CollectorTarget {
   const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
   const ua = `${nav.userAgentData?.platform ?? ""} ${navigator.platform ?? ""} ${navigator.userAgent}`;
   if (/windows/i.test(ua)) return { url: COLLECTOR_DOWNLOADS.windows, os: "Windows" };
-  // iOS는 데스크톱 수집기가 아니므로 릴리스 페이지로 안내
-  if (/iphone|ipad|ipod/i.test(ua)) return { url: COLLECTOR_DOWNLOADS.page, os: "" };
+  // 모바일(iOS·Android)은 데스크톱 수집기가 아니므로 릴리스 페이지로 안내
+  if (/iphone|ipad|ipod|android/i.test(ua)) return { url: COLLECTOR_DOWNLOADS.page, os: "" };
   if (/mac/i.test(ua)) return { url: COLLECTOR_DOWNLOADS.macos, os: "macOS" };
+  if (/linux/i.test(ua)) return { url: COLLECTOR_DOWNLOADS.page, os: "Linux" };
   return { url: COLLECTOR_DOWNLOADS.page, os: "" };
+}
+
+/** Linux는 아키텍처 판별이 필요해 비동기 — 판별 불가 시 릴리스 페이지로 안내. */
+async function collectorDownloadUrl(): Promise<string> {
+  const target = collectorTarget();
+  if (target.os !== "Linux") return target.url;
+  const nav = navigator as Navigator & {
+    userAgentData?: { getHighEntropyValues?: (h: string[]) => Promise<{ architecture?: string }> };
+  };
+  try {
+    const hints = await nav.userAgentData?.getHighEntropyValues?.(["architecture"]);
+    if (hints?.architecture === "arm") return COLLECTOR_DOWNLOADS.linuxArm;
+    if (hints?.architecture) return COLLECTOR_DOWNLOADS.linuxX64;
+  } catch { /* 폴백은 아래 페이지 링크 */ }
+  return COLLECTOR_DOWNLOADS.page;
 }
 
 interface HeaderProps {
@@ -37,7 +55,17 @@ interface HeaderProps {
 
 export default function Header({ live, hours, section, alertCount, lang, setLive, setHours, onAlerts, onLang }: HeaderProps) {
   const [installOpen, setInstallOpen] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const installTarget = installOpen ? collectorTarget() : null;
+
+  const onCollectorDownload = async () => {
+    setDownloading(true);
+    try {
+      window.location.href = await collectorDownloadUrl();
+    } finally {
+      setDownloading(false);
+    }
+  };
   const health = useApi<{ status: string }>("/api/v1/health", live ? 10000 : false);
   const account = useApi<{ user: { display_name: string; email: string } }>("/api/v1/me", false);
   const online = !health.error && health.data?.status === "ok";
@@ -93,9 +121,14 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
           <p><small>{t("header.installDetected", { os: installTarget.os })}</small></p>
         )}
         <p>
-          <a className="header-chip install-btn" href={installTarget.url}>
+          <button
+            className="header-chip install-btn"
+            type="button"
+            disabled={downloading}
+            onClick={onCollectorDownload}
+          >
             <Icon name="download" size={15} />{t("header.installDownload")}
-          </a>
+          </button>
         </p>
       </Modal>
     )}

@@ -83,11 +83,11 @@ export const ko: Record<string, string> = {
   "header.alerts": "알림 {n}건",
   "header.account": "계정",
   "header.install": "설치",
-  "header.installHint": "Mac·Windows 로컬 수집기 다운로드 — 플랫폼 자동 감지",
+  "header.installHint": "Mac·Windows·Linux 로컬 수집기 다운로드 — 플랫폼 자동 감지",
   "header.installTitle": "로컬 수집기 설치",
   "header.installBody": "이 수집기는 관제센터를 위해 로컬 컴퓨터에서 실행 중인 AI 에이전트의 동작 상태·세션 정보·시스템 상태를 주기적으로 수집해 관제센터 서버로 전송합니다. 수집되는 정보와 전송 주기는 서버 설정에 따릅니다.",
   "header.installDetected": "감지된 플랫폼: {os}",
-  "header.installPlatforms": "지원 플랫폼: macOS (Apple Silicon·Intel 공용) · Windows x64 — Linux는 미지원",
+  "header.installPlatforms": "지원 플랫폼: macOS (Apple Silicon·Intel 공용) · Windows x64 · Linux x86_64/arm64",
   "header.installDownload": "수집기 다운로드",
 
   // ── 대시보드 ──────────────────────────────────────────
