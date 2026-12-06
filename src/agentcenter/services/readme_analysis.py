@@ -41,7 +41,7 @@ from ..artifacts.local import LocalArtifactStore
 from ..llm.budget import Budget, BudgetExhausted, budget_from_settings, check_admission
 from ..llm.provider import AnalysisProvider, OpenAICompatProvider
 from ..store.db import Store
-from ..workers.graph import run_analysis_flow
+from ..workers.graph import run_readme_flow
 from ..workers.jobs import register_handler
 
 logger = logging.getLogger("agentcenter.services.readme_analysis")
@@ -654,9 +654,9 @@ def run_readme_analysis(
     }
     journal: list[dict[str, Any]] = []
     # step 함수는 workers/graph.py에 정의 — state만 주고받는 순수 형태.
-    from ..workers.graph import readme_analysis_steps
-
-    flow = run_analysis_flow(readme_analysis_steps(), journal=journal, state=state)
+    # 실행은 LangGraph StateGraph(run_readme_flow) — run_analysis_flow와
+    # 동일한 journal·반환 계약을 유지한다(T032 LangGraph 이행).
+    flow = run_readme_flow(state, journal=journal)
     if flow["status"] != "completed":
         # run_analysis_flow는 step 예외를 journal에 이름만 남긴다 —
         # BudgetExhausted는 결정적 한도 신호이므로 구분해 재발생시킨다.

@@ -317,6 +317,7 @@ CREATE TABLE IF NOT EXISTS asset_versions (
   permissions TEXT NOT NULL DEFAULT '[]',
   dependencies TEXT NOT NULL DEFAULT '[]',
   artifact_ref_id TEXT NOT NULL DEFAULT '',
+  embedding TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   UNIQUE(asset_id, source_ref, content_hash)
 );

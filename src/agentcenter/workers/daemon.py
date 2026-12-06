@@ -84,6 +84,15 @@ def run_forever(
     interval = poll_seconds if poll_seconds is not None else _poll_seconds()
     handlers = default_handlers(store, settings)
     state: dict = {}
+    # 분석 비용 상한은 usage_hud 가격표가 있어야 집행된다 — API 프로세스의
+    # 폴링 루프 없이 worker만 뜨는 배포에서도 표를 보장한다(24h 스로틀은
+    # ensure_price_table 내부 처리, 실패해도 기존 캐시/빈 표로 진행).
+    try:
+        from ..services.usage_hud import pricing as hud_pricing
+
+        hud_pricing.ensure_price_table(store)
+    except Exception:
+        logger.warning("price table ensure failed — cost cap may be unenforced", exc_info=True)
     logger.info(
         "worker daemon starting poll=%.1fs kinds=%s",
         interval,

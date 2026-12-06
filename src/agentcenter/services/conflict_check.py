@@ -438,6 +438,62 @@ def _auth_scope_unknown(installs: list[dict[str, Any]], snapshot: dict[str, Any]
     return False
 
 
+def _ensure_embeddings(
+    store: Store,
+    settings: Any,
+    pairs: list[tuple[dict[str, Any], dict[str, Any]]],
+) -> None:
+    """의미 유사도용 임베딩을 버전당 1회 생성·캐시한다.
+
+    llm_embedding_model이 비어 있으면 no-op — 규칙 점수만으로 동작.
+    API 실패·미설정 제공자도 조용히 건너뛴다(임베딩은 보조 신호 —
+    conflict-check 본연의 분류를 막지 않는다). 캐시는 asset_versions.
+    embedding 컬럼에 남아 다음 검사가 재사용한다."""
+    model = str(getattr(settings, "llm_embedding_model", "") or "")
+    if not model:
+        return
+    base_url = str(getattr(settings, "llm_base_url", "") or "")
+    api_key = str(getattr(settings, "llm_api_key", "") or "")
+    if not base_url:
+        return
+    from ..llm.embed import embed_texts
+
+    pending: list[tuple[str, str]] = []  # (version_id, text)
+    for version, asset in pairs:
+        vid = str(version.get("id") or "")
+        raw = version.get("embedding")
+        # 캐시 재사용은 같은 임베딩 모델일 때만 — 모델이 바뀌면 벡터
+        # 공간이 달라 코사인 비교가 무의미해진다(모델 미기록 구형도 재생성).
+        if not vid or (
+            similarity.parse_embedding(raw)
+            and similarity.embedding_model_of(raw) == model
+        ):
+            continue
+        text = similarity.embedding_text(version, asset)
+        if text:
+            pending.append((vid, text[:4000]))  # 임베딩 입력 상한
+    if not pending:
+        return
+    vectors = embed_texts(
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+        texts=[text for _vid, text in pending],
+    )
+    if not vectors:
+        return
+    for (vid, _text), vec in zip(pending, vectors, strict=True):
+        payload = json.dumps({"model": model, "vector": vec})
+        try:
+            store.set_asset_version_embedding(vid, payload)
+        except Exception:
+            logger.debug("embedding persist failed vid=%s", vid, exc_info=True)
+        # 인메모리 행도 갱신 — 같은 실행의 score_profiles가 즉시 반영
+        for version, _asset in pairs:
+            if str(version.get("id") or "") == vid:
+                version["embedding"] = payload
+
+
 def run_conflict_check(
     store: Store, settings: Any, check: dict[str, Any], *, job_id: str = ""
 ) -> dict[str, Any]:
@@ -521,6 +577,14 @@ def run_conflict_check(
         limitations.add(rules.LIMIT_AUTH_SCOPE_UNKNOWN)
 
     # ---- 쌍별 분류 — 버전당 1회 팩트 계산, 결과는 행 페이로드로 수집 ----
+    # 의미 유사도 임베딩은 검사당 배치 1회 — 설정된 임베딩 모델이 없거나
+    # API 실패 시 규칙 점수만으로 진행한다.
+    _ensure_embeddings(
+        store,
+        settings,
+        [(target_version, target_asset)]
+        + [(v, a) for v, a in candidates.values()],
+    )
     payloads: list[dict[str, Any]] = []
     target_facts = _version_facts(target_version, target_asset)
     dep_index: _ReverseRefIndex | None = None

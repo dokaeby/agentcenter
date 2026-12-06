@@ -37,6 +37,13 @@ class LLMError(Exception):
     pass
 
 
+# json_schema를 거부한 (base_url, model) — 매 호출마다 400을 먹고
+# 폴백하는 것을 막기 위해 프로세스 내에서 기억한다. 제공자가 나중에
+# 지원을 추가해도 프로세스 재시작 전까지는 json_object로 간다(기능
+# 저하는 없고 스키마 강제만 약해진다 — model_validate가 최종 방어선).
+_NO_STRICT_SCHEMA: set[tuple[str, str]] = set()
+
+
 class LLMClient(Protocol):
     """LLM 호출 경계 — fake 구현이 동일 계약을 따른다.
 
@@ -53,6 +60,26 @@ class LLMClient(Protocol):
     ) -> tuple[T | dict[str, Any] | str, dict[str, int]]:
         """반환: (파싱된 출력, usage{tokens_in,tokens_out})."""
         ...
+
+
+def _strictify(node: Any) -> Any:
+    """JSON Schema를 OpenAI strict 규격으로 변환한다.
+
+    strict 모드는 모든 객체에 additionalProperties:false와 전 프로퍼티
+    required를 요구한다 — pydantic model_json_schema()는 기본값 있는
+    선택 필드를 required에서 빼므로 그대로 보내면 400이 된다. 재귀로
+    $defs/중첩 객체까지 동일하게 맞춘다. 엄격 출력은 어차피
+    model_validate로 재검증하므로 필드 누락 위험은 없다."""
+    if isinstance(node, dict):
+        out = {k: _strictify(v) for k, v in node.items()}
+        props = out.get("properties")
+        if isinstance(props, dict) and props:
+            out["additionalProperties"] = False
+            out["required"] = list(props.keys())
+        return out
+    if isinstance(node, list):
+        return [_strictify(v) for v in node]
+    return node
 
 
 def extract_json(text: str) -> Any:
@@ -102,7 +129,21 @@ class OpenAICompatClient:
             "temperature": model.temperature,
             "max_tokens": model.max_tokens,
         }
-        if schema is not None:
+        # schema가 있으면 strict json_schema를 우선 시도한다 — 제공자가
+        # 지원하지 않으면(400) json_object로 내려간다. 두 형식 모두
+        # 최종 출력은 extract_json + schema.model_validate로 검증한다.
+        used_strict_schema = False
+        if schema is not None and (model.base_url, model.model) not in _NO_STRICT_SCHEMA:
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": schema.__name__,
+                    "schema": _strictify(schema.model_json_schema()),
+                    "strict": True,
+                },
+            }
+            used_strict_schema = True
+        elif schema is not None:
             payload["response_format"] = {"type": "json_object"}
         url = f"{model.base_url.rstrip('/')}/chat/completions"
         last_err: Exception | None = None
@@ -110,6 +151,25 @@ class OpenAICompatClient:
             try:
                 with httpx.Client(timeout=model.timeout_seconds) as client:
                     resp = client.post(url, headers=headers, json=payload)
+                if (
+                    resp.status_code in (400, 404, 422)
+                    and used_strict_schema
+                ):
+                    # 구형/비OpenAI 호환 제공자는 json_schema 미지원 —
+                    # 게이트웨이에 따라 400 외 404/422로도 거절하므로
+                    # 셋 다 폴백한다. 거부를 기억해 다음 호출부터
+                    # json_object로 바로 간다(폴백 재시도는 attempt
+                    # 1회를 소비 — max_retries=2 기준 최대 3회 호출).
+                    logger.info(
+                        "llm %s rejected json_schema (http %s) — "
+                        "falling back to json_object",
+                        model.model,
+                        resp.status_code,
+                    )
+                    _NO_STRICT_SCHEMA.add((model.base_url, model.model))
+                    payload["response_format"] = {"type": "json_object"}
+                    used_strict_schema = False
+                    continue
                 if resp.status_code in (429, 500, 502, 503, 504) and attempt < self._max_retries:
                     logger.warning(
                         "llm %s attempt %d/%d http %s — retrying",

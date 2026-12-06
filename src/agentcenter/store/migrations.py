@@ -18,10 +18,12 @@ logger = logging.getLogger("agentcenter.store.migrations")
 
 
 class MigrationStoreMixin:
-    def _ensure_columns(self, table: str, wanted: dict[str, str]) -> None:
+    def _ensure_columns(self, table: str, wanted: dict[str, str]) -> bool:
         """CREATE TABLE IF NOT EXISTS는 기존 테이블을 변경하지 않으므로
         나중에 추가된 컬럼은 ALTER로 보강한다.
-        wanted: {컬럼명: 컬럼 DDL} — 테이블/컬럼명은 내부 상수만 사용."""
+        wanted: {컬럼명: 컬럼 DDL} — 테이블/컬럼명은 내부 상수만 사용.
+        반환: 모든 wanted 컬럼이 존재하면 True — 컬럼 확인·ALTER 실패 시
+        False(호출부가 '적용됨'으로 기록하지 않게 재시도 가능하게)."""
         try:
             if self._pg:
                 rows = self._conn.execute(
@@ -35,7 +37,8 @@ class MigrationStoreMixin:
                 have = {r["name"] for r in rows}
         except Exception as e:
             logger.warning("%s column check failed: %s", table, e)
-            return
+            return False
+        ok = True
         for col, ddl in sorted(wanted.items()):
             if col in have:
                 continue
@@ -47,6 +50,8 @@ class MigrationStoreMixin:
                 logger.info("%s column added: %s", table, col)
             except Exception as e:
                 logger.warning("%s add column %s failed: %s", table, col, e)
+                ok = False
+        return ok
 
     def _existing_tables(self) -> set[str]:
         """현재 스키마의 테이블 이름 집합 — 존재하지 않는 테이블을
@@ -583,6 +588,20 @@ class MigrationStoreMixin:
             logger.error("machines fingerprint uidx failed: %s", e)
             return False
         return True
+
+    def _migrate_asset_version_embedding(self) -> bool:
+        """asset_versions.embedding — 의미 유사도용 임베딩 벡터(JSON TEXT).
+
+        파생 캐시 컬럼 — 원본 manifest/content_hash 불변 계약과 무관하게
+        갱신 가능하다. 비어 있으면 similarity는 기존 Jaccard로 폴백."""
+        tables = self._existing_tables()
+        if "asset_versions" not in tables:
+            return True
+        # ALTER 실패 시 False — '적용됨'으로 기록해 영구 스킵되는 것을 막고
+        # 다음 기동에 재시도한다(컬럼 없으면 임베딩 캐시가 매번 재생성됨).
+        return self._ensure_columns(
+            "asset_versions", {"embedding": "TEXT NOT NULL DEFAULT ''"}
+        )
 
     # ---- schema_migrations 버전 bookkeeping ----
     # 실제 업그레이드 메커니즘은 여전히 각 _migrate_*의 멱등 ALTER이다.

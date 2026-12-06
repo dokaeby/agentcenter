@@ -10,22 +10,26 @@
 해석하지 않는다 — 도구 실행·파일 쓰기·네트워크 호출은 이 러너의
 책임이 아니며 step 구현이 별도 권한 경계를 가져야 한다.
 
-LangGraph 도입 보류: plan.md는 실제 분석 노드(T032, US3)에서
-LangChain/LangGraph 흐름을 규정한다(constitution 기술 제약 — 분석
-워커). 이 저널 러너는 그 전 단계의 골격으로, 상태 전이·재시도·단계
-기록이라는 M2 요구만 충족한다. T032에서 LangGraph 흐름으로 대체·통합
-예정 — 이 모듈을 LangGraph state로 그대로 이식할 수 있게 step이
-state dict만 주고받는 순수 함수 형태를 유지한다.
+LangGraph 이행 완료 (T032): README 분석 파이프라인은 run_readme_flow의
+StateGraph로 실행된다 — step은 여전히 state dict만 주고받는 순수 함수라
+run_analysis_flow(저널 러너)와 노드 계약을 공유한다. 저널 러너는 다른
+step 나열 실행이 필요할 때의 폴백으로 유지한다.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import time
 from collections.abc import Callable, Sequence
 from typing import Any
 
 from ..store.util import _iso, _now
+
+logger = logging.getLogger("agentcenter.workers.graph")
+
+# 가격표 미등록 모델 경고는 프로세스당 모델 1회 — 호출마다 반복하지 않는다.
+_UNPRICED_WARNED: set[str] = set()
 
 # step 시그니처 — 공유 state dict를 받아 결과를 갱신/반환한다.
 # state의 모든 값은 비신뢰 데이터로 취급한다(모듈 docstring 참조).
@@ -116,14 +120,49 @@ def _provider_call(
 ) -> tuple[Any, str]:
     """provider.complete 호출 + (출력, model_version) 반환.
 
-    budget은 provider가 before_llm_call로 스스로 검사한다 — 여기서
-    중복 검사하지 않는다(이중 카운트 방지)."""
-    output, _usage, model_version = state["provider"].complete(
+    호출 전 입력 토큰(tiktoken)×가격표로 비용을 추정해 est_cost_usd로
+    넘기고, 호출 후 실제 usage×가격표로 record_llm_usage에 누적한다 —
+    analysis_max_cost_usd 상한이 실제로 집행된다(가격표 미등록 모델은
+    추정·기록 모두 건너뛴다 — 비용을 지어내지 않는다)."""
+    from ..llm.budget import BudgetExhausted, record_llm_usage
+    from ..llm.cost import call_cost_usd, estimate_input_cost_usd
+
+    budget = state.get("budget")
+    store = state.get("store")
+    model_name = str(getattr(state.get("settings"), "llm_model", "") or "")
+    est = 0.0
+    if budget is not None and store is not None:
+        est_cost = estimate_input_cost_usd(store, model_name, system + "\n" + user)
+        if est_cost is not None:
+            est = est_cost
+        elif model_name not in _UNPRICED_WARNED:
+            # 가격표 미등록 모델은 비용 상한이 사실상 미집행 — 조용한
+            # 우회가 되지 않게 모델당 1회 경고한다(비용을 지어내진 않음).
+            _UNPRICED_WARNED.add(model_name)
+            logger.warning(
+                "llm model %r has no price-table entry — "
+                "analysis_max_cost_usd cannot be enforced for it",
+                model_name,
+            )
+    output, usage, model_version = state["provider"].complete(
         system=system,
         user=user,
         schema=schema,
-        budget=state.get("budget"),
+        budget=budget,
+        est_cost_usd=est,
     )
+    if budget is not None and store is not None:
+        cost = call_cost_usd(store, str(model_version or model_name), usage or {})
+        if cost is not None:
+            record_llm_usage(budget, cost_usd=cost)
+            # 마지막 호출의 출력 비용으로 상한을 넘으면 다음
+            # before_llm_call이 없어 초과가 묻힌다 — 여기서도 집행한다.
+            if budget.cost_usd > budget.limits.max_cost_usd:
+                raise BudgetExhausted(
+                    "cost",
+                    f"llm cost ${budget.cost_usd:.4f} exceeds "
+                    f"${budget.limits.max_cost_usd}",
+                )
     return output, str(model_version or "")
 
 
@@ -242,3 +281,159 @@ def readme_analysis_steps() -> list[StepFn]:
         translate_readme_korean,
         verify_readme_output,
     ]
+
+
+# ---------------------------------------------------------------------------
+# LangGraph StateGraph 실행기 (T032 — plan.md의 LangGraph 흐름 규정 이행)
+#
+# 기존 step 순수 함수(state dict → 반환 dict)를 node로 그대로 이식한다.
+# 상태는 checkpointer 없이 단일 invoke로 실행 — 직렬화가 필요 없으므로
+# store/settings/provider 같은 비직렬화 객체도 state에 실을 수 있다.
+# journal 계약은 run_analysis_flow와 동일 — 호출부 소유 리스트에 node가
+# append하고, 반환 형태 {"status","failed_step","steps"}도 동일하다.
+# ---------------------------------------------------------------------------
+
+
+def _readme_graph_state() -> Any:
+    """LangGraph state 스키마 — total=False TypedDict, 값은 전부 Any.
+
+    step이 읽고 쓰는 키를 선언한다 — 임의 키 추가는 스키마 밖이라
+    LangGraph 채널에 잡히지 않을 수 있으므로 새 state 키가 필요하면
+    여기에 추가해야 한다."""
+    from typing import TypedDict
+
+    class ReadmeGraphState(TypedDict, total=False):
+        store: Any
+        settings: Any
+        provider: Any
+        budget: Any
+        analysis: Any
+        version: Any
+        organization_id: Any
+        readme_text: Any
+        readme_full_len: Any
+        readme_truncated: Any
+        license_text: Any
+        windows: Any
+        korean_source: Any
+        prompt_text: Any
+        outputs: Any
+        journal: Any
+        _failed_step: Any
+
+    return ReadmeGraphState
+
+
+def _lg_wrap_step(step: StepFn) -> Any:
+    """step 순수 함수를 LangGraph node로 래핑 — journal 기록 + 실패 전파.
+
+    node 반환은 state 업데이트 dict — step 결과는 run_analysis_flow와
+    동일하게 state["outputs"][step.__name__]에 넣는다(서비스 계약 유지).
+    실패 시 _failed_step을 세팅하고 조건부 엣지가 END로 라우팅한다."""
+    name = getattr(step, "__name__", type(step).__name__)
+
+    def node(state: dict[str, Any]) -> dict[str, Any]:
+        journal = state.get("journal")
+        record: dict[str, Any] = {
+            "name": name,
+            "status": "running",
+            "started_at": _iso(_now()),
+        }
+        if isinstance(journal, list):
+            journal.append(record)
+        started = time.monotonic()
+        # LangGraph는 채널 밖 raw state mutation을 전파하지 않는다 —
+        # run_analysis_flow와 달리 state["x"]=...가 다음 노드에 안 보인다.
+        # step은 반환 dict로만 상태를 갱신해야 하며, 위반 시 경고만 남긴다
+        # (현재 4개 step은 반환형만 사용 — 계약은 docstring에도 명시).
+        before = dict(state)
+        try:
+            result = step(state)
+        except Exception as e:
+            record["status"] = "failed"
+            record["error"] = type(e).__name__
+            record["error_message"] = str(e)[:500]
+            record["duration_ms"] = round((time.monotonic() - started) * 1000, 3)
+            record["finished_at"] = _iso(_now())
+            return {"_failed_step": name}
+        mutated = [
+            k for k, v in state.items() if k not in before or before[k] is not v
+        ]
+        if mutated:
+            logger.warning(
+                "step %s mutated state in place (%s) — LangGraph drops "
+                "raw mutations; return a dict instead",
+                name,
+                ",".join(sorted(mutated)[:10]),
+            )
+        record["status"] = "completed"
+        record["duration_ms"] = round((time.monotonic() - started) * 1000, 3)
+        record["finished_at"] = _iso(_now())
+        if result is None:
+            return {}
+        outputs = dict(state.get("outputs") or {})
+        outputs[name] = result
+        return {"outputs": outputs}
+
+    node.__name__ = name
+    return node
+
+
+def _build_readme_graph() -> Any:
+    """US3 4-step 파이프라인의 컴파일된 StateGraph — 모듈당 1회 생성."""
+    from langgraph.graph import END, START, StateGraph
+
+    steps = readme_analysis_steps()
+    graph = StateGraph(_readme_graph_state())
+    for step in steps:
+        graph.add_node(getattr(step, "__name__", type(step).__name__), _lg_wrap_step(step))
+    graph.add_edge(START, steps[0].__name__)
+    for prev, nxt in zip(steps, steps[1:], strict=False):
+        prev_name = prev.__name__
+        nxt_name = nxt.__name__
+        graph.add_conditional_edges(
+            prev_name,
+            lambda s, dst=nxt_name: END if s.get("_failed_step") else dst,
+            {nxt_name: nxt_name, END: END},
+        )
+    last = steps[-1].__name__
+    graph.add_conditional_edges(
+        last,
+        lambda s: END if s.get("_failed_step") else END,
+        {END: END},
+    )
+    return graph.compile()
+
+
+_README_GRAPH: Any = None
+
+
+def run_readme_flow(
+    state: dict[str, Any], *, journal: Journal | None = None
+) -> dict[str, Any]:
+    """LangGraph로 US3 분석 파이프라인을 실행 — run_analysis_flow와
+    동일한 반환 계약 {"status","failed_step","steps"}.
+
+    state["journal"]에 호출부 journal을 싣는다 — node 래퍼가 append하고
+    langgraph의 상태 복사 후에도 같은 리스트 객체를 공유한다."""
+    global _README_GRAPH
+    if _README_GRAPH is None:
+        _README_GRAPH = _build_readme_graph()
+    journal = journal if journal is not None else []
+    caller_state = state
+    state = dict(state)
+    state["journal"] = journal
+    final = _README_GRAPH.invoke(state)
+    failed = final.get("_failed_step") if isinstance(final, dict) else None
+    # step이 state["outputs"]에 기록한 결과를 호출부 state에도 반영 —
+    # 서비스는 반환 dict가 아니라 원본 state의 outputs를 읽는다.
+    if isinstance(final, dict):
+        if isinstance(final.get("outputs"), dict):
+            caller_state["outputs"] = final["outputs"]
+        if failed:
+            caller_state["_failed_step"] = failed
+    return {
+        "status": "failed" if failed else "completed",
+        "failed_step": failed,
+        "steps": journal,
+    }

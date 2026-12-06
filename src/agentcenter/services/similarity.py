@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -36,6 +37,69 @@ def _tokens(text: str) -> set[str]:
     return out
 
 
+def embedding_text(version: dict[str, Any], asset: dict[str, Any] | None) -> str:
+    """임베딩 입력 텍스트 — 이름 + manifest의 summary/description/purpose.
+
+    similarity_profile의 토큰 입력과 동일한 필드로 맞춰 임베딩·Jaccard가
+    같은 의미 범위를 커버하게 한다."""
+    lm = manifest_of(version or {})
+    la = asset or {}
+    lname = str(la.get("name") or "").strip()
+    ltext = " ".join(str(lm.get(key) or "") for key in ("summary", "description", "purpose"))
+    return " ".join(part for part in (lname, ltext) if part).strip()
+
+
+def _embedding_payload(raw: Any) -> tuple[str, Any]:
+    """embedding 컬럼 원문 → (model, vector_data).
+
+    저장 형식은 {"model": str, "vector": [...]} — model이 없는 구형
+    평문 배열도 허용해 vector_data에 그대로 둔다(모델 식별 불가)."""
+    if not raw:
+        return "", None
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return "", None
+    if isinstance(data, dict):
+        return str(data.get("model") or ""), data.get("vector")
+    return "", data
+
+
+def parse_embedding(raw: Any) -> list[float] | None:
+    """asset_versions.embedding(JSON 문자열) → float 벡터. 무효면 None."""
+    _model, data = _embedding_payload(raw)
+    if not isinstance(data, list) or not data:
+        return None
+    try:
+        vec = [float(x) for x in data]
+    except (TypeError, ValueError):
+        return None
+    return vec or None
+
+
+def embedding_model_of(raw: Any) -> str:
+    """저장된 임베딩의 모델 식별자 — 없거나 파싱 불가면 ''.
+
+    임베딩 모델이 바뀌면 벡터 공간이 달라지므로 호출부는 모델 불일치
+    캐시를 재생성해야 한다(서로 다른 공간의 코사인은 무의미한 값)."""
+    model, _data = _embedding_payload(raw)
+    return model
+
+
+def cosine_similarity(a: list[float], b: list[float]) -> float | None:
+    """코사인 유사도 [-1,1] — 차원 불일치·영벡터는 None."""
+    if not a or not b or len(a) != len(b):
+        return None
+    dot = na = nb = 0.0
+    for x, y in zip(a, b, strict=True):
+        dot += x * y
+        na += x * x
+        nb += y * y
+    if na == 0.0 or nb == 0.0:
+        return None
+    return dot / ((na**0.5) * (nb**0.5))
+
+
 def similarity_profile(
     version: dict[str, Any], asset: dict[str, Any] | None
 ) -> dict[str, Any]:
@@ -56,6 +120,8 @@ def similarity_profile(
         "license": str(la.get("license") or "").strip(),
         "upstream_id": str(la.get("upstream_id") or "").strip().lower(),
         "tokens": _tokens(lname + " " + ltext),
+        "embedding": parse_embedding(lv.get("embedding")),
+        "embedding_model": embedding_model_of(lv.get("embedding")),
         "display_name": asset_display_name(lv, la),
     }
 
@@ -92,6 +158,24 @@ def score_profiles(
         score += 0.10
         reasons.append("same_upstream")
 
+    # 의미 유사도 — 양쪽 임베딩이 있으면 코사인(0~1로 클램프), 없으면
+    # 기존 토큰 Jaccard 폴백. 같은 0.20 가중치를 공유해 임계값 계약을
+    # 유지한다 — 임베딩은 더 정확한 같은 신호의 교체다.
+    le, re_ = left.get("embedding"), right.get("embedding")
+    # 모델이 기록된 임베딩끼리만 코사인 — 한쪽이라도 모델이 다르면(또는
+    # 기록이 없으면) 벡터 공간이 다를 수 있어 Jaccard로 내린다.
+    if (
+        le
+        and re_
+        and left.get("embedding_model") == right.get("embedding_model")
+        and left.get("embedding_model") != ""
+    ):
+        cos = cosine_similarity(le, re_)
+        if cos is not None:
+            score += 0.20 * max(0.0, cos)
+            if cos >= 0.75:
+                reasons.append("semantic_embedding")
+            return min(score, 1.0), reasons
     lt, rt = left["tokens"], right["tokens"]
     if lt and rt:
         jaccard = len(lt & rt) / len(lt | rt)

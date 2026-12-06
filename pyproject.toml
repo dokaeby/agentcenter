@@ -15,6 +15,8 @@ dependencies = [
     "joserfc",
     # 도메인 에이전트 계층(LangChain/LangGraph 기반 분석·검사 워커)은
     # 기능 구현 단계에서 추가한다 — foundation은 의존하지 않는다.
+    "tiktoken>=0.14.0",
+    "langgraph>=1.2.25",
 ]
 
 [project.optional-dependencies]

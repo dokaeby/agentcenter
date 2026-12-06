@@ -202,6 +202,16 @@ class CatalogAssetsStoreMixin:
         assert row is not None
         return dict(row)
 
+    def set_asset_version_embedding(self, version_id: str, embedding: str) -> None:
+        """파생 임베딩 캐시 갱신 — manifest·content_hash 등 원본 컬럼은
+        건드리지 않는다(불변 계약 유지). embedding은 {"model","vector"}
+        JSON 문자열 — similarity.embedding_model_of가 모델 불일치를 감지한다."""
+        with self.tx() as c:
+            c.execute(
+                "UPDATE asset_versions SET embedding=? WHERE id=?",
+                (embedding, version_id),
+            )
+
     def get_asset_version(self, version_id: str) -> dict[str, Any] | None:
         r = self._conn.execute("SELECT * FROM asset_versions WHERE id=?", (version_id,)).fetchone()
         return dict(r) if r else None

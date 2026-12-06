@@ -51,6 +51,8 @@ class Settings(BaseSettings):
     llm_api_key: str = ""  # AGENTCENTER_LLM_API_KEY — 로그 출력 금지
     llm_model: str = ""  # AGENTCENTER_LLM_MODEL — 요약(summarize)용 모델
     llm_judge_model: str = ""  # AGENTCENTER_LLM_JUDGE_MODEL — 분류/검증용 (비우면 llm_model)
+    # /embeddings용 모델 — 비우면 의미 유사도(임베딩) 비활성, 규칙 점수만 사용
+    llm_embedding_model: str = ""  # AGENTCENTER_LLM_EMBEDDING_MODEL
     github_token: str = ""  # AGENTCENTER_GITHUB_TOKEN — GitHub API 인증 (로그 출력 금지)
     radar_platforms: str = "claude,chatgpt,gemini"  # 쉼표 구분 수집 플랫폼
     radar_per_query: int = 10  # GitHub search 쿼리당 결과 수

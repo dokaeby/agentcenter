@@ -43,8 +43,10 @@ class AnalysisProvider(Protocol):
         user: str,
         schema: type[T] | None = None,
         budget: Budget | None = None,
+        est_cost_usd: float = 0.0,
     ) -> tuple[Any, dict[str, int], str]:
-        """모델 1회 호출 — budget이 있으면 호출 전 상한을 검사한다."""
+        """모델 1회 호출 — budget이 있으면 호출 전 상한을 검사한다.
+        est_cost_usd는 호출 전 입력 토큰 기반 비용 추정치(선택)."""
         ...
 
 
@@ -71,9 +73,10 @@ class FakeProvider:
         user: str,
         schema: type[T] | None = None,
         budget: Budget | None = None,
+        est_cost_usd: float = 0.0,
     ) -> tuple[Any, dict[str, int], str]:
         if budget is not None:
-            before_llm_call(budget)
+            before_llm_call(budget, est_cost_usd=est_cost_usd)
         self.calls.append({"system": system, "user": user})
         if self._responses:
             canned = self._responses.pop(0)
@@ -127,9 +130,10 @@ class OpenAICompatProvider:
         schema: type[T] | None = None,
         budget: Budget | None = None,
         model: str | None = None,
+        est_cost_usd: float = 0.0,
     ) -> tuple[Any, dict[str, int], str]:
         if budget is not None:
-            before_llm_call(budget)
+            before_llm_call(budget, est_cost_usd=est_cost_usd)
         cfg = self._model_config(model)
         output, usage = self._client.complete(model=cfg, system=system, user=user, schema=schema)
         return output, usage, cfg.model

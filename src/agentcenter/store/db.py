@@ -185,6 +185,11 @@ class Store(
             "machine_fingerprint_uidx",
             self._migrate_machine_fingerprint_uidx,
         )
+        self._run_migration(
+            8,
+            "asset_version_embedding",
+            self._migrate_asset_version_embedding,
+        )
 
     @property
     def _conn(self) -> Any:
