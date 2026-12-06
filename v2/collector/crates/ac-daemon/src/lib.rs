@@ -98,6 +98,11 @@ impl Daemon {
     pub async fn run(&self) -> anyhow::Result<()> {
         let _lock = InstanceLock::acquire(self.store.dir())?
             .ok_or_else(|| anyhow::anyhow!("another collector instance is running"))?;
+        // v2 우선 — 구형 v1 Python 수집기가 살아 있으면 종료한다.
+        // v1은 자체 v2 감지로 대기 모드에 들어가 중복 수집하지 않는다.
+        for pid in procscan::terminate_legacy_v1_collectors() {
+            tracing::warn!(pid, "terminated legacy v1 collector");
+        }
         tracing::info!(state_dir = %self.store.dir().display(), epoch = %self.epoch, "collector started");
 
         // 시작 시 서버 config를 1회 시도 — 실패하면 로컬 설정으로 계속한다.
@@ -180,6 +185,12 @@ impl Daemon {
                     }
                 }
                 _ = status.tick() => {
+                    // v1 부활 감시 — 60초마다 재탐지해 launchd/systemd가
+                    // 재기동한 v1 수집기도 종료한다(시작 시 1회만이면
+                    // 이후 재기동분과 공존하게 된다).
+                    for pid in procscan::terminate_legacy_v1_collectors() {
+                        tracing::warn!(pid, "terminated legacy v1 collector");
+                    }
                     if let Err(err) = self.report_status().await {
                         tracing::warn!(error = %err, "status report failed");
                     }

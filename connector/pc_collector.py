@@ -62,6 +62,7 @@ import logging
 import os
 import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -839,6 +840,7 @@ class PcCollector:
         self._heartbeat_seconds = float(default_config()["heartbeat_seconds"])
         self._last_heartbeat = 0.0
         self._last_status_write = 0.0
+        self._last_v2_check = 0.0
 
     @property
     def stop_event(self) -> threading.Event:
@@ -929,6 +931,17 @@ class PcCollector:
                 self._maybe_heartbeat()
             except Exception as e:
                 logger.warning("heartbeat failed: %s", e)
+            # v2(Rust) 수집기가 나중에 떴을 때 대비한 주기적 재감지 —
+            # 감지되면 정상 종료하고, launchd 재기동 시 main()의 대기
+            # 게이트에서 v2가 끝날 때까지 standby한다(중복 수집 방지).
+            if now - self._last_v2_check >= V2_RECHECK_SECONDS:
+                self._last_v2_check = now
+                if _v2_collector_running():
+                    logger.warning("v2 collector detected — pc_collector yielding")
+                    # return이 아니라 stop 이벤트 — 루프 탈출 후 아래
+                    # 종료 블록(status.stop/sources.stop_all)이 실행되어
+                    # 워커 스레드가 정상 정리된다.
+                    self._stop.set()
             # --status(별도 프로세스)가 읽는 로컬 스냅샷 — 30초 주기.
             if now - self._last_status_write >= STATUS_FILE_SECONDS:
                 self._write_status_file()
@@ -1096,6 +1109,52 @@ def _usage() -> str:
     )
 
 
+# v1/v2 상호배제 — v2(Rust agentcenter-collector)가 우선이다.
+V2_STANDBY_SECONDS = 60.0
+V2_RECHECK_SECONDS = 30.0
+_V2_BINARY_NAMES = {"agentcenter-collector", "agentcenter-collector.exe"}
+
+
+def _is_v2_run_cmdline(line: str) -> bool:
+    """`ps -axo pid=,command=` 한 행이 v2 수집기 `run` 모드인지 판별.
+
+    첫 토큰은 pid, 둘째 토큰(argv[0])의 basename이 수집기 바이너리와
+    정확히 일치해야 하고 `run`이 이후 독립 인자일 때만 참이다 —
+    `agentcenter-collector enroll` 같은 일회성 명령, 바이너리가 아닌
+    인자로 등장하는 경우(`python helper.py agentcenter-collector run`),
+    `agentcenter-collector-runner` 같은 다른 바이너리는 제외한다."""
+    parts = line.split()
+    if len(parts) < 3 or not parts[0].isdigit() or "run" not in parts[2:]:
+        return False
+    exe = parts[1].replace("\\", "/").rsplit("/", 1)[-1]
+    return exe in _V2_BINARY_NAMES
+
+
+def _v2_collector_running() -> bool:
+    """v2 Rust 수집기 프로세스 감지 — best-effort.
+
+    ps를 쓸 수 없는 환경에서는 False를 반환한다 — 감지 실패가 v1을
+    멈추게 해서는 안 되므로 fail-open."""
+    try:
+        proc = subprocess.run(
+            ["ps", "-axo", "pid=,command="],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return any(_is_v2_run_cmdline(line) for line in proc.stdout.splitlines())
+
+
+def _wait_for_v2_exit() -> None:
+    """v2 수집기가 끝날 때까지 대기 — main() 기동 게이트용."""
+    while _v2_collector_running():
+        logger.warning("v2 collector active — pc_collector in standby")
+        time.sleep(V2_STANDBY_SECONDS)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if "--help" in args or "-h" in args:
@@ -1116,6 +1175,11 @@ def main(argv: list[str] | None = None) -> int:
     if not base_url or not token:
         logger.error("AGENTCENTER_BASE_URL and AGENTCENTER_CONNECTOR_TOKEN are required")
         return 2
+    # v2(Rust) 수집기가 실행 중이면 v1은 대기 — 인스턴스 락·스레드
+    # 기동 전에 진입해 중복 수집을 원천 차단한다. v2 종료 시 자동 재개.
+    # --once는 config 1회 조회 진단이라 이벤트를 emit하지 않으므로 제외.
+    if "--once" not in args:
+        _wait_for_v2_exit()
     state_dir = _state_dir()
     config_dir = _config_dir()
     # 단일 인스턴스 보장 — 중복 기동 시 config/스레드 상태가 갈라지지 않게.

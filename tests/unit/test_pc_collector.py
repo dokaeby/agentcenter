@@ -614,3 +614,55 @@ def test_source_manager_defers_restart_until_old_engine_stops(tmp_path, monkeypa
         assert eng.state == "active"
     finally:
         mgr.stop_all()
+
+
+# ---------------------------------------------------------------------------
+# v1/v2 상호배제 — v2(agentcenter-collector run) 감지·대기
+# ---------------------------------------------------------------------------
+
+
+def test_is_v2_run_cmdline():
+    assert pc_col._is_v2_run_cmdline(
+        "  123 /Users/x/.local/bin/agentcenter-collector --config /c run"
+    )
+    assert pc_col._is_v2_run_cmdline("456 agentcenter-collector run")
+    # enroll 등 일회성 명령·다른 바이너리·v1 자신은 제외.
+    assert not pc_col._is_v2_run_cmdline(
+        "  123 agentcenter-collector enroll --url https://x --token t"
+    )
+    assert not pc_col._is_v2_run_cmdline("  123 agentcenter-collector-runner run")
+    assert not pc_col._is_v2_run_cmdline("  123 python connector/pc_collector.py")
+    assert not pc_col._is_v2_run_cmdline("  123 /usr/bin/python3")
+    # 바이너리가 아닌 인자로 등장하는 경우는 제외.
+    assert not pc_col._is_v2_run_cmdline(
+        "  9 python helper.py agentcenter-collector run"
+    )
+    # run 서브커맨드 없는 상시 명령도 제외.
+    assert not pc_col._is_v2_run_cmdline(
+        "  7 /x/agentcenter-collector --config /c/status.toml"
+    )
+
+
+def test_v2_collector_running_detects(monkeypatch):
+    class _Proc:
+        stdout = (
+            "  1 /bin/agentcenter-collector --config /c run\n"
+            "  2 python connector/pc_collector.py\n"
+        )
+
+    monkeypatch.setattr(pc_col.subprocess, "run", lambda *a, **k: _Proc())
+    assert pc_col._v2_collector_running() is True
+
+
+def test_v2_collector_running_negative_and_failopen(monkeypatch):
+    class _Proc:
+        stdout = "  2 python connector/pc_collector.py\n"
+
+    monkeypatch.setattr(pc_col.subprocess, "run", lambda *a, **k: _Proc())
+    assert pc_col._v2_collector_running() is False
+
+    def _boom(*a, **k):
+        raise OSError("ps missing")
+
+    monkeypatch.setattr(pc_col.subprocess, "run", _boom)
+    assert pc_col._v2_collector_running() is False

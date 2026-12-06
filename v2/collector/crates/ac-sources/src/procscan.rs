@@ -637,6 +637,78 @@ pub fn host_doing(
     crate::localdb::clip(&parts.join(" · "), 80)
 }
 
+/// v1 Python 수집기 cmdline 판별 — python 인터프리터 경유 실행 +
+/// `connector/` 아래 알려진 `*_collector.py` 스크립트 또는
+/// `connector.<name>_collector` 모듈 형태만 매칭한다.
+/// `vim x_collector.py` 같은 비실행 cmdline과 `--once`/`--status`
+/// 진단 프로세스는 제외해 무관한 프로세스에 SIGTERM을 보내지 않는다.
+#[cfg(not(windows))]
+fn is_legacy_v1_cmdline(cmdline: &str) -> bool {
+    const SCRIPTS: &[&str] = &[
+        "pc_collector.py",
+        "local_agent_collector.py",
+        "claude_code_collector.py",
+        "codex_collector.py",
+        "devin_collector.py",
+        "gemini_collector.py",
+    ];
+    const MODULES: &[&str] = &[
+        "connector.pc_collector",
+        "connector.local_agent_collector",
+        "connector.claude_code_collector",
+        "connector.codex_collector",
+        "connector.devin_collector",
+        "connector.gemini_collector",
+    ];
+    if !cmdline.contains("python") || cmdline.contains("--once") || cmdline.contains("--status") {
+        return false;
+    }
+    if MODULES.iter().any(|m| cmdline.contains(m)) {
+        return true;
+    }
+    cmdline.contains("connector/")
+        && SCRIPTS
+            .iter()
+            .any(|s| cmdline.contains(&format!("/{s}")) || cmdline.contains(&format!(" {s}")))
+}
+
+/// 실행 중인 v1(Python) 수집기를 찾아 SIGTERM — v2가 우선한다.
+/// v1은 자체 v2 감지 로직으로 대기 모드에 들어가므로 launchd/systemd
+/// 재기동돼도 수집을 재개하지 않는다. 반환값은 신호를 보낸 pid 목록.
+#[cfg(windows)]
+pub fn terminate_legacy_v1_collectors() -> Vec<u32> {
+    Vec::new() // v1 Python 수집기는 Windows 미지원 — 대상 없음.
+}
+
+#[cfg(not(windows))]
+pub fn terminate_legacy_v1_collectors() -> Vec<u32> {
+    let Some(stdout) = run_ps(&["-axo", "pid=,command="]) else {
+        return Vec::new();
+    };
+    let mut terminated = Vec::new();
+    for line in stdout.lines() {
+        let line = line.trim_start();
+        let mut parts = line.splitn(2, char::is_whitespace);
+        let (Some(pid_s), Some(cmd)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let Ok(pid) = pid_s.parse::<u32>() else {
+            continue;
+        };
+        if pid == std::process::id() || !is_legacy_v1_cmdline(cmd) {
+            continue;
+        }
+        let sent = Command::new("kill")
+            .arg(pid.to_string())
+            .status()
+            .is_ok_and(|s| s.success());
+        if sent {
+            terminated.push(pid);
+        }
+    }
+    terminated
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -742,6 +814,34 @@ mod tests {
         assert!(h
             .chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-')));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn legacy_v1_cmdline_matching() {
+        assert!(is_legacy_v1_cmdline(
+            "uv run python connector/pc_collector.py"
+        ));
+        assert!(is_legacy_v1_cmdline(
+            "/usr/bin/python3 /repo/connector/local_agent_collector.py"
+        ));
+        assert!(is_legacy_v1_cmdline("python -m connector.pc_collector"));
+        assert!(is_legacy_v1_cmdline(
+            "python connector/claude_code_collector.py"
+        ));
+        assert!(is_legacy_v1_cmdline(
+            "python -m connector.local_agent_collector"
+        ));
+        // 인터프리터 없는 cmdline·진단 모드·경로 경계 없는 오탐은 제외.
+        assert!(!is_legacy_v1_cmdline("python /other/my_pc_collector.py"));
+        assert!(!is_legacy_v1_cmdline("vim connector/notes.txt"));
+        assert!(!is_legacy_v1_cmdline("vim /tmp/pc_collector.py"));
+        assert!(!is_legacy_v1_cmdline(
+            "python connector/pc_collector.py --once"
+        ));
+        assert!(!is_legacy_v1_cmdline(
+            "agentcenter-collector --config /c run"
+        ));
     }
 
     /// 실제 호스트에서 ps/proc 스캔이 이름을 잡는지 확인 — `cargo test -p ac-sources live_procscan -- --ignored --nocapture`
