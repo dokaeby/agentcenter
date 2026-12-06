@@ -272,9 +272,11 @@ td progress { margin-top: 0; height: 5px; }
 td .pill { padding-inline: 6px; }
 
 .metrics-grid { grid-template-columns: 553fr 415fr 438fr; gap: 13px; margin-bottom: 14px; }
-.metric-panel { height: 169px; }
+.metric-panel { height: 186px; }
 .metric-panel .panel-head { border-bottom: 0; }
 .chart-svg { display: block; width: 100%; height: 132px; padding: 0 14px 4px; }
+/* 대시보드 3패널(LLM 요청·모델 비중·비용 추이)만 10% 높게 — 다른 차트는 그대로. */
+.metric-panel .chart-svg { height: 145px; }
 .chart-svg text { fill: #d6e4ec; font-size: 13px; }
 .chart-grid { stroke: #28404a; stroke-width: .7; }
 .chart-axis { stroke: #8296a1; stroke-width: .8; fill: none; }
@@ -290,6 +292,8 @@ td .pill { padding-inline: 6px; }
 .model-body ul { list-style: none; padding: 0; margin: 0; min-width: 0; }
 .model-body li { display: grid; align-items: center; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 8px; margin: 0 0 5px; font-size: 13px; }
 .model-body li span { min-width: 0; overflow-wrap: anywhere; }
+/* 모델명이 길어도 6줄 범례가 186px 안에 들어가게 한 줄 말줄임. */
+.metric-panel .model-body li span:first-of-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-body li span:last-child { text-align: right; font-variant-numeric: tabular-nums; }
 
 .bottom-grid { grid-template-columns: 841fr 579fr; gap: 13px; }

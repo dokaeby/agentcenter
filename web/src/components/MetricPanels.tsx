@@ -37,7 +37,7 @@ export function ThroughputPanel() {
         <span><i style={{ background: "#00dcf6" }} />{t("mp.legendTokDay")}</span>
       </div>
     </header>
-    {hasData ? <LineChart labels={daily.map((d) => dayLabel(d.date))} max={max} height={136}
+    {hasData ? <LineChart labels={daily.map((d) => dayLabel(d.date))} max={max} height={147}
       formatY={(value) => Math.round(value).toLocaleString()}
       series={[
         { name: t("mp.legendReqDay"), color: "#007dff", values: daily.map((d) => d.records) },
@@ -67,9 +67,9 @@ export function ModelPanel() {
   ];
   return <section className="panel metric-panel">
     <header className="panel-head"><h2>{t("mp.modelShare")} <small>{t("mp.modelShareSub")}</small></h2></header>
-    {hasData ? <div className="model-body"><Donut segments={segments} size={124} thickness={19}
+    {hasData ? <div className="model-body"><Donut segments={segments} size={136} thickness={21}
       centerTop={totalRecords.toLocaleString()} centerBottom={t("mp.totalRequests")} />
-      <ul>{legend.map((m) => <li key={m.key}><i style={{ background: m.color }} /><span>{m.name} ({m.pct.toFixed(1)}%)</span><span>{m.count.toLocaleString()}</span></li>)}</ul>
+      <ul>{legend.map((m) => <li key={m.key}><i style={{ background: m.color }} /><span title={m.name}>{m.name} ({m.pct.toFixed(1)}%)</span><span>{m.count.toLocaleString()}</span></li>)}</ul>
     </div> : <EmptyMetric />}
   </section>;
 }
@@ -91,7 +91,7 @@ export function CostPanel() {
   const max = Math.max(0.01, ...values) * 1.15;
   return <section className="panel metric-panel">
     <header className="panel-head"><h2>{t("mp.costTrend")} <small>(USD)</small></h2></header>
-    {hasData ? <LineChart labels={days.map(dayLabel)} max={max} height={136}
+    {hasData ? <LineChart labels={days.map(dayLabel)} max={max} height={147}
       formatY={(value) => `$${value >= 100 ? Math.round(value) : value.toFixed(value >= 10 ? 1 : 2)}`}
       series={[{ name: "USD", color: "#a34fea", values }]}
     /> : <EmptyMetric />}
