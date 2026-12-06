@@ -87,13 +87,20 @@ impl ApiClient {
         base: &str,
         token: &str,
         machine_name: &str,
+        fingerprint: Option<&str>,
         ca_file: Option<&str>,
     ) -> Result<EnrollResponse> {
         let client = build_http_client(ca_file)?;
         let url = format!("{}/api/v1/connectors/enroll", base.trim_end_matches('/'));
+        let mut machine = serde_json::json!({
+            "name": machine_name, "os": std::env::consts::OS, "arch": std::env::consts::ARCH
+        });
+        if let Some(fp) = fingerprint.filter(|s| !s.is_empty()) {
+            machine["fingerprint"] = serde_json::json!(fp);
+        }
         let body = serde_json::json!({
             "token": token,
-            "machine": { "name": machine_name, "os": std::env::consts::OS, "arch": std::env::consts::ARCH }
+            "machine": machine
         });
         let resp = client
             .post(url)
@@ -324,7 +331,7 @@ mod http_tests {
     #[tokio::test]
     async fn enroll_missing_ca_file_is_a_config_error() {
         assert!(matches!(
-            ApiClient::enroll("http://127.0.0.1", "t", "m", Some("/nope/ca.pem")).await,
+            ApiClient::enroll("http://127.0.0.1", "t", "m", None, Some("/nope/ca.pem")).await,
             Err(NetError::Config(_))
         ));
     }

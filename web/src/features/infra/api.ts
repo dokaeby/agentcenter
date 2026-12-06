@@ -69,8 +69,8 @@ export const PROJECT_LIMIT = 200;
 export const INFRA_POLL_MS = 30000;
 
 export const infraApi = {
-  machines(params: { cursor?: string; refresh: number } = { refresh: 0 }): string {
-    const query = new URLSearchParams({ limit: String(MACHINE_LIMIT) });
+  machines(params: { cursor?: string; refresh: number; limit?: number } = { refresh: 0 }): string {
+    const query = new URLSearchParams({ limit: String(params.limit ?? MACHINE_LIMIT) });
     if (params.cursor) query.set("cursor", params.cursor);
     query.set("r", String(params.refresh));
     return `/api/v1/machines?${query.toString()}`;

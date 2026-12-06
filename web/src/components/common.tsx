@@ -79,7 +79,7 @@ export const DECISION_LABELS: Record<string, string> = labelMap(
   "decision",
 );
 
-export function FieldTable({ rows }: { rows: [string, string][] }) {
+export function FieldTable({ rows }: { rows: [string, ReactNode][] }) {
   return (
     <table className="usage-table">
       <tbody>

@@ -28,12 +28,13 @@ export function elapsed(from: string, to: string | number): string {
     .map((part) => String(part).padStart(2, "0")).join(":");
 }
 
-export function toWorkRow(run: Run): WorkRow {
+export function toWorkRow(run: Run, machine?: string): WorkRow {
   const ended = terminal.has(run.status);
+  const agent = [run.client_name, machine].filter(Boolean).join(" · ") || "–";
   return {
     id: run.id,
     label: run.external_run_id || run.session_external_id || run.id,
-    agent: run.client_name || "–",
+    agent,
     stage: statuses[run.status] ?? run.status,
     status: ended ? "end" : active.has(run.status) ? "running" : "start",
     progress: run.status === "completed" ? 100 : null,

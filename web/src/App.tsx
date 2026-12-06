@@ -18,6 +18,7 @@ import SessionsPage from "./features/sessions/SessionsPage";
 import OperationsPage from "./features/ops/OperationsPage";
 import AuditPage from "./features/audit/AuditPage";
 import InfraPage from "./features/infra/InfraPage";
+import { MachineDirectoryProvider, useMachineDirectory } from "./features/infra/MachineDirectory";
 import { Icon } from "./components/icons";
 import { active, successStats, useDashboardMetrics, type Agent, type Page, type Run } from "./api/metrics";
 import { useApi, useCursorStack } from "./api/hooks";
@@ -48,13 +49,23 @@ export function isLiveRun(run: Run): boolean {
 }
 
 export default function App() {
+  return (
+    <MachineDirectoryProvider>
+      <AppShell />
+    </MachineDirectoryProvider>
+  );
+}
+
+function AppShell() {
   const [view, setView] = useState<View>(viewFromHash);
   const [live, setLive] = useState(true);
   const [hours, setHours] = useState(24);
+  const [machineId, setMachineId] = useState("");
   const [dialog, setDialog] = useState<"agents" | "events" | "alerts" | null>(null);
   const [lang, setLangState] = useState<Lang>(getLang);
+  const { byId: machinesById } = useMachineDirectory();
   // 대시보드/다이얼로그가 보일 때만 지표 폴링·이벤트 스트림을 켠다.
-  const data = useDashboardMetrics(live, hours, view === "dashboard" || dialog !== null);
+  const data = useDashboardMetrics(live, hours, view === "dashboard" || dialog !== null, machineId);
   const accessError = [data.agents.status, data.runs.status, data.history.status].includes(401);
   const agents = data.agents.data?.items ?? [];
   const runs = data.recentRuns;
@@ -69,7 +80,9 @@ export default function App() {
   const events = data.events.map(toEventRow);
   const alerts = events.filter((event) => event.level === "WARN" || event.level === "ERROR");
   const dataError = data.agents.error || data.runs.error || data.history.error;
-  const work = runs.map(toWorkRow);
+  const work = runs.map((run) =>
+    toWorkRow(run, run.machine_id ? machinesById.get(run.machine_id)?.name : undefined),
+  );
   const title = dialog === "agents" ? t("dash.modalAgents") : dialog === "alerts" ? t("dash.modalAlerts") : t("dash.modalEvents");
 
   useEffect(() => {
@@ -95,7 +108,8 @@ export default function App() {
         section={t(`section.${view === "radar" ? "radar" : view}`)}
         setLive={setLive} setHours={setHours}
         alertCount={alerts.length} onAlerts={() => setDialog("alerts")}
-        onLang={(next) => { setLang(next); setLangState(next); }} />
+        onLang={(next) => { setLang(next); setLangState(next); }}
+        machineId={machineId} onMachine={setMachineId} />
       <aside className="sidebar">
         <nav aria-label={t("nav.aria")}>
           <a href="#" className={view === "dashboard" ? "selected" : ""} aria-current={view === "dashboard" ? "page" : undefined}><Icon name="layers" />{t("nav.dashboard")}</a>
@@ -158,19 +172,20 @@ export default function App() {
       </main>
       {dialog && <Modal title={title} close={() => setDialog(null)}>
         {dialog === "alerts" ? <EventStream events={alerts} />
-          : <DashboardDetails kind={dialog} {...{ agents, events, hours }}
+          : <DashboardDetails kind={dialog} {...{ agents, events, hours, machineId }}
               firstCursor={dialog === "agents" ? data.agents.data?.next_cursor : data.history.data?.next_cursor} />}
       </Modal>}
     </>
   );
 }
 
-function DashboardDetails({ kind, agents, events, hours, firstCursor }: {
-  kind: "agents" | "events"; agents: Agent[]; events: EventRow[]; hours: number; firstCursor?: string | null;
+function DashboardDetails({ kind, agents, events, hours, machineId, firstCursor }: {
+  kind: "agents" | "events"; agents: Agent[]; events: EventRow[]; hours: number; machineId: string; firstCursor?: string | null;
 }) {
   const { cursor, canPrev, push, pop } = useCursorStack();
+  const mid = machineId ? `&machine_id=${encodeURIComponent(machineId)}` : "";
   const { data, loading, error } = useApi<Page<Agent | ObservabilityEvent>>(
-    cursor ? `/api/v1/${kind}?limit=200&cursor=${encodeURIComponent(cursor)}` : null, false,
+    cursor ? `/api/v1/${kind}?limit=200${mid}&cursor=${encodeURIComponent(cursor)}` : null, false,
   );
   const next = cursor ? data?.next_cursor : firstCursor;
   const cutoff = Date.now() - hours * 3600000;

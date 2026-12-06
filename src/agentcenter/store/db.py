@@ -175,6 +175,16 @@ class Store(
             "usage_hud",
             self._migrate_usage_hud,
         )
+        self._run_migration(
+            6,
+            "machine_fingerprint",
+            self._migrate_machine_fingerprint,
+        )
+        self._run_migration(
+            7,
+            "machine_fingerprint_uidx",
+            self._migrate_machine_fingerprint_uidx,
+        )
 
     @property
     def _conn(self) -> Any:

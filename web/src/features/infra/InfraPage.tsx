@@ -6,6 +6,7 @@ import { dash, fmtTime } from "../../components/common";
 import { t } from "../../i18n";
 import { Pager } from "../../components/Pager";
 import { CollectorStatusPanel } from "./CollectorStatusPanel";
+import FleetStrip from "./FleetStrip";
 import {
   infraApi,
   INFRA_POLL_MS,
@@ -211,6 +212,7 @@ export default function InfraPage() {
         <header className="panel-head">
           <h2>{t("infra.machineList")} <small>{t("infra.machineSub")}</small></h2>
         </header>
+        <FleetStrip machines={machineItems} />
         <div className="work-controls">
           {(canPrev || machineNext) && (
             <Pager

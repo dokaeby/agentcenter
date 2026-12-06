@@ -545,6 +545,43 @@ class MigrationStoreMixin:
             return False
         return True
 
+    def _migrate_machine_fingerprint(self) -> bool:
+        """machines.fingerprint — enroll 재등록 시 동일 물리 머신 행 재사용용.
+
+        _ensure_columns가 컬럼을 보강하고 인덱스는 양 방언 모두
+        IF NOT EXISTS로 멱등 생성한다."""
+        tables = self._existing_tables()
+        if "machines" not in tables:
+            return True
+        self._ensure_columns("machines", {"fingerprint": "TEXT NOT NULL DEFAULT ''"})
+        try:
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_machines_fingerprint"
+                " ON machines(organization_id, fingerprint)"
+            )
+        except Exception as e:
+            logger.warning("machines fingerprint index failed: %s", e)
+            return False
+        return True
+
+    def _migrate_machine_fingerprint_uidx(self) -> bool:
+        """machines.fingerprint 부분 UNIQUE — 동시 enroll의 중복 머신 행 방지.
+
+        fingerprint=''(미전송·구형 수집기)는 제외 — 빈 값끼리의 충돌을 막기
+        위해 partial index로 제한한다. 양 방언 모두 지원."""
+        tables = self._existing_tables()
+        if "machines" not in tables:
+            return True
+        try:
+            self._conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_machines_fingerprint_uid"
+                " ON machines(organization_id, fingerprint) WHERE fingerprint <> ''"
+            )
+        except Exception as e:
+            logger.warning("machines fingerprint uidx failed: %s", e)
+            return False
+        return True
+
     # ---- schema_migrations 버전 bookkeeping ----
     # 실제 업그레이드 메커니즘은 여전히 각 _migrate_*의 멱등 ALTER이다.
     # schema_migrations 테이블은 "어느 스텝이 적용됐는지"를 ops 가시성

@@ -88,6 +88,8 @@ export const en: Record<string, string> = {
   "header.installDetected": "Detected platform: {os}",
   "header.installPlatforms": "Supported: macOS (Apple Silicon & Intel universal) · Windows x64 · Linux x86_64/arm64",
   "header.installDownload": "Download collector",
+  "header.machineFilter": "Machine filter",
+  "header.machineAll": "All machines",
 
   // ── dashboard ──────────────────────────────────────────
   "dash.titlePre": "Monitor AI agent runs in ",
@@ -654,6 +656,8 @@ export const en: Record<string, string> = {
   "infra.loginRequiredPost": " and try again.",
   "infra.machineList": "Machine list",
   "infra.machineSub": "– registered execution machines",
+  "infra.fleet.agents": "{n} agents",
+  "infra.fleet.lastReport": "Last report:",
   "infra.machineListFail": "Failed to load the machine list.",
   "infra.machineEmpty": "No registered machines.",
   "infra.th.name": "Name",

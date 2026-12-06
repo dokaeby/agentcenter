@@ -92,12 +92,17 @@ def _clean_machine_text(value: str) -> str:
     return _CONTROL_CHARS_RE.sub("", value).strip()
 
 
-def _machine_meta(machine: Any) -> tuple[str, str]:
-    """미바인딩 enroll의 machine 페이로드 검증·정규화 → (name, os).
+MACHINE_FINGERPRINT_MAX = 128
+
+
+def _machine_meta(machine: Any) -> tuple[str, str, str]:
+    """미바인딩 enroll의 machine 페이로드 검증·정규화 → (name, os, fingerprint).
 
     계약(contracts/self-enroll.md): machine.name 1~128자·machine.os
-    ≤64자 필수, 제어문자는 제거한다. 위반 시 EnrollMachineError —
-    machine 자체가 없으면 field=machine.name(계약 명시)."""
+    ≤64자 필수, 제어문자는 제거한다. fingerprint는 선택 — 제공 시
+    ≤128자의 문자열이며 동일 값이 이미 등록된 머신 행을 재사용하게 한다.
+    위반 시 EnrollMachineError — machine 자체가 없으면 field=machine.name
+    (계약 명시)."""
     if machine is None:
         raise EnrollMachineError("machine.name", "machine.name is required")
     if not isinstance(machine, Mapping):
@@ -116,7 +121,16 @@ def _machine_meta(machine: Any) -> tuple[str, str]:
     os_name = _clean_machine_text(raw_os)
     if len(os_name) > MACHINE_OS_MAX:
         raise EnrollMachineError("machine.os", f"machine.os must be <= {MACHINE_OS_MAX} chars")
-    return name, os_name
+    raw_fp = machine.get("fingerprint")
+    if raw_fp is not None and not isinstance(raw_fp, str):
+        raise EnrollMachineError("machine.fingerprint", "machine.fingerprint must be a string")
+    fingerprint = _clean_machine_text(raw_fp or "")
+    if len(fingerprint) > MACHINE_FINGERPRINT_MAX:
+        raise EnrollMachineError(
+            "machine.fingerprint",
+            f"machine.fingerprint must be <= {MACHINE_FINGERPRINT_MAX} chars",
+        )
+    return name, os_name, fingerprint
 
 
 def _unique_machine_name(store: Store, organization_id: str, name: str) -> str:
@@ -134,13 +148,24 @@ def _unique_machine_name(store: Store, organization_id: str, name: str) -> str:
 
 
 def _create_self_enrolled_machine(
-    store: Store, organization_id: str, name: str, os_name: str
+    store: Store, organization_id: str, name: str, os_name: str, fingerprint: str = ""
 ) -> dict[str, Any]:
     """미바인딩 enroll의 머신 자동 생성 — org는 토큰의 organization_id만
     사용한다(클라이언트가 보낸 org 주장은 받지 않는다 — 계약 보안 불변식).
-    machine.name/os는 표시용 메타데이터로 권한·스코프 근거가 아니다."""
+    machine.name/os는 표시용 메타데이터로 권한·스코프 근거가 아니다.
+
+    fingerprint가 있고 같은 fingerprint의 머신이 이미 있으면 그 행을
+    재사용한다 — 재설치·재등록 시 머신 이력(이벤트·runs 연결)이 유지된다.
+    fingerprint는 클라이언트 주장값이다 — enroll 토큰 소지자가 곧 신뢰
+    경계이며, API는 fingerprint를 외부에 반환하지 않는다(수확 경로 차단)."""
+    if fingerprint:
+        existing = store.get_machine_by_fingerprint(organization_id, fingerprint)
+        if existing is not None:
+            return existing
     unique_name = _unique_machine_name(store, organization_id, name)
-    return store.create_machine(organization_id, unique_name, os=os_name)
+    return store.create_machine(
+        organization_id, unique_name, os=os_name, fingerprint=fingerprint
+    )
 
 
 def enroll_with_token(
@@ -190,8 +215,10 @@ def enroll_with_token(
         else:
             # 미바인딩 토큰/설치 키 — 서버가 머신 행을 자동 생성하고 org는
             # 토큰 행의 organization_id만 신뢰한다.
-            name, os_name = _machine_meta(machine)
-            created = _create_self_enrolled_machine(store, org_id, name, os_name)
+            name, os_name, fingerprint = _machine_meta(machine)
+            created = _create_self_enrolled_machine(
+                store, org_id, name, os_name, fingerprint
+            )
             machine_id = str(created["id"])
         credential_plain, _prefix, credential_hash = new_api_key()
         # 등록 시점의 recovery_epoch를 credential에 결합한다 — 복원으로

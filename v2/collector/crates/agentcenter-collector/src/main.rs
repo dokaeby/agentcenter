@@ -73,7 +73,14 @@ fn init_logging(config: &LocalConfig) {
 }
 
 async fn enroll(url: &str, token: &str, name: &str, ca_file: &str) -> Result<()> {
-    let response = ApiClient::enroll(url, token, name, Some(ca_file)).await?;
+    let response = ApiClient::enroll(
+        url,
+        token,
+        name,
+        ac_platform::machine_fingerprint(),
+        Some(ca_file),
+    )
+    .await?;
     let store = CredentialStore::new(paths::config_dir());
     store.save(&Credential {
         connector_id: response.connector_id.clone(),

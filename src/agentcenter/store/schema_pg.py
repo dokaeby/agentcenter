@@ -58,11 +58,13 @@ CREATE TABLE IF NOT EXISTS machines (
   os_version TEXT NOT NULL DEFAULT '',
   device_type TEXT NOT NULL DEFAULT 'desktop',
   project_scope TEXT NOT NULL DEFAULT '[]',
+  fingerprint TEXT NOT NULL DEFAULT '',
   version INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_machines_org ON machines(organization_id);
+-- idx_machines_fingerprint는 migrations._migrate_machine_fingerprint가 생성
 
 CREATE TABLE IF NOT EXISTS client_installations (
   id TEXT PRIMARY KEY,

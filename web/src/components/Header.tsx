@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useApi } from "../api/hooks";
+import { useMachineDirectory } from "../features/infra/MachineDirectory";
 import { t } from "../i18n";
 import { Modal } from "./common";
 import { Icon, LogoMark } from "./icons";
@@ -51,9 +52,12 @@ interface HeaderProps {
   setHours: (value: number) => void;
   onAlerts: () => void;
   onLang: (lang: "ko" | "en") => void;
+  machineId?: string;
+  onMachine?: (id: string) => void;
 }
 
-export default function Header({ live, hours, section, alertCount, lang, setLive, setHours, onAlerts, onLang }: HeaderProps) {
+export default function Header({ live, hours, section, alertCount, lang, setLive, setHours, onAlerts, onLang, machineId = "", onMachine }: HeaderProps) {
+  const { items: machines } = useMachineDirectory();
   const [installOpen, setInstallOpen] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const installTarget = installOpen ? collectorTarget() : null;
@@ -87,6 +91,14 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
     </button>
     <div className="office">{section}</div>
     <div className="topbar-right">
+      {machines.length > 1 && onMachine && (
+        <label className="header-chip machine-filter"><Icon name="robot" size={15} />
+          <select aria-label={t("header.machineFilter")} value={machineId} onChange={(e) => onMachine(e.target.value)}>
+            <option value="">{t("header.machineAll")}</option>
+            {machines.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+          </select>
+        </label>
+      )}
       <span className={`online-badge ${online ? "" : "offline"}`} role="status"><i />{healthLabel}</span>
       <span className="header-chip"><Icon name="latency" size={15} />{t("header.latency")} {health.error || health.latency == null ? "–" : `${health.latency}ms`}</span>
       <button className="header-chip" type="button" role="switch" aria-label={t("header.live")} aria-checked={live} onClick={() => setLive(!live)}>

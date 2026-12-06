@@ -20,6 +20,7 @@ export interface Agent {
   response_model: string | null;
   connection_state: string;
   reported_work_status: string | null;
+  machine_id?: string | null;
 }
 export interface Run {
   id: string;
@@ -28,6 +29,7 @@ export interface Run {
   session_external_id: string | null;
   client_name: string | null;
   agent_id: string | null;
+  machine_id?: string | null;
   status: string;
   created_at: string;
   updated_at: string;
@@ -65,14 +67,18 @@ export function successStats(runs: Run[], complete: boolean): SuccessStats {
   };
 }
 
-export function useDashboardMetrics(live: boolean, hours: number, enabled = true) {
+export function useDashboardMetrics(live: boolean, hours: number, enabled = true, machineId = "") {
   const poll = live ? 15000 : false;
   // 대시보드가 보이지 않는 뷰에서는 폴링·SSE를 모두 끈다(null path → useApi 비활성).
   const path = (p: string) => (!enabled ? null : p);
-  const agents = useApi<Page<Agent>>(path("/api/v1/agents?limit=200"), poll);
-  const runs = useApi<Page<Run>>(path("/api/v1/runs?limit=200"), poll);
-  const history = useApi<Page<ObservabilityEvent>>(path("/api/v1/events?limit=200"), poll);
-  const stream = useEventStream(undefined, { enabled: enabled && live && Boolean(history.data) && !history.error });
+  const mid = machineId ? `&machine_id=${encodeURIComponent(machineId)}` : "";
+  const agents = useApi<Page<Agent>>(path(`/api/v1/agents?limit=200${mid}`), poll);
+  const runs = useApi<Page<Run>>(path(`/api/v1/runs?limit=200${mid}`), poll);
+  const history = useApi<Page<ObservabilityEvent>>(path(`/api/v1/events?limit=200${mid}`), poll);
+  const streamPath = machineId
+    ? `/api/v1/events/stream?machine_id=${encodeURIComponent(machineId)}`
+    : undefined;
+  const stream = useEventStream(streamPath, { enabled: enabled && live && Boolean(history.data) && !history.error });
   const cutoff = Date.now() - hours * 3600000;
   const recentRuns = (runs.data?.items ?? []).filter((run) =>
     active.has(run.status) || run.status === "queued" || Date.parse(run.last_observed_at || run.updated_at) >= cutoff,

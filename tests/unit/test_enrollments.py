@@ -94,6 +94,62 @@ def test_enroll_unbound_token_ignores_client_org_claim(store: Store) -> None:
     assert machine["organization_id"] != other["id"]
 
 
+def test_enroll_fingerprint_reuses_machine_row(store: Store) -> None:
+    """같은 fingerprint로 재등록 → 새 머신 행 없이 기존 행 재사용."""
+    org = _org(store)
+    token1, _ = connector_svc.issue_enrollment(store, org["id"], None)
+    result1 = connector_svc.enroll_with_token(
+        store,
+        token1,
+        machine={"name": "mbp", "os": "macos", "fingerprint": "fp-abc123"},
+    )
+    assert result1 is not None
+    machine_id = str(result1[0]["machine_id"])
+
+    token2, _ = connector_svc.issue_enrollment(store, org["id"], None)
+    result2 = connector_svc.enroll_with_token(
+        store,
+        token2,
+        machine={"name": "mbp-renamed", "os": "macos", "fingerprint": "fp-abc123"},
+    )
+    assert result2 is not None
+    assert str(result2[0]["machine_id"]) == machine_id
+    # 머신 행은 1개뿐 — 이름은 최초 등록값 유지(표시용 메타데이터)
+    machines = store.list_machines(org["id"])
+    assert len(machines) == 1
+    assert machines[0]["fingerprint"] == "fp-abc123"
+
+
+def test_enroll_fingerprint_scoped_to_org(store: Store) -> None:
+    """fingerprint 재사용은 조직 내부에서만 — 타 조직 같은 fp는 새 행."""
+    org1 = _org(store, "Org1")
+    org2 = _org(store, "Org2")
+    t1, _ = connector_svc.issue_enrollment(store, org1["id"], None)
+    r1 = connector_svc.enroll_with_token(
+        store, t1, machine={"name": "a", "os": "linux", "fingerprint": "same-fp"}
+    )
+    assert r1 is not None
+    t2, _ = connector_svc.issue_enrollment(store, org2["id"], None)
+    r2 = connector_svc.enroll_with_token(
+        store, t2, machine={"name": "b", "os": "linux", "fingerprint": "same-fp"}
+    )
+    assert r2 is not None
+    assert str(r1[0]["machine_id"]) != str(r2[0]["machine_id"])
+
+
+def test_enroll_fingerprint_invalid_type_rejected(store: Store) -> None:
+    """fingerprint가 문자열이 아니면 422 상당 EnrollMachineError."""
+    org = _org(store)
+    token, _ = connector_svc.issue_enrollment(store, org["id"], None)
+    with pytest.raises(EnrollMachineError) as ei:
+        connector_svc.enroll_with_token(
+            store,
+            token,
+            machine={"name": "x", "os": "linux", "fingerprint": 123},
+        )
+    assert ei.value.field == "machine.fingerprint"
+
+
 def test_enroll_unbound_token_missing_machine_fails_and_keeps_token(
     store: Store,
 ) -> None:

@@ -71,11 +71,14 @@ CREATE TABLE IF NOT EXISTS machines (
   os_version TEXT NOT NULL DEFAULT '',
   device_type TEXT NOT NULL DEFAULT 'desktop',
   project_scope TEXT NOT NULL DEFAULT '[]',
+  fingerprint TEXT NOT NULL DEFAULT '',
   version INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_machines_org ON machines(organization_id);
+-- idx_machines_fingerprint는 migrations._migrate_machine_fingerprint가 생성
+-- (기존 DB는 CREATE TABLE IF NOT EXISTS로 컬럼이 안 생겨 SCHEMA 인덱스가 실패한다)
 
 -- 클라이언트 설치 — App/Web/CLI와 실제 앱 구분(07 §3)
 CREATE TABLE IF NOT EXISTS client_installations (

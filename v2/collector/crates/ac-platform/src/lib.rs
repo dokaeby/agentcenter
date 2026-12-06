@@ -4,6 +4,8 @@
 //! Keychain/Credential Manager integration lands with the Windows/Linux phases.
 
 pub mod credential;
+pub mod machineid;
 pub mod paths;
 
 pub use credential::{Credential, CredentialStore};
+pub use machineid::machine_fingerprint;

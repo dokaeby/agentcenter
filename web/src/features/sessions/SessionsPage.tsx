@@ -11,6 +11,7 @@ import {
 } from "../../components/common";
 import { t } from "../../i18n";
 import { Pager } from "../../components/Pager";
+import { MachineField } from "../infra/MachineDirectory";
 import { sessionsApi, SESSIONS_LIMIT, SESSIONS_POLL_MS, type SessionView } from "./api";
 import {
   agentLabel,
@@ -185,7 +186,7 @@ export default function SessionsPage() {
               [t("sessions.f.externalSessionId"), dash(current.external_session_id)],
               [t("sessions.f.agent"), agentLabel(current)],
               [t("sessions.f.client"), dash(current.client_name)],
-              [t("sessions.f.machine"), dash(current.machine_id)],
+              [t("sessions.f.machine"), <MachineField key="m" id={current.machine_id} />],
               [t("sessions.f.project"), dash(current.project_id)],
               [t("sessions.f.status"), SESSION_STATUS_LABELS[current.status] ?? current.status],
               [t("sessions.f.runCount"), dash(current.run_count)],

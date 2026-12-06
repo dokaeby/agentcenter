@@ -13,6 +13,7 @@ import {
 } from "../../components/common";
 import { t } from "../../i18n";
 import { Pager } from "../../components/Pager";
+import { MachineField } from "../infra/MachineDirectory";
 import { runsApi, RUNS_POLL_MS, type RunDetail } from "./api";
 import { fmtCost, parseRunFromHash, pick, pickTime, runHref } from "./model";
 import StepTrace from "./StepTrace";
@@ -206,7 +207,7 @@ export default function RunsPage() {
                   [t("runs.f.model"), modelOf(run)],
                   [t("runs.f.modelEvidence"), dash(run.model_evidence)],
                   [t("runs.f.project"), dash(run.project_id)],
-                  [t("runs.f.machine"), dash(run.machine_id)],
+                  [t("runs.f.machine"), <MachineField key="m" id={run.machine_id} />],
                   [t("runs.f.snapshot"), dash(run.snapshot_id)],
                   [t("runs.f.version"), dash(run.version)],
                   [t("runs.f.lastSource"), run.last_source_epoch || run.last_source_sequence != null
@@ -236,7 +237,7 @@ export default function RunsPage() {
                 <FieldTable rows={[
                   [t("runs.f.snapshotId"), dash(detail.data!.configuration.snapshot_id)],
                   [t("runs.f.configHash"), dash(detail.data!.configuration.configuration_hash)],
-                  [t("runs.f.machine"), dash(detail.data!.configuration.machine_id)],
+                  [t("runs.f.machine"), <MachineField key="m" id={detail.data!.configuration.machine_id} />],
                   [t("runs.f.observedAt"), fmtTime(detail.data!.configuration.observed_at)],
                 ]} />
 

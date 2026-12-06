@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Agent } from "../api/metrics";
 import { hudApi } from "../features/usage/hud/api";
+import { MachineTag } from "../features/infra/MachineDirectory";
 import { labelMap, t } from "../i18n";
 
 const labels: Record<string, string> = labelMap(
@@ -76,7 +77,8 @@ export default function AgentStatus({ agents }: { agents: Agent[] }) {
         ? agent.reported_work_status : agent.connection_state;
       return <article className="agent-card" key={agent.id}>
         <AgentAvatar agent={agent} />
-        <div className="agent-info"><strong title={name}>{name}</strong><span title={model}>{model}</span></div>
+        <div className="agent-info"><strong title={name}>{name}</strong><span title={model}>{model}</span>
+          {agent.machine_id ? <MachineTag id={agent.machine_id} /> : null}</div>
         <div className="agent-state">
           <div><span className={`pill ${status}`}>{statusLabel(status)}</span><span>–</span></div>
         </div>

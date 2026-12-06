@@ -263,6 +263,7 @@ class IdentityStoreMixin:
         os_version: str = "",
         device_type: str = "desktop",
         project_scope: list[str] | None = None,
+        fingerprint: str = "",
     ) -> dict[str, Any]:
         mid = _new_id()
         now = _iso(_now())
@@ -271,7 +272,8 @@ class IdentityStoreMixin:
         with self.tx() as c:
             c.execute(
                 "INSERT INTO machines(id,organization_id,name,os,os_version,device_type,"
-                "project_scope,version,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                "project_scope,fingerprint,version,created_at,updated_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     mid,
                     organization_id,
@@ -280,6 +282,7 @@ class IdentityStoreMixin:
                     os_version,
                     device_type,
                     json.dumps(project_scope or []),
+                    fingerprint,
                     1,
                     now,
                     now,
@@ -334,6 +337,20 @@ class IdentityStoreMixin:
         r = self._conn.execute(
             "SELECT * FROM machines WHERE organization_id=? AND name=?",
             (organization_id, name),
+        ).fetchone()
+        if not r:
+            return None
+        out = dict(r)
+        out["project_scope"] = _loads_list(out.get("project_scope") or "[]")
+        return out
+
+    def get_machine_by_fingerprint(
+        self, organization_id: str, fingerprint: str
+    ) -> dict[str, Any] | None:
+        """조직 내 같은 하드웨어 fingerprint의 머신 — enroll 재등록 시 행 재사용."""
+        r = self._conn.execute(
+            "SELECT * FROM machines WHERE organization_id=? AND fingerprint=?",
+            (organization_id, fingerprint),
         ).fetchone()
         if not r:
             return None

@@ -89,6 +89,8 @@ export const ko: Record<string, string> = {
   "header.installDetected": "감지된 플랫폼: {os}",
   "header.installPlatforms": "지원 플랫폼: macOS (Apple Silicon·Intel 공용) · Windows x64 · Linux x86_64/arm64",
   "header.installDownload": "수집기 다운로드",
+  "header.machineFilter": "머신 필터",
+  "header.machineAll": "전체 머신",
 
   // ── 대시보드 ──────────────────────────────────────────
   "dash.titlePre": "AI 에이전트 실행 현황을 ",
@@ -656,6 +658,8 @@ export const ko: Record<string, string> = {
   "infra.loginRequiredPost": " 후 다시 시도하세요.",
   "infra.machineList": "머신 목록",
   "infra.machineSub": "– 등록된 실행 머신",
+  "infra.fleet.agents": "에이전트 {n}",
+  "infra.fleet.lastReport": "마지막 보고:",
   "infra.machineListFail": "머신 목록을 불러오지 못했습니다.",
   "infra.machineEmpty": "등록된 머신이 없습니다.",
   "infra.th.name": "이름",
