@@ -1,5 +1,7 @@
+import { useState } from "react";
 import { useApi } from "../api/hooks";
 import { t } from "../i18n";
+import { Modal } from "./common";
 import { Icon, LogoMark } from "./icons";
 
 /** 로컬 수집기 다운로드 — GitHub Releases 에셋. 플랫폼 미감지 시 릴리스 페이지. */
@@ -9,14 +11,16 @@ const COLLECTOR_DOWNLOADS = {
   page: "https://github.com/dokaeby/agentcenter/releases/tag/collector-v0.1.0",
 };
 
-function collectorDownloadUrl(): string {
+interface CollectorTarget { url: string; os: "macOS" | "Windows" | "" }
+
+function collectorTarget(): CollectorTarget {
   const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
   const ua = `${nav.userAgentData?.platform ?? ""} ${navigator.platform ?? ""} ${navigator.userAgent}`;
-  if (/windows/i.test(ua)) return COLLECTOR_DOWNLOADS.windows;
+  if (/windows/i.test(ua)) return { url: COLLECTOR_DOWNLOADS.windows, os: "Windows" };
   // iOS는 데스크톱 수집기가 아니므로 릴리스 페이지로 안내
-  if (/iphone|ipad|ipod/i.test(ua)) return COLLECTOR_DOWNLOADS.page;
-  if (/mac/i.test(ua)) return COLLECTOR_DOWNLOADS.macos;
-  return COLLECTOR_DOWNLOADS.page;
+  if (/iphone|ipad|ipod/i.test(ua)) return { url: COLLECTOR_DOWNLOADS.page, os: "" };
+  if (/mac/i.test(ua)) return { url: COLLECTOR_DOWNLOADS.macos, os: "macOS" };
+  return { url: COLLECTOR_DOWNLOADS.page, os: "" };
 }
 
 interface HeaderProps {
@@ -32,6 +36,8 @@ interface HeaderProps {
 }
 
 export default function Header({ live, hours, section, alertCount, lang, setLive, setHours, onAlerts, onLang }: HeaderProps) {
+  const [installOpen, setInstallOpen] = useState(false);
+  const installTarget = installOpen ? collectorTarget() : null;
   const health = useApi<{ status: string }>("/api/v1/health", live ? 10000 : false);
   const account = useApi<{ user: { display_name: string; email: string } }>("/api/v1/me", false);
   const online = !health.error && health.data?.status === "ok";
@@ -43,13 +49,14 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
 
   return <header className="topbar">
     <a className="brand" href="#"><LogoMark /><span>AgentCenter</span></a>
-    <a
+    <button
       className="header-chip install-btn"
-      href={collectorDownloadUrl()}
+      type="button"
       title={t("header.installHint")}
+      onClick={() => setInstallOpen(true)}
     >
       <Icon name="download" size={15} />{t("header.install")}
-    </a>
+    </button>
     <div className="office">{section}</div>
     <div className="topbar-right">
       <span className={`online-badge ${online ? "" : "offline"}`} role="status"><i />{healthLabel}</span>
@@ -78,5 +85,18 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
         </div>
       </details>
     </div>
+    {installTarget && (
+      <Modal title={t("header.installTitle")} close={() => setInstallOpen(false)}>
+        <p>{t("header.installBody")}</p>
+        {installTarget.os && (
+          <p><small>{t("header.installDetected", { os: installTarget.os })}</small></p>
+        )}
+        <p>
+          <a className="header-chip install-btn" href={installTarget.url}>
+            <Icon name="download" size={15} />{t("header.installDownload")}
+          </a>
+        </p>
+      </Modal>
+    )}
   </header>;
 }
