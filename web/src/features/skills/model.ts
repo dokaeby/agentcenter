@@ -31,44 +31,52 @@ export interface TopicStat {
   bySource: Map<string, number>;
 }
 
-/** 주제별 통계 — 총계 내림차순, "기타"는 항상 마지막(jobMate 정렬 규칙). */
-export function topicStats(items: SkillItem[]): TopicStat[] {
-  const byTopic = new Map<string, TopicStat>();
+/** 그룹별 통계 — 총계 내림차순, "기타"는 항상 마지막(cylMatrix와 동일 규칙). */
+export function groupStats(items: SkillItem[]): TopicStat[] {
+  const byGroup = new Map<string, TopicStat>();
   for (const it of items) {
-    const tp = skillTopic(it);
-    let row = byTopic.get(tp);
+    const g = groupOf(skillTopic(it));
+    let row = byGroup.get(g);
     if (!row) {
-      row = { key: tp, total: 0, enabled: 0, disabled: 0, bySource: new Map() };
-      byTopic.set(tp, row);
+      row = { key: g, total: 0, enabled: 0, disabled: 0, bySource: new Map() };
+      byGroup.set(g, row);
     }
     row.total += 1;
     if (skillEnabled(it)) row.enabled += 1;
     else row.disabled += 1;
     row.bySource.set(it.source_id, (row.bySource.get(it.source_id) ?? 0) + 1);
   }
-  return [...byTopic.values()].sort((a, b) =>
-    a.key === OTHER_TOPIC ? 1 : b.key === OTHER_TOPIC ? -1 : b.total - a.total,
+  return [...byGroup.values()].sort((a, b) =>
+    a.key === "other" ? 1 : b.key === "other" ? -1 : b.total - a.total,
   );
 }
 
-/* ---------------- 5×5 주제 아틀라스 ---------------- */
+/* ---------------- 4×3 그룹 아틀라스 (12개 주제 그룹) ---------------- */
 
-export const ATLAS_COLS = 5;
-export const ATLAS_ROWS = 5;
-export const ATLAS_CELLS = ATLAS_COLS * ATLAS_ROWS;
+export const GROUP_ATLAS_COLS = 4;
+export const GROUP_ATLAS_ROWS = 3;
+export const GROUP_ATLAS_CELLS = GROUP_ATLAS_COLS * GROUP_ATLAS_ROWS;
 
-/** 아틀라스 슬롯 — 분류 배열 순서(5개씩 5행) 그대로 25칸을 채운다.
- *
- *  데이터가 없는 주제도 0으로 포함해 격자 모양이 항상 5×5로 유지된다.
- *  (이전 구현은 등장한 주제만 채워 빈 칸이 생겼다.) */
-export function atlasCells(items: SkillItem[]): (TopicStat | null)[] {
-  const stats = new Map(topicStats(items).map((row) => [row.key, row]));
-  const order = [...TOPICS.map((tp) => tp.key), OTHER_TOPIC].slice(0, ATLAS_CELLS);
-  const cells: (TopicStat | null)[] = order.map(
-    (key) => stats.get(key) ?? { key, total: 0, enabled: 0, disabled: 0, bySource: new Map() },
+/** 그룹 키 → GROUP_HEX 색상 — TOPIC_GROUPS 순서 인덱스, 미등록은 기타 색. */
+export function groupHex(key: string): string {
+  const i = TOPIC_GROUPS.findIndex((g) => g.key === key);
+  return GROUP_HEX[i < 0 ? TOPIC_GROUPS.length - 1 : i % GROUP_HEX.length];
+}
+
+/** 아틀라스 슬롯 — TOPIC_GROUPS 고정 순서 12칸을 채운다(원통 행렬·3D 그래프와
+ *  같은 12개 분류). 데이터가 없는 그룹도 0으로 포함해 격자가 항상 4×3이다. */
+export function groupAtlasCells(items: SkillItem[]): TopicStat[] {
+  const stats = new Map(groupStats(items).map((row) => [row.key, row]));
+  return TOPIC_GROUPS.map(
+    (g) =>
+      stats.get(g.key) ?? {
+        key: g.key,
+        total: 0,
+        enabled: 0,
+        disabled: 0,
+        bySource: new Map(),
+      },
   );
-  while (cells.length < ATLAS_CELLS) cells.push(null);
-  return cells;
 }
 
 const TOPIC_LABEL: Record<string, { ko: string; en: string }> = {

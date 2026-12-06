@@ -1,12 +1,21 @@
-/** 스킬 주제 아틀라스 — 5행 × 5열 3D 막대그래프.
- *  주제별 스킬 수를 25칸 격자에 배치하고, 막대 앞면 높이로 수량을 나타낸다.
+/** 스킬 주제 그룹 아틀라스 — 3행 × 4열 3D 막대그래프.
+ *  12개 주제 그룹(원통 행렬·3D 그래프와 동일 분류)별 스킬 수를 격자에
+ *  배치하고, 막대 앞면 높이로 수량을 나타낸다.
  *  workmateboard `artifacts/skill-topic-atlas.html` 프로토타입을 제품 데이터
- *  (topicStats)에 맞게 이식 — 다크 테마·i18n·키보드 접근성 유지.
+ *  (groupAtlasCells)에 맞게 이식 — 다크 테마·i18n·키보드 접근성 유지.
  *  입체 측면/윗면은 시각적 깊이 표현이며, 수량은 앞면 높이만 나타낸다. */
 import { useMemo, useState } from "react";
 import { t } from "../../i18n";
 import type { SkillItem } from "./api";
-import { ATLAS_CELLS, ATLAS_COLS, atlasCells, skillTopic, topicLabel } from "./model";
+import {
+  GROUP_ATLAS_CELLS,
+  GROUP_ATLAS_COLS,
+  groupAtlasCells,
+  groupHex,
+  groupLabel,
+  skillTopic,
+} from "./model";
+import { groupOf } from "./topics";
 
 const PAD = 18;
 const CELL_W = 236;
@@ -16,19 +25,16 @@ const BAR_W = 44;
 const BAR_DEPTH = 12;
 const BAR_LIFT = 10;
 const BAR_MAX_H = 74;
-const ROWS = ATLAS_CELLS / ATLAS_COLS;
-const VIEW_W = PAD * 2 + ATLAS_COLS * CELL_W + (ATLAS_COLS - 1) * GAP;
+const ROWS = GROUP_ATLAS_CELLS / GROUP_ATLAS_COLS;
+const VIEW_W = PAD * 2 + GROUP_ATLAS_COLS * CELL_W + (GROUP_ATLAS_COLS - 1) * GAP;
 const VIEW_H = PAD * 2 + ROWS * CELL_H + (ROWS - 1) * GAP;
 
-/** 행별 색 — 위에서부터 5개 밴드. */
-const ROW_TINTS = ["#04dbf2", "#00e39d", "#8ab4ff", "#ffb86b", "#c792ea"];
-
 export function SkillsBarChart({ items }: { items: SkillItem[] }) {
-  const cells = useMemo(() => atlasCells(items), [items]);
-  const max = useMemo(() => Math.max(1, ...cells.map((c) => c?.total ?? 0)), [cells]);
+  const cells = useMemo(() => groupAtlasCells(items), [items]);
+  const max = useMemo(() => Math.max(1, ...cells.map((c) => c.total)), [cells]);
   const [selected, setSelected] = useState<string | null>(null);
   const selectedSkills = useMemo(
-    () => (selected ? items.filter((it) => skillTopic(it) === selected) : []),
+    () => (selected ? items.filter((it) => groupOf(skillTopic(it)) === selected) : []),
     [items, selected],
   );
 
@@ -49,34 +55,13 @@ export function SkillsBarChart({ items }: { items: SkillItem[] }) {
           aria-label={t("skills.graph.atlasTitle")}
         >
           {cells.map((cell, i) => {
-            const row = Math.floor(i / ATLAS_COLS);
-            const col = i % ATLAS_COLS;
+            const row = Math.floor(i / GROUP_ATLAS_COLS);
+            const col = i % GROUP_ATLAS_COLS;
             const x = PAD + col * (CELL_W + GAP);
             const y = PAD + row * (CELL_H + GAP);
-            const tint = ROW_TINTS[row % ROW_TINTS.length];
+            const tint = groupHex(cell.key);
 
-            if (cell === null) {
-              return (
-                <g key={`empty-${i}`} aria-hidden="true">
-                  <rect
-                    className="atlas-hit"
-                    x={x}
-                    y={y}
-                    width={CELL_W}
-                    height={CELL_H}
-                    fill="none"
-                    stroke="#17394a"
-                    strokeDasharray="4 5"
-                    rx={6}
-                  />
-                  <text x={x + 12} y={y + 24} fill="#4d6472" fontSize={11}>
-                    {t("skills.graph.atlasEmpty")}
-                  </text>
-                </g>
-              );
-            }
-
-            const label = topicLabel(cell.key);
+            const label = groupLabel(cell.key);
             const base = y + CELL_H - 24;
             const barX = x + CELL_W - 78;
             const h = Math.max(2, (cell.total / max) * BAR_MAX_H);
@@ -111,7 +96,9 @@ export function SkillsBarChart({ items }: { items: SkillItem[] }) {
                   rx={6}
                 />
                 <circle cx={x + 16} cy={y + 22} r={4} fill={tint} />
-                <text x={x + 26} y={y + 26} fill={tint} fontSize={11} fontWeight={700}>
+                {/* 그룹 색은 점으로만 표시 — 선명 팔레트 7색이 어두운 셀
+                    배경(#071924)에서 4.5:1 대비 미달이라 라벨은 밝은 색 유지. */}
+                <text x={x + 26} y={y + 26} fill="#edf4fa" fontSize={11} fontWeight={700}>
                   {label}
                 </text>
                 <text
@@ -169,7 +156,7 @@ export function SkillsBarChart({ items }: { items: SkillItem[] }) {
         <div className="skills-atlas-selected">
           <strong>
             {t("skills.graph.atlasSelected", {
-              topic: topicLabel(selected),
+              topic: groupLabel(selected),
               n: selectedSkills.length,
             })}
           </strong>

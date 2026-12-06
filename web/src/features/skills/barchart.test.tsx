@@ -7,8 +7,8 @@ function item(overrides: Partial<SkillItem>): SkillItem {
   return { source_id: "claude", name: "skill", description: "", ...overrides };
 }
 
-describe("SkillsBarChart (5×5 atlas)", () => {
-  it("renders all 25 taxonomy cells even when most topics have no skills", () => {
+describe("SkillsBarChart (3×4 group atlas)", () => {
+  it("renders all 12 group cells even when most groups have no skills", () => {
     const html = renderToStaticMarkup(
       <SkillsBarChart
         items={[
@@ -17,12 +17,12 @@ describe("SkillsBarChart (5×5 atlas)", () => {
         ]}
       />,
     );
-    // 24개 주제 + 기타 = 25칸이 항상 채워진다(0개 주제 포함).
-    expect(html.match(/class="skills-atlas-cell"/g) ?? []).toHaveLength(25);
+    // 12개 주제 그룹 칸이 항상 채워진다(0개 그룹 포함).
+    expect(html.match(/class="skills-atlas-cell"/g) ?? []).toHaveLength(12);
     expect(html).not.toContain("빈 칸");
     expect(html).toContain('role="group"');
     expect(html).toContain('aria-pressed="false"');
-    expect(html).toContain("5 × 5");
+    expect(html).toContain("3 × 4");
   });
 
   it("shows an empty state when there are no skills", () => {

@@ -13,9 +13,9 @@ import {
   skillTopic,
   sourceLabel,
   topicLabel,
-  topicStats,
-  atlasCells,
-  ATLAS_CELLS,
+  groupStats,
+  groupAtlasCells,
+  GROUP_ATLAS_CELLS,
 } from "./model";
 
 function item(overrides: Partial<SkillItem>): SkillItem {
@@ -44,9 +44,9 @@ describe("skillKey / skillEnabled", () => {
   });
 });
 
-describe("topicStats", () => {
-  it("주제별 total/enabled/disabled/bySource를 집계하고 other는 마지막", () => {
-    const rows = topicStats([
+describe("groupStats", () => {
+  it("그룹별 total/enabled/disabled/bySource를 집계하고 other는 마지막", () => {
+    const rows = groupStats([
       item({ name: "aws-deploy", source_id: "s1" }),
       item({ name: "pentest-x", source_id: "s2", enabled: false }),
       item({ name: "zzzzz", source_id: "s1" }), // other
@@ -54,10 +54,10 @@ describe("topicStats", () => {
     ]);
     expect(rows.at(-1)?.key).toBe("other");
     const cloud = rows.find((r) => r.key === "cloud");
-    const sec = rows.find((r) => r.key === "security");
+    const trust = rows.find((r) => r.key === "trust");
     expect(cloud?.total).toBe(2);
     expect(cloud?.bySource.get("s1")).toBe(1);
-    expect(sec?.disabled).toBe(1);
+    expect(trust?.disabled).toBe(1);
     // 총계 내림차순 — other 제외
     const nonOther = rows.filter((r) => r.key !== "other");
     for (let i = 1; i < nonOther.length; i++) {
@@ -155,36 +155,30 @@ describe("assignSourceColors", () => {
   });
 });
 
-describe("atlasCells", () => {
-  it("always renders the fixed 25-cell taxonomy grid in classification order", () => {
-    const cells = atlasCells([
+describe("groupAtlasCells", () => {
+  it("always renders the fixed 12-group grid in TOPIC_GROUPS order", () => {
+    const cells = groupAtlasCells([
       item({ name: "security-hunt", description: "owasp pentest" }),
       item({ name: "cloud-deploy", description: "kubernetes terraform" }),
     ]);
-    expect(cells).toHaveLength(ATLAS_CELLS);
-    expect(cells.every((c) => c !== null)).toBe(true);
-    // 배열 순서 = 아틀라스 배치 순서(5개씩 5행).
-    expect(cells.slice(0, 5).map((c) => c?.key)).toEqual([
-      "security",
-      "supplychain",
-      "identity",
-      "network",
-      "cloudsec",
-    ]);
-    expect(cells[0]?.total).toBe(1);
-    expect(cells[1]?.total).toBe(0); // 데이터 없는 주제도 0으로 채운다
-    expect(cells[ATLAS_CELLS - 1]?.key).toBe("other");
+    expect(cells).toHaveLength(GROUP_ATLAS_CELLS);
+    expect(GROUP_ATLAS_CELLS).toBe(12);
+    // 그룹 키 → 세부 주제 집계: security→trust, cloud→cloud.
+    expect(cells.find((c) => c.key === "trust")?.total).toBe(1);
+    expect(cells.find((c) => c.key === "cloud")?.total).toBe(1);
+    expect(cells.find((c) => c.key === "testing")?.total).toBe(0); // 데이터 없는 그룹도 0
+    expect(cells.at(-1)?.key).toBe("other");
   });
 
-  it("merges same-topic skills and keeps the other bucket last", () => {
-    const cells = atlasCells([
+  it("merges same-group skills into one cell", () => {
+    const cells = groupAtlasCells([
       item({ name: "security-audit", description: "security review" }),
       item({ name: "security-hunt", description: "pentest" }),
       item({ name: "misc-helper", description: "zzz" }),
     ]);
-    expect(cells[0]?.key).toBe("security");
-    expect(cells[0]?.total).toBe(2);
-    const other = cells.find((c) => c?.key === "other");
+    expect(cells.find((c) => c.key === "trust")?.total).toBe(2);
+    const other = cells.at(-1);
+    expect(other?.key).toBe("other");
     expect(other?.total).toBe(1);
   });
 });
