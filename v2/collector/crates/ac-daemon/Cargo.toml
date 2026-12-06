@@ -9,6 +9,7 @@ license.workspace = true
 ac-config = { path = "../ac-config" }
 ac-core = { path = "../ac-core" }
 ac-net = { path = "../ac-net" }
+ac-platform = { path = "../ac-platform" }
 ac-sources = { path = "../ac-sources" }
 ac-state = { path = "../ac-state" }
 ac-skills = { path = "../ac-skills" }

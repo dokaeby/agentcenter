@@ -341,3 +341,16 @@ def test_status_audit_only_on_first_report(api_env) -> None:
         rows = store.list_audit_logs(oid, limit=50)
     hits = [r for r in rows if r.get("action") == "collector_status_reported"]
     assert len(hits) == 1
+
+
+def test_status_backfills_machine_fingerprint(api_env) -> None:
+    """fingerprint=''인 기존 머신은 credential이 증명하는 상태 보고로
+    백필된다 — 이후 보고의 다른 값은 절대 덮어쓰지 않는다."""
+    store, app = api_env
+    _oid, mid, _cid, cred, _token = _seed(store)
+    assert store.get_machine(mid)["fingerprint"] == ""
+    with TestClient(app) as c:
+        assert _report(c, cred, _payload(fingerprint="hw-fp-1")).status_code == 200
+        assert _report(c, cred, _payload(fingerprint="hw-fp-2")).status_code == 200
+        # lifespan이 TestClient 종료 시 store를 닫으므로 with 블록 안에서 조회
+        assert store.get_machine(mid)["fingerprint"] == "hw-fp-1"

@@ -1,6 +1,6 @@
 //! Stable per-machine fingerprint for enroll dedup.
 //!
-//! macOS: IOPlatformUUID via `sysctl -n hw.uuid`
+//! macOS: IOPlatformUUID via `ioreg -rd1 -c IOPlatformExpertDevice`
 //! Linux: /etc/machine-id (fallback /var/lib/dbus/machine-id)
 //! Windows: HKLM\SOFTWARE\Microsoft\Cryptography MachineGuid via `reg query`
 
@@ -16,17 +16,7 @@ pub fn machine_fingerprint() -> Option<&'static str> {
 fn detect() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        // hw.uuid는 구형 맥에만 있음 — 없으면 ioreg의 IOPlatformUUID로 폴백
-        if let Ok(out) = std::process::Command::new("sysctl")
-            .args(["-n", "hw.uuid"])
-            .output()
-        {
-            if out.status.success() {
-                if let Some(id) = clean_id(&String::from_utf8_lossy(&out.stdout)) {
-                    return Some(id);
-                }
-            }
-        }
+        // sysctl hw.uuid는 최신 macOS에서 unknown oid — ioreg가 정규 경로
         let out = std::process::Command::new("ioreg")
             .args(["-rd1", "-c", "IOPlatformExpertDevice"])
             .output()
@@ -133,10 +123,10 @@ mod tests {
 
     #[test]
     fn parse_ioreg_uuid_extracts_value() {
-        let out = "  | \"IOPlatformUUID\" = \"5BC8D5E8-9CAE-56D0-9A65-DFD97FC08797\"\n";
+        let out = "  | \"IOPlatformUUID\" = \"11111111-2222-4333-8444-555555555555\"\n";
         assert_eq!(
             parse_ioreg_uuid(out),
-            Some("5BC8D5E8-9CAE-56D0-9A65-DFD97FC08797".into())
+            Some("11111111-2222-4333-8444-555555555555".into())
         );
     }
 

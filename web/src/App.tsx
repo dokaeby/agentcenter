@@ -63,7 +63,15 @@ function AppShell() {
   const [machineId, setMachineId] = useState("");
   const [dialog, setDialog] = useState<"agents" | "events" | "alerts" | null>(null);
   const [lang, setLangState] = useState<Lang>(getLang);
-  const { byId: machinesById } = useMachineDirectory();
+  const { byId: machinesById, ready: machinesReady } = useMachineDirectory();
+
+  // 디렉터리 로드 후 선택 머신이 사라졌으면 필터를 해제한다 — 삭제된
+  // 머신에 고정된 machine_id가 /agents?machine_id= 404로 대시보드를
+  // 깨지 않게 한다.
+  useEffect(() => {
+    if (machinesReady && machineId && !machinesById.has(machineId)) setMachineId("");
+  }, [machinesReady, machineId, machinesById]);
+
   // 대시보드/다이얼로그가 보일 때만 지표 폴링·이벤트 스트림을 켠다.
   const data = useDashboardMetrics(live, hours, view === "dashboard" || dialog !== null, machineId);
   const accessError = [data.agents.status, data.runs.status, data.history.status].includes(401);

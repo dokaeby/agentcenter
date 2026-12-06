@@ -29,6 +29,7 @@ dependencies = [
  "ac-config",
  "ac-core",
  "ac-net",
+ "ac-platform",
  "ac-skills",
  "ac-sources",
  "ac-state",

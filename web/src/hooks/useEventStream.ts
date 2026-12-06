@@ -74,6 +74,7 @@ export function useEventStream(
     error: null,
   });
   const lastCursorRef = useRef(0);
+  const lastPathRef = useRef(path);
 
   const pushEvent = useCallback(
     (ev: ObservabilityEvent) => {
@@ -157,6 +158,15 @@ export function useEventStream(
   }, [pushEvent, path]);
 
   useEffect(() => {
+    // 필터(path)가 바뀐 경우에만 버퍼를 비운다 — 다른 머신의 이벤트가
+    // 필터된 화면에 남지 않게. enabled 토글(라이브 on/off)로는 지우지
+    // 않는다 — 재구독 커서 이하 이벤트는 다시 오지 않아 표시 중이던
+    // 이벤트가 복구 불가하게 사라진다. 커서(lastCursorRef)는 유지해
+    // 필터 변경 재개 시에도 유실이 없다.
+    if (lastPathRef.current !== path) {
+      lastPathRef.current = path;
+      setState((prev) => ({ ...prev, events: [], resyncing: false, error: null }));
+    }
     if (!enabled) {
       setState((prev) => ({ ...prev, connected: false, resyncing: false }));
       return;

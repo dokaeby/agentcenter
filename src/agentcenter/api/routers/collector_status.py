@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import UTC, datetime
 from typing import Any
 
@@ -32,6 +33,8 @@ _KNOWN_SOURCES = frozenset({"claude", "codex", "gemini", "devin", "local_agent"}
 _SOURCE_STATES = frozenset({"active", "disabled", "error", "unknown"})
 
 _FIELD_MAX = 256  # 문자열 필드 상한(agent_version/host_label/last_error)
+
+logger = logging.getLogger("agentcenter.api.collector_status")
 
 
 def _connector_caller(
@@ -187,6 +190,21 @@ def register(app: FastAPI, ctx: Any) -> None:
         if row is None:
             # credential 조회 이후 철회된 경우 — 최신 스냅샷을 남길 수 없다.
             return ctx.err(401, "unauthorized", "connector credential revoked", request)
+
+        # fingerprint 백필 — credential이 machine_id를 증명하는 경로라
+        # 클라이언트 주장값을 그대로 쓸 수 있다. 이미 값이 있는 머신은
+        # store가 절대 덮어쓰지 않는다(행 재사용 탈취 차단). 같은
+        # fingerprint가 다른 머신에 이미 등록된 클론 환경에서는 UNIQUE
+        # 위반이 나므로 백필만 포기하고 상태 보고는 성공시킨다.
+        fp = _clean_str(payload.get("fingerprint"), max_len=128)
+        if fp and scope.machine_id:
+            try:
+                store.backfill_machine_fingerprint(scope.org_id, scope.machine_id, fp)
+            except store._integrity_errors:
+                logger.warning(
+                    "fingerprint backfill skipped — %r already bound to another machine",
+                    fp,
+                )
 
         if first_report:
             ctx._audit(

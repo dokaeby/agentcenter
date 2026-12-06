@@ -742,6 +742,9 @@ impl Daemon {
                 .unwrap_or_else(|_| "unknown".into()),
             "sources": sources,
             "skill_actions": { "pending": *self.skill_pending.lock().expect("pending lock") },
+            // credential이 machine_id를 증명하므로 서버가 fingerprint=''인
+            // 기존 머신 행을 백필할 수 있다(재등록 dedup 연결).
+            "fingerprint": ac_platform::machine_fingerprint(),
         });
         self.client.status(&report).await?;
         Ok(())

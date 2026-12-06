@@ -578,7 +578,9 @@ class MigrationStoreMixin:
                 " ON machines(organization_id, fingerprint) WHERE fingerprint <> ''"
             )
         except Exception as e:
-            logger.warning("machines fingerprint uidx failed: %s", e)
+            # error 레벨 — 재시도는 다음 기동이지만 중복 fingerprint 존재
+            # 시 영구 미적용 상태가 되므로 운영 알림이 보이게 한다.
+            logger.error("machines fingerprint uidx failed: %s", e)
             return False
         return True
 

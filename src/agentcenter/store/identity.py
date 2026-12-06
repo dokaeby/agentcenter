@@ -358,6 +358,22 @@ class IdentityStoreMixin:
         out["project_scope"] = _loads_list(out.get("project_scope") or "[]")
         return out
 
+    def backfill_machine_fingerprint(
+        self, organization_id: str, machine_id: str, fingerprint: str
+    ) -> bool:
+        """fingerprint=''인 머신에만 fingerprint를 채운다 — 커넥터 상태
+        보고처럼 credential이 machine_id를 증명하는 경로 전용.
+
+        이미 값이 있으면 절대 덮어쓰지 않는다 — 다른 머신의 fingerprint를
+        탈취해 dedup 매칭을 오염시키는 경로를 차단한다."""
+        with self.tx() as c:
+            cur = c.execute(
+                "UPDATE machines SET fingerprint=?, updated_at=?"
+                " WHERE id=? AND organization_id=? AND fingerprint=''",
+                (fingerprint, _iso(_now()), machine_id, organization_id),
+            )
+            return int(getattr(cur, "rowcount", 0) or 0) > 0
+
     def update_machine(
         self,
         machine_id: str,

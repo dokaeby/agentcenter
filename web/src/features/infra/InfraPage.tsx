@@ -212,7 +212,7 @@ export default function InfraPage() {
         <header className="panel-head">
           <h2>{t("infra.machineList")} <small>{t("infra.machineSub")}</small></h2>
         </header>
-        <FleetStrip machines={machineItems} />
+        <FleetStrip />
         <div className="work-controls">
           {(canPrev || machineNext) && (
             <Pager

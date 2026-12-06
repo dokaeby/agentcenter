@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, apiGet, newIdempotencyKey } from "./client";
+import type { Page } from "./metrics";
 
 export interface ApiState<T> {
   data: T | null;
@@ -64,6 +65,59 @@ export function useApi<T>(path: string | null, intervalMs: number | false = 1500
   }, [path, intervalMs]);
 
   return result && result.path === path ? result.state : { data: null, loading: path != null, error: false };
+}
+
+/** 커서 페이지네이션 전체 수집 — next_cursor가 없을 때까지 따라가
+ *  모든 페이지의 items를 합친다. 상한 20페이지(기본 limit 200 기준
+ *  4,000건) — 초과 시 거기서 끊고 현재까지의 항목을 반환한다. */
+export function useCursorPages<T>(
+  path: string | null,
+  intervalMs: number | false = 15000,
+): { items: T[]; ready: boolean } {
+  const [state, setState] = useState<{ items: T[]; ready: boolean }>({ items: [], ready: false });
+
+  useEffect(() => {
+    if (path == null) {
+      setState({ items: [], ready: false });
+      return;
+    }
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = async () => {
+      const items: T[] = [];
+      let cursor: string | null = null;
+      let exhausted = false;
+      try {
+        for (let page = 0; page < 20; page++) {
+          const sep: string = path.includes("?") ? "&" : "?";
+          const url: string = cursor ? `${path}${sep}cursor=${encodeURIComponent(cursor)}` : path;
+          const data: Page<T> = await apiGet<Page<T>>(url, undefined, controller.signal);
+          if (controller.signal.aborted) return;
+          items.push(...data.items);
+          cursor = data.next_cursor;
+          if (!cursor) {
+            exhausted = true;
+            break;
+          }
+        }
+        // 20페이지 상한에 걸려 목록이 잘렸으면 ready를 세우지 않는다 —
+        // 불완전한 디렉터리로 "머신이 사라졌다"고 판단해 유효한 필터를
+        // 지우는 오판을 막는다.
+        setState({ items, ready: exhausted });
+      } catch {
+        if (controller.signal.aborted) return;
+        setState({ items: [], ready: false });
+      }
+      if (intervalMs !== false) timer = setTimeout(load, intervalMs);
+    };
+    void load();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [path, intervalMs]);
+
+  return state;
 }
 
 /** 쓰기 요청용 Idempotency-Key 재사용.

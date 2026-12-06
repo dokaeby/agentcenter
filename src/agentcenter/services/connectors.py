@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import secrets
 from collections.abc import Mapping
@@ -31,6 +32,8 @@ from ..store.db import Store
 from ..store.util import _now
 
 ENROLLMENT_TTL_MINUTES = 10
+
+logger = logging.getLogger("agentcenter.services.connectors")
 
 # install key 평문 형식 — `acik_` 접두로 식별(일회용 토큰 `ac_`와 구분은
 # 저장소 해시라 의미 없지만 운영자가 원문을 볼 때 구분용).
@@ -161,11 +164,27 @@ def _create_self_enrolled_machine(
     if fingerprint:
         existing = store.get_machine_by_fingerprint(organization_id, fingerprint)
         if existing is not None:
+            logger.info(
+                "enroll reusing machine %s via fingerprint", existing.get("id")
+            )
             return existing
     unique_name = _unique_machine_name(store, organization_id, name)
-    return store.create_machine(
-        organization_id, unique_name, os=os_name, fingerprint=fingerprint
-    )
+    try:
+        return store.create_machine(
+            organization_id, unique_name, os=os_name, fingerprint=fingerprint
+        )
+    except store._integrity_errors:
+        # PG 동시 enroll — 조회~삽입 사이에 같은 fingerprint의 행이 생겼다.
+        # UNIQUE 위반을 행 재사용으로 흡수한다(재시도하면 동일 결과).
+        if fingerprint:
+            existing = store.get_machine_by_fingerprint(organization_id, fingerprint)
+            if existing is not None:
+                logger.info(
+                    "enroll reusing machine %s via fingerprint (insert race)",
+                    existing.get("id"),
+                )
+                return existing
+        raise
 
 
 def enroll_with_token(

@@ -1,23 +1,29 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
-import { useApi } from "../../api/hooks";
-import type { Page } from "../../api/metrics";
+import { useCursorPages } from "../../api/hooks";
 import { dash } from "../../components/common";
 import { infraApi, type Machine } from "./api";
 
 interface MachineDirectory {
   byId: Map<string, Machine>;
   items: Machine[];
+  /** 디렉터리 최초 로드 완료 — false면 items는 아직 부분 상태. */
+  ready: boolean;
 }
 
-const Ctx = createContext<MachineDirectory>({ byId: new Map(), items: [] });
+const Ctx = createContext<MachineDirectory>({ byId: new Map(), items: [], ready: false });
 
-/** /api/v1/machines를 한 번 폴링해 machine_id → Machine 해석을 앱 전체에 제공. */
+/** /api/v1/machines를 커서 페이지네이션으로 전부 읽어 machine_id →
+ *  Machine 해석을 앱 전체에 제공 — 첫 페이지만 읽으면 최신 머신이
+ *  필터·이름 해석에서 빠진다. */
 export function MachineDirectoryProvider({ children }: { children: ReactNode }) {
-  const res = useApi<Page<Machine>>(infraApi.machines({ refresh: 0, limit: 200 }), 60000);
-  const value = useMemo<MachineDirectory>(() => {
-    const items = res.data?.items ?? [];
-    return { byId: new Map(items.map((m) => [m.id, m])), items };
-  }, [res.data]);
+  const { items, ready } = useCursorPages<Machine>(
+    infraApi.machines({ refresh: 0, limit: 200 }),
+    60000,
+  );
+  const value = useMemo<MachineDirectory>(
+    () => ({ byId: new Map(items.map((m) => [m.id, m])), items, ready }),
+    [items, ready],
+  );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 
