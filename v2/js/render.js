@@ -1,54 +1,17 @@
-// AgentCenter v2 — local-collector-fed dashboard. Vanilla JS, no build step.
-const POLL_MS = 15000;
-const ACTIVE = new Set(["running", "waiting_input", "waiting_approval"]);
-let timer = null;
-let authFailed = false;
+/** 패널 렌더 — DOM에 직접 쓰는 유일한 계층. 데이터 가공은 최소화한다. */
+import { ACTIVE } from "./constants.js";
+import { esc, label, num, pill, time } from "./format.js";
 
 const $ = (id) => document.getElementById(id);
-const STATUS_KO = {
-  unknown: "미확인", idle: "대기", queued: "큐", running: "실행 중",
-  waiting_input: "입력 대기", waiting_approval: "승인 대기",
-  completed: "완료", failed: "실패", cancelled: "취소",
-  online: "온라인", offline: "오프라인", stale: "지연", unregistered: "미등록",
-  fresh: "정상", none: "미보고",
-};
 
-function esc(value) {
-  return String(value ?? "").replace(/[&<>"']/g, (c) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-  })[c]);
-}
-function label(status) { return STATUS_KO[status] ?? status ?? "–"; }
-function pill(status) {
-  const tone = esc(status || "unknown");
-  return `<span class="pill ${tone}">${esc(label(status))}</span>`;
-}
-function time(iso) {
-  if (!iso) return "–";
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? "–" : d.toLocaleString();
-}
-function num(value) { return value == null ? "–" : Number(value).toLocaleString(); }
-
-async function getJson(path) {
-  const res = await fetch(path, { credentials: "same-origin", headers: { Accept: "application/json" } });
-  if (res.status === 401 || res.status === 403) {
-    const err = new Error("unauthorized");
-    err.status = res.status;
-    throw err;
-  }
-  if (!res.ok) throw new Error(`${path} -> HTTP ${res.status}`);
-  return res.json();
-}
-
-function notice(text) {
+export function notice(text) {
   const el = $("notice");
   if (!text) { el.hidden = true; el.textContent = ""; return; }
   el.hidden = false;
   el.innerHTML = text;
 }
 
-function renderMachines(items, details) {
+export function renderMachines(items, details) {
   if (!items.length) { $("machines").innerHTML = `<p class="empty">등록된 머신이 없습니다.</p>`; return; }
   const rows = items.map((m) => {
     const detail = details[m.id] || {};
@@ -82,14 +45,15 @@ const PROVIDER_BY_CLIENT = [
   [/cursor/i, "Cursor"],
   [/devin/i, "Devin"],
 ];
-function providerName(agent) {
+
+export function providerName(agent) {
   if (agent.provider_family) return agent.provider_family;
   const hay = `${agent.client_name || ""} ${agent.model_label || ""} ${agent.response_model || ""}`;
   for (const [re, name] of PROVIDER_BY_CLIENT) if (re.test(hay)) return name;
   return "–";
 }
 
-function renderAgents(data, runs) {
+export function renderAgents(data, runs) {
   const items = data.items || [];
   const runByAgent = new Map();
   for (const run of runs?.items || []) {
@@ -111,7 +75,7 @@ function renderAgents(data, runs) {
   </tr></thead><tbody>${rows}</tbody></table>`;
 }
 
-function renderRuns(data) {
+export function renderRuns(data) {
   const items = data.items || [];
   $("runs-sub").textContent = `${items.length}건`;
   if (!items.length) { $("runs").innerHTML = `<p class="empty">실행이 없습니다.</p>`; return; }
@@ -128,7 +92,7 @@ function renderRuns(data) {
   </tr></thead><tbody>${rows}</tbody></table>`;
 }
 
-function renderSkills(data) {
+export function renderSkills(data) {
   const sources = data.sources || [];
   const items = data.items || [];
   $("skills-sub").textContent = `${items.length}개 · 소스 ${sources.length}`;
@@ -146,7 +110,7 @@ function renderSkills(data) {
     + (data.ops_pending ? `<p class="empty">대기 중인 스킬 op: ${num(data.ops_pending)}</p>` : "");
 }
 
-function renderEvents(data, runs) {
+export function renderEvents(data, runs) {
   const items = data.items || [];
   const runLabel = new Map((runs?.items || []).map((r) => [r.id, r.external_run_id || r.id]));
   const sessionLabel = new Map((runs?.items || [])
@@ -168,7 +132,7 @@ function renderEvents(data, runs) {
   </tr></thead><tbody>${rows}</tbody></table>`;
 }
 
-function renderKpis({ agents, runs, events, skills, stale, machines }) {
+export function renderKpis({ agents, runs, events, skills, stale, machines }) {
   const agentItems = agents?.items || [];
   const online = agentItems.filter((a) => a.connection_state === "online").length;
   $("kpi-agents").textContent = `${online}/${agentItems.length}`;
@@ -195,97 +159,16 @@ function renderKpis({ agents, runs, events, skills, stale, machines }) {
   $("foot-note").textContent = `수집기 정상 ${fresh}대 · 로컬 수집기 → /api/v1 → 이 화면`;
 }
 
-async function load() {
-  if (authFailed) return;
-  const button = $("refresh");
-  button.disabled = true;
-  try {
-    const [health, machines, agents, runs, events, skills, stale] = await Promise.allSettled([
-      getJson("/api/v1/health"),
-      getJson("/api/v1/machines?limit=20"),
-      getJson("/api/v1/agents?limit=200"),
-      getJson("/api/v1/runs?limit=50"),
-      getJson("/api/v1/events?limit=50"),
-      getJson("/api/v1/skills"),
-      getJson("/api/v1/runs?stale=1&limit=1"),
-    ]);
-
-    const unauthorized = [machines, agents, runs, events, skills].some(
-      (r) => r.status === "rejected" && [401, 403].includes(r.reason?.status),
-    );
-    if (unauthorized) {
-      authFailed = true;
-      if (timer) clearInterval(timer);
-      notice(`로그인이 필요합니다. <a href="/api/v1/auth/oidc/login">로그인</a>`);
-      return;
-    }
-    notice("");
-
-    const okHealth = health.status === "fulfilled" && health.value?.status === "ok";
-    $("health").textContent = okHealth ? "시스템 정상" : "상태 확인 실패";
-    $("health").className = `chip ${okHealth ? "ok" : "bad"}`;
-
-    const failed = [];
-    const noteFailure = (name, result) => {
-      if (result.status === "rejected" && ![401, 403].includes(result.reason?.status)) failed.push(name);
-    };
-    noteFailure("machines", machines);
-    noteFailure("agents", agents);
-    noteFailure("runs", runs);
-    noteFailure("events", events);
-    noteFailure("skills", skills);
-
-    const machineList = machines.status === "fulfilled" ? machines.value : { items: [] };
-    const detailEntries = await Promise.allSettled(
-      (machineList.items || []).slice(0, 8).map((m) => getJson(`/api/v1/machines/${encodeURIComponent(m.id)}`)),
-    );
-    const details = {};
-    detailEntries.forEach((entry) => {
-      if (entry.status !== "fulfilled") return;
-      const m = entry.value;
-      if (m?.id) details[m.id] = m;
-    });
-
-    const loads = {
-      agents: agents.status === "fulfilled" ? agents.value : { items: [] },
-      runs: runs.status === "fulfilled" ? runs.value : { items: [] },
-      events: events.status === "fulfilled" ? events.value : { items: [] },
-      skills: skills.status === "fulfilled" ? skills.value : { sources: [], items: [] },
-      stale: stale.status === "fulfilled" ? (stale.value?.meta?.total ?? 0) : null,
-      machines: machineList,
-    };
-
-    const failedText = `<p class="empty">불러오지 못했습니다.</p>`;
-    if (failed.includes("machines")) $("machines").innerHTML = failedText;
-    else renderMachines(machineList.items || [], details);
-    if (failed.includes("agents")) $("agents").innerHTML = failedText;
-    else renderAgents(loads.agents, loads.runs);
-    if (failed.includes("runs")) $("runs").innerHTML = failedText;
-    else renderRuns(loads.runs);
-    if (failed.includes("skills")) $("skills").innerHTML = failedText;
-    else renderSkills(loads.skills);
-    if (failed.includes("events")) $("events").innerHTML = failedText;
-    else renderEvents(loads.events, loads.runs);
-    renderKpis(loads);
-    if (failed.length) {
-      notice(`일부 데이터를 불러오지 못했습니다: ${esc(failed.join(", "))}`);
-      $("updated").textContent = `일부 갱신 실패 ${new Date().toLocaleTimeString()}`;
-    } else {
-      notice("");
-      $("updated").textContent = `마지막 갱신 ${new Date().toLocaleTimeString()}`;
-    }
-  } catch (err) {
-    notice(`데이터를 불러오지 못했습니다: ${esc(err.message)}`);
-  } finally {
-    button.disabled = false;
-  }
+export function setHealth(ok) {
+  const el = $("health");
+  el.textContent = ok ? "시스템 정상" : "상태 확인 실패";
+  el.className = `chip ${ok ? "ok" : "bad"}`;
 }
 
-function start() {
-  load();
-  timer = setInterval(() => { if (!document.hidden) load(); }, POLL_MS);
-  $("refresh").addEventListener("click", load);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
-}
+export function setUpdated(text) { $("updated").textContent = text; }
 
-start();
+export function setRefreshBusy(busy) { $("refresh").disabled = busy; }
+
+export function setPanelHtml(id, html) { $(id).innerHTML = html; }
+
+export function onRefresh(handler) { $("refresh").addEventListener("click", handler); }

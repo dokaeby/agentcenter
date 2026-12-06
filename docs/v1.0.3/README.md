@@ -77,7 +77,7 @@ API와 DB의 최종 사실은 현재 코드와 스키마가 우선한다.
 | 관측 | agents/runs/events/sessions/usage/SSE/ingest 라우터 | 구현완료 |
 | 로컬 수집기 | `connector/{devin,claude_code,codex,gemini,local_agent}_collector.py` + `collector_common.py` + `adapters/` + 통합 수집기 `pc_collector.py`/`pc_config.py`(spec 009) | 구현완료(필드 대조 UNVERIFIED), 쓰기 capability와 무관 |
 | Rust 수집기 (v2) | `v2/collector/` Cargo 워크스페이스 — `agentcenter-collector` 바이너리, ac-{config,core,net,platform,sources,state,skills,daemon} 크레이트 | 구현완료 — macOS 실환경 검증, Linux·Windows 실기 E2E 미검증 |
-| v2 대시보드 | `v2/index.html`+`app.js`+`styles.css` — 빌드 없는 정적 단일 스크립트(ES module 분리 없음) | 구현완료(프로덕션 서빙 확인) |
+| v2 대시보드 | `v2/index.html`+`js/{app,api,constants,format,render}.js`+`styles.css` — 빌드 없는 정적 ES module 구조 | 구현완료(프로덕션 서빙 확인) |
 | 설치 키 | `install_keys` 테이블 + `/api/v1/install-keys` + enroll 폴백 | 구현완료(프로덕션 키 발급·claim 실측) |
 | 파일럿 운영 | ops, deploy, scripts, runbook | 구현완료, 실환경 일부 미검증 |
 | Skill Radar | radar 수집·분석 API + `features/radar/` + worker 일일 자동 큐잉(06:00 KST) | 구현완료 |

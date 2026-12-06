@@ -15,6 +15,10 @@
 - [x] 2D. api/routers/observability.py(1090) → observability/{agents,runs,sessions,events,usage,manual_agents,_common} — `c899642`
 - [x] 2E. api/routers/operations.py(892) → operations/{operations,actions,common} — `c899642`
 
+## Phase 4 — v2 정적 대시보드 모듈화
+- [x] 4A. `v2/app.js`(291줄) → `js/{app,api,constants,format,render}.js` ES module 분리, DOM 출력·401/부분실패·15초 폴링 동작 동일 검증
+- [ ] 4B. `v2/collector` JSONL 파서 공통화 + ac-daemon 루프 분리 (승인 후)
+
 ## Phase 3 — 경계 강제 + 마무리
 - [x] 3A. import-linter(또는 아키텍처 테스트)로 계층 방향 강제
 - [x] 3B. features/*/model.ts 순수 로직 단위 테스트 추가 (TDD)

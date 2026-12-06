@@ -5,8 +5,13 @@ FastAPI가 `/v2`에 마운트한다(`src/agentcenter/api/app.py`).
 
 ```
 v2/
-├── index.html   # 레이아웃
-├── app.js       # fetch + 렌더 (15초 폴링)
+├── index.html   # 레이아웃 (js/app.js를 module로 로드)
+├── js/
+│   ├── app.js       # 진입점 — 폴링·인증 상태·패널 오케스트레이션
+│   ├── api.js       # fetch 경계 (401/403 구분)
+│   ├── constants.js # 폴링 주기·활성 상태
+│   ├── format.js    # 라벨/이스케이프/시각·숫자 포맷 (DOM 없음)
+│   └── render.js    # 패널별 DOM 렌더
 └── styles.css   # 다크 테마
 ```
 
