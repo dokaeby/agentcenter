@@ -1,5 +1,5 @@
 /** 스킬 3D 그래프 — three.js WebGL. 주제(클러스터) × 소스(색) × 활성(밝기).
- *  노드=스킬, 색=소스(source_id), 위치=주제 클러스터, 어두운 점=비활성.
+ *  노드=스킬, 색=소스(source_id), 위치=12개 주제 그룹 클러스터, 어두운 점=비활성.
  *  드래그 회전 / 휠 줌 / 유휴 자동 회전, 호버 툴팁, 클릭 → 상세 패널 콜백,
  *  선택 노드는 링으로 강조. 클러스터 중심에는 와이어 구체 + 라벨 오버레이.
  *  workmateboard v2/features/skills/graph3d.tsx 이식 — i18n/스타일만
@@ -8,8 +8,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { t } from "../../i18n";
 import type { SkillItem } from "./api";
-import { OTHER_TOPIC } from "./topics";
-import { assignSourceColors, skillEnabled, skillKey, skillTopic, topicLabel } from "./model";
+import { groupOf, OTHER_TOPIC } from "./topics";
+import { assignSourceColors, groupLabel, skillEnabled, skillKey, skillTopic } from "./model";
 
 function hash01(s: string): number {
   let h = 2166136261;
@@ -68,7 +68,9 @@ function bakeLayout(metas: NodeMeta[], colorMap: Map<string, string>): BakedLayo
     const y = nClusters === 1 ? 0 : 1 - (ci / (nClusters - 1)) * 2;
     const rad = Math.sqrt(Math.max(0, 1 - y * y));
     const theta = golden * ci;
-    const center = new THREE.Vector3(Math.cos(theta) * rad, y, Math.sin(theta) * rad).multiplyScalar(R);
+    const center = nClusters === 1
+      ? new THREE.Vector3(0, 0, 0)
+      : new THREE.Vector3(Math.cos(theta) * rad, y, Math.sin(theta) * rad).multiplyScalar(R);
     const clusterRadius = Math.min(2.6, 0.55 + Math.sqrt(memberIdx.length) * 0.28);
     clusters.push({ key: tk, center, count: memberIdx.length, radius: clusterRadius });
 
@@ -130,7 +132,7 @@ export function SkillsGraph3D({
     () =>
       items.map((it) => ({
         item: it,
-        topic: skillTopic(it),
+        topic: groupOf(skillTopic(it)),
         source: it.source_id,
         enabled: skillEnabled(it),
         key: skillKey(it),
@@ -140,8 +142,8 @@ export function SkillsGraph3D({
   const sourceIds = useMemo(() => [...new Set(items.map((i) => i.source_id))], [items]);
   const colorMap = useMemo(() => assignSourceColors(sourceIds), [sourceIds]);
   const layout = useMemo(() => bakeLayout(metas, colorMap), [metas, colorMap]);
-  // topicLabel은 호출 시점의 getLang()을 읽으므로 언어 토글에 반응한다.
-  const topicText = useCallback((key: string) => topicLabel(key), []);
+  // groupLabel은 호출 시점의 getLang()을 읽으므로 언어 토글에 반응한다.
+  const topicText = useCallback((key: string) => groupLabel(key), []);
 
   useEffect(() => {
     const mount = mountRef.current;

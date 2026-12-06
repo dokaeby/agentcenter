@@ -3,6 +3,8 @@ import type { SkillItem, SkillSource } from "./api";
 import {
   applyFilters,
   assignSourceColors,
+  cylCellKey,
+  cylMatrix,
   fmtMtimeShort,
   fmtSize,
   skillEnabled,
@@ -184,5 +186,34 @@ describe("atlasCells", () => {
     expect(cells[0]?.total).toBe(2);
     const other = cells.find((c) => c?.key === "other");
     expect(other?.total).toBe(1);
+  });
+});
+
+describe("cylMatrix", () => {
+  it("12개 그룹 행을 모두 포함하고 그룹×소스로 집계한다", () => {
+    const mx = cylMatrix([
+      item({ name: "security-audit", description: "security review", source_id: "claude" }),
+      item({ name: "aws-deploy", description: "cloud deploy", source_id: "claude" }),
+      item({ name: "aws-deploy-2", description: "aws helper", source_id: "omp", enabled: false }),
+      item({ name: "misc-helper", description: "zzz", source_id: "omp" }),
+    ]);
+    expect(mx.rows).toHaveLength(12);
+    expect(mx.cols.sort()).toEqual(["claude", "omp"]);
+    expect(mx.cells.get(cylCellKey("trust", "claude"))?.count).toBe(1);
+    expect(mx.cells.get(cylCellKey("cloud", "claude"))?.count).toBe(1);
+    expect(mx.cells.get(cylCellKey("cloud", "omp"))?.enabled).toBe(0);
+    expect(mx.cells.get(cylCellKey("other", "omp"))?.count).toBe(1);
+    expect(mx.max).toBe(1);
+  });
+
+  it("행은 총계 내림차순, other는 마지막", () => {
+    const mx = cylMatrix([
+      item({ name: "misc-a", description: "zzz" }),
+      item({ name: "misc-b", description: "zzz" }),
+      item({ name: "security-audit", description: "security" }),
+    ]);
+    expect(mx.rows[mx.rows.length - 1]?.key).toBe("other");
+    expect(mx.rows[mx.rows.length - 1]?.total).toBe(2);
+    expect(mx.rows[0]?.key).not.toBe("other");
   });
 });

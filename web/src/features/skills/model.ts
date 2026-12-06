@@ -5,7 +5,7 @@
 import { fmtTime } from "../../components/common";
 import { getLang, localeTag } from "../../i18n";
 import type { SkillItem, SkillSource } from "./api";
-import { classifyTopic, OTHER_TOPIC, TOPICS } from "./topics";
+import { classifyTopic, groupOf, OTHER_TOPIC, TOPICS, TOPIC_GROUPS } from "./topics";
 
 /** 행/선택 키 — 같은 이름의 스킬이 머신·소스를 달리할 수 있어 복합키. */
 export function skillKey(it: SkillItem): string {
@@ -79,6 +79,16 @@ const TOPIC_LABEL: Record<string, { ko: string; en: string }> = {
 /** 주제 키 → 표시 라벨 — 현재 언어(getLang)에 따라 TOPICS 정의를 선택. */
 export function topicLabel(key: string): string {
   const l = TOPIC_LABEL[key] ?? TOPIC_LABEL[OTHER_TOPIC];
+  return getLang() === "en" ? l.en : l.ko;
+}
+
+const GROUP_LABEL: Record<string, { ko: string; en: string }> = Object.fromEntries(
+  TOPIC_GROUPS.map((g) => [g.key, { ko: g.ko, en: g.en }]),
+);
+
+/** 12개 그룹 키 → 표시 라벨 — 현재 언어(getLang)에 따라 선택. */
+export function groupLabel(key: string): string {
+  const l = GROUP_LABEL[key] ?? GROUP_LABEL.other;
   return getLang() === "en" ? l.en : l.ko;
 }
 
@@ -181,4 +191,69 @@ export function assignSourceColors(sourceIds: string[]): Map<string, string> {
     map.set(id, SOURCE_HEX[i % SOURCE_HEX.length]);
   });
   return map;
+}
+
+/* ---------------- 원통 행렬 (주제 그룹 × 소스) ---------------- */
+
+/** 그룹별 고정 팔레트 — 원통 행 색상. 대시보드 톤에 맞춘 12색. */
+export const GROUP_HEX = [
+  "#38bdf8", "#a78bfa", "#34d399", "#fbbf24", "#f472b6",
+  "#22d3ee", "#a3e635", "#fb923c", "#e879f9", "#4ade80",
+  "#facc15", "#94a3b8",
+];
+
+export interface CylRow {
+  key: string;
+  total: number;
+  enabled: number;
+}
+
+export interface CylCell {
+  count: number;
+  enabled: number;
+}
+
+export interface CylMatrix {
+  /** 그룹 행 — 총계 내림차순, "기타"는 항상 마지막. */
+  rows: CylRow[];
+  /** 소스 열 — 총계 내림차순(동률은 id 오름차순). */
+  cols: string[];
+  /** `${group}|${source}` → 셀 값. 없는 조합은 0 취급. */
+  cells: Map<string, CylCell>;
+  max: number;
+}
+
+export function cylCellKey(group: string, source: string): string {
+  return `${group}|${source}`;
+}
+
+/** 주제 그룹 × 소스 원통 행렬 집계 — 12개 그룹 전부 행에 포함(0이어도). */
+export function cylMatrix(items: SkillItem[]): CylMatrix {
+  const rows = new Map<string, CylRow>();
+  const colTotals = new Map<string, number>();
+  const cells = new Map<string, CylCell>();
+  for (const g of TOPIC_GROUPS) rows.set(g.key, { key: g.key, total: 0, enabled: 0 });
+  for (const it of items) {
+    const g = groupOf(skillTopic(it));
+    const row = rows.get(g) ?? rows.get("other")!;
+    const key = cylCellKey(g, it.source_id);
+    const cell = cells.get(key) ?? { count: 0, enabled: 0 };
+    cell.count += 1;
+    if (skillEnabled(it)) {
+      cell.enabled += 1;
+      row.enabled += 1;
+    }
+    cells.set(key, cell);
+    row.total += 1;
+    colTotals.set(it.source_id, (colTotals.get(it.source_id) ?? 0) + 1);
+  }
+  const sortedRows = [...rows.values()].sort((a, b) =>
+    a.key === "other" ? 1 : b.key === "other" ? -1 : b.total - a.total,
+  );
+  const cols = [...colTotals.keys()].sort(
+    (a, b) => (colTotals.get(b)! - colTotals.get(a)!) || a.localeCompare(b),
+  );
+  let max = 0;
+  for (const c of cells.values()) if (c.count > max) max = c.count;
+  return { rows: sortedRows, cols, cells, max };
 }

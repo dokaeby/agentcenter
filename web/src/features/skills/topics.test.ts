@@ -56,3 +56,27 @@ describe("TOPICS", () => {
     }
   });
 });
+
+describe("TOPIC_GROUPS / groupOf", () => {
+  it("모든 주제+other가 정확히 하나의 그룹에 속한다 (12그룹)", async () => {
+    const { TOPIC_GROUPS, OTHER_TOPIC } = await import("./topics");
+    expect(TOPIC_GROUPS).toHaveLength(12);
+    const all = new Set<string>();
+    for (const g of TOPIC_GROUPS) {
+      for (const m of g.members) {
+        expect(all.has(m)).toBe(false);
+        all.add(m);
+      }
+    }
+    for (const tp of TOPICS) expect(all.has(tp.key)).toBe(true);
+    expect(all.has(OTHER_TOPIC)).toBe(true);
+    expect(all.size).toBe(TOPICS.length + 1);
+  });
+
+  it("groupOf는 세부 주제를 그룹으로, 미등록은 other로 보낸다", async () => {
+    const { groupOf } = await import("./topics");
+    expect(groupOf("security")).toBe("trust");
+    expect(groupOf("model")).toBe("ai");
+    expect(groupOf("nope")).toBe("other");
+  });
+});

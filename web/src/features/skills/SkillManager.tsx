@@ -21,6 +21,9 @@ import { SkillsBarChart } from "./barchart";
 const SkillsGraph3D = lazy(() =>
   import("./graph3d").then((m) => ({ default: m.SkillsGraph3D })),
 );
+const SkillsCylMatrix = lazy(() =>
+  import("./cylmatrix").then((m) => ({ default: m.SkillsCylMatrix })),
+);
 import {
   applyFilters,
   fmtMtime,
@@ -36,7 +39,7 @@ import {
 
 const ENABLED_FILTERS = ["all", "true", "false"] as const;
 type EnabledFilter = (typeof ENABLED_FILTERS)[number];
-type Tab = "list" | "chart" | "graph";
+type Tab = "list" | "chart" | "graph" | "cyl";
 type DialogKind = "install" | "upload" | null;
 
 /** op 폴링 — done/failed 또는 90초 타임아웃까지 ~3초 간격 조회. */
@@ -541,6 +544,7 @@ export default function SkillManager() {
     { key: "list", label: t("skills.tab.list") },
     { key: "chart", label: t("skills.tab.chart") },
     { key: "graph", label: t("skills.tab.graph") },
+    { key: "cyl", label: t("skills.tab.cyl") },
   ];
 
   return (
@@ -722,7 +726,11 @@ export default function SkillManager() {
               : (
                 <div className={`skills-list-grid${selected ? "" : " skills-list-grid-solo"}`}>
                   <div className="skills-chart-col">
-                    {tab === "chart" ? <SkillsBarChart items={items} /> : (
+                    {tab === "chart" ? <SkillsBarChart items={items} /> : tab === "cyl" ? (
+                      <Suspense fallback={<p className="empty">{t("common.loading")}</p>}>
+                        <SkillsCylMatrix items={items} />
+                      </Suspense>
+                    ) : (
                       <Suspense fallback={<p className="empty">{t("common.loading")}</p>}>
                         <SkillsGraph3D
                           items={items}

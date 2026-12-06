@@ -174,6 +174,39 @@ export const OTHER_TOPIC = "other";
 /** 아틀라스 25칸 = 24개 주제 + 기타. */
 export const TOPIC_COUNT = TOPICS.length + 1;
 
+/* ---------------- 12개 주제 그룹 (원통 행렬용) ---------------- */
+
+export interface TopicGroup {
+  key: string;
+  ko: string;
+  en: string;
+  /** 이 그룹에 속하는 세부 주제 키 (TOPICS/OTHER_TOPIC) */
+  members: string[];
+}
+
+export const TOPIC_GROUPS: TopicGroup[] = [
+  { key: "trust",     ko: "보안·신뢰",   en: "Trust & security", members: ["security", "supplychain", "cloudsec"] },
+  { key: "netid",     ko: "인증·네트워크", en: "Identity & network", members: ["identity", "network"] },
+  { key: "backend",   ko: "백엔드·데이터", en: "Backend & data",  members: ["backend", "data"] },
+  { key: "frontend",  ko: "프런트·디자인", en: "Frontend & design", members: ["frontend", "design"] },
+  { key: "runtime",   ko: "언어·런타임",  en: "Language runtime", members: ["runtime", "debugging"] },
+  { key: "testing",   ko: "테스트",       en: "Testing",          members: ["testing"] },
+  { key: "ai",        ko: "AI·에이전트",   en: "AI & agents",      members: ["agent", "prompt", "retrieval", "evals", "model"] },
+  { key: "spec",      ko: "기획·문서",    en: "Spec & docs",      members: ["spec", "docs"] },
+  { key: "writing",   ko: "글쓰기·연구",  en: "Writing & research", members: ["writing", "research"] },
+  { key: "cloud",     ko: "클라우드·배포", en: "Cloud & deploy",   members: ["cloud"] },
+  { key: "automation",ko: "자동화·도구",  en: "Automation & tools", members: ["automation", "devtools"] },
+  { key: "other",     ko: "기타",         en: "Other",            members: [OTHER_TOPIC] },
+];
+
+const GROUP_OF = new Map<string, string>(
+  TOPIC_GROUPS.flatMap((g) => g.members.map((m) => [m, g.key] as const)),
+);
+/** 세부 주제 키 → 12개 그룹 키. 미등록 주제는 other로 보낸다. */
+export function groupOf(topic: string): string {
+  return GROUP_OF.get(topic) ?? "other";
+}
+
 /** name + description의 키워드 규칙으로 주제를 분류. 첫 매칭 우선, 없으면 "other".
  *  짧은 ASCII 키워드(≤4자)는 단어 경계 매칭 — "git"이 digital/legitimate에 오탐하지 않도록. */
 export function classifyTopic(name: string, description?: string): string {

@@ -471,6 +471,8 @@ dialog::backdrop { background: #000b; }
 }
 .graph3d-tip-name { font-weight: 600; }
 .graph3d-tip-sub { color: var(--muted); font-size: 11px; }
+.cyl-row-label { font-weight: 600; }
+.cyl-cell-label { font-size: 10px; padding: 0 5px; opacity: .85; }
 
 /* 상세 패널 / 다이얼로그 폼 */
 .skill-detail-name { font-family: ui-monospace, monospace; margin-right: 8px; }
