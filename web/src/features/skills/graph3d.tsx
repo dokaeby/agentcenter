@@ -4,7 +4,7 @@
  *  선택 노드는 링으로 강조. 클러스터 중심에는 와이어 구체 + 라벨 오버레이.
  *  workmateboard v2/features/skills/graph3d.tsx 이식 — i18n/스타일만
  *  agentcenter 규약(t(), styles.css 클래스)으로 치환. */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { t } from "../../i18n";
 import type { SkillItem } from "./api";
@@ -120,6 +120,7 @@ export function SkillsGraph3D({
 }) {
   const mountRef = useRef<HTMLDivElement>(null);
   const labelRefs = useRef(new Map<string, HTMLDivElement>());
+  const tipRef = useRef<HTMLDivElement | null>(null);
   const [hover, setHover] = useState<{ x: number; y: number; text: string; sub: string } | null>(null);
   const onSelectRef = useRef(onSelect);
   const selectedKeyRef = useRef(selectedKey);
@@ -327,14 +328,32 @@ export function SkillsGraph3D({
         selRing.visible = false;
       }
       renderer.render(scene, camera);
+      const placed: Array<{ l: number; t: number; r: number; b: number }> = [];
       for (const cl of layout.clusters) {
         const el2 = labelRefs.current.get(cl.key);
         if (!el2) continue;
         labelVec.copy(cl.center).applyMatrix4(group.matrixWorld).project(camera);
-        const x = (labelVec.x * 0.5 + 0.5) * mount.clientWidth;
-        const y = (-labelVec.y * 0.5 + 0.5) * mount.clientHeight;
-        el2.style.transform = `translate(-50%,-50%) translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`;
-        el2.style.opacity = labelVec.z > 1 ? "0" : "0.85";
+        const w = mount.clientWidth;
+        const h = mount.clientHeight;
+        const x = (labelVec.x * 0.5 + 0.5) * w;
+        const y = (-labelVec.y * 0.5 + 0.5) * h;
+        // 라벨이 캔버스 경계에서 잘리지 않게 가장자리로 클램프하고,
+        // 중심이 화면 밖인 클러스터는 숨긴다.
+        const lw = el2.offsetWidth;
+        const lh = el2.offsetHeight;
+        const mx = lw / 2 + 4;
+        const my = lh / 2 + 4;
+        const cx = Math.min(Math.max(x, mx), Math.max(mx, w - mx));
+        const cy = Math.min(Math.max(y, my), Math.max(my, h - my));
+        el2.style.transform = `translate(-50%,-50%) translate(${cx.toFixed(1)}px,${cy.toFixed(1)}px)`;
+        let hidden = labelVec.z > 1 || x < 0 || x > w || y < 0 || y > h;
+        // 라벨끼리 겹치면 뒤 라벨을 숨긴다(가독성 우선).
+        if (!hidden) {
+          const l = cx - lw / 2, t = cy - lh / 2, r = cx + lw / 2, b = cy + lh / 2;
+          if (placed.some((p) => l < p.r && r > p.l && t < p.b && b > p.t)) hidden = true;
+          else placed.push({ l, t, r, b });
+        }
+        el2.style.opacity = hidden ? "0" : "0.85";
       }
     };
     tick();
@@ -359,6 +378,18 @@ export function SkillsGraph3D({
     };
     // topicText/t는 안정 참조 — 재실행 없이 최신 클로저를 유지한다.
   }, [metas, layout, colorMap]);
+
+  // 툴팁 실제 크기로 경계 클램프 — 줄바꿈으로 높이가 커져도 잘리지 않는다.
+  useLayoutEffect(() => {
+    const el = tipRef.current;
+    const host = mountRef.current;
+    if (!el || !host || !hover) return;
+    const pad = 6;
+    const maxLeft = Math.max(pad, host.clientWidth - el.offsetWidth - pad);
+    const maxTop = Math.max(pad, host.clientHeight - el.offsetHeight - pad);
+    el.style.left = `${Math.min(Math.max(pad, hover.x + 12), maxLeft)}px`;
+    el.style.top = `${Math.min(Math.max(pad, hover.y + 12), maxTop)}px`;
+  }, [hover]);
 
   if (!items.length) {
     return <p className="empty">{t("skills.empty")}</p>;
@@ -396,7 +427,11 @@ export function SkillsGraph3D({
         </div>
         <div className="graph3d-hint">{t("skills.graph3d.hint")}</div>
         {hover && (
-          <div className="graph3d-tip" style={{ left: hover.x + 12, top: hover.y + 12 }}>
+          <div
+            ref={tipRef}
+            className="graph3d-tip"
+            style={{ left: hover.x + 12, top: hover.y + 12 }}
+          >
             <div className="graph3d-tip-name">{hover.text}</div>
             <div className="graph3d-tip-sub">{hover.sub}</div>
           </div>

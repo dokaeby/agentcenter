@@ -1,7 +1,7 @@
 /** 스킬 원통 행렬 — three.js WebGL. 행=12개 주제 그룹, 열=소스,
  *  원통 높이=스킬 수(행 색=그룹). 원통 위 값 라벨, 행/열 축 라벨.
  *  밝은 리포트 차트 스타일 — 그라데이션 원통, 드래그 회전·휠 줌, 호버 툴팁. */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { t } from "../../i18n";
 import type { SkillItem } from "./api";
@@ -50,6 +50,7 @@ function makeCylTexture(hex: string): THREE.CanvasTexture {
 export function SkillsCylMatrix({ items }: Props) {
   const mx = useMemo(() => cylMatrix(items), [items]);
   const mountRef = useRef<HTMLDivElement>(null);
+  const tipRef = useRef<HTMLDivElement | null>(null);
   const cellRefs = useRef(new Map<string, HTMLDivElement>());
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
   const colRefs = useRef(new Map<string, HTMLDivElement>());
@@ -201,16 +202,31 @@ export function SkillsCylMatrix({ items }: Props) {
     const tick = () => {
       renderer.render(scene, camera);
       group.updateMatrixWorld();
-      const place = (el: HTMLDivElement | undefined, v: THREE.Vector3) => {
+      const placed: Array<{ l: number; t: number; r: number; b: number }> = [];
+      const place = (el: HTMLDivElement | undefined, v: THREE.Vector3, hideOnOverlap = false) => {
         if (!el) return;
         tmp.copy(v).applyMatrix4(group.matrixWorld).project(camera);
         const w = mount.clientWidth, h = mount.clientHeight;
-        el.style.transform = `translate(${(tmp.x * 0.5 + 0.5) * w}px, ${(-tmp.y * 0.5 + 0.5) * h}px) translate(-50%,-50%)`;
-        el.style.opacity = tmp.z > 1 ? "0" : "1";
+        const x = (tmp.x * 0.5 + 0.5) * w;
+        const y = (-tmp.y * 0.5 + 0.5) * h;
+        // 라벨이 캔버스 경계에서 잘리지 않게 클램프, 중심이 밖이면 숨김.
+        const lw = el.offsetWidth, lh = el.offsetHeight;
+        const mx = lw / 2 + 3, my = lh / 2 + 3;
+        const cx = Math.min(Math.max(x, mx), Math.max(mx, w - mx));
+        const cy = Math.min(Math.max(y, my), Math.max(my, h - my));
+        el.style.transform = `translate(${cx.toFixed(1)}px, ${cy.toFixed(1)}px) translate(-50%,-50%)`;
+        let hidden = tmp.z > 1 || x < 0 || x > w || y < 0 || y > h;
+        if (!hidden) {
+          const l = cx - lw / 2, t = cy - lh / 2, r = cx + lw / 2, b = cy + lh / 2;
+          if (hideOnOverlap && placed.some((p) => l < p.r && r > p.l && t < p.b && b > p.t)) hidden = true;
+          else placed.push({ l, t, r, b });
+        }
+        el.style.opacity = hidden ? "0" : "1";
       };
-      for (const a of anchors) place(cellRefs.current.get(a.key), a.pos);
-      for (const r of rowAnchors) place(rowRefs.current.get(r.key), r.pos);
-      for (const c of colAnchors) place(colRefs.current.get(c.key), c.pos);
+      // 행 → 열 → 셀 순으로 배치하고, 겹치는 라벨은 숨겨 판독 가능한 것만 남긴다.
+      for (const r of rowAnchors) place(rowRefs.current.get(r.key), r.pos, true);
+      for (const c of colAnchors) place(colRefs.current.get(c.key), c.pos, true);
+      for (const a of anchors) place(cellRefs.current.get(a.key), a.pos, true);
       raf = requestAnimationFrame(tick);
     };
     tick();
@@ -231,6 +247,18 @@ export function SkillsCylMatrix({ items }: Props) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mx, groupColor]);
+
+  // 툴팁 실제 크기 기준 경계 클램프.
+  useLayoutEffect(() => {
+    const el = tipRef.current;
+    const host = mountRef.current;
+    if (!el || !host || !hover) return;
+    const pad = 6;
+    const maxLeft = Math.max(pad, host.clientWidth - el.offsetWidth - pad);
+    const maxTop = Math.max(pad, host.clientHeight - el.offsetHeight - pad);
+    el.style.left = `${Math.min(Math.max(pad, hover.x + 14), maxLeft)}px`;
+    el.style.top = `${Math.min(Math.max(pad, hover.y + 14), maxTop)}px`;
+  }, [hover]);
 
   if (mx.cols.length === 0) {
     return <p className="empty">{t("skills.cyl.empty")}</p>;
@@ -287,7 +315,11 @@ export function SkillsCylMatrix({ items }: Props) {
       </div>
       <div className="graph3d-hint">{t("skills.cyl.hint")}</div>
       {hover && (
-        <div className="cyl-tip" style={{ left: hover.x + 14, top: hover.y + 14 }}>
+        <div
+          ref={tipRef}
+          className="cyl-tip"
+          style={{ left: hover.x + 14, top: hover.y + 14 }}
+        >
           <div className="cyl-tip-name">{`${groupLabel(hover.anchor.group)} × ${hover.anchor.source}`}</div>
           <div className="cyl-tip-sub">{t("skills.cyl.cellInfo", { n: hover.anchor.count, en: hover.anchor.enabled })}</div>
         </div>
