@@ -14,32 +14,65 @@ const COLLECTOR_DOWNLOADS = {
   page: "https://github.com/dokaeby/agentcenter/releases/tag/collector-v0.1.0",
 };
 
-interface CollectorTarget { url: string; os: "macOS" | "Windows" | "Linux" | "" }
+interface CollectorTarget {
+  url: string;
+  os: "macOS" | "Windows" | "Linux" | "";
+  apiOs: "macos" | "windows" | "linux" | "";
+  arch: "x64" | "arm" | "";
+}
 
 function collectorTarget(): CollectorTarget {
   const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
   const ua = `${nav.userAgentData?.platform ?? ""} ${navigator.platform ?? ""} ${navigator.userAgent}`;
-  if (/windows/i.test(ua)) return { url: COLLECTOR_DOWNLOADS.windows, os: "Windows" };
+  if (/windows/i.test(ua)) {
+    return { url: COLLECTOR_DOWNLOADS.windows, os: "Windows", apiOs: "windows", arch: "" };
+  }
   // 모바일(iOS·Android)은 데스크톱 수집기가 아니므로 릴리스 페이지로 안내
-  if (/iphone|ipad|ipod|android/i.test(ua)) return { url: COLLECTOR_DOWNLOADS.page, os: "" };
-  if (/mac/i.test(ua)) return { url: COLLECTOR_DOWNLOADS.macos, os: "macOS" };
-  if (/linux/i.test(ua)) return { url: COLLECTOR_DOWNLOADS.page, os: "Linux" };
-  return { url: COLLECTOR_DOWNLOADS.page, os: "" };
+  if (/iphone|ipad|ipod|android/i.test(ua)) {
+    return { url: COLLECTOR_DOWNLOADS.page, os: "", apiOs: "", arch: "" };
+  }
+  if (/mac/i.test(ua)) {
+    return { url: COLLECTOR_DOWNLOADS.macos, os: "macOS", apiOs: "macos", arch: "" };
+  }
+  if (/linux/i.test(ua)) {
+    return { url: COLLECTOR_DOWNLOADS.page, os: "Linux", apiOs: "linux", arch: "" };
+  }
+  return { url: COLLECTOR_DOWNLOADS.page, os: "", apiOs: "", arch: "" };
 }
 
-/** Linux는 아키텍처 판별이 필요해 비동기 — 판별 불가 시 릴리스 페이지로 안내. */
-async function collectorDownloadUrl(): Promise<string> {
-  const target = collectorTarget();
-  if (target.os !== "Linux") return target.url;
+/** Linux는 에셋이 아키텍처별 — 판별 실패 시 x64로 안내한다. */
+async function collectorArch(target: CollectorTarget): Promise<"x64" | "arm" | ""> {
+  if (target.apiOs !== "linux") return "";
   const nav = navigator as Navigator & {
     userAgentData?: { getHighEntropyValues?: (h: string[]) => Promise<{ architecture?: string }> };
   };
   try {
     const hints = await nav.userAgentData?.getHighEntropyValues?.(["architecture"]);
-    if (hints?.architecture === "arm") return COLLECTOR_DOWNLOADS.linuxArm;
-    if (hints?.architecture) return COLLECTOR_DOWNLOADS.linuxX64;
-  } catch { /* 폴백은 아래 페이지 링크 */ }
-  return COLLECTOR_DOWNLOADS.page;
+    if (hints?.architecture === "arm") return "arm";
+    if (hints?.architecture) return "x64";
+  } catch { /* 판별 실패 */ }
+  return "";
+}
+
+function saveBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+/** 운영자 권한이 있으면 설치 키가 포함된 원클릭 스크립트를 받는다. */
+async function fetchInstaller(target: CollectorTarget, arch: "x64" | "arm" | ""): Promise<Response> {
+  return fetch("/api/v1/collector/installer", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ os: target.apiOs, arch }),
+  });
 }
 
 interface HeaderProps {
@@ -60,12 +93,34 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
   const { items: machines } = useMachineDirectory();
   const [installOpen, setInstallOpen] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [installError, setInstallError] = useState<null | "auth" | "failed">(null);
   const installTarget = installOpen ? collectorTarget() : null;
 
   const onCollectorDownload = async () => {
+    if (!installTarget) return;
     setDownloading(true);
+    setInstallError(null);
     try {
-      window.location.href = await collectorDownloadUrl();
+      // 설치 스크립트를 만들 수 없는 플랫폼(모바일 등)은 릴리스 페이지로 보낸다.
+      if (!installTarget.apiOs) {
+        window.location.href = installTarget.url;
+        return;
+      }
+      const arch = await collectorArch(installTarget);
+      // Linux ARM/x64를 구분하지 못하면 잘못된 바이너리를 설치하지 않는다.
+      if (installTarget.apiOs === "linux" && !arch) {
+        window.location.href = installTarget.url;
+        return;
+      }
+      const res = await fetchInstaller(installTarget, arch);
+      if (res.ok) {
+        const name = res.headers.get("X-AgentCenter-Filename") || "install-agentcenter-collector";
+        saveBlob(await res.blob(), name);
+        return;
+      }
+      setInstallError(res.status === 401 || res.status === 403 ? "auth" : "failed");
+    } catch {
+      setInstallError("failed");
     } finally {
       setDownloading(false);
     }
@@ -132,6 +187,16 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
         {installTarget.os && (
           <p><small>{t("header.installDetected", { os: installTarget.os })}</small></p>
         )}
+        <p><small>{t("header.installOneClickHint")}</small></p>
+        {installTarget.os === "macOS" && (
+          <p><small>{t("header.installMacBlocked")}</small></p>
+        )}
+        {installError && (
+          <p className="notice" role="status">
+            {t(installError === "auth" ? "header.installNeedOperator" : "header.installFailed")}{" "}
+            <a href={installTarget.url}>{t("header.installManualLink")}</a>
+          </p>
+        )}
         <p>
           <button
             className="header-chip install-btn"
@@ -139,7 +204,7 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
             disabled={downloading}
             onClick={onCollectorDownload}
           >
-            <Icon name="download" size={15} />{t("header.installDownload")}
+            <Icon name="download" size={15} />{t("header.installOneClick")}
           </button>
         </p>
       </Modal>
