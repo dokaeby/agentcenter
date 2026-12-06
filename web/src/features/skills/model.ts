@@ -195,11 +195,10 @@ export function assignSourceColors(sourceIds: string[]): Map<string, string> {
 
 /* ---------------- 원통 행렬 (주제 그룹 × 소스) ---------------- */
 
-/** 그룹별 고정 팔레트 — 원통 행 색상. 대시보드 톤에 맞춘 12색. */
+/** 그룹별 고정 팔레트 — 원통 행 색상. 밝은 차트 배경에서 구분되는 선명한 12색. */
 export const GROUP_HEX = [
-  "#38bdf8", "#a78bfa", "#34d399", "#fbbf24", "#f472b6",
-  "#22d3ee", "#a3e635", "#fb923c", "#e879f9", "#4ade80",
-  "#facc15", "#94a3b8",
+  "#2563eb", "#7c3aed", "#059669", "#d97706", "#dc2626", "#0891b2",
+  "#db2777", "#4f46e5", "#ca8a04", "#0d9488", "#ea580c", "#64748b",
 ];
 
 export interface CylRow {

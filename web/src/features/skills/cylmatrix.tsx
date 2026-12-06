@@ -1,6 +1,6 @@
 /** 스킬 원통 행렬 — three.js WebGL. 행=12개 주제 그룹, 열=소스,
- *  원통 높이=스킬 수(행 색=그룹). 값 라벨은 원통 위 HTML 오버레이.
- *  드래그 회전 / 휠 줌 / 호버 툴팁. graph3d.tsx의 씬·레이블 패턴 재사용. */
+ *  원통 높이=스킬 수(행 색=그룹). 원통 위 값 라벨, 행/열 축 라벨.
+ *  밝은 리포트 차트 스타일 — 그라데이션 원통, 드래그 회전·휠 줌, 호버 툴팁. */
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { t } from "../../i18n";
@@ -11,7 +11,7 @@ import {
 } from "./model";
 
 const SPACING = 0.95;
-const RADIUS = 0.34;
+const RADIUS = 0.32;
 const MAX_H = 3.0;
 const MIN_H = 0.1;
 
@@ -26,6 +26,25 @@ interface CellAnchor {
 
 interface Props {
   items: SkillItem[];
+}
+
+/** 원통용 세로 그라데이션 텍스처 — 위 밝게·아래 진하게 (리포트 차트 질감). */
+function makeCylTexture(hex: string): THREE.CanvasTexture {
+  const cv = document.createElement("canvas");
+  cv.width = 4; cv.height = 128;
+  const ctx = cv.getContext("2d")!;
+  const col = new THREE.Color(hex);
+  const top = col.clone().lerp(new THREE.Color("#ffffff"), 0.55);
+  const bottom = col.clone().lerp(new THREE.Color("#000000"), 0.22);
+  const g = ctx.createLinearGradient(0, 0, 0, 128);
+  g.addColorStop(0, `#${top.getHexString()}`);
+  g.addColorStop(0.45, hex);
+  g.addColorStop(1, `#${bottom.getHexString()}`);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 4, 128);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 export function SkillsCylMatrix({ items }: Props) {
@@ -47,22 +66,31 @@ export function SkillsCylMatrix({ items }: Props) {
     if (!mount || mx.cols.length === 0 || mx.rows.length === 0) return;
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 500);
+    const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 500);
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     mount.appendChild(renderer.domElement);
 
-    scene.add(new THREE.AmbientLight(0xffffff, 0.75));
-    const dir = new THREE.DirectionalLight(0xffffff, 0.9);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.85));
+    const dir = new THREE.DirectionalLight(0xffffff, 0.75);
     dir.position.set(4, 10, 6);
     scene.add(dir);
+    const fill = new THREE.DirectionalLight(0xffffff, 0.3);
+    fill.position.set(-6, 4, -4);
+    scene.add(fill);
 
     const group = new THREE.Group();
     scene.add(group);
 
-    const geo = new THREE.CylinderGeometry(RADIUS, RADIUS, 1, 24);
+    const geo = new THREE.CylinderGeometry(RADIUS, RADIUS, 1, 28);
     geo.translate(0, 0.5, 0);
-    const meshes: { mesh: THREE.Mesh; anchor: CellAnchor }[] = [];
+    const texCache = new Map<string, THREE.CanvasTexture>();
+    const textureFor = (hex: string) => {
+      let tex = texCache.get(hex);
+      if (!tex) { tex = makeCylTexture(hex); texCache.set(hex, tex); }
+      return tex;
+    };
+    const meshes: { mesh: THREE.Mesh }[] = [];
     const anchors: CellAnchor[] = [];
     const rowAnchors: { key: string; pos: THREE.Vector3 }[] = [];
     const colAnchors: { key: string; pos: THREE.Vector3 }[] = [];
@@ -77,48 +105,47 @@ export function SkillsCylMatrix({ items }: Props) {
 
     mx.rows.forEach((row, ri) => {
       const z = z0 + ri * SPACING;
-      rowAnchors.push({ key: row.key, pos: new THREE.Vector3(x0 - SPACING * 0.9, 0.4, z) });
+      rowAnchors.push({ key: row.key, pos: new THREE.Vector3(x0 - SPACING, 0.4, z) });
       mx.cols.forEach((src, ci) => {
         const x = x0 + ci * SPACING;
         const cell = mx.cells.get(cylCellKey(row.key, src));
         const count = cell?.count ?? 0;
-        const h = count === 0 ? MIN_H * 0.7
+        const h = count === 0 ? MIN_H * 0.6
           : MIN_H + ((MAX_H - MIN_H) * count) / Math.max(mx.max, 1);
-        const color = new THREE.Color(groupColor.get(row.key) ?? "#888888");
+        const hex = groupColor.get(row.key) ?? "#888888";
         const mat = new THREE.MeshStandardMaterial({
-          color, roughness: 0.45, metalness: 0.15,
-          transparent: count === 0, opacity: count === 0 ? 0.18 : 1,
-          emissive: color, emissiveIntensity: count === 0 ? 0 : 0.12,
+          map: textureFor(hex),
+          roughness: 0.35, metalness: 0.05,
+          transparent: count === 0, opacity: count === 0 ? 0.12 : 1,
         });
         const mesh = new THREE.Mesh(geo, mat);
         mesh.position.set(x, 0, z);
         mesh.scale.y = h;
-        mesh.userData.anchor = { key: cylCellKey(row.key, src), pos: new THREE.Vector3(x, h + 0.18, z), count, enabled: cell?.enabled ?? 0, group: row.key, source: src } satisfies CellAnchor;
+        const anchor: CellAnchor = {
+          key: cylCellKey(row.key, src), pos: new THREE.Vector3(x, h + 0.22, z),
+          count, enabled: cell?.enabled ?? 0, group: row.key, source: src,
+        };
+        mesh.userData.anchor = anchor;
         group.add(mesh);
-        meshes.push({ mesh, anchor: mesh.userData.anchor as CellAnchor });
-        anchors.push(mesh.userData.anchor as CellAnchor);
+        meshes.push({ mesh });
+        anchors.push(anchor);
       });
     });
     mx.cols.forEach((src, ci) => {
-      colAnchors.push({ key: src, pos: new THREE.Vector3(x0 + ci * SPACING, 0.1, z0 - SPACING * 0.9) });
+      colAnchors.push({ key: src, pos: new THREE.Vector3(x0 + ci * SPACING, 0.05, z0 - SPACING * 0.85) });
     });
-    // 바닥 그리드
-    const grid = new THREE.GridHelper(Math.max(cols, rows) * SPACING + 3, Math.max(cols, rows) * 2, 0x1d3a4a, 0x10222e);
-    grid.position.y = -0.01;
-    group.add(grid);
 
-    // 카메라 — 행렬이 잘 보이는 약간 높은 각도
-    let radius = Math.max(cols, rows) * SPACING * 0.85 + 6;
-    scene.fog = new THREE.Fog(0x07151e, radius * 0.8, radius * 1.6);
-    let yaw = 0;
-    let pitch = 0.62;
+    // 카메라 — 우측으로 ~30° 기울인 원근 (참고 차트 구도)
+    let radius = Math.max(cols, rows) * SPACING * 0.8 + 6;
+    let yaw = -0.52;
+    let pitch = 0.6;
     const applyCam = () => {
       camera.position.set(
         Math.sin(yaw) * Math.cos(pitch) * radius,
-        Math.sin(pitch) * radius + 1.5,
+        Math.sin(pitch) * radius + 1.2,
         Math.cos(yaw) * Math.cos(pitch) * radius,
       );
-      camera.lookAt(0, 0.8, 0);
+      camera.lookAt(0, 0.7, 0);
     };
     applyCam();
 
@@ -139,7 +166,7 @@ export function SkillsCylMatrix({ items }: Props) {
     const onMove = (e: PointerEvent) => {
       if (dragging) {
         yaw -= (e.clientX - px) * 0.008;
-        pitch = Math.min(1.25, Math.max(0.25, pitch + (e.clientY - py) * 0.006));
+        pitch = Math.min(1.2, Math.max(0.2, pitch + (e.clientY - py) * 0.006));
         px = e.clientX; py = e.clientY;
         applyCam();
         return;
@@ -198,6 +225,7 @@ export function SkillsCylMatrix({ items }: Props) {
       mount.removeEventListener("wheel", onWheel);
       mount.removeChild(renderer.domElement);
       geo.dispose();
+      texCache.forEach((tx) => tx.dispose());
       meshes.forEach((m) => (m.mesh.material as THREE.Material).dispose());
       renderer.dispose();
     };
@@ -208,10 +236,8 @@ export function SkillsCylMatrix({ items }: Props) {
     return <p className="empty">{t("skills.cyl.empty")}</p>;
   }
 
-  const rowTotal = new Map(mx.rows.map((r) => [r.key, r.total]));
-
   return (
-    <div className="graph3d">
+    <div className="graph3d cylmatrix">
       <div className="graph3d-mount" ref={mountRef} />
       <div className="graph3d-labels">
         {mx.rows.map((r) => (
@@ -222,13 +248,13 @@ export function SkillsCylMatrix({ items }: Props) {
             style={{ borderColor: groupColor.get(r.key) }}
           >
             {groupLabel(r.key)}
-            <span className="graph3d-label-count">{rowTotal.get(r.key) ?? 0}</span>
+            <span className="graph3d-label-count">{r.total}</span>
           </div>
         ))}
         {mx.cols.map((src) => (
           <div
             key={`c-${src}`}
-            className="graph3d-label"
+            className="graph3d-label cyl-col-label"
             ref={(el) => { if (el) colRefs.current.set(src, el); else colRefs.current.delete(src); }}
           >
             {src}
@@ -251,7 +277,7 @@ export function SkillsCylMatrix({ items }: Props) {
           }),
         )}
       </div>
-      <div className="graph3d-legend">
+      <div className="graph3d-legend cyl-legend">
         {mx.rows.filter((r) => r.total > 0).map((r) => (
           <span key={r.key} className="graph3d-legend-item">
             <i style={{ background: groupColor.get(r.key) }} />
@@ -261,9 +287,9 @@ export function SkillsCylMatrix({ items }: Props) {
       </div>
       <div className="graph3d-hint">{t("skills.cyl.hint")}</div>
       {hover && (
-        <div className="graph3d-tip" style={{ left: hover.x + 14, top: hover.y + 14 }}>
-          <div className="graph3d-tip-name">{`${groupLabel(hover.anchor.group)} × ${hover.anchor.source}`}</div>
-          <div className="graph3d-tip-sub">{t("skills.cyl.cellInfo", { n: hover.anchor.count, en: hover.anchor.enabled })}</div>
+        <div className="cyl-tip" style={{ left: hover.x + 14, top: hover.y + 14 }}>
+          <div className="cyl-tip-name">{`${groupLabel(hover.anchor.group)} × ${hover.anchor.source}`}</div>
+          <div className="cyl-tip-sub">{t("skills.cyl.cellInfo", { n: hover.anchor.count, en: hover.anchor.enabled })}</div>
         </div>
       )}
     </div>
