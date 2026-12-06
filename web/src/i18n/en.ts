@@ -81,6 +81,8 @@ export const en: Record<string, string> = {
   "header.langToggle": "Toggle display language",
   "header.alerts": "{n} alerts",
   "header.account": "Account",
+  "header.install": "Install",
+  "header.installHint": "Download the local collector for Mac or Windows — platform auto-detected",
 
   // ── dashboard ──────────────────────────────────────────
   "dash.titlePre": "Monitor AI agent runs in ",

@@ -82,6 +82,8 @@ export const ko: Record<string, string> = {
   "header.langToggle": "표시 언어 전환",
   "header.alerts": "알림 {n}건",
   "header.account": "계정",
+  "header.install": "설치",
+  "header.installHint": "Mac·Windows 로컬 수집기 다운로드 — 플랫폼 자동 감지",
 
   // ── 대시보드 ──────────────────────────────────────────
   "dash.titlePre": "AI 에이전트 실행 현황을 ",

@@ -51,6 +51,8 @@ svg { flex-shrink: 0; }
 .online-badge i { width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
 .online-badge.offline { color: #ffae64; border-color: #655037; background: #17120d; }
 .header-chip strong { color: var(--cyan); font-size: 11px; }
+.install-btn { color: var(--cyan); border-color: #155e75; text-decoration: none; }
+.install-btn:hover { border-color: var(--cyan); }
 .switch-track { width: 32px; height: 18px; display: inline-flex; justify-content: flex-start; padding: 2px; border-radius: 12px; background: #48545b; }
 .switch-track::after { content: ""; width: 14px; height: 14px; border-radius: 50%; background: #fff; }
 [aria-checked="true"] .switch-track { background: #00bddd; justify-content: flex-end; }

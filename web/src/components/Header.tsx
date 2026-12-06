@@ -2,6 +2,23 @@ import { useApi } from "../api/hooks";
 import { t } from "../i18n";
 import { Icon, LogoMark } from "./icons";
 
+/** 로컬 수집기 다운로드 — GitHub Releases 에셋. 플랫폼 미감지 시 릴리스 페이지. */
+const COLLECTOR_DOWNLOADS = {
+  macos: "https://github.com/dokaeby/agentcenter/releases/download/collector-v0.1.0/agentcenter-collector-macos-universal",
+  windows: "https://github.com/dokaeby/agentcenter/releases/download/collector-v0.1.0/agentcenter-collector-windows-x86_64.exe",
+  page: "https://github.com/dokaeby/agentcenter/releases/tag/collector-v0.1.0",
+};
+
+function collectorDownloadUrl(): string {
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  const ua = `${nav.userAgentData?.platform ?? ""} ${navigator.platform ?? ""} ${navigator.userAgent}`;
+  if (/windows/i.test(ua)) return COLLECTOR_DOWNLOADS.windows;
+  // iOS는 데스크톱 수집기가 아니므로 릴리스 페이지로 안내
+  if (/iphone|ipad|ipod/i.test(ua)) return COLLECTOR_DOWNLOADS.page;
+  if (/mac/i.test(ua)) return COLLECTOR_DOWNLOADS.macos;
+  return COLLECTOR_DOWNLOADS.page;
+}
+
 interface HeaderProps {
   live: boolean;
   hours: number;
@@ -26,6 +43,13 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
 
   return <header className="topbar">
     <a className="brand" href="#"><LogoMark /><span>AgentCenter</span></a>
+    <a
+      className="header-chip install-btn"
+      href={collectorDownloadUrl()}
+      title={t("header.installHint")}
+    >
+      <Icon name="download" size={15} />{t("header.install")}
+    </a>
     <div className="office">{section}</div>
     <div className="topbar-right">
       <span className={`online-badge ${online ? "" : "offline"}`} role="status"><i />{healthLabel}</span>

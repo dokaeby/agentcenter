@@ -18,6 +18,7 @@ const paths = {
   robot: "M7 6h10l3 3v10H4V9l3-3Zm5 0V2m-9 9H1v5h2m18-5h2v5h-2M9 11v2m6-2v2",
   spark: "M12 2v20M2 12h20M5 5l14 14M19 5 5 19m7-15L8 20m12-12L4 16",
   infinity: "M12 12c-3-6-9-6-9 0s6 6 9 0 9-6 9 0-6 6-9 0Z",
+  download: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4m4-5 5 5 5-5M12 15V3",
 };
 
 export function Icon({ name, size = 22 }: { name: keyof typeof paths; size?: number }) {
