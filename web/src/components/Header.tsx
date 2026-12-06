@@ -88,6 +88,7 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
     {installTarget && (
       <Modal title={t("header.installTitle")} close={() => setInstallOpen(false)}>
         <p>{t("header.installBody")}</p>
+        <p><small>{t("header.installPlatforms")}</small></p>
         {installTarget.os && (
           <p><small>{t("header.installDetected", { os: installTarget.os })}</small></p>
         )}
