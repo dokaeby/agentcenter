@@ -111,6 +111,11 @@ class MigrationStoreMixin:
                 "change_operations",
                 {"merge_proposal_id": "TEXT NOT NULL DEFAULT ''"},
             )
+        if "device_enrollments" in tables:
+            # 디바이스 코드 승인 소비 시 생성한 connector_id를 행에 남긴다 —
+            # 응답 유실 후 같은 credential로 재폴링해 ids를 복구하는 근거.
+            # 신규 DB는 SCHEMA가 전체 컬럼을 만든다.
+            self._ensure_columns("device_enrollments", {"connector_id": "TEXT"})
 
     def _backfill_rollback_source_targets(self) -> None:
         """기존 복원 target 행의 result JSON에서 source_target_id를 새 컬럼으로

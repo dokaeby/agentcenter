@@ -19,7 +19,6 @@ Idempotency-Key를 요구하지 않고, 응답 원문을 idempotency_records에
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -33,24 +32,9 @@ from ...services.connectors import (
     list_install_keys,
     revoke_install_key,
 )
-from ...services.installer import asset_url, build_installer, validate_base_url
+from ...services.installer import build_installer, validate_base_url
 from ..deps import org_resource, principal_id, require_org
-
-
-def _parse_json_object(
-    request: Request, body: bytes, ctx: Any
-) -> tuple[dict[str, Any] | None, JSONResponse | None]:
-    try:
-        payload = json.loads(body.decode("utf-8") or "{}")
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return None, ctx.err(
-            422, "validation_failed", "request body must be a JSON object", request
-        )
-    if not isinstance(payload, dict):
-        return None, ctx.err(
-            422, "validation_failed", "request body must be a JSON object", request
-        )
-    return payload, None
+from ..json_body import parse_json_object as _parse_json_object
 
 
 def _optional_int(raw: Any, field: str) -> tuple[int | None, str | None]:
@@ -222,16 +206,12 @@ def register(app: FastAPI, ctx: Any) -> None:
 
     @app.post("/api/v1/collector/installer")
     async def collector_installer(request: Request) -> Any:
-        """원클릭 설치 스크립트 — 더블클릭/실행 시 enroll + 서비스 등록.
+        """원클릭 설치 스크립트 — 설치 키 없이 디바이스 코드 승인으로 등록.
 
-        body: {os: "macos"|"windows"|"linux", arch?: "x64"|"arm"} (operator+).
-        응답 본문이 곧 설치 스크립트이며, 그 안에 1일·3회 제한 설치 키가
-        포함된다. 평문 키는 이 응답 밖으로 나가지 않고 DB에는 해시만 남는다."""
-        store = request.app.state.store
-        scope, denied = require_org(request, ctx, store, min_role="operator")
-        if denied is not None:
-            return denied
-        assert scope is not None
+        body: {os: "macos"|"windows"|"linux", arch?: "x64"|"arm"}.
+        인증이 필요 없다 — 스크립트에는 서버 URL·에셋만 있고 비밀값이 없으며,
+        실제 조직 결합은 사용자가 브라우저에서 디바이스 코드를 승인할 때
+        일어난다(/api/v1/collector/device/verify)."""
         body = await request.body()
         payload, err = _parse_json_object(request, body, ctx)
         if err is not None:
@@ -254,34 +234,11 @@ def register(app: FastAPI, ctx: Any) -> None:
             str(getattr(settings, "public_base_url", "") or "")
             or str(request.base_url).rstrip("/")
         )
-        # 키 발급 전에 서버 URL·에셋을 검증한다 — 생성 실패 시 활성 키만 남는 것을 막는다.
         try:
             base_url = validate_base_url(base_url)
+            filename, media_type, script = build_installer(os_name, base_url, arch)
         except ValueError as exc:
             return ctx.err(422, "validation_failed", str(exc), request)
-        if asset_url(os_name, arch) is None:
-            return ctx.err(422, "validation_failed", "unsupported platform", request)
-        key, row = issue_install_key(
-            store,
-            scope.org_id,
-            label=f"installer:{os_name}",
-            created_by=principal_id(scope),
-            ttl_days=1,
-            max_uses=3,
-        )
-        try:
-            filename, media_type, script = build_installer(os_name, base_url, key, arch)
-        except ValueError as exc:
-            revoke_install_key(store, scope.org_id, str(row.get("id")))
-            return ctx.err(422, "validation_failed", str(exc), request)
-        ctx._audit(
-            request,
-            "collector_installer_generated",
-            organization_id=scope.org_id,
-            actor_type=scope.kind,
-            actor_id=principal_id(scope),
-            details={"os": os_name, "install_key_id": row.get("id")},
-        )
         return Response(
             content=script,
             media_type=media_type,

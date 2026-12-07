@@ -29,7 +29,7 @@ from typing import Any
 from ..ops import recovery_epoch as epoch_ctl
 from ..security import hash_token, new_api_key
 from ..store.db import Store
-from ..store.util import _now
+from ..store.util import _dt, _now
 
 ENROLLMENT_TTL_MINUTES = 10
 
@@ -331,3 +331,305 @@ def revoke_connector(
     store.revoke_connector(connector_id)
     updated = store.get_connector(connector_id)
     return updated if updated is not None else connector
+
+
+# ---------------------------------------------------------------------------
+# 디바이스 코드 등록 (device authorization grant)
+#
+# 설치 파일에 install key를 박지 않기 위한 흐름:
+#   1) 클라이언트(설치 스크립트)가 무인증 start → device_code(비밀, 폴링용)
+#      와 user_code(사람이 입력하는 8자리)를 받는다. DB에는 해시/표시값만.
+#   2) 운영자가 웹에서 user_code를 승인하면 요청자의 조직에 결합된다.
+#   3) 클라이언트가 device_code로 poll → 승인 전 202 pending, 승인 후
+#      머신/커넥터를 만들고 credential 평문을 1회 반환한다. 소비는 CAS로
+#      단일 tx에서 원자적이다.
+# ---------------------------------------------------------------------------
+
+DEVICE_CODE_TTL_SECONDS = 600
+DEVICE_POLL_INTERVAL_SECONDS = 5
+
+# 사람이 오독하지 않는 문자만 — 0/O·1/I 제외(32자).
+_USER_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+_USER_CODE_LEN = 8
+
+# 클라이언트 생성 credential — `ac_` + URL-safe 20~64자. 클라이언트가
+# 미리 만들어 두면 승인 응답 유실 후 같은 값으로 재폴링해 ids를 복구할
+# 수 있다(서버 생성 credential은 응답에만 존재).
+_CLIENT_CREDENTIAL_RE = re.compile(r"ac_[A-Za-z0-9_-]{20,64}")
+
+
+def is_client_credential(value: Any) -> bool:
+    """클라이언트 credential 형식 검사 — `ac_` + URL-safe 20~64자."""
+    return (
+        isinstance(value, str)
+        and _CLIENT_CREDENTIAL_RE.fullmatch(value) is not None
+    )
+
+
+class DeviceEnrollmentError(ValueError):
+    """디바이스 등록 흐름의 계약 오류 — 라우터가 status/code로 매핑한다."""
+
+    def __init__(self, code: str, message: str, status: int = 400) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status = status
+
+
+def _new_user_code() -> str:
+    raw = "".join(secrets.choice(_USER_CODE_ALPHABET) for _ in range(_USER_CODE_LEN))
+    return f"{raw[:4]}-{raw[4:]}"
+
+
+def normalize_user_code(raw: str) -> str:
+    """사용자 입력 코드 정규화 — 대소문자/하이픈/공백 무시.
+
+    형식이 8자가 아니면 ""를 반환해 조회 자체를 건너뛴다(쿼리 오라클 방지)."""
+    cleaned = "".join(ch for ch in str(raw or "").upper() if ch.isalnum())
+    if len(cleaned) != _USER_CODE_LEN:
+        return ""
+    return f"{cleaned[:4]}-{cleaned[4:]}"
+
+
+def _device_expired(row: Mapping[str, Any]) -> bool:
+    exp = _dt(row.get("expires_at"))
+    return exp is None or exp <= _now()
+
+
+def start_device_enrollment(
+    store: Store,
+    name: str,
+    os_name: str,
+    fingerprint: str = "",
+    *,
+    ttl_seconds: int = DEVICE_CODE_TTL_SECONDS,
+) -> dict[str, Any]:
+    """디바이스 코드 발급 — (device_code 평문, user_code, expires_at).
+
+    device_code는 이 반환값에만 존재하고 DB에는 SHA-256 해시만 남는다.
+    user_code UNIQUE 충돌 시 새 코드 쌍으로 재시도한다."""
+    for _ in range(8):
+        device_code = secrets.token_urlsafe(32)
+        user_code = _new_user_code()
+        try:
+            row = store.create_device_enrollment(
+                hash_token(device_code),
+                user_code,
+                name,
+                os_name,
+                fingerprint,
+                ttl_seconds=ttl_seconds,
+            )
+        except store._integrity_errors:
+            continue  # user_code/device_code 충돌 — 재시도
+        return {
+            "device_code": device_code,
+            "user_code": row["user_code"],
+            "expires_at": row["expires_at"],
+            "interval": DEVICE_POLL_INTERVAL_SECONDS,
+        }
+    raise RuntimeError("device enrollment code allocation failed")
+
+
+def get_device_enrollment(store: Store, user_code: str) -> dict[str, Any] | None:
+    """user_code → 운영자 확인용 상세. 만료된 pending/approved는 lazy expired."""
+    canonical = normalize_user_code(user_code)
+    if not canonical:
+        return None
+    row = store.get_device_enrollment_by_user_code(canonical)
+    if row is None:
+        return None
+    if row.get("status") in ("pending", "approved") and _device_expired(row):
+        store.expire_device_enrollment(str(row["id"]))
+        row = store.get_device_enrollment_by_user_code(canonical) or {
+            **row,
+            "status": "expired",
+        }
+    return {
+        "user_code": row["user_code"],
+        "machine_name": row.get("machine_name") or "",
+        "machine_os": row.get("machine_os") or "",
+        "status": row.get("status") or "pending",
+        "organization_id": str(row.get("organization_id") or ""),
+        "expires_at": row.get("expires_at"),
+        "requested_at": row.get("created_at"),
+    }
+
+
+def approve_device_enrollment(
+    store: Store, user_code: str, organization_id: str, approved_by: str
+) -> dict[str, Any]:
+    """user_code 승인 — 요청자 조직에 결합한다.
+
+    404(미존재) / 410(만료) / 409(pending 아님)을 DeviceEnrollmentError로
+    구분해 던진다."""
+    canonical = normalize_user_code(user_code)
+    row = store.get_device_enrollment_by_user_code(canonical) if canonical else None
+    if row is None:
+        raise DeviceEnrollmentError(
+            "not_found", "device enrollment not found", status=404
+        )
+    bound_org = str(row.get("organization_id") or "")
+    if bound_org and bound_org != str(organization_id or ""):
+        # 이미 다른 조직에 결합된 코드 — 존재 여부를 드러내지 않는다.
+        raise DeviceEnrollmentError(
+            "not_found", "device enrollment not found", status=404
+        )
+    if row.get("status") == "expired" or (
+        row.get("status") == "pending" and _device_expired(row)
+    ):
+        store.expire_device_enrollment(str(row["id"]))
+        raise DeviceEnrollmentError(
+            "expired", "device enrollment has expired", status=410
+        )
+    if row.get("status") != "pending":
+        raise DeviceEnrollmentError(
+            "conflict", "device enrollment is not pending", status=409
+        )
+    updated = store.approve_device_enrollment(
+        str(row["id"]), organization_id, approved_by
+    )
+    if updated is None:
+        # CAS 실패 — 동시 승인/만료 경합. 최신 상태로 원인을 구분한다.
+        fresh = store.get_device_enrollment_by_user_code(canonical)
+        if fresh is None:
+            raise DeviceEnrollmentError(
+                "not_found", "device enrollment not found", status=404
+            )
+        fresh_org = str(fresh.get("organization_id") or "")
+        if fresh_org and fresh_org != str(organization_id or ""):
+            raise DeviceEnrollmentError(
+                "not_found", "device enrollment not found", status=404
+            )
+        if fresh.get("status") == "expired" or _device_expired(fresh):
+            raise DeviceEnrollmentError(
+                "expired", "device enrollment has expired", status=410
+            )
+        raise DeviceEnrollmentError(
+            "conflict", "device enrollment is not pending", status=409
+        )
+    return updated
+
+
+def _device_replay(
+    store: Store, row: Mapping[str, Any], credential_hash: str
+) -> dict[str, Any]:
+    """소비된 등록의 멱등 재폴링 — credential 해시가 일치할 때만 ids 반환.
+
+    응답 유실 복구 경로다. credential 원문은 다시 반환하지 않는다.
+    해시가 없거나 커넥터가 사라졌거나 일치하지 않으면 device_invalid."""
+    connector_id = str(row.get("connector_id") or "")
+    connector = store.get_connector(connector_id) if connector_id else None
+    stored_hash = str((connector or {}).get("credential_hash") or "")
+    if (
+        connector is None
+        or not credential_hash
+        or not stored_hash
+        or not secrets.compare_digest(stored_hash, credential_hash)
+    ):
+        raise DeviceEnrollmentError(
+            "device_invalid", "device code is invalid, expired, or already used"
+        )
+    return {
+        "status": "approved",
+        "enrollment_id": str(row["id"]),
+        "organization_id": str(connector.get("organization_id") or ""),
+        "connector_id": connector_id,
+        "machine_id": str(connector.get("machine_id") or ""),
+        "credential": None,
+        "recovery_epoch": connector.get("recovery_epoch") or "",
+        "replayed": True,
+    }
+
+
+def poll_device_enrollment(
+    store: Store,
+    device_code: str,
+    *,
+    settings: Any = None,
+    credential: str | None = None,
+) -> dict[str, Any]:
+    """device_code 폴링 — pending 202, approved 200, 그 외 400.
+
+    반환: {"status": "pending"} 또는
+    {"status": "approved", "enrollment_id", "organization_id", "connector_id",
+     "machine_id", "credential", "recovery_epoch", "replayed"}.
+
+    credential은 클라이언트가 미리 생성한 `ac_` 토큰(선택). 제공되면 그
+    해시로 커넥터를 만들고 응답에서 credential을 다시 돌려주지 않는다 —
+    소비 후 재폴링 시 같은 값의 해시가 일치해야 ids를 복구할 수 있다.
+    미제공 시 서버가 생성해 이 응답에 1회만 담는다.
+
+    승인 전이 아니거나 만료된 코드는 DeviceEnrollmentError
+    ("device_invalid", 400) — 미존재와 무효를 구분하지 않는다(오라클 방지).
+    이미 소비된 코드는 row.connector_id로 커넥터를 찾아 credential 해시가
+    일치할 때만 200을 재생한다(멱등 재폴링).
+    머신 생성·커넥터 생성·상태 전이는 하나의 tx다 — 실패 시 롤백되어
+    코드가 소비되지 않는다."""
+    if not device_code:
+        raise DeviceEnrollmentError(
+            "device_invalid", "device code is invalid, expired, or already used"
+        )
+    if credential is not None and not is_client_credential(credential):
+        raise DeviceEnrollmentError(
+            "device_invalid", "device code is invalid, expired, or already used"
+        )
+    device_hash = hash_token(device_code)
+    credential_hash = hash_token(credential) if credential is not None else ""
+    with store.tx(immediate=True):
+        row = store.get_device_enrollment_by_device_code(device_hash)
+        if row is not None:
+            status = row.get("status")
+            if status == "consumed":
+                # 응답 유실 복구 — 만료 시각과 무관하게 credential 소지가
+                # 증명되면 같은 ids를 돌려준다(쓰기 없음).
+                return _device_replay(store, row, credential_hash)
+            if status == "pending" and not _device_expired(row):
+                return {"status": "pending"}
+            if status == "approved" and not _device_expired(row):
+                organization_id = str(row.get("organization_id") or "")
+                if organization_id:
+                    machine = _create_self_enrolled_machine(
+                        store,
+                        organization_id,
+                        str(row.get("machine_name") or ""),
+                        str(row.get("machine_os") or ""),
+                        str(row.get("fingerprint") or ""),
+                    )
+                    machine_id = str(machine["id"])
+                    credential_plain: str | None
+                    if credential is not None:
+                        credential_plain = None
+                    else:
+                        credential_plain, _prefix, credential_hash = new_api_key()
+                    connector = store.create_connector(
+                        organization_id,
+                        machine_id,
+                        credential_hash,
+                        recovery_epoch=str(epoch_ctl.current_epoch(settings) or 1),
+                    )
+                    if not store.consume_device_enrollment(
+                        str(row["id"]), str(connector["id"])
+                    ):
+                        # 경합 — 다른 폴링이 먼저 소비했다. 롤백으로 방금
+                        # 만든 머신/커넥터도 취소된다.
+                        raise DeviceEnrollmentError(
+                            "device_invalid",
+                            "device code is invalid, expired, or already used",
+                        )
+                    return {
+                        "status": "approved",
+                        "enrollment_id": str(row["id"]),
+                        "organization_id": organization_id,
+                        "connector_id": str(connector["id"]),
+                        "machine_id": machine_id,
+                        "credential": credential_plain,
+                        "recovery_epoch": connector.get("recovery_epoch") or "",
+                        "replayed": False,
+                    }
+            # 만료 전이는 이 tx에서 커밋돼야 다음 조회에 반영된다 —
+            # 여기서 예외를 던지면 롤백되므로 아래에서 던진다.
+            store.expire_device_enrollment(str(row["id"]))
+    raise DeviceEnrollmentError(
+        "device_invalid", "device code is invalid, expired, or already used"
+    )

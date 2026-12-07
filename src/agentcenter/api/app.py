@@ -252,6 +252,11 @@ def create_app(
                     "/api/v1/auth/",
                     # 커넥터 등록 — 일회용 등록 토큰이 곧 인증 수단
                     "/api/v1/connectors/enroll",
+                    # 디바이스 코드 등록 — 코드 자체가 인증 수단
+                    "/api/v1/collector/device/start",
+                    "/api/v1/collector/device/token",
+                    # 설치 스크립트 — 비밀값이 없고 등록은 디바이스 승인으로
+                    "/api/v1/collector/installer",
                 )
             )
         ):
@@ -363,6 +368,7 @@ def create_app(
     from .routers import conflicts as _r_conflicts
     from .routers import connectors as _r_connectors
     from .routers import core as _r_core
+    from .routers import device_enroll as _r_device_enroll
     from .routers import enrollments as _r_enrollments
     from .routers import inventory as _r_inventory
     from .routers import jobs as _r_jobs
@@ -383,6 +389,7 @@ def create_app(
     _r_machines.register(app, ctx)
     _r_enrollments.register(app, ctx)
     _r_connectors.register(app, ctx)
+    _r_device_enroll.register(app, ctx)
     _r_jobs.register(app, ctx)
     # spec 002 도메인 라우터 — 현재 register()는 라우트를 추가하지 않는
     # 골격이며, 스토리 단계(US1~US5)에서 순차적으로 채운다.
