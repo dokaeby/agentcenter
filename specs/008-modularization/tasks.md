@@ -17,7 +17,7 @@
 
 ## Phase 4 — v2 정적 대시보드 모듈화
 - [x] 4A. `v2/app.js`(291줄) → `js/{app,api,constants,format,render}.js` ES module 분리, DOM 출력·401/부분실패·15초 폴링 동작 동일 검증
-- [ ] 4B. `v2/collector` JSONL 파서 공통화 + ac-daemon 루프 분리 (승인 후)
+- [x] 4B. `ac-daemon/lib.rs`(935줄) → `lib.rs`+`ticks.rs`+`batch.rs`+`health.rs`+`skills.rs` 분리, workspace 테스트·clippy·fmt·실수집기 로그 검증
 
 ## Phase 3 — 경계 강제 + 마무리
 - [x] 3A. import-linter(또는 아키텍처 테스트)로 계층 방향 강제
