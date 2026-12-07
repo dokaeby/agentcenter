@@ -20,7 +20,13 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse
 
-from ...security import OAUTH_STATE_COOKIE, SESSION_COOKIE, email_allowed, hash_token
+from ...security import (
+    OAUTH_STATE_COOKIE,
+    SESSION_COOKIE,
+    allowed_emails,
+    email_allowed,
+    hash_token,
+)
 from ...services import oidc as oidc_svc
 from ...store.db import Store
 
@@ -35,6 +41,13 @@ OAUTH_NEXT_COOKIE = "agentcenter_oidc_next"
 def _safe_login_next(raw: Any) -> str:
     value = str(raw or "")
     return value if _LOGIN_NEXT_RE.fullmatch(value) else ""
+
+
+def _allowlist_denied(check_email: str) -> bool:
+    """허용 목록이 설정됐는데 검사할 이메일이 없으면 거부한다.
+
+    이메일 없는 OIDC 주체가 조직·멤버십을 JIT 생성하는 부작용을 막는다."""
+    return bool(allowed_emails()) and not check_email
 
 
 def _login_email(claims: Mapping[str, Any], stored_email: str) -> tuple[str, str]:
@@ -72,7 +85,12 @@ def register(app: FastAPI, ctx: Any) -> None:
         세부 사유·내부 정보는 URL에 넣지 않는다(사용자에게는 일반 코드만)."""
         web_url = str(getattr(_settings(request), "web_url", "") or "/app/")
         sep = "&" if "?" in web_url else "?"
-        return RedirectResponse(f"{web_url}{sep}auth_error={reason}", status_code=302)
+        next_path = _safe_login_next(request.cookies.get(OAUTH_NEXT_COOKIE, ""))
+        # 쿠키를 여기서 지우지 않는다 — 겹친 다른 로그인 시도가 방금 설정한
+        # next를 지워 성공 콜백이 기기 화면으로 돌아가지 못할 수 있다.
+        return RedirectResponse(
+            f"{web_url}{sep}auth_error={reason}{next_path}", status_code=302
+        )
 
     @app.get("/api/v1/auth/oidc/login")
     def auth_oidc_login(request: Request) -> Any:
@@ -143,7 +161,7 @@ def register(app: FastAPI, ctx: Any) -> None:
         expected = request.cookies.get(OAUTH_STATE_COOKIE, "")
         if not state or not expected or not hmac.compare_digest(state, expected):
             logger.warning("oidc oauth state mismatch")
-            return ctx.err(400, "bad_state", "OAuth state가 일치하지 않습니다", request)
+            return _back(request, "bad_state")
         cfg = oidc_svc.oidc_config()
         if cfg is None:
             return ctx.err(501, "not_configured", "OIDC 로그인이 설정되지 않았습니다", request)
@@ -196,21 +214,26 @@ def register(app: FastAPI, ctx: Any) -> None:
                 if not email_allowed(email):
                     logger.warning("oidc login denied (not allowed): %s", email)
                     return _back(request, "email_not_allowed")
+            elif _allowlist_denied(""):
+                logger.warning("oidc login denied: allowlist configured but no email")
+                return _back(request, "email_not_allowed")
             user = store.upsert_oidc_user(issuer, sub, display_name=name, email=email)
             # 멤버십이 하나도 없으면 개인 조직을 만들어 operator로 둔다 —
             # 07_DB §3 memberships가 유일한 조직 진입 경로다.
             if not store.list_user_memberships(str(user["id"])):
                 org_name = name or email or "Personal"
-                org = store.create_organization(org_name)
-                store.ensure_membership(str(org["id"]), str(user["id"]), role="operator")
-                ctx._audit(
-                    request,
-                    "org_personal_created",
-                    organization_id=str(org["id"]),
-                    actor_type="user",
-                    actor_id=str(user["id"]),
-                    details={"via": "oidc_jit"},
+                org = store.create_personal_org_if_absent(
+                    str(user["id"]), org_name, role="operator"
                 )
+                if org is not None:
+                    ctx._audit(
+                        request,
+                        "org_personal_created",
+                        organization_id=str(org["id"]),
+                        actor_type="user",
+                        actor_id=str(user["id"]),
+                        details={"via": "oidc_jit"},
+                    )
             ctx._audit(
                 request,
                 "auth_signup_oidc",
@@ -224,6 +247,9 @@ def register(app: FastAPI, ctx: Any) -> None:
             # 차단된 도메인의 기존 연결 계정이 로그인되는 것을 막는다.
             # 미검증 이메일 클레임은 신뢰하지 않는다(신규 가입과 동일 기준).
             check_email, store_email = _login_email(claims, str(user.get("email") or ""))
+            if _allowlist_denied(check_email):
+                logger.warning("oidc login denied: allowlist configured but no email")
+                return _back(request, "email_not_allowed")
             if check_email and not email_allowed(check_email):
                 logger.warning("oidc login denied (not allowed): %s", check_email)
                 return _back(request, "email_not_allowed")

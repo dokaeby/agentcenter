@@ -2,7 +2,17 @@
 
 from __future__ import annotations
 
-from agentcenter.api.routers.auth import _login_email, _safe_login_next
+from agentcenter.api.routers.auth import (
+    _allowlist_denied,
+    _login_email,
+    _safe_login_next,
+)
+
+
+def test_allowlist_requires_an_email(monkeypatch) -> None:
+    monkeypatch.setenv("AGENTCENTER_ALLOWED_EMAILS", "ops@example.com")
+    assert _allowlist_denied("")
+    assert not _allowlist_denied("ops@example.com")
 
 
 def test_unverified_email_is_not_trusted_for_existing_user() -> None:

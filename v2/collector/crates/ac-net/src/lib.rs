@@ -215,33 +215,30 @@ pub fn backoff(attempt: u32) -> Duration {
     Duration::from_millis(1000u64 << attempt.min(3))
 }
 
-fn is_loopback_host(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost") || matches!(host, "127.0.0.1" | "::1")
-}
-
 /// 수집기 credential이 평문으로 흐르지 않도록 loopback 외에는 HTTPS만 허용한다.
+/// reqwest와 같은 WHATWG URL 파서로 검사해 백슬래시·userinfo 같은
+/// authority 표기 차이로 검증과 실제 접속 대상이 달라지지 않게 한다.
 fn validate_base(base: &str) -> Result<()> {
-    let (scheme, rest) = base
-        .split_once("://")
-        .ok_or_else(|| NetError::Config("base url must include a scheme".into()))?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host_port = authority.rsplit('@').next().unwrap_or(authority);
-    let host = if let Some(rest) = host_port.strip_prefix('[') {
-        rest.split(']').next().unwrap_or("")
-    } else {
-        host_port.split(':').next().unwrap_or("")
-    };
-    if host.is_empty() {
-        return Err(NetError::Config("base url has no host".into()));
+    let parsed =
+        url::Url::parse(base).map_err(|e| NetError::Config(format!("base url is invalid: {e}")))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(NetError::Config(
+            "base url must not contain credentials".into(),
+        ));
     }
-    if scheme.eq_ignore_ascii_case("https")
-        || (scheme.eq_ignore_ascii_case("http") && is_loopback_host(host))
-    {
-        Ok(())
-    } else {
-        Err(NetError::Config(
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" => match parsed.host() {
+            Some(url::Host::Domain(host)) if host.eq_ignore_ascii_case("localhost") => Ok(()),
+            Some(url::Host::Ipv4(ip)) if ip.is_loopback() => Ok(()),
+            Some(url::Host::Ipv6(ip)) if ip.is_loopback() => Ok(()),
+            _ => Err(NetError::Config(
+                "base url must use https (http is allowed only for loopback)".into(),
+            )),
+        },
+        _ => Err(NetError::Config(
             "base url must use https (http is allowed only for loopback)".into(),
-        ))
+        )),
     }
 }
 
@@ -418,23 +415,27 @@ impl ApiClient {
     ) -> Result<Value> {
         let url = format!("{}{}", self.base, path);
         let mut last: Option<NetError> = None;
+        // 재시도는 같은 키를 써야 서버가 첫 시도를 중복 처리하지 않는다.
+        let idempotency_key = uuid::Uuid::new_v4().to_string();
         for attempt in 0..MAX_ATTEMPTS {
             let mut request = self
                 .http
                 .request(method.clone(), &url)
                 .bearer_auth(&self.token)
-                .header("Idempotency-Key", uuid::Uuid::new_v4().to_string());
+                .header("Idempotency-Key", idempotency_key.as_str());
             if let Some(body) = body {
                 request = request.json(body);
             }
             match request.send().await {
                 Ok(resp) => {
                     let status = resp.status().as_u16();
-                    let bytes = read_limited(resp).await?;
+                    // 재시도 가능한 상태는 본문을 읽기 전에 재시도한다 —
+                    // 큰/깨진 오류 본문이 재시도 기회를 없애지 않게.
                     if retryable(status) && attempt + 1 < MAX_ATTEMPTS {
                         tokio::time::sleep(backoff(attempt)).await;
                         continue;
                     }
+                    let bytes = read_limited(resp).await?;
                     if !(200..300).contains(&status) {
                         return Err(NetError::Status(
                             status,
@@ -912,8 +913,55 @@ mod device_tests {
         assert!(ApiClient::new("HTTP://LOCALHOST:8000", "t", None).is_ok());
         assert!(ApiClient::new("http://[::1]:8000", "t", None).is_ok());
         assert!(ApiClient::new("http://agentcenter.example.com", "t", None).is_err());
+        assert!(ApiClient::new("http://evil.com\\@127.0.0.1/", "t", None).is_err());
+        assert!(ApiClient::new("https://user:secret@agentcenter.example.com", "t", None).is_err());
         assert!(ApiClient::new("ftp://agentcenter.example.com", "t", None).is_err());
         assert!(ApiClient::new("agentcenter.example.com", "t", None).is_err());
+    }
+
+    #[tokio::test]
+    async fn retry_keeps_idempotency_and_ignores_oversized_error_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut keys = Vec::new();
+            for attempt in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                let key = req
+                    .lines()
+                    .find_map(|line| line.strip_prefix("idempotency-key:"))
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                keys.push(key);
+                if attempt == 0 {
+                    let body = "x".repeat(MAX_RESPONSE_BYTES + 1);
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                } else {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                    );
+                }
+            }
+            let _ = tx.send(keys);
+        });
+        let client = ApiClient::new(&format!("http://{addr}"), "token", None).unwrap();
+        assert!(client.heartbeat().await.is_ok());
+        let keys = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(keys.len(), 2);
+        assert!(!keys[0].is_empty());
+        assert_eq!(keys[0], keys[1]);
     }
 
     #[tokio::test]

@@ -79,7 +79,9 @@ export function useDashboardMetrics(live: boolean, hours: number, enabled = true
     ? `/api/v1/events/stream?machine_id=${encodeURIComponent(machineId)}`
     : undefined;
   const stream = useEventStream(streamPath, {
-    enabled: enabled && live && Boolean(history.data) && !history.error,
+    // 이력 폴링 한 번 실패했다고 정상 SSE까지 끊지 않는다 — error는 polling이
+    // 회복할 때까지 data를 유지한다.
+    enabled: enabled && live && Boolean(history.data),
     initialCursor: history.data?.items?.[0]?.receive_cursor ?? 0,
   });
   const cutoff = Date.now() - hours * 3600000;

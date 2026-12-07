@@ -51,6 +51,35 @@ class IdentityStoreMixin:
         assert row is not None
         return row
 
+    def create_personal_org_if_absent(
+        self, user_id: str, name: str, role: str = "operator"
+    ) -> dict[str, Any] | None:
+        """사용자 첫 활성 멤버십이 없을 때만 개인 조직을 만든다.
+
+        SQLite는 BEGIN IMMEDIATE, PostgreSQL은 사용자 단위 advisory lock으로
+        같은 신원의 동시 최초 로그인 중복 생성을 막는다."""
+        oid = _new_id()
+        now = _iso(_now())
+        with self.tx(immediate=True) as c:
+            if self._pg:
+                c.execute("SELECT pg_advisory_xact_lock(hashtext(?))", (user_id,))
+            exists = c.execute(
+                "SELECT 1 FROM memberships WHERE user_id=? AND status='active' LIMIT 1",
+                (user_id,),
+            ).fetchone()
+            if exists is not None:
+                return None
+            c.execute(
+                "INSERT INTO organizations(id,name,status,created_at,updated_at) VALUES(?,?,?,?,?)",
+                (oid, name, "active", now, now),
+            )
+            c.execute(
+                "INSERT INTO memberships(organization_id,user_id,role,status,created_at,updated_at)"
+                " VALUES(?,?,?,?,?,?)",
+                (oid, user_id, role, "active", now, now),
+            )
+        return self.get_organization(oid)
+
     def get_organization(self, oid: str) -> dict[str, Any] | None:
         r = self._conn.execute("SELECT * FROM organizations WHERE id=?", (oid,)).fetchone()
         return self._org_json(r) if r else None

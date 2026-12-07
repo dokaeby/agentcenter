@@ -9,6 +9,8 @@ from .formatting import cost_usd_str, now_utc
 from .models import TokenUsage, _num
 from .pricing import PRICE_TABLE_KEY, load_price_table
 
+TOKEN_PAGE_SIZE = 50000
+
 
 def build_tokens_view(
     store: Any,
@@ -27,34 +29,51 @@ def build_tokens_view(
     # 읽으면 15~30일 전 사용량이 조용히 빠진다. 30일보다 긴 요청은 그만큼 읽는다.
     since = (now - timedelta(days=max(days, 30) - 1)).strftime("%Y-%m-%d")
     daily_since = (now - timedelta(days=days - 1)).strftime("%Y-%m-%d")
-    rows = store.list_token_daily(organization_id, since_day=since, limit=50000)
-
     # (day,source,model) 합산 — connector 무관 org 전체.
+    # 5만 행을 넘는 조직도 최신 행을 버리지 않도록 day/source/model 순서로
+    # 페이지를 이어 읽는다.
     agg: dict[tuple[str, str, str], dict[str, Any]] = {}
-    for r in rows:
-        key = (
-            str(r.get("day") or ""),
-            str(r.get("source") or ""),
-            str(r.get("model") or ""),
+    page_size = TOKEN_PAGE_SIZE
+    # 페이지 사이 삽입이 OFFSET을 밀어 중복 집계하지 않도록 마지막 키 뒤부터
+    # 이어 읽는다(키셋 페이지네이션).
+    after: tuple[str, str, str, str] | None = None
+    while True:
+        rows = store.list_token_daily(
+            organization_id, since_day=since, limit=page_size, after=after
         )
-        cur = agg.setdefault(
-            key,
-            {"tokens": 0, "cost": 0.0, "unpriced": 0, "priced": 0},
+        for r in rows:
+            key = (
+                str(r.get("day") or ""),
+                str(r.get("source") or ""),
+                str(r.get("model") or ""),
+            )
+            cur = agg.setdefault(
+                key,
+                {"tokens": 0, "cost": 0.0, "unpriced": 0, "priced": 0},
+            )
+            u = TokenUsage(
+                input=int(r.get("input_tokens") or 0),
+                output=int(r.get("output_tokens") or 0),
+                cache_read=int(r.get("cache_read_tokens") or 0),
+                cache_write=int(r.get("cache_write_tokens") or 0),
+                logged_cost=_num(r.get("logged_cost")),
+            )
+            cur["tokens"] += u.total
+            c = table.cost(u, key[2])
+            if c is None:
+                cur["unpriced"] += u.total
+            else:
+                cur["cost"] += c
+                cur["priced"] += 1
+        if len(rows) < page_size:
+            break
+        last = rows[-1]
+        after = (
+            str(last.get("day") or ""),
+            str(last.get("source") or ""),
+            str(last.get("model") or ""),
+            str(last.get("connector_id") or ""),
         )
-        u = TokenUsage(
-            input=int(r.get("input_tokens") or 0),
-            output=int(r.get("output_tokens") or 0),
-            cache_read=int(r.get("cache_read_tokens") or 0),
-            cache_write=int(r.get("cache_write_tokens") or 0),
-            logged_cost=_num(r.get("logged_cost")),
-        )
-        cur["tokens"] += u.total
-        c = table.cost(u, key[2])
-        if c is None:
-            cur["unpriced"] += u.total
-        else:
-            cur["cost"] += c
-            cur["priced"] += 1
 
     # 가격이 없어 unpriced로만 계산된 행은 "0"이 아니라 null — 웹 차트가
     # null을 제외하므로 미가격 토큰이 $0으로 과소 합산되지 않는다.

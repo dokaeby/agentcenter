@@ -64,3 +64,18 @@ def test_connector_in_suspended_org_is_rejected(tmp_path) -> None:
         assert scope is None
     finally:
         store.close()
+
+
+def test_personal_org_creation_is_idempotent(tmp_path) -> None:
+    store = Store(tmp_path / "scope.db")
+    try:
+        user = store.upsert_oidc_user("iss", "sub-personal")
+        first = store.create_personal_org_if_absent(user["id"], "Personal")
+        second = store.create_personal_org_if_absent(user["id"], "Personal")
+        assert first is not None
+        assert second is None
+        memberships = store.list_user_memberships(user["id"])
+        assert len(memberships) == 1
+        assert memberships[0]["role"] == "operator"
+    finally:
+        store.close()

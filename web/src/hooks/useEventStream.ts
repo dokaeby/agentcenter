@@ -42,7 +42,7 @@ export interface EventStreamState {
   error: string | null;
 }
 
-const MAX_EVENTS = 500;
+const MAX_EVENTS = 2000;
 const BASE_BACKOFF_MS = 1000;
 const MAX_BACKOFF_MS = 30000;
 
@@ -112,8 +112,8 @@ export function useEventStream(
       const filterQs = qs.toString();
       const collected: ObservabilityEvent[] = [];
       let before: string | null = null;
-      // 페이지 상한 10 × 200건 — 보존 기간 내 전체를 커버하지 못해도
-      // 최신 구간부터 메우고 나머지는 다음 410/재연결에서 이어 받는다.
+      // 페이지 상한 10 × 200건 = 화면 버퍼(2,000건)와 같은 범위.
+      // 그보다 오래된 갭은 화면에 담을 수 없으므로 최신 구간만 복원한다.
       for (let page = 0; page < 10; page++) {
         const params = new URLSearchParams({ limit: "200" });
         if (before) params.set("cursor", before);
