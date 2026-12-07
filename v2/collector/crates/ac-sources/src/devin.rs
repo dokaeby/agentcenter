@@ -6,6 +6,10 @@
 //!
 //! Devin 세션은 재개 가능 — 종결 상태를 emit하지 않고 running/waiting_input/idle만 쓴다.
 
+mod sqlite;
+mod steps;
+mod titles;
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -13,10 +17,13 @@ use std::time::UNIX_EPOCH;
 
 use ac_core::RunStatus;
 use chrono::{TimeZone, Utc};
-use rusqlite::{types::Value as SqlValue, Connection, OpenFlags};
 use serde_json::Value;
 
 use crate::claude::{redact_secrets, Snapshot};
+
+use sqlite::{read_sessions, read_subagent_heads, SessionRow};
+use steps::{devin_step_scan, transcript_enrich};
+use titles::subagent_titles;
 
 pub const DEVIN_PREFIX: &str = "devin-";
 pub const DEVIN_CLIENT: &str = "devin";
@@ -27,7 +34,6 @@ const SUBAGENT_BUSY_SECONDS: f64 = 180.0;
 const IDLE_SECONDS: f64 = 45.0;
 const MAX_TRANSCRIPT_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SESSIONS: usize = 50;
-const DECISION_TOOLS: [&str; 2] = ["ask_user_question", "request_user_input"];
 
 fn clip(text: &str, limit: usize) -> String {
     // Python _clip: redact → whitespace collapse → limit → trim.
@@ -71,285 +77,6 @@ fn base_status(m: f64, now: f64) -> RunStatus {
     } else {
         RunStatus::Idle
     }
-}
-
-fn is_decision_tool(name: &str) -> bool {
-    let leaf = name.rsplit('.').next().unwrap_or(name).to_lowercase();
-    DECISION_TOOLS.contains(&leaf.as_str())
-}
-
-fn usage_int(value: Option<&Value>) -> Option<i64> {
-    value.and_then(Value::as_i64).filter(|v| *v >= 0)
-}
-
-struct StepScan {
-    title: String,
-    doing: String,
-    pending_tool: String,
-    decision: bool,
-    model: String,
-    tokens_in: Option<i64>,
-    tokens_out: Option<i64>,
-    requests: Option<i64>,
-    tool_calls: Option<i64>,
-}
-
-/// ATIF steps → title/doing/model/토큰 집계. metrics는 step별 비누적이라 합산한다.
-fn devin_step_scan(steps: &[Value]) -> StepScan {
-    let (mut title, mut doing, mut pending_tool, mut model) =
-        (String::new(), String::new(), String::new(), String::new());
-    let (mut tin, mut tout, mut requests, mut tool_calls, mut saw_metrics) =
-        (0i64, 0i64, 0i64, 0i64, false);
-
-    for s in steps {
-        if !s.is_object() {
-            continue;
-        }
-        let src = s.get("source").and_then(Value::as_str).unwrap_or("");
-        let msg = s.get("message").and_then(Value::as_str).unwrap_or("");
-        if src == "user" && title.is_empty() {
-            title = clip(msg, 60);
-        }
-        if src != "agent" {
-            continue;
-        }
-        if let Some(mn) = s.get("model_name").and_then(Value::as_str) {
-            if !mn.is_empty() {
-                model = mn.to_string();
-            }
-        }
-        if let Some(mt) = s.get("metrics").and_then(Value::as_object) {
-            saw_metrics = true;
-            requests += 1;
-            tin += usage_int(mt.get("prompt_tokens")).unwrap_or(0);
-            tout += usage_int(mt.get("completion_tokens")).unwrap_or(0);
-        }
-        let calls = s.get("tool_calls").and_then(Value::as_array);
-        let observation = s.get("observation");
-        let has_result = observation.is_some_and(|o| {
-            !(o.is_null()
-                || o.as_str().is_some_and(|t| t.is_empty())
-                || o.as_object().is_some_and(|m| m.is_empty())
-                || o.as_array().is_some_and(|a| a.is_empty()))
-        });
-        if calls.is_some_and(|c| !c.is_empty()) && !has_result {
-            let fns: Vec<String> = calls
-                .unwrap()
-                .iter()
-                .filter_map(|c| {
-                    c.get("function_name")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                })
-                .collect();
-            pending_tool = fns
-                .iter()
-                .find(|f| is_decision_tool(f))
-                .cloned()
-                .or_else(|| fns.first().cloned())
-                .unwrap_or_else(|| "tool".into());
-        } else {
-            pending_tool.clear();
-        }
-        if let Some(calls) = calls {
-            tool_calls += calls.len() as i64;
-        }
-        let clipped = clip(msg, 80);
-        if !clipped.is_empty() {
-            doing = clipped;
-        }
-    }
-
-    StepScan {
-        title,
-        doing,
-        decision: is_decision_tool(&pending_tool),
-        pending_tool,
-        model,
-        tokens_in: saw_metrics.then_some(tin),
-        tokens_out: saw_metrics.then_some(tout),
-        requests: saw_metrics.then_some(requests),
-        tool_calls: (tool_calls > 0).then_some(tool_calls),
-    }
-}
-
-/// sessions.db 활성 세션의 transcript로 model/토큰/제목을 보강 (빈 필드만).
-fn transcript_enrich(path: &Path, snap: &mut Snapshot) {
-    let Ok(meta) = path.metadata() else { return };
-    if !path.is_file() || meta.len() > MAX_TRANSCRIPT_BYTES {
-        return;
-    }
-    let Ok(text) = fs::read_to_string(path) else {
-        return;
-    };
-    let Ok(data) = serde_json::from_str::<Value>(&text) else {
-        return;
-    };
-    let Some(steps) = data.get("steps").and_then(Value::as_array) else {
-        return;
-    };
-    let scan = devin_step_scan(steps);
-    if snap.tokens_in.is_none() && scan.tokens_in.is_some() {
-        snap.tokens_in = scan.tokens_in;
-        snap.tokens_out = scan.tokens_out;
-        snap.requests = scan.requests;
-    }
-    if snap.model.is_empty() && !scan.model.is_empty() {
-        snap.model = scan.model;
-    }
-    if snap.tool_calls.is_none() {
-        snap.tool_calls = scan.tool_calls;
-    }
-    if snap.title.is_empty() {
-        snap.title = scan.title;
-    }
-    if snap.doing.is_empty() {
-        snap.doing = scan.doing;
-    }
-}
-
-fn sql_f64(value: SqlValue) -> f64 {
-    match value {
-        SqlValue::Real(f) => f,
-        SqlValue::Integer(i) => i as f64,
-        SqlValue::Text(s) => s.parse::<f64>().unwrap_or(0.0),
-        _ => 0.0,
-    }
-}
-
-fn table_exists(conn: &Connection, table: &str) -> bool {
-    conn.query_row(
-        "select count(*) from sqlite_master where type='table' and name=?",
-        [table],
-        |row| row.get::<_, i64>(0),
-    )
-    .map(|n| n > 0)
-    .unwrap_or(false)
-}
-
-fn columns(conn: &Connection, table: &str) -> Vec<String> {
-    let mut stmt = match conn.prepare(&format!("PRAGMA table_info({table})")) {
-        Ok(s) => s,
-        Err(_) => return Vec::new(),
-    };
-    stmt.query_map([], |row| row.get::<_, String>(1))
-        .map(|rows| rows.flatten().collect())
-        .unwrap_or_default()
-}
-
-/// subagent_heads → session_id → {agent_id: title} (message_nodes spawn 결과 +
-/// tool_call_state.rawInput.title 조인). 테이블이 없는 구버전 DB는 빈 맵.
-fn subagent_titles(
-    conn: &Connection,
-    session_ids: &[String],
-) -> HashMap<String, HashMap<String, String>> {
-    let mut out: HashMap<String, HashMap<String, String>> = HashMap::new();
-    if session_ids.is_empty() || !table_exists(conn, "message_nodes") {
-        return out;
-    }
-    let sids: Vec<String> = {
-        let mut seen = std::collections::HashSet::new();
-        session_ids
-            .iter()
-            .filter(|s| seen.insert((*s).clone()))
-            .take(500)
-            .cloned()
-            .collect()
-    };
-    if sids.is_empty() {
-        return out;
-    }
-    let ph = sids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-    let sql = format!(
-        "SELECT session_id, chat_message FROM message_nodes \
-         WHERE session_id IN ({ph}) \
-         AND chat_message LIKE '%subagent started with agent_id=%' LIMIT 2000"
-    );
-    let mut stmt = match conn.prepare(&sql) {
-        Ok(s) => s,
-        Err(_) => return out,
-    };
-    let params: Vec<&dyn rusqlite::ToSql> =
-        sids.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
-    let rows = stmt.query_map(params.as_slice(), |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    });
-    let Ok(rows) = rows else { return out };
-
-    let agent_re = regex::Regex::new(r"subagent started with agent_id=([0-9a-f]{8})").unwrap();
-    let call_re = regex::Regex::new(r#""tool_call_id"\s*:\s*"(call_[^"]+)""#).unwrap();
-    let mut pending: Vec<(String, String, String)> = Vec::new(); // (sid, agent_id, call_id)
-    for row in rows.flatten() {
-        let (sid, msg) = row;
-        let (Some(a), Some(c)) = (agent_re.captures(&msg), call_re.captures(&msg)) else {
-            continue;
-        };
-        pending.push((
-            sid,
-            a.get(1).unwrap().as_str().to_string(),
-            c.get(1).unwrap().as_str().to_string(),
-        ));
-    }
-    if pending.is_empty() || !table_exists(conn, "tool_call_state") {
-        return out;
-    }
-    let pair_sids: Vec<String> = {
-        let mut seen = std::collections::HashSet::new();
-        pending
-            .iter()
-            .map(|(s, _, _)| s.clone())
-            .filter(|s| seen.insert(s.clone()))
-            .collect()
-    };
-    let call_ids: Vec<String> = {
-        let mut seen = std::collections::HashSet::new();
-        pending
-            .iter()
-            .map(|(_, _, c)| c.clone())
-            .filter(|c| seen.insert(c.clone()))
-            .collect()
-    };
-    let ph_s = pair_sids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-    let ph_c = call_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-    let sql = format!(
-        "SELECT session_id, tool_call_id, tool_call_json FROM tool_call_state \
-         WHERE session_id IN ({ph_s}) AND tool_call_id IN ({ph_c}) LIMIT 2000"
-    );
-    let mut params: Vec<&dyn rusqlite::ToSql> = Vec::new();
-    params.extend(pair_sids.iter().map(|s| s as &dyn rusqlite::ToSql));
-    params.extend(call_ids.iter().map(|c| c as &dyn rusqlite::ToSql));
-    let mut lookup: HashMap<(String, String), String> = HashMap::new();
-    if let Ok(mut stmt) = conn.prepare(&sql) {
-        if let Ok(rows) = stmt.query_map(params.as_slice(), |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        }) {
-            for row in rows.flatten() {
-                lookup.insert((row.0, row.1), row.2);
-            }
-        }
-    }
-    for (sid, agent_id, call_id) in pending {
-        let mut title = String::new();
-        if let Some(raw) = lookup.get(&(sid.clone(), call_id)) {
-            if let Ok(tj) = serde_json::from_str::<Value>(raw) {
-                if let Some(t) = tj
-                    .get("rawInput")
-                    .and_then(|r| r.get("title"))
-                    .and_then(Value::as_str)
-                {
-                    title = t.to_string();
-                }
-            }
-        }
-        out.entry(sid)
-            .or_default()
-            .insert(agent_id, clip(&title, 60));
-    }
-    out
 }
 
 /// root = `~/.local/share/devin/cli`. `now`는 epoch 초.
@@ -433,133 +160,95 @@ pub fn scan_devin(root: &Path, now: f64) -> Vec<Snapshot> {
     }
     let mut sub_heads: Vec<(String, String, f64)> = Vec::new(); // (sid, agent_id, upd)
     let mut titles: HashMap<String, HashMap<String, String>> = HashMap::new();
-    if db_path.is_file() {
-        if let Ok(conn) = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
-            if table_exists(&conn, "sessions") {
-                let cols = columns(&conn, "sessions");
-                let has_model = cols.iter().any(|c| c == "model");
-                let model_col = if has_model { "model" } else { "NULL" };
-                let sql = format!(
-                    "SELECT id, title, working_directory, last_activity_at, {model_col} \
-                     FROM sessions WHERE hidden = 0 \
-                     ORDER BY last_activity_at DESC LIMIT {MAX_SESSIONS}"
-                );
-                if let Ok(mut stmt) = conn.prepare(&sql) {
-                    if let Ok(rows) = stmt.query_map([], |row| {
-                        Ok((
-                            row.get::<_, Option<String>>(0)?,
-                            row.get::<_, Option<String>>(1)?,
-                            row.get::<_, Option<String>>(2)?,
-                            row.get::<_, SqlValue>(3)?,
-                            row.get::<_, Option<String>>(4)?,
-                        ))
-                    }) {
-                        for row in rows.flatten() {
-                            let (sid, title, wd, act_v, db_model) = row;
-                            let Some(sid) = sid.filter(|s| !s.is_empty()) else {
-                                continue;
-                            };
-                            let act = sql_f64(act_v);
-                            if act <= 0.0 || (now - act) > ENDED_SECONDS {
-                                continue;
-                            }
-                            let project = wd
-                                .as_deref()
-                                .filter(|w| !w.is_empty())
-                                .and_then(|w| Path::new(w).file_name())
-                                .and_then(|n| n.to_str())
-                                .unwrap_or("")
-                                .to_string();
-                            match by_key.get(&sid).copied() {
-                                Some(i) => {
-                                    let st = &mut states[i];
-                                    if st.project.is_empty() {
-                                        st.project = project;
-                                    }
-                                    if st.title.is_empty() {
-                                        if let Some(t) = title.as_deref() {
-                                            st.title = clip(t, 60);
-                                        }
-                                    }
-                                    if st.model.is_empty() {
-                                        if let Some(m) = db_model.as_deref() {
-                                            st.model = m.to_string();
-                                        }
-                                    }
-                                    // db 활동 시각이 transcript mtime보다 최신이면 recency를 끌어올린다.
-                                    if act > *mtimes.get(&sid).unwrap_or(&0.0) {
-                                        mtimes.insert(sid.clone(), act);
-                                        if st.status != RunStatus::WaitingInput {
-                                            st.status = base_status(act, now);
-                                        }
-                                        st.event_at = iso(act);
-                                    }
-                                    if st.tokens_in.is_none() || st.model.is_empty() {
-                                        transcript_enrich(&tdir.join(format!("{sid}.json")), st);
-                                    }
-                                }
-                                None => {
-                                    let mut st = Snapshot {
-                                        session_key: sid.clone(),
-                                        project,
-                                        title: title
-                                            .as_deref()
-                                            .map(|t| clip(t, 60))
-                                            .unwrap_or_default(),
-                                        status: base_status(act, now),
-                                        event_at: iso(act),
-                                        provider: Some(DEVIN_PROVIDER.into()),
-                                        path: db_path.clone(),
-                                        model: db_model.unwrap_or_default(),
-                                        ..Default::default()
-                                    };
-                                    transcript_enrich(&tdir.join(format!("{sid}.json")), &mut st);
-                                    by_key.insert(sid.clone(), states.len());
-                                    states.push(st);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if table_exists(&conn, "subagent_heads") {
-                if let Ok(mut stmt) =
-                    conn.prepare("SELECT session_id, agent_id, updated_at FROM subagent_heads")
-                {
-                    if let Ok(rows) = stmt.query_map([], |row| {
-                        Ok((
-                            row.get::<_, Option<String>>(0)?,
-                            row.get::<_, Option<String>>(1)?,
-                            row.get::<_, SqlValue>(2)?,
-                        ))
-                    }) {
-                        for row in rows.flatten() {
-                            let (sid, agent, upd) = row;
-                            let (Some(sid), Some(agent)) = (sid, agent) else {
-                                continue;
-                            };
-                            if sid.is_empty() || agent.is_empty() {
-                                continue;
-                            }
-                            let upd_f = sql_f64(upd);
-                            if upd_f <= 0.0 || (now - upd_f) > ENDED_SECONDS {
-                                continue;
-                            }
-                            sub_heads.push((sid, agent, upd_f));
-                        }
-                    }
-                }
-            }
-            let head_sids: Vec<String> = {
-                let mut seen = std::collections::HashSet::new();
-                sub_heads
-                    .iter()
-                    .map(|(s, _, _)| s.clone())
-                    .filter(|s| seen.insert(s.clone()))
-                    .collect()
+    if let Some(conn) = sqlite::open_readonly(&db_path) {
+        for row in read_sessions(&conn) {
+            let SessionRow {
+                id: sid,
+                title,
+                working_directory: wd,
+                last_activity_at: act,
+                model: db_model,
+            } = row;
+            let Some(sid) = sid.filter(|s| !s.is_empty()) else {
+                continue;
             };
-            titles = subagent_titles(&conn, &head_sids);
+            if act <= 0.0 || (now - act) > ENDED_SECONDS {
+                continue;
+            }
+            let project = wd
+                .as_deref()
+                .filter(|w| !w.is_empty())
+                .and_then(|w| Path::new(w).file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string();
+            match by_key.get(&sid).copied() {
+                Some(i) => {
+                    let st = &mut states[i];
+                    if st.project.is_empty() {
+                        st.project = project;
+                    }
+                    if st.title.is_empty() {
+                        if let Some(t) = title.as_deref() {
+                            st.title = clip(t, 60);
+                        }
+                    }
+                    if st.model.is_empty() {
+                        if let Some(m) = db_model.as_deref() {
+                            st.model = m.to_string();
+                        }
+                    }
+                    // db 활동 시각이 transcript mtime보다 최신이면 recency를 끌어올린다.
+                    if act > *mtimes.get(&sid).unwrap_or(&0.0) {
+                        mtimes.insert(sid.clone(), act);
+                        if st.status != RunStatus::WaitingInput {
+                            st.status = base_status(act, now);
+                        }
+                        st.event_at = iso(act);
+                    }
+                    if st.tokens_in.is_none() || st.model.is_empty() {
+                        transcript_enrich(&tdir.join(format!("{sid}.json")), st);
+                    }
+                }
+                None => {
+                    let mut st = Snapshot {
+                        session_key: sid.clone(),
+                        project,
+                        title: title.as_deref().map(|t| clip(t, 60)).unwrap_or_default(),
+                        status: base_status(act, now),
+                        event_at: iso(act),
+                        provider: Some(DEVIN_PROVIDER.into()),
+                        path: db_path.clone(),
+                        model: db_model.unwrap_or_default(),
+                        ..Default::default()
+                    };
+                    transcript_enrich(&tdir.join(format!("{sid}.json")), &mut st);
+                    by_key.insert(sid.clone(), states.len());
+                    states.push(st);
+                }
+            }
         }
+        for (sid, agent, upd) in read_subagent_heads(&conn, now, ENDED_SECONDS) {
+            let (Some(sid), Some(agent)) = (sid, agent) else {
+                continue;
+            };
+            if sid.is_empty() || agent.is_empty() {
+                continue;
+            }
+            if upd <= 0.0 || (now - upd) > ENDED_SECONDS {
+                continue;
+            }
+            sub_heads.push((sid, agent, upd));
+        }
+        let head_sids: Vec<String> = {
+            let mut seen = std::collections::HashSet::new();
+            sub_heads
+                .iter()
+                .map(|(s, _, _)| s.clone())
+                .filter(|s| seen.insert(s.clone()))
+                .collect()
+        };
+        titles = subagent_titles(&conn, &head_sids);
     }
 
     // subagent_heads — 백그라운드 서브에이전트를 가상 세션으로 노출하고,
@@ -632,6 +321,7 @@ pub fn scan_devin(root: &Path, now: f64) -> Vec<Snapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::Connection;
     use serde_json::json;
     use std::io::Write;
     use std::time::SystemTime;
@@ -740,53 +430,8 @@ mod tests {
         assert!(scan_devin(dir.path(), now()).is_empty());
     }
 
-    #[test]
-    fn step_scan_aggregates_metrics_and_pending_tool() {
-        let steps = json!([
-            {"source":"agent","metrics":{"prompt_tokens":3,"completion_tokens":1},
-             "message":"first","tool_calls":[{"function_name":"Bash"}]},
-            {"source":"agent","metrics":{"prompt_tokens":4,"completion_tokens":2},
-             "message":"second","observation":{"ok":true}},
-        ]);
-        let scan = devin_step_scan(steps.as_array().unwrap());
-        assert_eq!(scan.tokens_in, Some(7));
-        assert_eq!(scan.requests, Some(2));
-        assert_eq!(scan.tool_calls, Some(1));
-        assert_eq!(scan.doing, "second");
-        assert!(!scan.decision);
-    }
-
-    #[test]
-    fn is_decision_tool_matches_last_segment_case_insensitive() {
-        // Python: name.rsplit(".",1)[-1].lower() ∈ {ask_user_question, request_user_input}
-        assert!(is_decision_tool("mcp.ask_user_question"));
-        assert!(is_decision_tool("Request_User_Input"));
-        assert!(!is_decision_tool("bash"));
-        // camelCase/언더스코어 없는 이름은 Python과 마찬가지로 미매칭.
-        assert!(!is_decision_tool("AskUserQuestion"));
-    }
-
     /// 실제 devin CLI transcript에서 추출한 fixture — 스키마/필드명이 실데이터와 동일.
     const REAL_TRANSCRIPT: &str = include_str!("../tests/fixtures/devin_transcript_sample.json");
-
-    /// 실데이터 fixture의 step 스캔 — title/model/토큰 합계가 실측값과 일치해야 한다.
-    #[test]
-    fn real_transcript_fixture_step_scan_matches_observed_values() {
-        let data: Value = serde_json::from_str(REAL_TRANSCRIPT).unwrap();
-        let steps = data.get("steps").and_then(Value::as_array).unwrap();
-        let scan = devin_step_scan(steps);
-        assert_eq!(
-            scan.title,
-            "/docs/localcenter의 문서를 참고해서 잘 구현되었는지 적대적 리뷰해"
-        );
-        assert_eq!(scan.model, "swe-2-flash-medium");
-        assert_eq!(scan.tokens_in, Some(905771));
-        assert_eq!(scan.tokens_out, Some(6172));
-        assert_eq!(scan.requests, Some(5));
-        assert_eq!(scan.tool_calls, Some(8));
-        assert!(scan.doing.contains("ecc:blueprint"));
-        assert!(!scan.decision);
-    }
 
     /// fixture transcript + 실제 sessions.db 스키마를 조합해 live 세션으로 스캔.
     #[test]
