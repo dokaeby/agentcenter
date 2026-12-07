@@ -113,3 +113,4 @@ jobs:
               Get-Process agentcenter-collector -ErrorAction SilentlyContinue | Stop-Process -Force
               Stop-Process -Id $mock.Id -Force -ErrorAction SilentlyContinue
           }
+          exit 0
