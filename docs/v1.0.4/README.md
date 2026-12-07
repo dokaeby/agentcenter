@@ -21,7 +21,7 @@ devin 루트 + `devin/{steps,sqlite,titles}.rs`, `web/src/styles.css` → `style
 SkillDetail,InstallDialog,UploadDialog}.tsx`.
 
 배포 쪽은 **수집기 원클릭 설치 엔드포인트 `POST /api/v1/collector/installer`**
-(operator+, 1일·3회 설치 키 발급, 스크립트가 설치 성공·실패 시 자기 삭제)와
+(공개·비밀값 없음, `enroll --device` 디바이스 코드 승인, 스크립트 자기 삭제)와
 **collector 릴리스 v0.1.1/v0.1.2**(macOS universal/Windows x86_64/Linux x86_64·aarch64
 + SHA256SUMS, v0.1.3 게시), macOS launchd 재설치 경로 수정(legacy disabled 해제 →
 bootstrap 재시도 → running 확인, 실패 시 이전 plist 복원)이 반영됐다.
