@@ -14,7 +14,7 @@ import os
 import re
 
 # 릴리스 태그/에셋은 한 곳에서 관리 — 새 릴리스 시 env로 덮어쓸 수 있다.
-_RELEASE = os.environ.get("AGENTCENTER_COLLECTOR_RELEASE", "collector-v0.1.3")
+_RELEASE = os.environ.get("AGENTCENTER_COLLECTOR_RELEASE", "collector-v0.1.4")
 _ASSET_BASE = (
     f"https://github.com/dokaeby/agentcenter/releases/download/{_RELEASE}"
 )
