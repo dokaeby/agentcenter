@@ -5,10 +5,11 @@ use std::process::Command as ProcessCommand;
 #[cfg(target_os = "macos")]
 use std::process::Stdio;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use ac_config::{load_local, LocalConfig};
 use ac_daemon::Daemon;
-use ac_net::ApiClient;
+use ac_net::{ApiClient, DeviceTokenOutcome};
 use ac_platform::paths;
 use ac_platform::{Credential, CredentialStore};
 use anyhow::{bail, Context, Result};
@@ -30,12 +31,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum CliCommand {
-    /// Register this machine with a one-time enrollment token
+    /// Register this machine with a one-time enrollment token or a device code
     Enroll {
         #[arg(long)]
         url: String,
+        /// One-time enrollment token issued by the console
+        #[arg(long, conflicts_with = "device")]
+        token: Option<String>,
+        /// Approve in the browser instead of using a token
         #[arg(long)]
-        token: String,
+        device: bool,
         #[arg(long)]
         name: Option<String>,
     },
@@ -74,6 +79,33 @@ fn init_logging(config: &LocalConfig) {
     }
 }
 
+/// 자격증명을 저장하고 토큰 등록과 같은 형식으로 출력한다.
+fn save_credential(
+    connector_id: &str,
+    machine_id: &str,
+    organization_id: &str,
+    token: String,
+    recovery_epoch: String,
+) -> Result<()> {
+    let store = CredentialStore::new(paths::config_dir());
+    store.save(&Credential {
+        connector_id: connector_id.to_string(),
+        machine_id: machine_id.to_string(),
+        organization_id: organization_id.to_string(),
+        token,
+        recovery_epoch,
+    })?;
+    println!(
+        "enrolled machine_id={} connector_id={} organization_id={}",
+        machine_id, connector_id, organization_id
+    );
+    println!(
+        "credential saved to {}",
+        paths::config_dir().join("credential.json").display()
+    );
+    Ok(())
+}
+
 async fn enroll(url: &str, token: &str, name: &str, ca_file: &str) -> Result<()> {
     let response = ApiClient::enroll(
         url,
@@ -83,23 +115,72 @@ async fn enroll(url: &str, token: &str, name: &str, ca_file: &str) -> Result<()>
         Some(ca_file),
     )
     .await?;
-    let store = CredentialStore::new(paths::config_dir());
-    store.save(&Credential {
-        connector_id: response.connector_id.clone(),
-        machine_id: response.machine_id.clone(),
-        organization_id: response.organization_id.clone(),
-        token: response.credential,
-        recovery_epoch: response.recovery_epoch,
-    })?;
-    println!(
-        "enrolled machine_id={} connector_id={}",
-        response.machine_id, response.connector_id
-    );
-    println!(
-        "credential saved to {}",
-        paths::config_dir().join("credential.json").display()
-    );
-    Ok(())
+    save_credential(
+        &response.connector_id,
+        &response.machine_id,
+        &response.organization_id,
+        response.credential,
+        response.recovery_epoch,
+    )
+}
+
+/// `expires_at`(RFC 3339)을 로컬 마감 시각으로 바꾼다. 파싱 실패 시 계약 TTL(600초)로 보정.
+fn expiry_deadline(expires_at: &str) -> SystemTime {
+    ac_net::parse_rfc3339_epoch(expires_at)
+        .and_then(|secs| u64::try_from(secs).ok())
+        .and_then(|secs| SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(secs)))
+        .unwrap_or_else(|| SystemTime::now() + Duration::from_secs(600))
+}
+
+/// 서버가 자격증명을 돌려주면 그 값을, 생략하면(재전송/응답 유실 복구) 로컬 값을 쓴다.
+fn pick_credential(from_server: Option<String>, local: &str) -> String {
+    from_server.unwrap_or_else(|| local.to_string())
+}
+
+/// device-code 승인을 기다린 뒤 자격증명을 저장한다.
+async fn enroll_device(url: &str, name: &str, ca_file: &str) -> Result<()> {
+    // 서버가 해시를 저장하므로 응답이 유실돼도 같은 값으로 재시도할 수 있다.
+    let credential = ac_net::device_credential();
+    let start = ApiClient::device_start(
+        url,
+        name,
+        std::env::consts::OS,
+        ac_platform::machine_fingerprint(),
+        Some(ca_file),
+    )
+    .await?;
+    println!("to approve this device, open: {}", start.verification_uri);
+    println!("user code: {}", start.user_code);
+    let interval = ac_net::poll_interval(start.interval);
+    let deadline = expiry_deadline(&start.expires_at);
+    let mut failures = 0u32;
+    loop {
+        if SystemTime::now() >= deadline {
+            bail!("device authorization expired — run `enroll --device` again");
+        }
+        tokio::time::sleep(interval).await;
+        if SystemTime::now() >= deadline {
+            bail!("device authorization expired — run `enroll --device` again");
+        }
+        match ApiClient::device_token(url, &start.device_code, &credential, Some(ca_file)).await {
+            Ok(DeviceTokenOutcome::Pending) => failures = 0,
+            Ok(DeviceTokenOutcome::Approved(approved)) => {
+                return save_credential(
+                    &approved.connector_id,
+                    &approved.machine_id,
+                    &approved.organization_id,
+                    pick_credential(approved.credential, &credential),
+                    approved.recovery_epoch,
+                );
+            }
+            // 네트워크/5xx는 만료 시각까지 백오프로 재시도한다.
+            Err(err) if err.is_transient() => {
+                tokio::time::sleep(ac_net::backoff(failures)).await;
+                failures = failures.saturating_add(1);
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
 }
 
 async fn run(config: LocalConfig) -> Result<()> {
@@ -589,14 +670,19 @@ async fn main() -> Result<()> {
     init_logging(&config);
 
     match cli.command {
-        CliCommand::Enroll { url, token, name } => {
-            enroll(
-                &url,
-                &token,
-                &name.unwrap_or_else(hostname),
-                config.ca_file.as_str(),
-            )
-            .await
+        CliCommand::Enroll {
+            url,
+            token,
+            device,
+            name,
+        } => {
+            let name = name.unwrap_or_else(hostname);
+            match (token, device) {
+                (Some(token), false) => enroll(&url, &token, &name, config.ca_file.as_str()).await,
+                (None, true) => enroll_device(&url, &name, config.ca_file.as_str()).await,
+                (None, false) => bail!("either --token or --device is required"),
+                (Some(_), true) => bail!("--token and --device are mutually exclusive"),
+            }
         }
         CliCommand::Run => run(config).await,
         CliCommand::Status => status(&config),
@@ -627,5 +713,66 @@ mod tests {
     fn default_config_path_ends_with_collector_toml() {
         let cli = Cli::try_parse_from(["agentcenter-collector", "status"]).unwrap();
         assert!(config_path(&cli).ends_with("collector.toml"));
+    }
+
+    #[test]
+    fn enroll_accepts_device_without_token() {
+        let cli = Cli::try_parse_from([
+            "agentcenter-collector",
+            "enroll",
+            "--url",
+            "http://localhost:8000",
+            "--device",
+        ])
+        .unwrap();
+        match cli.command {
+            CliCommand::Enroll { token, device, .. } => {
+                assert!(device);
+                assert!(token.is_none());
+            }
+            _ => panic!("expected enroll"),
+        }
+    }
+
+    #[test]
+    fn enroll_token_and_device_conflict() {
+        assert!(Cli::try_parse_from([
+            "agentcenter-collector",
+            "enroll",
+            "--url",
+            "http://localhost:8000",
+            "--token",
+            "t",
+            "--device",
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn device_credential_prefers_server_value() {
+        assert_eq!(
+            pick_credential(Some("ac_server".into()), "ac_local"),
+            "ac_server"
+        );
+    }
+
+    #[test]
+    fn device_credential_falls_back_to_local_on_replay() {
+        assert_eq!(pick_credential(None, "ac_local"), "ac_local");
+    }
+
+    #[test]
+    fn expiry_deadline_parses_and_falls_back() {
+        assert_eq!(
+            expiry_deadline("1970-01-01T00:00:00Z"),
+            SystemTime::UNIX_EPOCH
+        );
+        let now = SystemTime::now();
+        let deadline = expiry_deadline("not-a-timestamp");
+        let delta = deadline
+            .duration_since(now)
+            .unwrap_or(Duration::from_secs(0))
+            .as_secs();
+        assert!((595..=605).contains(&delta));
     }
 }
