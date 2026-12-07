@@ -23,7 +23,7 @@ SkillDetail,InstallDialog,UploadDialog}.tsx`.
 배포 쪽은 **수집기 원클릭 설치 엔드포인트 `POST /api/v1/collector/installer`**
 (공개·비밀값 없음, `enroll --device` 디바이스 코드 승인, 스크립트 자기 삭제)와
 **collector 릴리스 v0.1.1/v0.1.2**(macOS universal/Windows x86_64/Linux x86_64·aarch64
-+ SHA256SUMS, v0.1.3 게시), macOS launchd 재설치 경로 수정(legacy disabled 해제 →
++ SHA256SUMS, v0.1.3·v0.1.4 게시), macOS launchd 재설치 경로 수정(legacy disabled 해제 →
 bootstrap 재시도 → running 확인, 실패 시 이전 plist 복원)이 반영됐다.
 화면은 대시보드 지표 패널 높이 186px·차트 박스 145px, 모델 범례 한 줄 ellipsis+title,
 3D 그래프 라벨 충돌 시 클램프/숨김, 측정 크기 기반 툴팁 클램프가 적용됐다.
