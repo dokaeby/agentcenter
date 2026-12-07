@@ -133,7 +133,7 @@ def _windows_script(base: str, asset: str, sha256: str) -> str:
         "(Get-FileHash -Algorithm SHA256 -LiteralPath '%PART%').Hash.ToLower()\"`) "
         'do set "HASH=%%H"\n'
     )
-    return f"""@echo off
+    body = f"""@echo off
 setlocal
 rem AgentCenter 수집기 — 더블클릭하면 서버 등록과 로그온 작업 등록까지 끝난다.
 set "BASE={base}"
@@ -164,6 +164,7 @@ echo 설치 실패 - 위 오류를 관리자에게 전달하세요.
 pause
 exit /b 1
 """
+    return body.replace("\n", "\r\n")
 
 
 def build_installer(
