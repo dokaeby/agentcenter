@@ -1,0 +1,227 @@
+import { useState } from "react";
+import { ApiError } from "../../../api/client";
+import { Modal } from "../../../components/common";
+import { t } from "../../../i18n";
+import {
+  createSkillOp,
+  getSkillOp,
+  type SkillItem,
+  type SkillOpRecord,
+} from "../api";
+import { fmtMtime, fmtSize, skillEnabled, skillTopic, topicLabel } from "../model";
+import { EnabledSwitch } from "./EnabledSwitch";
+
+/** op 폴링 — done/failed 또는 90초 타임아웃까지 ~3초 간격 조회. */
+async function pollSkillOp(opId: number | string): Promise<SkillOpRecord> {
+  const deadline = Date.now() + 90_000;
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 3000));
+    const op = await getSkillOp(opId);
+    if (op.status === "done" || op.status === "failed" || Date.now() > deadline) return op;
+  }
+}
+
+export function SkillDetail({ item, onOp, onNotice, onDeleted, onClose }: {
+  item: SkillItem;
+  /** op 큐잉 래퍼 — 목록 갱신+폴링 틱을 공통 처리한다. */
+  onOp: (op: Parameters<typeof createSkillOp>[0], payload: Record<string, unknown>) => Promise<SkillOpRecord | null>;
+  onNotice: (msg: string) => void;
+  onDeleted: () => void;
+  onClose: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [readState, setReadState] = useState<"idle" | "loading" | "failed">("idle");
+  const [loadedContent, setLoadedContent] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const content = editing ? draft : loadedContent;
+  const hasContent = typeof content === "string" && content.length > 0;
+
+  const opBase = { source_id: item.source_id, name: item.name, machine_id: item.machine_id };
+
+  const reportErr = (e: unknown) => {
+    onNotice(e instanceof ApiError ? `HTTP ${e.status}` : String(e));
+  };
+
+  const loadContent = async () => {
+    if (busy) return;
+    setBusy("read");
+    setReadState("loading");
+    try {
+      const op = await onOp("read_file", { ...opBase, path: "SKILL.md" });
+      if (op?.id != null) {
+        const done = await pollSkillOp(op.id);
+        if (done.status === "done" && done.result?.content != null) {
+          setLoadedContent(done.result.content);
+          setReadState("idle");
+        } else {
+          setReadState("failed");
+        }
+      } else {
+        setReadState("failed");
+      }
+    } catch {
+      setReadState("failed");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const toggle = async () => {
+    if (busy) return;
+    setBusy("toggle");
+    try {
+      const rec = await onOp("set_enabled", { ...opBase, enabled: !skillEnabled(item) });
+      if (rec) onNotice(t("skills.op.pending"));
+    } catch (e) {
+      reportErr(e);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const startEdit = () => {
+    setDraft(loadedContent ?? "");
+    setEditing(true);
+  };
+
+  const save = async () => {
+    if (busy) return;
+    setBusy("save");
+    try {
+      const rec = await onOp("write_file", { ...opBase, path: "SKILL.md", content: draft });
+      if (!rec) return;
+      setEditing(false);
+      onNotice(t("skills.op.pending"));
+    } catch (e) {
+      reportErr(e);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const doDelete = async () => {
+    if (busy) return;
+    setBusy("delete");
+    try {
+      const rec = await onOp("uninstall", opBase);
+      if (!rec) return;
+      onNotice(t("skills.delete.done"));
+      onDeleted();
+    } catch (e) {
+      reportErr(e);
+    } finally {
+      setBusy(null);
+      setConfirmDelete(false);
+    }
+  };
+
+  return (
+    <section className="panel skills-panel">
+      <header className="panel-head">
+        <h2>
+          <span className="skill-detail-name">{item.name}</span>
+          <span className="pill">{item.source_id}</span>
+          {!skillEnabled(item) && <span className="pill waiting">{t("skills.filterDisabled")}</span>}
+          {item.machine_name && <span className="pill">{item.machine_name}</span>}
+        </h2>
+        <EnabledSwitch
+          enabled={skillEnabled(item)}
+          disabled={busy === "toggle"}
+          onToggle={() => void toggle()}
+          label={skillEnabled(item) ? t("skills.detail.disable") : t("skills.detail.enable")}
+        />
+        <button type="button" onClick={onClose} aria-label={t("common.close")}>
+          ✕
+        </button>
+      </header>
+      <div className="panel-body">
+        <div className="skill-detail-meta">
+          <span className="pill">{topicLabel(skillTopic(item))}</span>
+          {item.version && <span className="pill">{t("skills.detail.version")} {item.version}</span>}
+          {item.file_count != null && <span className="pill">{t("skills.detail.files", { n: item.file_count })}</span>}
+          {item.size_bytes != null && <span className="pill">{t("skills.detail.size")} {fmtSize(item.size_bytes)}</span>}
+          {item.mtime && <span className="pill">{t("skills.detail.updated")} {fmtMtime(item.mtime)}</span>}
+          {(item.allowed_tools || []).length > 0 && (
+            <span className="pill">{t("skills.detail.allowedTools")}: {(item.allowed_tools || []).join(", ")}</span>
+          )}
+        </div>
+        {item.parse_error && (
+          <p className="notice" role="status">
+            {t("skills.detail.parseError")}: {item.parse_error}
+          </p>
+        )}
+        {item.description && <p className="skill-detail-desc">{item.description}</p>}
+
+        <div className="skill-detail-content-head">
+          <span className="skill-detail-label">{t("skills.detail.content")}</span>
+          {!editing && hasContent && (
+            <button className="panel-link" disabled={busy != null} onClick={startEdit}>
+              {t("skills.detail.edit")}
+            </button>
+          )}
+        </div>
+
+        {editing ? (
+          <div>
+            <textarea
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              rows={16}
+              className="skill-editor"
+            />
+            <div className="work-controls" style={{ justifyContent: "flex-end" }}>
+              <button disabled={busy != null} onClick={() => setEditing(false)}>
+                {t("skills.detail.cancel")}
+              </button>
+              <button disabled={busy != null} onClick={() => void save()}>
+                {busy === "save" ? t("skills.detail.saving") : t("skills.detail.save")}
+              </button>
+            </div>
+          </div>
+        ) : hasContent ? (
+          <pre className="skill-md-view">{content}</pre>
+        ) : (
+          <div className="skill-detail-empty">
+            <span className="empty">{t("skills.detail.noContent")}</span>
+            {readState === "idle" && item.has_skill_md !== false && (
+              <button disabled={busy != null} onClick={() => void loadContent()}>
+                {t("skills.detail.loadContent")}
+              </button>
+            )}
+            {readState === "loading" && <span className="empty">{t("skills.detail.loadingContent")}</span>}
+            {readState === "failed" && <span className="notice">{t("skills.detail.contentFail")}</span>}
+          </div>
+        )}
+
+        <div className="skill-detail-foot">
+          <button
+            className="skill-danger"
+            disabled={busy != null}
+            onClick={() => setConfirmDelete(true)}
+          >
+            {t("skills.detail.delete")}
+          </button>
+        </div>
+      </div>
+
+      {confirmDelete && (
+        <Modal title={t("skills.delete.title")} close={() => setConfirmDelete(false)}>
+          <p className="skill-delete-body">
+            {t("skills.delete.body", { name: item.name })}
+          </p>
+          <div className="work-controls" style={{ justifyContent: "flex-end" }}>
+            <button disabled={busy != null} onClick={() => setConfirmDelete(false)}>
+              {t("skills.delete.cancel")}
+            </button>
+            <button className="skill-danger" disabled={busy != null} onClick={() => void doDelete()}>
+              {t("skills.delete.confirm")}
+            </button>
+          </div>
+        </Modal>
+      )}
+    </section>
+  );
+}
