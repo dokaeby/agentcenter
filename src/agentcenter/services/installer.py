@@ -123,17 +123,15 @@ echo "==> 설치 완료. 관제센터 인프라 화면에서 새 머신을 확�
 
 
 def _windows_script(base: str, asset: str, sha256: str) -> str:
-    ps_line = (
-        'powershell -NoProfile -ExecutionPolicy Bypass -Command '
-        f"\"$ErrorActionPreference='Stop'; "
-        f"[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; "
-        f"$exe = Join-Path $env:LOCALAPPDATA 'agentcenter\\bin\\agentcenter-collector.exe'; "
-        f"$part = $exe + '.part'; "
-        f"New-Item -ItemType Directory -Force -Path (Split-Path $exe) | Out-Null; "
-        f"Invoke-WebRequest -UseBasicParsing -Uri '{asset}' -OutFile $part; "
-        f"$h=(Get-FileHash -Algorithm SHA256 -LiteralPath $part).Hash.ToLower(); "
-        f"if ($h -ne '{sha256}') {{ Remove-Item -LiteralPath $part -Force; exit 1 }}; "
-        f"Move-Item -LiteralPath $part -Destination $exe -Force\""
+    fallback = (
+        'if errorlevel 1 powershell -NoProfile -ExecutionPolicy Bypass -Command "'
+        "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; "
+        f"Invoke-WebRequest -UseBasicParsing -Uri '{asset}' -OutFile '%PART%'\"\n"
+    )
+    hash_line = (
+        'for /f "usebackq delims=" %%H in (`powershell -NoProfile -Command "'
+        "(Get-FileHash -Algorithm SHA256 -LiteralPath '%PART%').Hash.ToLower()\"`) "
+        'do set "HASH=%%H"\n'
     )
     return f"""@echo off
 setlocal
@@ -141,9 +139,13 @@ rem AgentCenter 수집기 — 더블클릭하면 서버 등록과 로그온 작�
 set "BASE={base}"
 set "DIR=%LOCALAPPDATA%\\agentcenter\\bin"
 set "EXE=%DIR%\\agentcenter-collector.exe"
+set "PART=%EXE%.part"
 if not exist "%DIR%" mkdir "%DIR%"
 echo ==^> 수집기 다운로드
-{ps_line}
+curl.exe -fsSL --retry 3 -o "%PART%" "{asset}"
+{fallback}if errorlevel 1 goto fail
+{hash_line}if /I not "%HASH%"=="{sha256}" goto fail
+move /Y "%PART%" "%EXE%" >nul
 if errorlevel 1 goto fail
 echo ==^> 관제센터 등록
 rem 디바이스 코드 승인 — 설치 키를 파일에 넣지 않는다.
