@@ -76,10 +76,11 @@ jobs:
               $text = Get-Content $installer -Raw
               $text = $text -replace 'set "BASE=[^"]+"', 'set "BASE=http://127.0.0.1:8765"'
               Set-Content -Path $installer -Value $text -NoNewline
+              Get-Content $installer | Select-Object -First 12 | Out-Host
 
               $psi = [System.Diagnostics.ProcessStartInfo]::new()
               $psi.FileName = "cmd.exe"
-              $psi.Arguments = "/d /c `"`"$installer`" < nul`""
+              $psi.Arguments = "/d /c call `"$installer`""
               $psi.UseShellExecute = $false
               $psi.RedirectStandardInput = $true
               $psi.RedirectStandardOutput = $true
