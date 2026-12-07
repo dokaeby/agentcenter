@@ -658,44 +658,49 @@ fn uninstall_service() -> Result<()> {
 
 #[cfg(windows)]
 fn install_service(_config: &LocalConfig, config_file: &Path) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+
     let exe = std::env::current_exe()?;
-    let action = format!(
-        "\"{}\" --config \"{}\" run",
+    let startup_dir = dirs::config_dir()
+        .context("no config dir")?
+        .join("Microsoft/Windows/Start Menu/Programs/Startup");
+    std::fs::create_dir_all(&startup_dir)?;
+    let path = startup_dir.join("AgentCenter Collector.cmd");
+    let line = format!(
+        "@echo off\r\n\"{}\" --config \"{}\" run\r\n",
         exe.display(),
         config_file.display()
     );
-    let status = ProcessCommand::new("schtasks")
-        .args([
-            "/Create",
-            "/SC",
-            "ONLOGON",
-            "/TN",
-            "AgentCenter Collector",
-            "/TR",
-            &action,
-            "/F",
-        ])
-        .status()?;
-    if !status.success() {
-        bail!("schtasks failed");
-    }
-    // ONLOGON 작업은 다음 로그온까지 실행되지 않는다 — 설치 직후 한 번 시작한다.
-    let run = ProcessCommand::new("schtasks")
-        .args(["/Run", "/TN", "AgentCenter Collector"])
-        .status();
-    if !matches!(run, Ok(status) if status.success()) {
+    std::fs::write(&path, line)?;
+    // 관리자 권한 없이 동작하도록 시작프로그램을 쓰고, 설치 직후에도 한 번 띄운다.
+    let cfg = config_file.display().to_string();
+    let started = ProcessCommand::new(&exe)
+        .args(["--config", cfg.as_str(), "run"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x0000_0008 | 0x0000_0200) // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        .spawn();
+    if started.is_err() {
         eprintln!("warning: could not start AgentCenter Collector; it will start at next logon");
     }
-    println!("installed scheduled task AgentCenter Collector");
+    println!("installed startup entry {}", path.display());
     Ok(())
 }
 
 #[cfg(windows)]
 fn uninstall_service() -> Result<()> {
+    if let Some(dir) = dirs::config_dir() {
+        let path = dir
+            .join("Microsoft/Windows/Start Menu/Programs/Startup")
+            .join("AgentCenter Collector.cmd");
+        if path.exists() {
+            std::fs::remove_file(&path)?;
+        }
+    }
     let _ = ProcessCommand::new("schtasks")
         .args(["/Delete", "/TN", "AgentCenter Collector", "/F"])
         .status();
-    println!("removed scheduled task AgentCenter Collector");
+    println!("removed startup entry AgentCenter Collector");
     Ok(())
 }
 

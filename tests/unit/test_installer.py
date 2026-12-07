@@ -54,7 +54,7 @@ def test_windows_and_linux_scripts() -> None:
     assert 'set "BASE=https://x.test"' in win_body
     assert 'enroll --url "%BASE%" --device' in win_body
     assert "acik_" not in win_body
-    assert "ca94112d9aafcb853680c6f049e422ee0e5ddf5bd619afe4a55330d1a26d5501" in win_body
+    assert "cc3b1ce0054e6a6d3f3e1b83121ce3e4fdb634713723382415efb19227034312" in win_body
     assert "SecurityProtocol" in win_body
     assert "curl.exe" in win_body and "certutil -hashfile" in win_body
     assert "set \"PART=%EXE%.part\"" in win_body and "move /Y" in win_body

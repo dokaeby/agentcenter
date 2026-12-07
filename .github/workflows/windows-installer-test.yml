@@ -98,13 +98,15 @@ jobs:
               $exe = Join-Path $env:LOCALAPPDATA "agentcenter\bin\agentcenter-collector.exe"
               if (-not (Test-Path $exe)) { throw "collector exe missing" }
               $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLower()
-              if ($hash -ne "ca94112d9aafcb853680c6f049e422ee0e5ddf5bd619afe4a55330d1a26d5501") {
+              if ($hash -ne "cc3b1ce0054e6a6d3f3e1b83121ce3e4fdb634713723382415efb19227034312") {
                   throw "unexpected collector hash: $hash"
               }
               & $exe --version
-              schtasks /Query /TN "AgentCenter Collector" | Out-Host
-              if ($LASTEXITCODE -ne 0) { throw "scheduled task not installed" }
+              $startup = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Startup\AgentCenter Collector.cmd"
+              if (-not (Test-Path $startup)) { throw "startup entry not installed" }
+              Get-Content $startup | Out-Host
           } finally {
+              Remove-Item (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Startup\AgentCenter Collector.cmd") -Force -ErrorAction SilentlyContinue
               schtasks /Delete /TN "AgentCenter Collector" /F 2>$null | Out-Null
               Get-Process agentcenter-collector -ErrorAction SilentlyContinue | Stop-Process -Force
               Stop-Process -Id $mock.Id -Force -ErrorAction SilentlyContinue
