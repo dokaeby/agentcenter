@@ -63,9 +63,7 @@ fn config_path(cli: &Cli) -> PathBuf {
 }
 
 fn hostname() -> String {
-    std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
-        .unwrap_or_else(|_| "unknown".into())
+    ac_platform::hostname()
 }
 
 fn init_logging(config: &LocalConfig) {

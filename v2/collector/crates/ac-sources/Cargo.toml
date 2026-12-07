@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 ac-core = { path = "../ac-core" }
+ac-platform = { path = "../ac-platform" }
 ac-state = { path = "../ac-state" }
 serde.workspace = true
 serde_json.workspace = true

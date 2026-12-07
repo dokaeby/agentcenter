@@ -534,34 +534,7 @@ pub fn project_basenames(infos: &[AgentProcessInfo]) -> Vec<String> {
 
 /// 짧은 호스트명 — 세션키에 안전한 문자만, 최대 128자.
 pub fn hostname() -> String {
-    let raw = std::env::var("HOSTNAME")
-        .ok()
-        .filter(|h| !h.is_empty())
-        .or_else(|| {
-            Command::new("hostname")
-                .output()
-                .ok()
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                .filter(|h| !h.is_empty())
-        })
-        .unwrap_or_default();
-    let name = raw.split('.').next().unwrap_or("");
-    let cleaned: String = name
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let cleaned = cleaned.chars().take(128).collect::<String>();
-    if cleaned.is_empty() {
-        "localhost".to_string()
-    } else {
-        cleaned
-    }
+    ac_platform::hostname_short()
 }
 
 /// AGENTCENTER_LOCAL_HOST_LABEL — 호스트 세션 제목용 사람용 라벨.
