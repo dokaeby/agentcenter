@@ -157,14 +157,14 @@ if errorlevel 1 goto fail
 echo ==^> 로그온 작업 등록
 "%EXE%" install-service
 if errorlevel 1 goto fail
-del "%~f0"
 echo ==^> 설치 완료. 관제센터 인프라 화면에서 새 머신을 확인하세요.
 pause
+del "%~f0" 2>nul
 exit /b 0
 :fail
-del "%~f0" 2>nul
 echo 설치 실패 - 위 오류를 관리자에게 전달하세요.
 pause
+del "%~f0" 2>nul
 exit /b 1
 """
     return body.replace("\n", "\r\n")
