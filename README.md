@@ -10,9 +10,9 @@ Devin·OpenCode의 실행 흐름, 스킬, 비용, 승인, 감사 이벤트를 �
 ![Rust](https://img.shields.io/badge/Rust-collector-000000?logo=rust&logoColor=white)
 ![SQLite | PostgreSQL](https://img.shields.io/badge/DB-SQLite%20%7C%20PostgreSQL-336791?logo=postgresql&logoColor=white)
 
-![관제 화면 예시](docs/mockups/render-관제센터3-1671x941.png)
+![토큰 사용량 화면](docs/screenshots/usage-dashboard.png)
 
-> 화면 예시는 `docs/관제센터3.png` 목업을 기준으로 한다.
+> 관제센터 토큰 사용량 대시보드 화면.
 
 - 백엔드: FastAPI + SQLite/PostgreSQL (`src/agentcenter`)
 - 프런트: React SPA 12개 뷰 (`web`)
