@@ -55,7 +55,7 @@ def test_windows_and_linux_scripts() -> None:
     assert 'enroll --url "%BASE%" --device' in win_body
     assert "acik_" not in win_body
     assert "Get-FileHash -Algorithm SHA256" in win_body
-    assert "9a51adef8f800962d1f2c34525937b8102eab6a53e5db029b3da40c61c3d3235" in win_body
+    assert "ca94112d9aafcb853680c6f049e422ee0e5ddf5bd619afe4a55330d1a26d5501" in win_body
     assert "$ErrorActionPreference='Stop'" in win_body
     assert "SecurityProtocol" in win_body
     assert "$exe + '.part'" in win_body and "Move-Item" in win_body
