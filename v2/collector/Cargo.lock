@@ -4,7 +4,7 @@ version = 3
 
 [[package]]
 name = "ac-config"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "chrono",
  "serde",
@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "ac-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "hex",
  "serde",
@@ -24,7 +24,7 @@ dependencies = [
 
 [[package]]
 name = "ac-daemon"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "ac-config",
  "ac-core",
@@ -43,7 +43,7 @@ dependencies = [
 
 [[package]]
 name = "ac-net"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "ac-config",
  "ac-core",
@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "ac-platform"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "dirs",
  "serde",
@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "ac-skills"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "chrono",
  "serde",
@@ -79,9 +79,10 @@ dependencies = [
 
 [[package]]
 name = "ac-sources"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "ac-core",
+ "ac-platform",
  "ac-state",
  "base64 0.22.1",
  "chrono",
@@ -96,7 +97,7 @@ dependencies = [
 
 [[package]]
 name = "ac-state"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "chrono",
  "fs2",
@@ -107,7 +108,7 @@ dependencies = [
 
 [[package]]
 name = "agentcenter-collector"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "ac-config",
  "ac-daemon",
