@@ -16,7 +16,7 @@
 - [x] 2E. api/routers/operations.py(892) → operations/{operations,actions,common} — `c899642`
 
 ## Phase 4 — v2 정적 대시보드 모듈화
-- [x] 4A. `v2/app.js`(291줄) → `js/{app,api,constants,format,render}.js` ES module 분리, DOM 출력·401/부분실패·15초 폴링 동작 동일 검증
+- [x] 4A. `v2/app.js`(291줄) → `js/{app,api,constants,format,render}.js` ES module 분리, DOM 출력·401/부분실패·15초 폴링 동작 동일 검증 — v1.0.4에서 React SPA로 흡수·제거(`/v2`→`/app/#infra` 307)
 - [x] 4B. `ac-daemon/lib.rs`(935줄) → `lib.rs`+`ticks.rs`+`batch.rs`+`health.rs`+`skills.rs` 분리, workspace 테스트·clippy·fmt·실수집기 로그 검증
 - [x] 4C-a. `services/usage_hud/service.py`(2151줄) → validation/ingest/providers/queries/views/tokens/prefs/snapshots/formatting + 42줄 facade, pytest 1366·ruff 통과
 - [x] 4C-b. `web/src/styles.css`(817줄) → `styles/*.css` 7개 partial + @import entrypoint, 빌드 CSS 42,071바이트 동일

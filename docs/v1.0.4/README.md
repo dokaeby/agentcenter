@@ -28,7 +28,7 @@ bootstrap 재시도 → running 확인, 실패 시 이전 plist 복원)이 반�
 화면은 대시보드 지표 패널 높이 186px·차트 박스 145px, 모델 범례 한 줄 ellipsis+title,
 3D 그래프 라벨 충돌 시 클램프/숨김, 측정 크기 기반 툴팁 클램프가 적용됐다.
 
-구현 근거는 `src/agentcenter/`, `connector/`, `v2/collector/`, `v2/*.html|js|css`,
+구현 근거는 `src/agentcenter/`, `connector/`, `v2/collector/`,
 `web/`, `deploy/`, `scripts/`, `tests/`와 `specs/001`~`011`의 spec·plan·tasks다.
 
 권장 순서는 기본기획서 → 시스템 상세설계서 → 개발 로드맵 → 기능별 상세설계서 → 상세기획서다.
@@ -84,7 +84,7 @@ API와 DB의 최종 사실은 현재 코드와 스키마가 우선한다.
 | 관측 | agents/runs/events/sessions/usage/SSE/ingest 라우터 | 구현완료 |
 | 로컬 수집기 | `connector/{devin,claude_code,codex,gemini,local_agent}_collector.py` + `collector_common.py` + `adapters/` + 통합 수집기 `pc_collector.py`/`pc_config.py`(spec 009) | 구현완료(필드 대조 UNVERIFIED), 쓰기 capability와 무관 |
 | Rust 수집기 (v2) | `v2/collector/` Cargo 워크스페이스 — `agentcenter-collector` 바이너리, ac-{config,core,net,platform,sources,state,skills,daemon} 크레이트 | 구현완료 — macOS 실환경 검증, Linux·Windows 실기 E2E 미검증 |
-| v2 대시보드 | `v2/index.html`+`js/{app,api,constants,format,render}.js`+`styles.css` — 빌드 없는 정적 ES module 구조 | 구현완료(프로덕션 서빙 확인) |
+| v2 대시보드 | v1.0.4에서 React SPA로 흡수·제거 — `/v2`는 `/app/#infra`로 307 | 제거 완료 |
 | 설치 키 | `install_keys` 테이블 + `/api/v1/install-keys` + enroll 폴백 + `/api/v1/collector/installer` 원클릭 스크립트 | 구현완료(프로덕션 키 발급·claim 실측) |
 | 파일럿 운영 | ops, deploy, scripts, runbook | 구현완료, 실환경 일부 미검증 |
 | Skill Radar | radar 수집·분석 API + `features/radar/` + worker 일일 자동 큐잉(06:00 KST) | 구현완료 |
@@ -119,9 +119,9 @@ API와 DB의 최종 사실은 현재 코드와 스키마가 우선한다.
 
 ## 7. 배포 현실과 갱신 규칙
 
-현행은 Coolify의 **단일 컨테이너** 배포다 — 루트 `Dockerfile`이 web+v2
-정적 자산 빌드와 Python 런타임을 만들고(`COPY v2 ./v2`, `v2/collector`는
-`.dockerignore`로 제외) bash supervisor가 `workers.daemon`+uvicorn을 함께
+현행은 Coolify의 **단일 컨테이너** 배포다 — 루트 `Dockerfile`이 web
+정적 자산 빌드와 Python 런타임을 만들고(v2 정적 UI는 제거되어 COPY하지 않으며
+`v2/collector`는 `.dockerignore`로 제외) bash supervisor가 `workers.daemon`+uvicorn을 함께
 띄운다(`wait -n`, SIGTERM 양방향 전파). Traefik이 프록시·TLS를 담당하고
 **GitHub webhook → Coolify 자동배포**가 동작한다(push → webhook 200 →
 이미지 빌드·컨테이너 교체 실측). 프로덕션 공개 경로는 Tailscale Funnel
