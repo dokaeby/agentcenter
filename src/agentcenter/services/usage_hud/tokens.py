@@ -1,0 +1,99 @@
+"""usage_hud tokens 뷰 — 일별 토큰/비용 집계와 today/week7/month30 요약."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import Any
+
+from .formatting import cost_usd_str, now_utc
+from .models import TokenUsage, _num
+from .pricing import PRICE_TABLE_KEY, load_price_table
+
+
+def build_tokens_view(
+    store: Any,
+    *,
+    organization_id: str,
+    days: int = 14,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """GET /usage/hud/tokens — 일별 토큰+비용 + today/week7/month30 요약."""
+    now = now or now_utc()
+    days = max(1, min(int(days or 14), 90))
+    # 가격표 갱신은 app.py의 백그라운드 poll loop이 담당 — 요청 경로에서
+    # 외부 fetch(최대 30s)를 하면 GitHub 장애 시 뷰어 요청이 전부 묶인다.
+    table = load_price_table(store)
+    since = (now - timedelta(days=days - 1)).strftime("%Y-%m-%d")
+    rows = store.list_token_daily(organization_id, since_day=since, limit=50000)
+
+    # (day,source,model) 합산 — connector 무관 org 전체.
+    agg: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for r in rows:
+        key = (
+            str(r.get("day") or ""),
+            str(r.get("source") or ""),
+            str(r.get("model") or ""),
+        )
+        cur = agg.setdefault(
+            key,
+            {"tokens": 0, "cost": 0.0, "unpriced": 0, "priced": 0},
+        )
+        u = TokenUsage(
+            input=int(r.get("input_tokens") or 0),
+            output=int(r.get("output_tokens") or 0),
+            cache_read=int(r.get("cache_read_tokens") or 0),
+            cache_write=int(r.get("cache_write_tokens") or 0),
+            logged_cost=_num(r.get("logged_cost")),
+        )
+        cur["tokens"] += u.total
+        c = table.cost(u, key[2])
+        if c is None:
+            cur["unpriced"] += u.total
+        else:
+            cur["cost"] += c
+            cur["priced"] += 1
+
+    # 가격이 없어 unpriced로만 계산된 행은 "0"이 아니라 null — 웹 차트가
+    # null을 제외하므로 미가격 토큰이 $0으로 과소 합산되지 않는다.
+    daily = [
+        {
+            "day": k[0],
+            "source": k[1],
+            "model": k[2],
+            "tokens": v["tokens"],
+            "cost_usd": cost_usd_str(v["cost"]) if v["priced"] or not v["unpriced"] else None,
+            "unpriced_tokens": v["unpriced"],
+        }
+        for k, v in sorted(agg.items())
+    ]
+
+    def bucket(n_days: int) -> dict[str, Any]:
+        cutoff = (now - timedelta(days=n_days - 1)).strftime("%Y-%m-%d")
+        today_key = now.strftime("%Y-%m-%d")
+        tokens = 0
+        cost = 0.0
+        unpriced = 0
+        priced = 0
+        for (day, _s, _m), v in agg.items():
+            if day < cutoff or day > today_key:
+                continue
+            tokens += v["tokens"]
+            cost += v["cost"]
+            unpriced += v["unpriced"]
+            priced += v["priced"]
+        return {
+            "tokens": tokens,
+            "cost_usd": cost_usd_str(cost) if priced or not unpriced else None,
+            "unpriced_tokens": unpriced,
+        }
+
+    price_row = store.get_price_table(PRICE_TABLE_KEY)
+    return {
+        "daily": daily,
+        "summary": {
+            "today": bucket(1),
+            "week7": bucket(7),
+            "month30": bucket(30),
+        },
+        "prices_fetched_at": (price_row or {}).get("fetched_at"),
+    }
