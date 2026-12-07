@@ -25,13 +25,19 @@
 .kpi-card {
   --accent: #04c9ec; display: grid; grid-template-columns: 42px minmax(0, 1fr);
   gap: 1px 8px; align-content: start; position: relative; min-height: 96px; height: auto; padding: 8px 15px;
+  border: 1px solid rgba(255, 255, 255, 0.08); /* color-mix 미지원 브라우저 폴백 */
   border: 1px solid color-mix(in srgb, var(--accent), transparent 22%); border-radius: 11px;
+  background: #040b11; /* color-mix 미지원 브라우저 폴백 */
   background: linear-gradient(150deg, color-mix(in srgb, var(--accent), #030d16 89%), #040b11 85%);
 }
 .kpi-card.blue { --accent: #099fff; }
 .kpi-card.purple { --accent: #ce7ff3; }
 .kpi-card.green { --accent: #00dd9c; }
-.kpi-card > svg:first-child { color: color-mix(in srgb, var(--accent), white 36%); filter: drop-shadow(0 0 7px var(--accent)); margin-top: 2px; }
+.kpi-card > svg:first-child {
+  color: var(--accent); /* color-mix 미지원 브라우저 폴백 */
+  color: color-mix(in srgb, var(--accent), white 36%);
+  filter: drop-shadow(0 0 7px var(--accent)); margin-top: 2px;
+}
 .kpi-label { font-size: 15px; color: #d1dce6; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .kpi-value { font-size: 28px; font-variant-numeric: tabular-nums; line-height: 1.15; min-width: 0; overflow-wrap: anywhere; }
 .kpi-card small { line-height: 1.3; }
