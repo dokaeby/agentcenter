@@ -3,6 +3,7 @@ import type { Agent } from "../api/metrics";
 import { hudApi } from "../features/usage/hud/api";
 import { MachineTag } from "../features/infra/MachineDirectory";
 import { labelMap, t } from "../i18n";
+import { fmtTime } from "./common";
 
 const labels: Record<string, string> = labelMap(
   ["running", "planning", "waiting", "idle", "online", "offline", "stale", "unregistered"] as const,
@@ -69,8 +70,17 @@ export default function AgentStatus({ agents }: { agents: Agent[] }) {
   return <div className="agent-list">
     {agents.length === 0 && <p className="empty">{t("agent.empty")}</p>}
     {agents.map((agent) => {
-      const name = agent.display_name || agent.client_name;
-      const model = agent.response_model || agent.model_label || t("agent.modelUnknown");
+      const host = agent.client_name === "local-agent";
+      const surface = agent.surface === "cli" || agent.surface?.endsWith("-cli") ? "CLI"
+        : ["desktop", "desktop-app", "app"].includes(agent.surface ?? "") ? t("agent.desktop")
+        : t("agent.surfaceUnknown");
+      const name = host ? t("agent.hostCollector")
+        : agent.client_name.startsWith("codex") ? `Codex · ${surface}`
+        : agent.display_name || agent.client_name;
+      const model = host ? t("agent.noModel")
+        : agent.last_observed_model ? t("agent.recentModel", {
+          model: agent.last_observed_model, time: fmtTime(agent.model_observed_at),
+        }) : agent.response_model || agent.model_label || t("agent.modelUnknown");
       const status = agent.connection_state === "online"
         && agent.reported_work_status
         && Object.prototype.hasOwnProperty.call(labels, agent.reported_work_status)

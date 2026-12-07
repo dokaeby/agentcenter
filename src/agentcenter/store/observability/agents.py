@@ -255,3 +255,18 @@ class AgentsMixin:
                 " WHERE id=?",
                 (client_version, now, installation_id),
             )
+
+    def latest_observed_model_for_agent(
+        self, organization_id: str, agent_id: str
+    ) -> dict[str, Any] | None:
+        """커넥터 에이전트의 가장 최근 관측(observed) 모델과 시각을 반환한다."""
+        row = self._conn.execute(
+            "SELECT r.response_model, r.last_observed_at FROM runs r"
+            " JOIN agent_sessions s ON s.id=r.session_id"
+            " WHERE r.organization_id=? AND s.organization_id=? AND s.agent_id=?"
+            " AND r.model_evidence='observed'"
+            " AND r.response_model IS NOT NULL AND r.response_model<>''"
+            " ORDER BY r.last_observed_at DESC, r.id DESC LIMIT 1",
+            (organization_id, organization_id, agent_id),
+        ).fetchone()
+        return dict(row) if row is not None else None

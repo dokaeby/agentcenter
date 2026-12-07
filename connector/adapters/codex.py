@@ -11,6 +11,8 @@ usage 키 필터, source_sequence/epoch, project_id)은 DevinAdapter와
 
 from __future__ import annotations
 
+from typing import Any
+
 from connector.adapters.devin import DevinAdapter
 
 
@@ -18,3 +20,10 @@ class CodexAdapter(DevinAdapter):
     """Codex CLI 모니터링 레코드 → 정규화 이벤트 봉투."""
 
     client_name = "codex"
+
+    def normalize(self, record: dict[str, Any]) -> dict[str, Any]:
+        event = super().normalize(record)
+        client_name = record.get("client_name")
+        if client_name in {"codex", "codex-desktop", "codex-unknown"}:
+            event["payload"]["client_name"] = client_name
+        return event

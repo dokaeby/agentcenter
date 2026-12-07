@@ -46,7 +46,18 @@ def _agent_view(
         stale_after_seconds=float(settings.conn_stale_after_seconds),
         offline_after_seconds=float(settings.conn_offline_after_seconds),
     )
-    return agents_svc.agent_response(agent, state)
+    view = agents_svc.agent_response(agent, state)
+    machine = store.get_machine(machine_id)
+    org_id = str(agent.get("organization_id") or "")
+    if machine and str(machine.get("organization_id") or "") == org_id:
+        view["machine_name"] = machine.get("name")
+        view["machine_os"] = machine.get("os")
+    model = None
+    if agent.get("registration_mode") == "connector":
+        model = store.latest_observed_model_for_agent(org_id, str(agent["id"]))
+    view["last_observed_model"] = model.get("response_model") if model else None
+    view["model_observed_at"] = model.get("last_observed_at") if model else None
+    return view
 
 
 def _event_view(row: dict[str, Any]) -> dict[str, Any]:

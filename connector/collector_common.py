@@ -253,6 +253,23 @@ def _has_tool_result(content: object) -> bool:
 
 
 @dataclass
+class TurnSnapshot:
+    """세션 내부 턴 1개 — run_id=turn_id의 run_state_changed emit용.
+
+    파일 기반 수집에서 세션은 재개 가능 단위이므로 턴 완료를 세션 상태로
+    표현할 수 없다. 턴을 별도 run으로 기록하기 위한 최소 스냅샷이다."""
+
+    turn_id: str
+    status: str = "running"  # running | completed | failed | cancelled
+    event_at: str = ""  # ISO timestamp
+    doing: str = ""
+    # 턴 누적 토큰 (원천 제공 시) — usage_reported(run_id=turn_id)용.
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+    tokens_cached: int | None = None
+
+
+@dataclass
 class SessionSnapshot:
     """스캔 1회 결과 — 세션 1개의 관측 스냅샷.
 
@@ -260,6 +277,7 @@ class SessionSnapshot:
     엔진이 attribute 접근만 하므로 어느 스냅샷 타입이든 호환된다."""
 
     session_key: str
+    turns: list[TurnSnapshot] = field(default_factory=list)
     title: str = ""
     status: str = "rest"  # working | decision | rest
     doing: str = ""
@@ -267,11 +285,15 @@ class SessionSnapshot:
     requested_model: str = ""  # 요청 모델 (선택 출처)
     tokens_in: int | None = None  # 누적 입력 토큰 (수집 불가 시 None)
     tokens_out: int | None = None
+    tokens_cached: int | None = None
     requests: int | None = None
     tool_calls: int | None = None
     event_at: str = ""  # ISO timestamp (파일 mtime/last_activity_at 기준)
     project: str = ""
     path: str = ""
+    client_name: str = ""
+    surface: str = ""
+    evidence: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -294,8 +316,20 @@ class SessionTrack:
     # 마지막으로 관측/emit된 누적값 — usage_reported 델타 계산 기준
     tokens_in: int | None = None
     tokens_out: int | None = None
+    tokens_cached: int | None = None
     requests: int | None = None
     tool_calls: int | None = None
+    # emit 완료된 턴 id — 턴 run의 중복 emit 방지(최근 500개만 유지)
+    turns_sent: list[str] = field(default_factory=list)
+    turn_status: dict[str, str] = field(default_factory=dict)
+    # 턴별 마지막 emit 누적 [in,out,cached] (-1=미관측) — usage 델타 기준
+    turn_usage: dict[str, list[int]] = field(default_factory=dict)
+    turn_seen_usage: dict[str, list[int]] = field(default_factory=dict)
+    # 세션 run에 emit된 미귀속 잔여 누적 — usage_reported 델타 기준.
+    # 세션 총량에서 관측된 턴 토큰 합을 뺀 값(스캔 창 밖 턴·집계 오차 흡수).
+    resid_in: int | None = None
+    resid_out: int | None = None
+    resid_cached: int | None = None
     # ended 이벤트 재구성용 마지막 스냅샷
     title: str = ""
     status: str = ""
@@ -303,6 +337,9 @@ class SessionTrack:
     project: str = ""
     model: str = ""
     requested_model: str = ""
+    client_name: str = ""
+    surface: str = ""
+    evidence: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -312,14 +349,29 @@ class SessionTrack:
             "ended": self.ended,
             "tokens_in": self.tokens_in,
             "tokens_out": self.tokens_out,
+            "tokens_cached": self.tokens_cached,
             "requests": self.requests,
             "tool_calls": self.tool_calls,
+            "turns_sent": self.turns_sent[-500:],
+            "turn_status": dict(list(self.turn_status.items())[-500:]),
+            "turn_usage": {
+                k: [int(x) for x in v[:3]]
+                for k, v in list(self.turn_usage.items())[-1000:]
+                if isinstance(v, list) and len(v) >= 3
+            },
+            "turn_seen_usage": dict(list(self.turn_seen_usage.items())[-1000:]),
+            "resid_in": self.resid_in,
+            "resid_out": self.resid_out,
+            "resid_cached": self.resid_cached,
             "title": self.title,
             "status": self.status,
             "doing": self.doing,
             "project": self.project,
             "model": self.model,
             "requested_model": self.requested_model,
+            "client_name": self.client_name,
+            "surface": self.surface,
+            "evidence": self.evidence,
         }
 
     @staticmethod
@@ -334,14 +386,49 @@ class SessionTrack:
             ended=bool(d.get("ended")),
             tokens_in=_i(d.get("tokens_in")),
             tokens_out=_i(d.get("tokens_out")),
+            tokens_cached=_i(d.get("tokens_cached")),
             requests=_i(d.get("requests")),
             tool_calls=_i(d.get("tool_calls")),
+            turns_sent=(
+                [str(x) for x in d["turns_sent"] if isinstance(x, str)][-500:]
+                if isinstance(d.get("turns_sent"), list)
+                else []
+            ),
+            turn_status=(
+                {str(k): str(v) for k, v in d["turn_status"].items()
+                 if isinstance(k, str) and isinstance(v, str)}
+                if isinstance(d.get("turn_status"), dict) else {}
+            ),
+            turn_usage=(
+                {
+                    str(k): [int(x) for x in v[:3]]
+                    for k, v in d["turn_usage"].items()
+                    if isinstance(v, list)
+                    and len(v) >= 3
+                    and all(isinstance(x, int) and not isinstance(x, bool) for x in v[:3])
+                }
+                if isinstance(d.get("turn_usage"), dict)
+                else {}
+            ),
+            turn_seen_usage=(
+                {str(k): [int(x) for x in v[:3]]
+                 for k, v in d["turn_seen_usage"].items()
+                 if isinstance(k, str) and isinstance(v, list) and len(v) >= 3
+                 and all(isinstance(x, int) and not isinstance(x, bool) for x in v[:3])}
+                if isinstance(d.get("turn_seen_usage"), dict) else {}
+            ),
+            resid_in=_i(d.get("resid_in")),
+            resid_out=_i(d.get("resid_out")),
+            resid_cached=_i(d.get("resid_cached")),
             title=str(d.get("title") or ""),
             status=str(d.get("status") or ""),
             doing=str(d.get("doing") or ""),
             project=str(d.get("project") or ""),
             model=str(d.get("model") or ""),
             requested_model=str(d.get("requested_model") or ""),
+            client_name=str(d.get("client_name") or ""),
+            surface=str(d.get("surface") or ""),
+            evidence=str(d.get("evidence") or ""),
         )
 
 
@@ -400,6 +487,8 @@ def _signature(state: Any) -> str:
             str(state.project),
             str(state.model),
             str(state.requested_model),
+            str(getattr(state, "client_name", "")),
+            str(getattr(state, "surface", "")),
         ]
     )
 
@@ -642,10 +731,9 @@ def load_env_file(path: Path) -> int:
 
 
 def acquire_instance_lock(lock_path: Path, tool: str) -> BinaryIO | None:
-    """state 파일 옆 .lock에 fcntl 배타 락 — 이미 잡혀 있으면 None.
+    """state 파일 옆 .lock에 OS별 배타 락 — 이미 잡혀 있으면 None.
 
-    반환된 파일 핸들은 프로세스 수명 동안 열어둬야 한다(닫으면 락 해제).
-    fcntl이 없는 플랫폼에서는 경고만 남기고 핸들을 반환한다."""
+    반환된 파일 핸들은 프로세스 수명 동안 열어둬야 한다(닫으면 락 해제)."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     fh = open(lock_path, "a+b")  # noqa: SIM115 — 프로세스 수명 동안 유지
     try:
@@ -658,7 +746,18 @@ def acquire_instance_lock(lock_path: Path, tool: str) -> BinaryIO | None:
             fh.close()
             return None
     except ImportError:
-        logger.warning("fcntl unavailable — running without instance lock")
+        import msvcrt
+
+        if lock_path.stat().st_size == 0:
+            fh.write(b"\0")
+            fh.flush()
+        fh.seek(0)
+        try:
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            logger.error("another %s collector instance holds %s — exiting", tool, lock_path)
+            fh.close()
+            return None
     return fh
 
 
@@ -788,6 +887,8 @@ class CollectorEngine:
         occurred_at: str,
         status: str = "",
         usage: dict[str, Any] | None = None,
+        run_id: str | None = None,
+        doing: str | None = None,
     ) -> dict[str, Any]:
         """세션 상태 → 입력 레코드. seq는 emit 성공 시에만 커밋된다."""
         key = state.session_key
@@ -803,16 +904,17 @@ class CollectorEngine:
             "kind": kind,
             "occurred_at": occurred_at,
             "session_id": key,
-            "run_id": key,
+            "run_id": run_id or key,
             "source_sequence": seq,
             "title": _clip(state.title, 60),
-            "doing": _clip(state.doing, 80),
+            "doing": _clip(doing if doing is not None else state.doing, 80),
             "project": state.project,
             "response_model": state.model or None,
             "requested_model": state.requested_model or None,
             "provider_family": self.provider_family,
-            "surface": self.surface,
-            "evidence": self.evidence,
+            "surface": getattr(state, "surface", "") or self.surface,
+            "evidence": getattr(state, "evidence", "") or self.evidence,
+            "client_name": getattr(state, "client_name", "") or self.client_name,
         }
         if status:
             record["status"] = status
@@ -830,6 +932,7 @@ class CollectorEngine:
             "emitted": 0,
             "ended": 0,
             "usage": 0,
+            "turns": 0,
             "accepted": 0,
             "rejected": 0,
             "skipped": 0,
@@ -859,6 +962,9 @@ class CollectorEngine:
                 status=tr.status or "rest",
                 model=tr.model,
                 requested_model=tr.requested_model,
+                client_name=tr.client_name,
+                surface=tr.surface,
+                evidence=tr.evidence,
                 project=tr.project,
                 event_at=_iso(now),
             )
@@ -910,18 +1016,58 @@ class CollectorEngine:
             else:
                 counts["skipped"] += 1
 
-            # usage_reported — 누적 토큰 증가 시 델타만
+            turns = list(getattr(st, "turns", None) or [])
+            resid_vals: list[int] | None = None
+            resid_committed: list[int] | None = None
+
+            # usage_reported — 세션 run에는 미귀속 잔여(세션 누적 − 관측된
+            # 턴 누적 합)만 보낸다. 턴 토큰이 없는 세션은 잔여=총량이라
+            # 기존 동작과 동일하다. 스캔 창 밖 턴·집계 오차는 잔여가 흡수해
+            # 턴 run과의 이중 집계 없이 총량을 유지한다.
             if st.tokens_in is not None and st.tokens_out is not None:
-                prev_in = tr.tokens_in if tr.tokens_in is not None else 0
-                prev_out = tr.tokens_out if tr.tokens_out is not None else 0
-                cur_in = st.tokens_in or 0
-                cur_out = st.tokens_out or 0
-                if cur_in > prev_in or cur_out > prev_out:
+                turn_in = sum(getattr(t, "tokens_in", None) or 0 for t in turns)
+                turn_out = sum(getattr(t, "tokens_out", None) or 0 for t in turns)
+                turn_cached = sum(
+                    getattr(t, "tokens_cached", None) or 0 for t in turns
+                )
+                resid_vals = [
+                    max(0, (st.tokens_in or 0) - turn_in),
+                    max(0, (st.tokens_out or 0) - turn_out),
+                    (
+                        max(0, (st.tokens_cached or 0) - turn_cached)
+                        if st.tokens_cached is not None
+                        else 0
+                    ),
+                ]
+                prev_resid = [
+                    tr.resid_in or 0,
+                    tr.resid_out or 0,
+                    tr.resid_cached or 0,
+                ]
+                prev_turn_emitted = [
+                    sum(max(0, v[i]) for v in tr.turn_usage.values())
+                    for i in range(3)
+                ]
+                totals = [st.tokens_in or 0, st.tokens_out or 0,
+                          st.tokens_cached or 0]
+                # emit 기준은 단조 증가 — 잔여가 줄어도(턴 귀속이 먼저
+                # 관측된 경우) 이미 보낸 누적을 되돌릴 수 없으므로
+                # baseline은 max로 유지한다.
+                resid_committed = [
+                    max(prev_resid[i], min(resid_vals[i],
+                        max(0, totals[i] - prev_turn_emitted[i])))
+                    for i in range(3)
+                ]
+                if (
+                    any(resid_committed[i] > prev_resid[i] for i in range(3))
+                ):
                     usage: dict[str, Any] = {}
-                    if cur_in > prev_in:
-                        usage["input_tokens"] = cur_in - prev_in
-                    if cur_out > prev_out:
-                        usage["output_tokens"] = cur_out - prev_out
+                    if resid_committed[0] > prev_resid[0]:
+                        usage["input_tokens"] = resid_committed[0] - prev_resid[0]
+                    if resid_committed[1] > prev_resid[1]:
+                        usage["output_tokens"] = resid_committed[1] - prev_resid[1]
+                    if st.tokens_cached is not None and resid_committed[2] > prev_resid[2]:
+                        usage["cached_tokens"] = resid_committed[2] - prev_resid[2]
                     if (
                         st.requests is not None
                         and tr.requests is not None
@@ -948,6 +1094,123 @@ class CollectorEngine:
                     counts["usage"] += 1
                     touched = True
 
+            # 턴 단위 run — run_id=turn_id의 run_state_changed.
+            # 세션 run은 재개 가능 단위로 유지하고 턴 완료·진행을 별도
+            # run으로 기록한다(App Server 데모 수집기와 동일 계약).
+            turns_sent = list(getattr(tr, "turns_sent", None) or [])
+            sent_set = set(turns_sent)
+            status_prev = dict(tr.turn_status)
+            status_new: dict[str, str] = {}
+            new_turn_ids: list[str] = []
+            for t in turns:
+                tid = getattr(t, "turn_id", "")
+                status = getattr(t, "status", "") or "unknown"
+                previous_status = status_prev.get(tid)
+                if (not tid or previous_status == status or
+                    (previous_status in {"completed", "failed", "cancelled"}
+                     and status not in {"completed", "failed", "cancelled"})):
+                    continue
+                status_new[tid] = status
+                if tid not in sent_set:
+                    sent_set.add(tid)
+                    new_turn_ids.append(tid)
+                records.append(
+                    (
+                        self._record(
+                            st,
+                            kind="run_state_changed",
+                            occurred_at=(
+                                getattr(t, "event_at", "")
+                                or st.event_at
+                                or _now_iso()
+                            ),
+                            status=status,
+                            run_id=tid,
+                            doing=getattr(t, "doing", "") or None,
+                        ),
+                        key,
+                    )
+                )
+                counts["turns"] += 1
+                touched = True
+
+            # 턴별 usage_reported — run_id=turn_id, 턴 누적 델타.
+            # 토큰 원천이 없는 턴은 건너뛴다. baseline은 요소별 max로
+            # 잡아 집계 역행(원천 수정·재계산) 시 재emit 부풀림을 막는다.
+            tu_prev = dict(getattr(tr, "turn_usage", None) or {})
+            seen_prev = {**tu_prev, **tr.turn_seen_usage}
+            tu_new: dict[str, list[int]] = {}
+            seen_new: dict[str, list[int]] = {}
+            remaining = (
+                [max(0, totals[i] - resid_committed[i] - prev_turn_emitted[i])
+                 for i in range(3)]
+                if resid_committed is not None else None
+            )
+            for t in turns:
+                tid = getattr(t, "turn_id", "")
+                if not tid:
+                    continue
+                ti = getattr(t, "tokens_in", None)
+                to = getattr(t, "tokens_out", None)
+                tc = getattr(t, "tokens_cached", None)
+                if ti is None and to is None and tc is None:
+                    continue
+                prev = tu_prev.get(tid) or [-1, -1, -1]
+                seen = seen_prev.get(tid) or [-1, -1, -1]
+                cur = [
+                    ti if ti is not None else -1,
+                    to if to is not None else -1,
+                    tc if tc is not None else -1,
+                ]
+                base = [max(cur[i], seen[i]) for i in range(3)]
+                seen_new[tid] = base
+                emitted = list(prev)
+                usage = {}
+                for name, idx in (
+                    ("input_tokens", 0),
+                    ("output_tokens", 1),
+                    ("cached_tokens", 2),
+                ):
+                    c, p = base[idx], seen[idx]
+                    if c >= 0 and (p < 0 or c > p):
+                        delta = c - max(p, 0)
+                        if remaining is not None and not (idx == 2 and st.tokens_cached is None):
+                            delta = min(delta, remaining[idx])
+                            remaining[idx] -= delta
+                        if delta:
+                            usage[name] = delta
+                            emitted[idx] = max(prev[idx], 0) + delta
+                tu_new[tid] = emitted
+                if not usage:
+                    continue
+                records.append(
+                    (
+                        self._record(
+                            st,
+                            kind="usage_reported",
+                            occurred_at=(
+                                getattr(t, "event_at", "")
+                                or st.event_at
+                                or _now_iso()
+                            ),
+                            usage=usage,
+                            run_id=tid,
+                        ),
+                        key,
+                    )
+                )
+                counts["usage"] += 1
+                touched = True
+            if tu_new:
+                tu_merged = dict(tu_prev)
+                tu_merged.update(tu_new)
+                tr_turn_usage = dict(list(tu_merged.items())[-1000:])
+            else:
+                tr_turn_usage = tu_prev
+            tr_turn_seen = dict(list({**seen_prev, **seen_new}.items())[-1000:])
+            if tr_turn_seen != seen_prev:
+                touched = True
+
             if touched:
                 self._pending[key] = {
                     "last_push": now,
@@ -955,6 +1218,7 @@ class CollectorEngine:
                     "ended": False,  # 재등장 세션의 ended 추적 리셋
                     "tokens_in": st.tokens_in,
                     "tokens_out": st.tokens_out,
+                    "tokens_cached": st.tokens_cached,
                     "requests": st.requests,
                     "tool_calls": st.tool_calls,
                     "title": st.title,
@@ -963,9 +1227,39 @@ class CollectorEngine:
                     "project": st.project,
                     "model": st.model,
                     "requested_model": st.requested_model,
+                    "client_name": getattr(st, "client_name", ""),
+                    "surface": getattr(st, "surface", ""),
+                    "evidence": getattr(st, "evidence", ""),
+                    "turns_sent": (turns_sent + new_turn_ids)[-500:],
+                    "turn_status": dict(list({**status_prev, **status_new}.items())[-500:]),
+                    "turn_usage": tr_turn_usage,
+                    "turn_seen_usage": tr_turn_seen,
+                    "resid_in": (
+                        resid_committed[0]
+                        if resid_committed is not None
+                        else tr.resid_in
+                    ),
+                    "resid_out": (
+                        resid_committed[1]
+                        if resid_committed is not None
+                        else tr.resid_out
+                    ),
+                    "resid_cached": (
+                        resid_committed[2]
+                        if resid_committed is not None
+                        else tr.resid_cached
+                    ),
                 }
 
         if not records:
+            for key, snap in self._pending.items():
+                tr = self.state.sessions[key]
+                for k, v in snap.items():
+                    setattr(tr, k, v)
+            if self._pending:
+                self._maybe_save()
+            self._pending = {}
+            self._backup = {}
             return counts
 
         # 3) 배치 emit
@@ -993,8 +1287,27 @@ class CollectorEngine:
                         r.get("status"),
                         str(r.get("reason") or "")[:120],
                     )
+        else:
+            self._log.warning("events/batch response has no item results; retrying")
+            self._rollback()
+            return counts
+        expected_ids = {event["id"] for event in events}
+        result_ids = [r.get("event_id") for r in results if isinstance(r, dict)]
+        if (len(results) != len(events) or set(result_ids) != expected_ids
+            or len(result_ids) != len(set(result_ids))
+            or any(not isinstance(r, dict) or r.get("status") not in
+                   {"accepted", "duplicate", "rejected", "conflict", "unresolved"}
+                   for r in results)):
+            self._log.warning("events/batch item results mismatch; retrying")
+            self._rollback()
+            return counts
         counts["accepted"] = len(events) - rejected
         counts["rejected"] = rejected
+        if rejected:
+            # 수용된 항목은 동일 이벤트 ID로 재전송돼 서버에서 중복 처리된다.
+            # 일부 거부가 있어도 세션 스냅샷 전체를 확정하면 해당 항목이 유실된다.
+            self._rollback()
+            return counts
         self._log.info(
             "batch: sessions=%d emitted=%d ended=%d usage=%d accepted=%d rejected=%d skipped=%d",
             counts["sessions"],
