@@ -24,3 +24,9 @@ __pycache__
 node_modules
 web/node_modules
 web/dist
+# 이미지에 복사되지 않는 로컬 전용 표면 — 빌드 컨텍스트만 키운다
+connector
+scripts
+evals
+pilot
+.playwright-mcp
