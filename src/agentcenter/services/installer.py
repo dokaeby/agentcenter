@@ -129,9 +129,12 @@ def _windows_script(base: str, asset: str, sha256: str) -> str:
         f"Invoke-WebRequest -UseBasicParsing -Uri '{asset}' -OutFile '%PART%'\"\n"
     )
     hash_line = (
-        'for /f "usebackq delims=" %%H in (`powershell -NoProfile -Command "'
-        "(Get-FileHash -Algorithm SHA256 -LiteralPath '%PART%').Hash.ToLower()\"`) "
-        'do set "HASH=%%H"\n'
+        'certutil -hashfile "%PART%" SHA256 > "%TEMP%\\agentcenter-hash.txt"\n'
+        'if errorlevel 1 goto fail\n'
+        'set "HASH="\n'
+        'for /f "skip=1 delims=" %%H in (\'type "%TEMP%\\agentcenter-hash.txt"\') do '
+        'if not defined HASH set "HASH=%%H"\n'
+        'if defined HASH set "HASH=%HASH: =%"\n'
     )
     body = f"""@echo off
 setlocal
