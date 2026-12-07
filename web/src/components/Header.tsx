@@ -93,13 +93,13 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
   const { items: machines } = useMachineDirectory();
   const [installOpen, setInstallOpen] = useState(false);
   const [downloading, setDownloading] = useState(false);
-  const [installError, setInstallError] = useState<null | "auth" | "failed">(null);
+  const [installFailed, setInstallFailed] = useState(false);
   const installTarget = installOpen ? collectorTarget() : null;
 
   const onCollectorDownload = async () => {
     if (!installTarget) return;
     setDownloading(true);
-    setInstallError(null);
+    setInstallFailed(false);
     try {
       // 설치 스크립트를 만들 수 없는 플랫폼(모바일 등)은 릴리스 페이지로 보낸다.
       if (!installTarget.apiOs) {
@@ -118,9 +118,9 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
         saveBlob(await res.blob(), name);
         return;
       }
-      setInstallError(res.status === 401 || res.status === 403 ? "auth" : "failed");
+      setInstallFailed(true);
     } catch {
-      setInstallError("failed");
+      setInstallFailed(true);
     } finally {
       setDownloading(false);
     }
@@ -191,9 +191,9 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
         {installTarget.os === "macOS" && (
           <p><small>{t("header.installMacBlocked")}</small></p>
         )}
-        {installError && (
+        {installFailed && (
           <p className="notice" role="status">
-            {t(installError === "auth" ? "header.installNeedOperator" : "header.installFailed")}{" "}
+            {t("header.installFailed")}{" "}
             <a href={installTarget.url}>{t("header.installManualLink")}</a>
           </p>
         )}
