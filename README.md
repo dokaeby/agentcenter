@@ -1,33 +1,97 @@
 # agentcenter
 
-AI 에이전트 자산(스킬·플러그인·MCP) 관리·관제 SaaS 백엔드.
-설계 기준: `docs/v1.0.0/` (API 계약·DB 설계·기능별 상세설계).
+**AI 에이전트 관제센터(Agent Office)** — 여러 머신에서 도는 Claude Code·Codex·Gemini·
+Devin·OpenCode의 실행 흐름, 스킬, 비용, 승인, 감사 이벤트를 한 화면에서 모니터링하고
+제어하는 셀프호스트 도구다.
 
-현재 상태: **foundation scaffold** — FastAPI 앱 골격, 설정, SQLite/PostgreSQL
-공용 Store 계층, OIDC 세션 인증, CSRF/접근로그/본문상한 미들웨어.
-도메인 기능(assets, operations, observability)은 미구현.
+![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-async-009688?logo=fastapi&logoColor=white)
+![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![Rust](https://img.shields.io/badge/Rust-collector-000000?logo=rust&logoColor=white)
+![SQLite | PostgreSQL](https://img.shields.io/badge/DB-SQLite%20%7C%20PostgreSQL-336791?logo=postgresql&logoColor=white)
+
+![관제 화면 예시](docs/mockups/render-관제센터3-1671x941.png)
+
+> 화면 예시는 `docs/관제센터3.png` 목업을 기준으로 한다.
+
+- 백엔드: FastAPI + SQLite/PostgreSQL (`src/agentcenter`)
+- 프런트: React SPA 12개 뷰 (`web`)
+- 수집기: Rust 단일 바이너리, macOS·Windows·Linux (`v2/collector`)
+- 기존 Python 수집기: `connector/` (플랫폼별 로그·세션 수집, Rust로 이행 중)
+
+설계와 검증 상태의 최신 기준은 [`docs/v1.0.4/`](docs/v1.0.4/README.md)다.
+
+## 주요 기능
+
+| 영역 | 내용 |
+|---|---|
+| 관제 | 머신·커넥터·에이전트·세션·실행(run) 현황, SSE 이벤트 스트림, 지연·상태 패널 |
+| 스킬 관리 | 설치된 스킬 목록·버전·소스, 활성화/설치/업로드, 스킬 레이더 수집·분석 |
+| 승인·작업 | 승인 요청, 명령 실행, 쓰기 grant, 충돌 검사·병합 제안 |
+| 사용량 | LLM 모델별 토큰·비용·사용 비중, 30일 요약, 공급자 계정 상태 |
+| 감사·운영 | 접근/인증/관리자 감사 로그, 백업·복구, 릴리스·복구 epoch |
+| 멀티테넌시 | 조직 격리, 역할 `viewer < approver < operator`, 멱등 키 기반 상태 변경 |
+| 수집기 설치 | 웹에서 원클릭 설치, 디바이스 코드 승인, SHA-256 검증, launchd/systemd/작업 스케줄러 등록 |
 
 ## 구조
 
-- `src/agentcenter/config.py` — pydantic-settings (`AGENTCENTER_` env 접두사)
-- `src/agentcenter/store/` — SQLite/PostgreSQL 이중 방언 Store
-  (`db.py` 조합 루트, `schema_sqlite.py`/`schema_pg.py`, `pg_dialect.py`,
-  `migrations.py`, 도메인 mixin `identity.py`/`platform.py`)
-- `src/agentcenter/security.py` — Fernet 암호화, 세션/API 토큰 해시, loopback 게이트
-- `src/agentcenter/webutil.py` — 외부 fetch SSRF 가드(DNS 고정 transport 포함)
-- `src/agentcenter/api/` — FastAPI 앱 팩토리, CSRF, 페이지네이션, 민감필드, 라우터
-- `src/agentcenter/services/oidc.py` — OIDC discovery/JWKS/PKCE/ID token 검증
-
-## 실행
-
-```bash
-uv sync
-cp .env.example .env   # 필요 값 채우기
-uv run uvicorn agentcenter.api.app:app --port 8000
+```mermaid
+flowchart LR
+  C[Rust 수집기<br/>macOS · Windows · Linux] -->|events · usage · config| API[FastAPI]
+  P[Python 수집기] -->|events| API
+  W[React SPA /app] -->|/api/v1| API
+  API --> DB[(SQLite / PostgreSQL)]
+  API --> WK[worker: 분석 · 레이더]
 ```
 
-엔드포인트: `GET /api/v1/health` (공개), `GET /api/v1/auth/oidc/login|callback`,
-`POST /api/v1/auth/logout`, `GET /api/v1/me`.
+| 경로 | 역할 |
+|---|---|
+| `src/agentcenter/api/` | FastAPI 앱, 인증·CSRF·멱등·페이지네이션, 라우터 |
+| `src/agentcenter/services/` | 관측·스킬·승인·충돌·사용량·설치 등 도메인 서비스 |
+| `src/agentcenter/store/` | SQLite/PostgreSQL 공용 스토어와 마이그레이션 |
+| `src/agentcenter/workers/` | 레이더·분석·백그라운드 작업 |
+| `web/src/` | React SPA — 대시보드, 실행, 세션, 모니터, 승인, 기기, 운영, 감사, 인프라, 스킬, 레이더, 사용량 |
+| `v2/collector/` | Rust 워크스페이스: 수집기 바이너리와 `ac-*` 크레이트 |
+| `connector/` | 기존 Python 수집기와 플랫폼별 어댑터 |
+| `deploy/`, `scripts/` | Docker Compose, 배포·백업·복구 |
+| `tests/`, `web/**/*.test.ts(x)` | pytest, vitest, Rust 인라인 테스트 |
+
+## 빠른 시작
+
+요구 사항: Python 3.12, [uv](https://docs.astral.sh/uv/), Node.js 22.
+
+```bash
+uv sync --extra dev
+cp .env.example .env          # 필요 값 채우기 — 비밀값은 커밋하지 않는다
+
+cd web && npm ci && npm run build && cd ..
+
+uv run uvicorn agentcenter.api.app:app --host 0.0.0.0 --port 8000
+```
+
+- 웹: `http://localhost:8000/app/`
+- 상태 확인: `GET /api/v1/health` (공개)
+- 웹 SSO 로그인은 OIDC 설정(`AGENTCENTER_OIDC_*`)이 필요하다. 비어 있으면 OIDC 경로만
+  `501 not_configured`를 반환하고, API 키·커넥터 인증은 그대로 동작한다.
+- 로컬 개발은 `AGENTCENTER_MODE=debug`에서 SQLite를 쓴다. `release`는 기본적으로
+  PostgreSQL DSN과 암호화 키를 요구하며, `AGENTCENTER_ALLOW_EPHEMERAL_DB=1`을 명시한
+  일회성 검증에서만 SQLite를 허용한다.
+
+## 수집기 설치
+
+웹 헤더의 설치 버튼을 누르거나 설치 API를 직접 호출한다. 스크립트에는 비밀값이 없고,
+실행 후 운영자가 `#device?code=XXXX-XXXX` 화면에서 승인하면 조직에 결합된다.
+
+```bash
+curl -fsS -X POST http://localhost:8000/api/v1/collector/installer \
+  -H 'content-type: application/json' \
+  -d '{"os":"macos"}' -o install-agentcenter-collector.command
+```
+
+- 지원: macOS universal, Windows x86_64, Linux x86_64/aarch64
+- 설치 스크립트는 릴리스 에셋의 SHA-256을 대조하고 불일치 시 중단한다.
+- 원격 서버는 HTTPS만 허용한다(HTTP는 loopback 개발용).
+- macOS launchd, Linux systemd user, Windows 작업 스케줄러에 로그온 서비스를 등록한다.
 
 ## 검증
 
@@ -35,6 +99,40 @@ uv run uvicorn agentcenter.api.app:app --port 8000
 uv run pytest
 uv run ruff check src tests
 uv run mypy src
+
+(cd web && npm test && npm run build)
+
+(cd v2/collector && cargo test --workspace)
+(cd v2/collector && cargo clippy --workspace --all-targets -- -D warnings)
+(cd v2/collector && cargo fmt --all -- --check)
 ```
 
-설계 계약과 구현 간 판단 사항은 `FOUNDATION_NOTES.md` 참조.
+## 배포
+
+- 운영: Coolify 단일 컨테이너. `develop` 푸시 → GitHub webhook → 자동 빌드·배포.
+  공개 주소는 `https://agentcenter.tail9fdb3c.ts.net`이다.
+- 셀프호스트: `deploy/compose.yml`(api·worker·postgres·migration·proxy)과
+  `scripts/deploy.sh`. 절차는 [`docs/v1.0.4/16_배포_설치_가이드`](docs/v1.0.4/16_배포_설치_가이드_v1.0.4.md)를 따른다.
+- 수집기 릴리스 태그·에셋 해시는 `src/agentcenter/services/installer.py`에 고정돼 있다.
+  새 릴리스마다 `_PINNED_RELEASE`와 `_ASSET_SHA256`을 함께 갱신해야 설치가 발급된다.
+
+## 보안·운영 원칙
+
+- 조직 경계는 404 방식으로 격리하고, 역할은 `viewer < approver < operator` 순서다.
+- 주요 쓰기 API는 계약에 따라 `Idempotency-Key`를 요구한다(커넥터 등록·heartbeat 등
+  명시된 예외 제외).
+- 커넥터 쓰기는 lease·fencing token·recovery epoch·단기 write grant로 검증한다.
+- 승인은 목적·계획 해시·만료를 묶고 실행 직전에 다시 확인한다.
+- 토큰·세션·API 키·개인정보 원문은 로그와 감사 상세에 남기지 않는다.
+- 운영 모드에서 암호화 키가 없으면 기동을 거부한다.
+
+## 문서
+
+- [v1.0.4 개발 문서](docs/v1.0.4/README.md) — AS-BUILT 구조·API·DB·테스트·배포
+- [API 설계서](docs/v1.0.4/06_API_설계서_v1.0.4.md)
+- [배포·설치 가이드](docs/v1.0.4/16_배포_설치_가이드_v1.0.4.md)
+- [운영·보안 가이드](docs/v1.0.4/17_운영_보안_가이드_v1.0.4.md)
+- [화면설계서](docs/v1.0.4/18_화면설계서_v1.0.4.md)
+
+검증하지 않은 항목은 구현과 분리해 문서에 적는다. 현재 Windows·Linux 실기 수집 E2E,
+브라우저 UI 자동화 전체, 외부 플랫폼 쓰기 capability는 미검증이다.
