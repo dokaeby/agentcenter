@@ -86,7 +86,8 @@ jobs:
               $psi.RedirectStandardOutput = $true
               $psi.RedirectStandardError = $true
               $proc = [System.Diagnostics.Process]::Start($psi)
-              $proc.StandardInput.Close()
+              $proc.StandardInput.WriteLine("")
+              $proc.StandardInput.Flush()
               $stdout = $proc.StandardOutput.ReadToEnd()
               $stderr = $proc.StandardError.ReadToEnd()
               $proc.WaitForExit()
