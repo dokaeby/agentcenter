@@ -165,6 +165,182 @@ def test_scan_strips_usage_fields(tmp_path):
     assert s.requests is None and s.tool_calls is None
 
 
+def test_usage_sources_keep_counters_for_listed_source_only(tmp_path):
+    """usage_sources의 소스만 토큰 카운터를 유지하고 나머지는 계속 억제한다."""
+
+    def scan(root, now, *, max_sessions=50):
+        return [_snap("s1", tokens_in=100, tokens_out=50, requests=3, tool_calls=7)]
+
+    c = LocalAgentCollector(
+        base_url="http://localhost:9",
+        token="t",
+        data_dir=tmp_path,
+        state_path=tmp_path / "state_usage.json",
+        sources=[_src("claude", scan), _src("codex", scan)],
+        process_scanner=lambda: set(),
+        hostname="h",
+        http=_FakeHTTP(),
+        usage_sources=["claude"],
+    )
+    states = {x.session_key: x for x in c._scan_sessions(NOW)}
+    assert states["claude:s1"].tokens_in == 100
+    assert states["claude:s1"].tokens_out == 50
+    assert states["codex:s1"].tokens_in is None
+    assert states["codex:s1"].tokens_out is None
+    assert states["codex:s1"].requests is None
+
+
+def test_usage_sources_from_env(monkeypatch):
+    from connector import local_agent_collector as m
+
+    monkeypatch.delenv("AGENTCENTER_LOCAL_USAGE_SOURCES", raising=False)
+    assert m._usage_source_names() == frozenset()
+    monkeypatch.setenv("AGENTCENTER_LOCAL_USAGE_SOURCES", " Claude , nope ")
+    assert m._usage_source_names() == frozenset({"claude"})
+
+
+def test_cycle_usage_reported_only_for_usage_source(tmp_path):
+    """claude만 허용하면 claude는 usage_reported를 내고 codex는 내지 않는다."""
+
+    def scan(root, now, *, max_sessions=50):
+        return [_snap("s1", tokens_in=10, tokens_out=5, requests=1, tool_calls=2)]
+
+    http = _FakeHTTP()
+    c, _ = _collector(
+        tmp_path,
+        http,
+        sources=[_src("claude", scan), _src("codex", scan)],
+        usage_sources=["claude"],
+    )
+    c.cycle()
+    usage = [e for e in _all_events(http) if e["type"] == "usage_reported"]
+    assert usage, "claude usage_reported must be emitted"
+    assert {e["payload"]["client_name"] for e in usage} == {"claude-code"}
+
+
+def test_cycle_keeps_scanner_classification_for_desktop_session(tmp_path):
+    """스캐너가 세션별로 분류한 client_name/surface는 소스 기본값으로 덮지 않는다."""
+
+    def scan(root, now, *, max_sessions=50):
+        return [
+            _snap("d1", client_name="claude-desktop", surface="desktop-app",
+                  evidence="claude-desktop"),
+            _snap("c1"),
+        ]
+
+    http = _FakeHTTP()
+    c, _ = _collector(tmp_path, http, sources=[_src("claude", scan)])
+    c.cycle()
+    by_sid = {e["session_id"]: e for e in _all_events(http) if e["type"] == "session_started"}
+    assert by_sid["d1"]["payload"]["client_name"] == "claude-desktop"
+    assert by_sid["d1"]["payload"]["surface"] == "desktop-app"
+    # 분류가 없는 세션은 소스 기본 identity를 쓴다
+    assert by_sid["c1"]["payload"]["client_name"] == "claude-code"
+
+
+def test_gemini_desktop_session_keeps_desktop_identity(tmp_path):
+    """gemini 소스의 데스크톱 세션은 antigravity-desktop/desktop-app으로 전송된다."""
+
+    def scan(root, now, *, max_sessions=50):
+        return [
+            _snap("d1", client_name="antigravity-desktop", surface="desktop-app",
+                  evidence="antigravity-desktop"),
+            _snap("c1"),
+        ]
+
+    http = _FakeHTTP()
+    c, _ = _collector(tmp_path, http, sources=[_src("gemini", scan)])
+    c.cycle()
+    by_sid = {e["session_id"]: e for e in _all_events(http) if e["type"] == "session_started"}
+    assert by_sid["d1"]["payload"]["client_name"] == "antigravity-desktop"
+    assert by_sid["d1"]["payload"]["surface"] == "desktop-app"
+    assert by_sid["c1"]["payload"]["client_name"] == "antigravity"
+    assert by_sid["c1"]["payload"]["surface"] == "antigravity-cli"
+
+
+def test_cycle_turn_runs_keep_turn_run_id_and_usage(tmp_path):
+    """턴 스냅샷이 있는 소스(Codex)도 크래시 없이 턴 run_id를 유지해 emit된다.
+
+    엔진이 _record에 run_id/doing을 넘기는데 이전 override가 받지 못해 TypeError가 났다."""
+    from connector.collector_common import TurnSnapshot
+
+    def scan(root, now, *, max_sessions=50):
+        return [
+            _snap(
+                "s1",
+                tokens_in=100,
+                tokens_out=20,
+                tokens_cached=60,
+                requested_model="gpt-x",
+                model="gpt-x",
+                turns=[
+                    TurnSnapshot(
+                        turn_id="t1",
+                        status="completed",
+                        event_at="2026-12-07T00:00:00Z",
+                        tokens_in=100,
+                        tokens_out=20,
+                        tokens_cached=60,
+                    )
+                ],
+            )
+        ]
+
+    http = _FakeHTTP()
+    c, _ = _collector(tmp_path, http, sources=[_src("codex", scan)], usage_sources=["codex"])
+    c.cycle()
+    events = _all_events(http)
+    turn = [e for e in events if e["run_id"] == "t1"]
+    assert {e["type"] for e in turn} >= {"run_state_changed", "usage_reported"}
+    assert all(e["session_id"] == "s1" for e in turn)
+    session = [e for e in events if e["run_id"] == "s1" and e["type"] != "session_ended"]
+    assert session, "세션 run은 원래 키를 유지한다"
+    assert any(e["payload"].get("requested_model") == "gpt-x" for e in events)
+
+
+def test_cycle_emits_run_step_with_original_identity(tmp_path):
+    """local_agent도 스냅샷의 steps를 run_step으로 보내고, 세션 id·분류를 원래 값으로 복원한다.
+
+    재시도에 안전하도록 다음 사이클에서는 같은 단계를 다시 보내지 않는다."""
+    from connector.local_agent_collector import SessionSnapshot as Base
+
+    step = {
+        "step_key": "call_1",
+        "name": "Bash",
+        "kind": "tool",
+        "status": "completed",
+        "started_at": "2026-12-07T00:00:00Z",
+        "ended_at": "2026-12-07T00:00:01Z",
+        "duration_ms": 1000,
+        "attempt": 0,
+        "error": None,
+        "result_summary": "ok",
+    }
+
+    class _Snap(Base):
+        steps: list = []
+
+    def scan(root, now, *, max_sessions=50):
+        s = _Snap(session_key="s1", title="t", status="rest", event_at="")
+        s.client_name, s.surface, s.evidence = "claude-desktop", "desktop-app", "claude-desktop"
+        s.steps = [step]
+        return [s]
+
+    http = _FakeHTTP()
+    c, _ = _collector(tmp_path, http, sources=[_src("claude", scan)])
+    c.cycle()
+    steps = [e for e in _all_events(http) if e["type"] == "run_step"]
+    assert len(steps) == 1
+    ev = steps[0]
+    assert ev["session_id"] == "s1" and ev["run_id"] == "s1"
+    assert ev["payload"]["client_name"] == "claude-desktop"
+    assert ev["payload"]["surface"] == "desktop-app"
+    assert ev["payload"]["step_key"] == "call_1" and ev["payload"]["name"] == "Bash"
+    n = len([e for e in _all_events(http) if e["type"] == "run_step"])
+    c.cycle()
+    assert len([e for e in _all_events(http) if e["type"] == "run_step"]) == n
+
+
 def test_scan_aggregate_status_priority(tmp_path):
     """working만 있으면 working, 아무것도 없으면 rest."""
 

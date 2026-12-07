@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -319,6 +320,46 @@ def test_codex_verified_turn_replay_preserves_observed_fields(env) -> None:
                    for event in body["history"])
 
 
+def test_usage_summary_does_not_double_count_cached_tokens(env) -> None:
+    """cached_tokens는 input_tokens의 부분집합 — 총 토큰에 다시 더하지 않는다.
+
+    실측 Claude Desktop 표본(입력 63,256·캐시 40,817·출력 4)은 총 63,260이어야
+    하며 이전 구현은 104,077로 중복 계산했다."""
+    store, app, _ = env
+    org, user = _org_user(store, org_name="Usage total", role="viewer", sub="usage-total")
+    machine = store.create_machine(str(org["id"]), "windows-demo", os="windows")
+    _connector(store, str(org["id"]), str(machine["id"]))
+    token = _session_token(store, str(user["id"]), str(org["id"]))
+    now = datetime.now(UTC).replace(microsecond=0).isoformat()
+    common = {"session_id": "usage-total", "run_id": "usage-total",
+              "occurred_at": now, "source_epoch": "usage-total"}
+    state = _event("ut-state", source_sequence=1, **common,
+                   payload={"client_name": "claude-desktop", "status": "completed"})
+    usage = _event("ut-usage", etype="usage_reported", source_sequence=2, **common,
+                   payload={"client_name": "claude-desktop", "usage": {
+                       "input_tokens": 63256, "output_tokens": 4, "cached_tokens": 40817}})
+
+    with TestClient(app) as client:
+        result = client.post("/api/v1/events/batch", json=_batch([state, usage]),
+                             headers={**_auth(), "Idempotency-Key": "usage-total-1"})
+        assert result.status_code == 200, result.text
+        assert [i["status"] for i in result.json()["results"]] == ["accepted", "accepted"]
+        res = client.get("/api/v1/usage/summary?days=7",
+                         headers={"Cookie": f"{SESSION_COOKIE}={token}"})
+        assert res.status_code == 200, res.text
+        body = res.json()
+
+    totals = body["totals"]
+    assert (totals["input_tokens"], totals["output_tokens"], totals["cached_tokens"]) == (
+        63256, 4, 40817)
+    assert totals["total_tokens"] == 63260
+    assert [g["total_tokens"] for g in body["by_provider"]] == [63260]
+    assert [g["share"] for g in body["by_provider"]] == [1.0]
+    assert [g["total_tokens"] for g in body["by_model"]] == [63260]
+    chart_total = sum(sum(d["tokens"].values()) + d["other"] for d in body["providers_daily"])
+    assert chart_total == 63260
+
+
 def test_codex_live_turn_evidence_reaches_run_view(env) -> None:
     """실제 App Server 턴 증거 파일을 API에 전송해 모델·토큰을 대조한다."""
     evidence_path = os.environ.get("AGENTCENTER_CODEX_EVIDENCE_PATH")
@@ -620,6 +661,30 @@ def test_manual_and_connector_agents_coexist(env) -> None:
         # manual 확인 기록 보존 — evidence/confirmed_at 그대로.
         assert manual["evidence"] == "manual"
         assert manual["confirmed_by"]
+
+
+def test_existing_connector_agent_surface_tracks_explicit_source(env) -> None:
+    """기존 CLI agent도 새 원본 출처를 관측하면 surface를 갱신한다."""
+    store, app, _ = env
+    org, _ = _org_user(store, org_name="OrgSurface", role="viewer", sub="surf1")
+    machine = _machine(store, str(org["id"]))
+    _connector(store, str(org["id"]), str(machine["id"]))
+
+    with TestClient(app) as c:
+        for seq, surface in enumerate(("claude-code", "claude-cli", "claude-code"), start=1):
+            ev = _event(
+                f"surface-{seq}",
+                payload={"status": "running", "client_name": "claude-code", "surface": surface},
+            )
+            response = c.post(
+                "/api/v1/events/batch",
+                json=_batch([ev]),
+                headers={**_auth(), "Idempotency-Key": f"surface-{seq}"},
+            )
+            assert response.status_code == 200
+        agent = store.get_connector_agent(str(org["id"]), str(machine["id"]), "claude-code")
+        assert agent is not None
+        assert agent["surface"] == "claude-cli"
 
 
 def test_audit_masking_canary(env) -> None:

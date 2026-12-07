@@ -29,8 +29,14 @@ export function dayLabel(iso: string): string {
   return iso.slice(5); // MM-DD
 }
 
+/** 총 토큰 = 입력 + 출력. cached_tokens는 input_tokens의 부분집합(수집기가
+ *  캐시 읽기를 포함한 전체 입력을 보낸다)이므로 다시 더하면 중복이다.
+ *  입력·출력이 모두 미수집일 때만 캐시 단독 측정값을 폴백으로 쓴다. */
 export function tokenTotal(totals: UsageBucket): number {
-  return (totals.input_tokens ?? 0) + (totals.output_tokens ?? 0) + (totals.cached_tokens ?? 0);
+  if (totals.input_tokens == null && totals.output_tokens == null) {
+    return totals.cached_tokens ?? 0;
+  }
+  return (totals.input_tokens ?? 0) + (totals.output_tokens ?? 0);
 }
 
 export interface DonutSegment {
@@ -41,10 +47,14 @@ export interface DonutSegment {
 
 export function donutSegments(totals: UsageBucket): DonutSegment[] {
   const total = tokenTotal(totals);
+  const cached = totals.cached_tokens ?? 0;
+  // 캐시는 입력의 일부 — 겹치지 않도록 입력 조각은 캐시를 뺀 신규 입력만 쓴다.
+  const freshInput =
+    totals.input_tokens == null ? 0 : Math.max(0, totals.input_tokens - cached);
   return [
-    { name: "input", pct: total ? ((totals.input_tokens ?? 0) / total) * 100 : 0, color: "#099fff" },
+    { name: "input", pct: total ? (freshInput / total) * 100 : 0, color: "#099fff" },
     { name: "output", pct: total ? ((totals.output_tokens ?? 0) / total) * 100 : 0, color: "#ce7ff3" },
-    { name: "cached", pct: total ? ((totals.cached_tokens ?? 0) / total) * 100 : 0, color: "#00dd9c" },
+    { name: "cached", pct: total ? (cached / total) * 100 : 0, color: "#00dd9c" },
   ].filter((s) => s.pct > 0);
 }
 

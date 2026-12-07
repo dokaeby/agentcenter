@@ -15,7 +15,9 @@ from connector.gemini_collector import (
     GeminiCollector,
     _blob_snippet,
     _gemini_db_mtime,
+    desktop_conversations_dir,
     scan_gemini,
+    scan_gemini_all,
 )
 
 NOW = time.time()
@@ -396,6 +398,85 @@ def _make_session(root: Path, stem: str = "conv-1") -> Path:
     )
 
 
+def _gen_row(model_id: str | None, label: str | None) -> bytes:
+    """gen_metadata.data — 필드 1(메시지) 안에 19=모델 id, 21=표시명(실측 구조)."""
+    inner = _pb_int(3, 1525)
+    if model_id is not None:
+        inner += _pb_bytes(19, model_id.encode())
+    if label is not None:
+        inner += _pb_bytes(21, label.encode())
+    return _pb_bytes(1, inner)
+
+
+def _make_gen_db(path: Path, rows: list[bytes]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_payload BLOB)")
+    con.execute(
+        "INSERT INTO steps (idx, step_payload) VALUES (0, ?)", (b"\x00working text here\x00",)
+    )
+    con.execute("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER)")
+    for i, data in enumerate(rows):
+        con.execute("INSERT INTO gen_metadata VALUES (?,?,?)", (i, data, len(data)))
+    con.commit()
+    con.close()
+    ts = NOW - 10
+    os.utime(path, (ts, ts))
+    return path
+
+
+def test_scan_reads_model_id_from_gen_metadata(tmp_path):
+    root = tmp_path / "conversations"
+    _make_gen_db(
+        root / "m1.db",
+        [_gen_row("gemini-4-hydrogen", "Gemini 4 Hydrogen (High)")],
+    )
+    states = scan_gemini(root, NOW)
+    assert [s.model for s in states] == ["gemini-4-hydrogen"]
+
+
+def test_scan_model_falls_back_to_earlier_row_id(tmp_path):
+    """실측: 마지막 행에는 모델 id 없이 표시명만 있는 경우가 있다."""
+    root = tmp_path / "conversations"
+    _make_gen_db(
+        root / "m2.db",
+        [
+            _gen_row("gemini-4-hydrogen", "Gemini 4 Hydrogen (High)"),
+            _gen_row(None, "Gemini 4 Hydrogen (High)"),
+        ],
+    )
+    assert scan_gemini(root, NOW)[0].model == "gemini-4-hydrogen"
+
+
+def test_scan_model_uses_label_when_no_id(tmp_path):
+    root = tmp_path / "conversations"
+    _make_gen_db(root / "m3.db", [_gen_row(None, "Gemini 4 Hydrogen (High)")])
+    assert scan_gemini(root, NOW)[0].model == "Gemini 4 Hydrogen (High)"
+
+
+def test_scan_model_ignores_non_model_text(tmp_path):
+    """모델 id 형식이 아닌 값(공백·개행 포함 본문 조각)은 버린다."""
+    root = tmp_path / "conversations"
+    _make_gen_db(root / "m4.db", [_gen_row("secret prompt text\nwith newline", None)])
+    assert scan_gemini(root, NOW)[0].model == ""
+
+
+def test_scan_without_gen_metadata_has_empty_model(tmp_path):
+    root = tmp_path / "conversations"
+    _make_conv_db(root / "m5.db", [b"\x00some readable text here\x00"])
+    assert scan_gemini(root, NOW)[0].model == ""
+
+
+def test_collector_emits_response_model(tmp_path):
+    http = FakeHTTP()
+    c, root, _ = _collector(tmp_path, http)
+    _make_gen_db(root / "conv-1.db", [_gen_row("gemini-4-hydrogen", "Gemini 4 Hydrogen (High)")])
+    c.cycle()
+    payloads = [e["payload"] for b in http.batches for e in b if e["type"] != "run_step"]
+    models = {p.get("response_model") for p in payloads}
+    assert "gemini-4-hydrogen" in models
+
+
 def test_run_step_completed(tmp_path):
     http = FakeHTTP()
     c, root, _ = _collector(tmp_path, http)
@@ -551,3 +632,57 @@ def test_cycle_multiple_sessions_isolated(tmp_path):
     assert sessions == {"a", "b"}
     assert c.state.sessions["a"].seq > 0
     assert c.state.sessions["b"].seq > 0
+
+
+def test_desktop_folder_is_classified_as_desktop_app(tmp_path):
+    """~/.gemini/antigravity(데스크톱)는 antigravity-desktop/desktop-app, CLI는 기본값."""
+    desktop = tmp_path / ".gemini" / "antigravity" / "conversations"
+    cli = tmp_path / ".gemini" / "antigravity-cli" / "conversations"
+    _make_conv_db(desktop / "d1.db", [b"x"])
+    _make_conv_db(cli / "c1.db", [b"x"])
+    d = scan_gemini(desktop, NOW)[0]
+    c = scan_gemini(cli, NOW)[0]
+    assert (d.client_name, d.surface, d.evidence) == (
+        "antigravity-desktop", "desktop-app", "antigravity-desktop")
+    assert (c.client_name, c.surface, c.evidence) == ("", "", "")
+
+
+def test_scan_gemini_all_reads_cli_and_desktop(tmp_path):
+    desktop = tmp_path / ".gemini" / "antigravity" / "conversations"
+    cli = tmp_path / ".gemini" / "antigravity-cli" / "conversations"
+    _make_conv_db(desktop / "d1.db", [b"x"])
+    _make_conv_db(cli / "c1.db", [b"x"])
+    assert desktop_conversations_dir(cli) == desktop
+    got = {s.session_key: s.client_name for s in scan_gemini_all(cli, NOW)}
+    assert got == {"c1": "", "d1": "antigravity-desktop"}
+
+
+def test_scan_gemini_all_without_desktop_folder_or_custom_root(tmp_path):
+    cli = tmp_path / ".gemini" / "antigravity-cli" / "conversations"
+    _make_conv_db(cli / "c1.db", [b"x"])
+    assert [s.session_key for s in scan_gemini_all(cli, NOW)] == ["c1"]
+    custom = tmp_path / "custom"
+    _make_conv_db(custom / "z.db", [b"x"])
+    assert desktop_conversations_dir(custom) is None
+    assert [s.session_key for s in scan_gemini_all(custom, NOW)] == ["z"]
+
+
+def test_collector_keeps_desktop_client_name_in_events(tmp_path):
+    """전용 수집기도 데스크톱 세션의 client_name(antigravity-desktop)을 그대로 보낸다."""
+    desktop = tmp_path / ".gemini" / "antigravity" / "conversations"
+    _make_conv_db(desktop / "d1.db", [b"x"])
+    http = FakeHTTP()
+    c = GeminiCollector(
+        base_url="http://localhost:9",
+        token="tok",
+        data_dir=desktop,
+        state_path=tmp_path / "state.json",
+        heartbeat_seconds=3600.0,
+        max_sessions=50,
+        http=http,
+        clock=lambda: NOW,
+    )
+    c.cycle()
+    started = [e for b in http.batches for e in b if e["type"] == "session_started"]
+    assert started and started[0]["payload"]["client_name"] == "antigravity-desktop"
+    assert started[0]["payload"]["surface"] == "desktop-app"

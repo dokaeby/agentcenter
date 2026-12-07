@@ -17,8 +17,11 @@ const dayLabel = (iso: string) => iso.slice(5); // YYYY-MM-DD → MM-DD
  *  서버 _group_out과 동일하게 수집된 토큰 필드만 합산(null은 0이 아니라 미수집). */
 function dayTotalTokens(d: { input_tokens?: number | null; output_tokens?: number | null; cached_tokens?: number | null; total_tokens?: number | null }): number | null {
   if (d.total_tokens != null) return d.total_tokens;
-  const parts = [d.input_tokens, d.output_tokens, d.cached_tokens];
-  return parts.some((v) => v != null) ? parts.reduce<number>((a, v) => a + (v ?? 0), 0) : null;
+  // cached_tokens는 input_tokens의 부분집합 — 다시 더하면 중복. 입력·출력이 모두
+  // 미수집일 때만 캐시 단독 값을 폴백으로 쓴다.
+  const parts = [d.input_tokens, d.output_tokens];
+  if (parts.some((v) => v != null)) return parts.reduce<number>((a, v) => a + (v ?? 0), 0);
+  return d.cached_tokens ?? null;
 }
 
 export function ThroughputPanel() {

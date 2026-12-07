@@ -36,7 +36,6 @@ AGENTCENTER_CODEX_CONNECTOR_ENV(env 파일 경로). .zst 압축 rollout은
 from __future__ import annotations
 
 import logging
-import os
 import re
 import select
 import shutil
@@ -54,27 +53,21 @@ if __package__ in (None, ""):
     # sys.path에 추가해 `connector.adapters` 임포트를 가능하게 한다.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from connector.adapters.codex import CodexAdapter
 from connector.collector_common import (
     ENDED_SECONDS,
-    CollectorEngine,
     SessionSnapshot,
     TurnSnapshot,
     _alive,
     _base_status,
     _clip,
-    _env_float,
-    _env_int,
     _is_decision_tool,
     _iso,
     _iter_jsonl,
     _mtime,
-    _now_iso,
     _read_edges,
     _usage_int,
-    acquire_instance_lock,
-    load_env_file,
 )
+from connector.source_registry import TOOL_SPECS, collector_class, run_main
 
 logger = logging.getLogger("agentcenter.codex_collector")
 
@@ -636,10 +629,6 @@ def _codex_steps(calls: list[dict]) -> tuple[list[dict], int]:
     return steps, unmatched
 
 
-def _step_event_id(session_key: str, step_key: str) -> str:
-    return f"step:{session_key}:{step_key}"[:256]
-
-
 def scan_codex(root: Path, now: float, *, max_sessions: int = 50) -> list[SessionSnapshot]:
     """root = ~/.codex/sessions 디렉터리."""
     states: list[SessionSnapshot] = []
@@ -775,138 +764,12 @@ def _codex_catalog_sessions(
 # ---------------------------------------------------------------------------
 
 
-class CodexCollector(CollectorEngine):
-    """scan_codex 결과를 diff해 events/batch로 emit한다."""
-
-    tool = "codex"
-    client_name = "codex"
-    provider_family = "openai"
-    surface = "codex-cli"
-    evidence = "codex-cli"
-    event_prefix = "codex-"
-    session_cls = SessionSnapshot
-    adapter_cls = CodexAdapter
-
-    def __init__(self, **kwargs) -> None:
-        super().__init__(**kwargs)
-        # 스캔 1회의 run_step 후보 — 세션 상태 emit 성공 후 배치로 보낸다.
-        self._scan_steps: dict[str, list[dict]] = {}
-        self._steps_missing = 0
-        # 프로세스 수명 내 중복 emit 방지. 재시작 시에는 동일 event_id로
-        # 재전송되어 서버 dedupe가 중복을 흡수한다.
-        self._emitted_steps: set[str] = set()
-
-    def _scan_sessions(self, now: float) -> list[SessionSnapshot]:
-        states = scan_codex(self.data_dir, now, max_sessions=self.max_sessions)
-        for state in states:
-            steps = getattr(state, "steps", None)
-            if steps:
-                self._scan_steps[state.session_key] = steps
-            self._steps_missing += getattr(state, "steps_unmatched", 0)
-        return states
-
-    def cycle(self) -> dict[str, int]:
-        self._scan_steps = {}
-        self._steps_missing = 0
-        counts = super().cycle()
-        counts["steps"] = self._emit_steps()
-        if self._steps_missing:
-            self._log.debug(
-                "run_step skipped: %d tool calls without output/status", self._steps_missing
-            )
-        return counts
-
-    def _emit_steps(self) -> int:
-        events: list[dict] = []
-        event_ids: list[str] = []
-        seq0: dict[str, int] = {}
-        for skey, steps in self._scan_steps.items():
-            tr = self.state.sessions.get(skey)
-            # 세션 시작 배치가 아직 커밋되지 않은 경우(첫 배치 실패 등)
-            # 다음 사이클로 미룬다 — 미해석 세션에 단계만 보내지 않는다.
-            if tr is None or tr.seq == 0:
-                continue
-            for step in steps:
-                eid = _step_event_id(skey, step["step_key"])
-                if eid in self._emitted_steps:
-                    continue
-                if skey not in seq0:
-                    seq0[skey] = tr.seq
-                rec = {
-                    "kind": "run_step",
-                    "id": eid,
-                    "occurred_at": step["ended_at"] or step["started_at"] or _now_iso(),
-                    "session_id": skey,
-                    "run_id": skey,
-                    "source_sequence": self._alloc_seq(skey),
-                    "title": tr.title,
-                    "doing": _clip(step["name"], 80),
-                    "project": tr.project,
-                    "provider_family": self.provider_family,
-                    "surface": self.surface,
-                    "evidence": self.evidence,
-                }
-                env = self.adapter.normalize(rec)
-                env["type"] = "run_step"
-                env["payload"].update(step)
-                events.append(env)
-                event_ids.append(eid)
-        if not events:
-            return 0
-        resp = self.http.post_batch(events)
-        if resp is None:
-            for key, seq in seq0.items():
-                self.state.sessions[key].seq = seq
-            self._log.warning("run_step emit failed — will retry next cycle")
-            return 0
-        self._emitted_steps.update(event_ids)
-        self._maybe_save()
-        return len(events)
+# 수집기 클래스와 단독 실행 진입점은 도구 표(source_registry)에서 생성한다.
+CodexCollector = collector_class(TOOL_SPECS["codex"])
 
 
 def main() -> int:
-    repo = Path(__file__).resolve().parents[1]
-    log_handlers: list[logging.Handler] | None = None
-    if os.name == "nt":
-        log_dir = repo / "logs" / "local-demo"
-        log_dir.mkdir(parents=True, exist_ok=True)
-        log_handlers = [logging.FileHandler(
-            log_dir / f"windows_codex_collector_{datetime.now():%Y%m%d}.log",
-            encoding="utf-8",
-        )]
-    logging.basicConfig(level=logging.INFO,
-                        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-                        handlers=log_handlers)
-    env_file = os.environ.get("AGENTCENTER_CODEX_CONNECTOR_ENV")
-    if not env_file and os.name == "nt":
-        env_file = str(repo / "data" / "local-demo" / "secrets" / "windows_codex.env")
-    if env_file:
-        load_env_file(Path(env_file))
-    base_url = os.environ.get("AGENTCENTER_BASE_URL", "").strip()
-    token = os.environ.get("AGENTCENTER_CONNECTOR_TOKEN", "").strip()
-    if not base_url or not token:
-        logger.error("AGENTCENTER_BASE_URL and AGENTCENTER_CONNECTOR_TOKEN are required")
-        return 2
-    data_dir = Path(os.environ.get("CODEX_SESSIONS_DIR") or (Path.home() / ".codex" / "sessions"))
-    state_path = Path(
-        os.environ.get("CODEX_STATE_PATH")
-        or ((repo / "data" / "local-demo" / "windows-codex" / "state.json")
-            if os.name == "nt" else (Path.home() / ".agentcenter-codex-collector" / "state.json"))
-    )
-    lock_fh = acquire_instance_lock(state_path.with_name(state_path.name + ".lock"), "codex")
-    if lock_fh is None:
-        return 3
-    collector = CodexCollector(
-        base_url=base_url,
-        token=token,
-        data_dir=data_dir,
-        state_path=state_path,
-        poll_seconds=_env_float("CODEX_POLL_SECONDS", 30.0),
-        heartbeat_seconds=_env_float("CODEX_HEARTBEAT_SECONDS", 60.0),
-        max_sessions=_env_int("CODEX_MAX_SESSIONS", 50),
-    )
-    collector.run()
-    return 0
+    return run_main("codex")
 
 
 if __name__ == "__main__":

@@ -80,21 +80,28 @@ describe("dayLabel", () => {
 });
 
 describe("tokenTotal", () => {
-  it("sums input+output+cached treating null as 0", () => {
-    expect(tokenTotal(bucket({ input_tokens: 10, output_tokens: 20, cached_tokens: 5 }))).toBe(35);
+  it("sums input+output only — cached is a subset of input", () => {
+    expect(tokenTotal(bucket({ input_tokens: 10, output_tokens: 20, cached_tokens: 5 }))).toBe(30);
     expect(tokenTotal(bucket())).toBe(0);
     expect(tokenTotal(bucket({ input_tokens: null, output_tokens: 7, cached_tokens: null }))).toBe(7);
+  });
+
+  it("falls back to cached only when input and output are both missing", () => {
+    expect(tokenTotal(bucket({ input_tokens: null, output_tokens: null, cached_tokens: 9 }))).toBe(9);
+  });
+
+  it("does not double count cache (Claude Desktop sample)", () => {
+    expect(tokenTotal(bucket({ input_tokens: 63256, output_tokens: 4, cached_tokens: 40817 }))).toBe(63260);
   });
 });
 
 describe("donutSegments", () => {
   it("computes percentages per token kind with fixed colors", () => {
-    const segs = donutSegments(bucket({ input_tokens: 30, output_tokens: 10, cached_tokens: 60 }));
-    expect(segs).toEqual([
-      { name: "input", pct: 30, color: "#099fff" },
-      { name: "output", pct: 10, color: "#ce7ff3" },
-      { name: "cached", pct: 60, color: "#00dd9c" },
-    ]);
+    // 입력 100(캐시 60 포함)·출력 20 → 신규 입력 40, 출력 20, 캐시 60 / 총 120
+    const segs = donutSegments(bucket({ input_tokens: 100, output_tokens: 20, cached_tokens: 60 }));
+    expect(segs.map((s) => s.name)).toEqual(["input", "output", "cached"]);
+    expect(segs.map((s) => Math.round(s.pct * 100) / 100)).toEqual([33.33, 16.67, 50]);
+    expect(segs.reduce((a, s) => a + s.pct, 0)).toBeCloseTo(100);
   });
 
   it("filters out zero-pct segments", () => {

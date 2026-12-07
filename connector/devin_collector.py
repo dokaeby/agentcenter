@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import sqlite3
 import sys
@@ -45,23 +44,17 @@ if __package__ in (None, ""):
     # sys.path에 추가해 `connector.adapters` 임포트를 가능하게 한다.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from connector.adapters.devin import DevinAdapter
 from connector.collector_common import (
     ENDED_SECONDS,
     SUBAGENT_BUSY_SECONDS,
-    CollectorEngine,
     SessionSnapshot,
     _alive,
     _base_status,
     _clip,
-    _env_float,
-    _env_int,
     _is_decision_tool,
     _iso,
     _mtime,
     _usage_int,
-    acquire_instance_lock,
-    load_env_file,
 )
 
 # 테스트/호출자 재수출 — 실제 구현은 collector_common에 있다.
@@ -86,6 +79,7 @@ from connector.collector_common import (
 from connector.collector_common import (
     save_state as save_state,
 )
+from connector.source_registry import TOOL_SPECS, collector_class, run_main
 
 logger = logging.getLogger("agentcenter.devin_collector")
 
@@ -489,60 +483,12 @@ def scan_devin(root: Path, now: float, *, max_sessions: int = 50) -> list[DevinS
 # ---------------------------------------------------------------------------
 
 
-class DevinCollector(CollectorEngine):
-    """scan_devin 결과를 diff해 events/batch로 emit한다."""
-
-    tool = "devin"
-    client_name = "devin"
-    provider_family = "cognition"
-    surface = "devin-cli"
-    evidence = "devin-cli"
-    event_prefix = "devin-"
-    session_cls = DevinSessionState
-    adapter_cls = DevinAdapter
-
-    def _scan_sessions(self, now: float) -> list[DevinSessionState]:
-        return scan_devin(self.data_dir, now, max_sessions=self.max_sessions)
+# 수집기 클래스와 단독 실행 진입점은 도구 표(source_registry)에서 생성한다.
+DevinCollector = collector_class(TOOL_SPECS["devin"])
 
 
 def main() -> int:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
-    # 도구별 env 파일 — run.sh가 source하기 전에 단독 실행해도 credential을
-    # 읽을 수 있게 한다. 이미 export된 값이 우선한다.
-    env_file = os.environ.get("AGENTCENTER_DEVIN_CONNECTOR_ENV")
-    if env_file:
-        load_env_file(Path(env_file))
-    base_url = os.environ.get("AGENTCENTER_BASE_URL", "").strip()
-    token = os.environ.get("AGENTCENTER_CONNECTOR_TOKEN", "").strip()
-    if not base_url or not token:
-        logger.error("AGENTCENTER_BASE_URL and AGENTCENTER_CONNECTOR_TOKEN are required")
-        return 2
-    data_dir = Path(
-        os.environ.get("DEVIN_DATA_DIR") or (Path.home() / ".local" / "share" / "devin" / "cli")
-    )
-    state_path = Path(
-        os.environ.get("DEVIN_STATE_PATH")
-        or (Path.home() / ".local" / "share" / "agentcenter-devin-collector" / "state.json")
-    )
-    # 단일 인스턴스 보장 — 같은 state 파일을 쓰는 두 수집기가 동시에
-    # 돌면 seq/토탈 기준선이 서로를 덮어쓴다. 락은 프로세스 수명 동안 유지.
-    lock_fh = acquire_instance_lock(state_path.with_name(state_path.name + ".lock"), "devin")
-    if lock_fh is None:
-        return 3
-    collector = DevinCollector(
-        base_url=base_url,
-        token=token,
-        data_dir=data_dir,
-        state_path=state_path,
-        poll_seconds=_env_float("DEVIN_POLL_SECONDS", 30.0),
-        heartbeat_seconds=_env_float("DEVIN_HEARTBEAT_SECONDS", 60.0),
-        max_sessions=_env_int("DEVIN_MAX_SESSIONS", 50),
-    )
-    collector.run()
-    return 0
+    return run_main("devin")
 
 
 if __name__ == "__main__":

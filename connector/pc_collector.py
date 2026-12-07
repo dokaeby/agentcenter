@@ -78,16 +78,12 @@ if __package__ in (None, ""):
     # sys.path에 추가해 `connector.*` 임포트를 가능하게 한다.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from connector.claude_code_collector import ClaudeCodeCollector
-from connector.codex_collector import CodexCollector
 from connector.collector_common import (
     CollectorHTTP,
     _env_float,
     acquire_instance_lock,
     load_env_file,
 )
-from connector.devin_collector import DevinCollector
-from connector.gemini_collector import GeminiCollector
 from connector.local_agent_collector import (
     LocalAgentCollector,
     LocalSource,
@@ -106,6 +102,7 @@ from connector.pc_config import (
 )
 from connector.phosphor.collector import UsageHudCollector
 from connector.skill_actions import SkillActionRunner
+from connector.source_registry import TOOL_SPECS, collector_class
 
 logger = logging.getLogger("agentcenter.pc_collector")
 
@@ -179,7 +176,7 @@ def _local_agent_pc_sources() -> list[LocalSource]:
     세션(local:host:<hostname>)이다. sources.<tool>을 개별로 끄면 해당
     도구 세션은 수집되지 않는다(통합 수집기 전환 전까지의 알려진 제약 —
     quickstart 마이그레이션 가이드 참조)."""
-    dedicated = {"claude", "codex", "gemini", "devin"}
+    dedicated = set(TOOL_SPECS)
     return [s for s in default_sources() if s.name not in dedicated]
 
 
@@ -228,37 +225,17 @@ def _make_engine_factory(
 SOURCE_REGISTRY: dict[str, EngineSpec] = {
     spec.name: spec
     for spec in (
-        EngineSpec(
-            name="claude",
-            factory=_make_engine_factory(ClaudeCodeCollector),
-            engine_cls=ClaudeCodeCollector,
-            data_dir_env="CLAUDE_PROJECTS_DIR",
-            data_dir_default=lambda: Path.home() / ".claude" / "projects",
-            env_prefix="CLAUDE",
-        ),
-        EngineSpec(
-            name="codex",
-            factory=_make_engine_factory(CodexCollector),
-            engine_cls=CodexCollector,
-            data_dir_env="CODEX_SESSIONS_DIR",
-            data_dir_default=lambda: Path.home() / ".codex" / "sessions",
-            env_prefix="CODEX",
-        ),
-        EngineSpec(
-            name="gemini",
-            factory=_make_engine_factory(GeminiCollector),
-            engine_cls=GeminiCollector,
-            data_dir_env="GEMINI_CONVERSATIONS_DIR",
-            data_dir_default=lambda: Path.home() / ".gemini" / "antigravity-cli" / "conversations",
-            env_prefix="GEMINI",
-        ),
-        EngineSpec(
-            name="devin",
-            factory=_make_engine_factory(DevinCollector),
-            engine_cls=DevinCollector,
-            data_dir_env="DEVIN_DATA_DIR",
-            data_dir_default=lambda: Path.home() / ".local" / "share" / "devin" / "cli",
-            env_prefix="DEVIN",
+        # 도구 4개는 source_registry 표에서 엔진 클래스와 설정 이름을 가져온다.
+        *(
+            EngineSpec(
+                name=t.name,
+                factory=_make_engine_factory(collector_class(t)),
+                engine_cls=collector_class(t),
+                data_dir_env=t.env_dir,
+                data_dir_default=t.default_dir,
+                env_prefix=t.env_prefix,
+            )
+            for t in TOOL_SPECS.values()
         ),
         EngineSpec(
             name="local_agent",

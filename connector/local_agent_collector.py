@@ -55,10 +55,13 @@ heartbeat 주기마다 run_state_changed가 emit되어, 서버에서 "이 머신
 
 설계 결정:
 
-- usage_reported는 emit하지 않는다 — 스냅샷의 토큰/요청/도구 카운터를
-  모두 None으로 내려 usage 델타 계산을 비활성화한다. 사용량 계량은
-  전용 커넥터가 단일 소유자이며, 이 수집기가 같이내면 서버 합산이
-  이중 계산된다.
+- usage_reported는 기본적으로 emit하지 않는다 — 스냅샷의 토큰/요청/도구
+  카운터를 모두 None으로 내려 usage 델타 계산을 비활성화한다. 사용량
+  계량은 전용 커넥터가 단일 소유자이며, 이 수집기가 같이 내면 서버
+  합산이 이중 계산된다. 전용 커넥터를 끄고 이 수집기가 계량을 넘겨받는
+  소스만 AGENTCENTER_LOCAL_USAGE_SOURCES(쉼표 목록, 예: claude)에 적는다 —
+  목록의 소스만 토큰 카운터를 유지해 usage_reported를 내며 나머지는
+  계속 억제된다. 같은 소스를 전용 커넥터와 동시에 계량하면 이중 집계다.
 - 세션 키는 ``<tool>:<원래 session_key>``로 내부 네임스페이스를 둔다
   (도구 간 키 충돌 방지). 이벤트 payload의 session_id/run_id는 원래
   키로 되돌려 보낸다 — 서버 측 세션 식별자가 전용 커넥터와 동일하다.
@@ -80,6 +83,8 @@ AGENTCENTER_LOCAL_STATE_PATH, AGENTCENTER_LOCAL_POLL_SECONDS(기본 30),
 AGENTCENTER_LOCAL_HEARTBEAT_SECONDS(기본 60), AGENTCENTER_LOCAL_MAX_SESSIONS,
 AGENTCENTER_LOCAL_SOURCES(쉼표 목록: claude,codex,gemini,devin,opencode,
 goose,crush,omp),
+AGENTCENTER_LOCAL_USAGE_SOURCES(이 수집기가 usage를 계량할 소스 목록,
+기본 비어 있음 = 전부 억제),
 AGENTCENTER_LOCAL_PROCESS_NAMES(쉼표 목록, "none"이면 프로세스 스캔 해제),
 AGENTCENTER_LOCAL_PROCESS_METRICS("off"이면 cpu/mem/etime 수집 해제),
 AGENTCENTER_LOCAL_COLLECT_CWD("off"이면 /proc cwd basename 수집 해제),
@@ -144,8 +149,6 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from connector.adapters.local_agent import LocalAgentAdapter
-from connector.claude_code_collector import scan_claude
-from connector.codex_collector import scan_codex
 from connector.collector_common import (
     CollectorEngine,
     SessionSnapshot,
@@ -157,12 +160,11 @@ from connector.collector_common import (
     acquire_instance_lock,
     load_env_file,
 )
-from connector.devin_collector import scan_devin
-from connector.gemini_collector import scan_gemini
 from connector.local_session_sources import scan_crush, scan_goose, scan_omp, scan_opencode
 from connector.skill_actions import SkillActionRunner
 from connector.skill_inventory import SkillInventorySync
 from connector.skill_ops import SkillOpsRunner
+from connector.source_registry import TOOL_SPECS
 
 logger = logging.getLogger("agentcenter.local_agent_collector")
 
@@ -201,47 +203,24 @@ class _SourceSpec:
     scanner: Callable[..., Iterable[SessionSnapshot]]
 
 
+def _registry_source(name: str) -> _SourceSpec:
+    """도구 표(source_registry)의 정의로 소스 명세를 만든다 — identity가 갈라지지 않는다."""
+    t = TOOL_SPECS[name]
+    return _SourceSpec(
+        t.name,
+        t.client_name,
+        t.provider_family,
+        t.surface,
+        t.evidence,
+        t.env_dir,
+        t.default_dir,
+        t.scanner(),
+    )
+
+
 _SOURCE_SPECS: tuple[_SourceSpec, ...] = (
-    _SourceSpec(
-        "claude",
-        "claude-code",
-        "anthropic",
-        "claude-code",
-        "claude-code",
-        "CLAUDE_PROJECTS_DIR",
-        lambda: Path.home() / ".claude" / "projects",
-        scan_claude,
-    ),
-    _SourceSpec(
-        "codex",
-        "codex",
-        "openai",
-        "codex-cli",
-        "codex-cli",
-        "CODEX_SESSIONS_DIR",
-        lambda: Path.home() / ".codex" / "sessions",
-        scan_codex,
-    ),
-    _SourceSpec(
-        "gemini",
-        "antigravity",
-        "google",
-        "antigravity-cli",
-        "antigravity-cli",
-        "GEMINI_CONVERSATIONS_DIR",
-        lambda: Path.home() / ".gemini" / "antigravity-cli" / "conversations",
-        scan_gemini,
-    ),
-    _SourceSpec(
-        "devin",
-        "devin",
-        "cognition",
-        "devin-cli",
-        "devin-cli",
-        "DEVIN_DATA_DIR",
-        lambda: Path.home() / ".local" / "share" / "devin" / "cli",
-        scan_devin,
-    ),
+    # claude/codex/gemini/devin은 전용 수집기와 같은 표(source_registry)에서 가져온다.
+    *(_registry_source(n) for n in ("claude", "codex", "gemini", "devin")),
     # 아래 3개는 전용 커넥터가 없는 도구 — identity는 이 수집기가 단독
     # 소유한다(서버에는 client_name 기준 connector-mode agent로 등록).
     _SourceSpec(
@@ -905,6 +884,20 @@ def _enabled_source_names() -> frozenset[str]:
     return frozenset(wanted & _ALL_SOURCE_NAMES)
 
 
+def _usage_source_names() -> frozenset[str]:
+    """AGENTCENTER_LOCAL_USAGE_SOURCES — usage를 계량할 소스. 미설정이면 없음."""
+    raw = os.environ.get("AGENTCENTER_LOCAL_USAGE_SOURCES", "").strip()
+    if not raw:
+        return frozenset()
+    wanted = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    unknown = wanted - _ALL_SOURCE_NAMES
+    if unknown:
+        logger.warning(
+            "unknown AGENTCENTER_LOCAL_USAGE_SOURCES entries ignored: %s", sorted(unknown)
+        )
+    return frozenset(wanted & _ALL_SOURCE_NAMES)
+
+
 def default_sources() -> list[LocalSource]:
     """env override(소스별 디렉터리 env + AGENTCENTER_LOCAL_SOURCES)를 적용한 소스 목록."""
     enabled = _enabled_source_names()
@@ -1419,8 +1412,9 @@ class LocalAgentCollector(CollectorEngine):
 
     세션 이벤트는 원래 도구 identity를 유지하고(session_id는 원래 키),
     호스트 세션 ``local:host:<hostname>``이 머신 생존 신호를 담당한다.
-    usage_reported는 발생시키지 않는다(스냅샷의 토큰 계열을 None으로
-    내려 엔진의 델타 계산을 비활성화 — 사용량 계량은 전용 커넥터 소유)."""
+    usage_reported는 기본적으로 발생시키지 않는다(스냅샷의 토큰 계열을
+    None으로 내려 엔진의 델타 계산을 비활성화 — 사용량 계량은 전용 커넥터
+    소유). ``usage_sources``에 명시한 소스만 이 수집기가 계량한다."""
 
     tool = "local-agent"
     client_name = "local-agent"
@@ -1443,9 +1437,16 @@ class LocalAgentCollector(CollectorEngine):
         activity_enabled: bool | None = None,
         health_probe: Callable[[], dict[str, Any]] | None = None,
         skill_action_interval: float | None = None,
+        usage_sources: Iterable[str] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
+        # usage를 이 수집기가 계량하는 소스 — 기본은 전부 억제(전용 커넥터 소유).
+        self._usage_sources = (
+            _usage_source_names()
+            if usage_sources is None
+            else frozenset(str(n).strip().lower() for n in usage_sources)
+        )
         self._sources = tuple(sources) if sources is not None else tuple(default_sources())
         self._process_scanner = process_scanner or scan_agent_process_details
         self._hostname = hostname or _hostname()
@@ -1597,12 +1598,14 @@ class LocalAgentCollector(CollectorEngine):
                 # 이벤트의 session_id/run_id는 _record에서 원래 키로 복원한다.
                 s.session_key = f"{src.name}:{orig}"
                 seen_keys.add(s.session_key)
-                # 사용량 계량은 전용 커넥터가 단일 소유 — 이중 집계 방지로
-                # 델타 계산 입력을 비운다(usage_reported 미발생).
-                s.tokens_in = None
-                s.tokens_out = None
-                s.requests = None
-                s.tool_calls = None
+                # 사용량 계량은 기본적으로 전용 커넥터가 단일 소유 — 이중 집계
+                # 방지로 델타 계산 입력을 비운다(usage_reported 미발생).
+                # usage_sources에 명시된 소스만 카운터를 유지해 이 수집기가 계량한다.
+                if src.name not in self._usage_sources:
+                    s.tokens_in = None
+                    s.tokens_out = None
+                    s.requests = None
+                    s.tool_calls = None
                 if s.status == "decision":
                     any_decision = True
                 elif s.status == "working":
@@ -1723,6 +1726,8 @@ class LocalAgentCollector(CollectorEngine):
         occurred_at: str,
         status: str = "",
         usage: dict[str, Any] | None = None,
+        run_id: str | None = None,
+        doing: str | None = None,
     ) -> dict[str, Any]:
         """내부 키 ``<tool>:<external>``에서 서버 identity/session_id를 복원한다.
 
@@ -1730,7 +1735,15 @@ class LocalAgentCollector(CollectorEngine):
         (agent, external_session_id) 해석이 전용 커넥터와 동일해지도록.
         알 수 없는 접두사(방어 경로)는 엔진 기본 identity와 내부 키를
         그대로 유지한다."""
-        rec = super()._record(state, kind=kind, occurred_at=occurred_at, status=status, usage=usage)
+        rec = super()._record(
+            state,
+            kind=kind,
+            occurred_at=occurred_at,
+            status=status,
+            usage=usage,
+            run_id=run_id,
+            doing=doing,
+        )
         tool, _, external = str(state.session_key).partition(":")
         ident = _TOOL_IDENTITIES.get(tool)
         if ident is None:
@@ -1738,11 +1751,17 @@ class LocalAgentCollector(CollectorEngine):
         client_name, provider_family, surface, evidence = ident
         external_id = external or str(state.session_key)
         rec["session_id"] = external_id
-        rec["run_id"] = external_id
-        rec["client_name"] = client_name
+        # 세션 run은 원래 키, 턴 run(엔진이 turn_id를 run_id로 넘김)은 그대로 둔다.
+        rec["run_id"] = (
+            external_id if run_id is None or run_id == state.session_key else run_id
+        )
+        # 스캐너가 세션별로 출처를 분류한 경우(Claude CLI/데스크톱, Codex
+        # CLI/데스크톱 등)는 그 값을 유지한다 — 소스 기본 identity로 덮으면
+        # 데스크톱 세션이 CLI 에이전트로 귀속된다.
+        rec["client_name"] = str(getattr(state, "client_name", "") or client_name)
         rec["provider_family"] = provider_family
-        rec["surface"] = surface
-        rec["evidence"] = evidence
+        rec["surface"] = str(getattr(state, "surface", "") or surface)
+        rec["evidence"] = str(getattr(state, "evidence", "") or evidence)
         return rec
 
     # -- host_metric emit --------------------------------------------------

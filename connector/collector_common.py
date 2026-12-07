@@ -853,6 +853,10 @@ class CollectorEngine:
         self._pending: dict[str, dict[str, Any]] = {}
         self._backup: dict[str, tuple[int, bool]] = {}
         self._ended_keys: set[str] = set()
+        # run_step 공용 emit — 사이클의 스냅샷과 프로세스 내 중복 emit 방지 집합.
+        # 재시작 시에는 동일 event_id로 재전송되어 서버 dedupe가 흡수한다.
+        self._step_states: list[Any] = []
+        self._emitted_steps: set[str] = set()
 
     # -- 서브클래스 구현 ---------------------------------------------------
 
@@ -925,7 +929,71 @@ class CollectorEngine:
     # -- 사이클 -----------------------------------------------------------
 
     def cycle(self) -> dict[str, int]:
-        """스캔 → diff → 배치 emit 1회. 반환: 카운트 dict."""
+        """스캔 → diff → 배치 emit 1회 + run_step 추가 emit. 반환: 카운트 dict.
+
+        스냅샷이 ``steps``(run_step 후보 목록) 속성을 가진 소스만 단계 기록을 보낸다.
+        그런 스냅샷이 하나도 없으면 반환 dict에 ``steps`` 키를 넣지 않는다."""
+        self._step_states = []
+        counts = self._cycle_states()
+        if any(hasattr(st, "steps") for st in self._step_states):
+            counts["steps"] = self._emit_steps()
+        return counts
+
+    def _emit_steps(self) -> int:
+        """스냅샷의 ``steps``를 run_step 이벤트로 보낸다 — 도구 공용.
+
+        event_id는 (세션 키, step_key)로 안정적이라 재전송은 서버가 duplicate로
+        흡수한다. 세션 시작 배치가 아직 커밋되지 않았으면(seq==0) 다음 사이클로
+        미루고, 전송 실패 시 이번에 할당한 seq를 되돌린다. identity(client_name·
+        surface·evidence)는 ``_record``가 세션 스냅샷 기준으로 채운다."""
+        events: list[dict[str, Any]] = []
+        event_ids: list[str] = []
+        current: set[str] = set()
+        seq0: dict[str, int] = {}
+        for st in self._step_states:
+            steps = getattr(st, "steps", None)
+            if not steps:
+                continue
+            skey = st.session_key
+            tr = self.state.sessions.get(skey)
+            for step in steps:
+                eid = f"step:{skey}:{step['step_key']}"[:256]
+                current.add(eid)
+            if tr is None or tr.seq == 0:
+                continue
+            for step in steps:
+                eid = f"step:{skey}:{step['step_key']}"[:256]
+                if eid in self._emitted_steps:
+                    continue
+                if skey not in seq0:
+                    seq0[skey] = tr.seq
+                rec = self._record(
+                    st,
+                    kind="run_step",
+                    occurred_at=step.get("ended_at") or step.get("started_at") or _now_iso(),
+                    doing=_clip(str(step.get("name") or ""), 80),
+                )
+                rec["id"] = eid
+                env = self.adapter.normalize(rec)
+                env["type"] = "run_step"
+                env["payload"].update(step)
+                events.append(env)
+                event_ids.append(eid)
+        if not events:
+            # 윈도우를 벗어난 step id는 버려 집합 크기를 현재 스캔 범위로 제한.
+            self._emitted_steps &= current
+            return 0
+        if self.http.post_batch(events) is None:
+            for key, seq in seq0.items():
+                self.state.sessions[key].seq = seq
+            self._log.warning("run_step emit failed — will retry next cycle")
+            return 0
+        self._emitted_steps = (self._emitted_steps | set(event_ids)) & current
+        self._maybe_save()
+        return len(events)
+
+    def _cycle_states(self) -> dict[str, int]:
+        """스캔 → diff → 세션·사용량·턴 이벤트 배치 emit 1회."""
         now = self._clock()
         counts = {
             "sessions": 0,
@@ -946,6 +1014,7 @@ class CollectorEngine:
         except Exception as e:  # 스캐너 실패가 루프를 죽이지 않게
             self._log.warning("scan failed: %s", e)
             return counts
+        self._step_states = list(states)
         counts["sessions"] = len(states)
         current = {s.session_key: s for s in states}
 
