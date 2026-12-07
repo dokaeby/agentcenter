@@ -1,0 +1,110 @@
+name: Windows collector install test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  windows-install:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download and run the production installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          @'
+          import json
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+
+          class Handler(BaseHTTPRequestHandler):
+              def log_message(self, *args):
+                  pass
+
+              def _json(self, status, payload):
+                  body = json.dumps(payload).encode()
+                  self.send_response(status)
+                  self.send_header("Content-Type", "application/json")
+                  self.send_header("Content-Length", str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+
+              def do_GET(self):
+                  self.send_response(200)
+                  self.end_headers()
+                  self.wfile.write(b"ok")
+
+              def do_POST(self):
+                  length = int(self.headers.get("Content-Length", "0"))
+                  self.rfile.read(length)
+                  if self.path == "/api/v1/collector/device/start":
+                      self._json(200, {
+                          "device_code": "test-device",
+                          "user_code": "TEST-CODE",
+                          "verification_uri": "http://127.0.0.1:8765/approve",
+                          "expires_at": "2099-01-01T00:00:00Z",
+                          "interval": 1,
+                      })
+                  elif self.path == "/api/v1/collector/device/token":
+                      self._json(200, {
+                          "connector_id": "connector-test",
+                          "machine_id": "machine-test",
+                          "organization_id": "org-test",
+                          "credential": "ac_test_credential",
+                          "recovery_epoch": "1",
+                      })
+                  else:
+                      self._json(204, {})
+
+          HTTPServer(("127.0.0.1", 8765), Handler).serve_forever()
+          '@ | Set-Content -Path mock.py -Encoding utf8
+          $mock = Start-Process python -ArgumentList "mock.py" -WorkingDirectory (Get-Location) -PassThru
+          try {
+              $ready = $false
+              for ($i = 0; $i -lt 30; $i++) {
+                  try {
+                      Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:8765/health" -TimeoutSec 2 | Out-Null
+                      $ready = $true
+                      break
+                  } catch { Start-Sleep -Milliseconds 500 }
+              }
+              if (-not $ready) { throw "mock server did not start" }
+
+              $installer = Join-Path $env:TEMP "install-agentcenter-collector.cmd"
+              Invoke-WebRequest -UseBasicParsing -Method Post `
+                  -Uri "https://agentcenter.tail9fdb3c.ts.net/api/v1/collector/installer" `
+                  -ContentType "application/json" -Body '{"os":"windows"}' -OutFile $installer
+              $text = Get-Content $installer -Raw
+              $text = $text -replace 'set "BASE=[^"]+"', 'set "BASE=http://127.0.0.1:8765"'
+              Set-Content -Path $installer -Value $text -NoNewline
+
+              $psi = [System.Diagnostics.ProcessStartInfo]::new()
+              $psi.FileName = "cmd.exe"
+              $psi.Arguments = "/d /c `"`"$installer`" < nul`""
+              $psi.UseShellExecute = $false
+              $psi.RedirectStandardInput = $true
+              $psi.RedirectStandardOutput = $true
+              $psi.RedirectStandardError = $true
+              $proc = [System.Diagnostics.Process]::Start($psi)
+              $proc.StandardInput.Close()
+              $stdout = $proc.StandardOutput.ReadToEnd()
+              $stderr = $proc.StandardError.ReadToEnd()
+              $proc.WaitForExit()
+              Write-Host $stdout
+              Write-Host $stderr
+              if ($proc.ExitCode -ne 0) { throw "installer exited $($proc.ExitCode)" }
+              if ($stdout -notmatch "설치 완료") { throw "installer did not report completion" }
+
+              $exe = Join-Path $env:LOCALAPPDATA "agentcenter\bin\agentcenter-collector.exe"
+              if (-not (Test-Path $exe)) { throw "collector exe missing" }
+              $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLower()
+              if ($hash -ne "ca94112d9aafcb853680c6f049e422ee0e5ddf5bd619afe4a55330d1a26d5501") {
+                  throw "unexpected collector hash: $hash"
+              }
+              & $exe --version
+              schtasks /Query /TN "AgentCenter Collector" | Out-Host
+              if ($LASTEXITCODE -ne 0) { throw "scheduled task not installed" }
+          } finally {
+              schtasks /Delete /TN "AgentCenter Collector" /F 2>$null | Out-Null
+              Get-Process agentcenter-collector -ErrorAction SilentlyContinue | Stop-Process -Force
+              Stop-Process -Id $mock.Id -Force -ErrorAction SilentlyContinue
+          }
