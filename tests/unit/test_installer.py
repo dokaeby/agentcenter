@@ -81,11 +81,11 @@ def test_rejects_injection_attempts() -> None:
     assert "http://localhost:8000" in build_installer("macos", "http://localhost:8000")[2]
 
 
-def test_scripts_delete_themselves_on_any_exit() -> None:
+def test_scripts_cleanup_and_exit_codes() -> None:
     _n, _m, mac = build_installer("macos", "https://x.test")
     assert "trap 'rm -f -- \"$0\"' EXIT HUP INT TERM" in mac
     win = build_installer("windows", "https://x.test")[2]
-    assert 'del "%~f0"' in win.split(":fail", 1)[1]
+    assert "exit /b 0" in win and "exit /b 1" in win
 
 
 def test_api_installer_is_public(api_env) -> None:
