@@ -125,10 +125,15 @@ echo "==> 설치 완료. 관제센터 인프라 화면에서 새 머신을 확�
 def _windows_script(base: str, asset: str, sha256: str) -> str:
     ps_line = (
         'powershell -NoProfile -ExecutionPolicy Bypass -Command '
-        f"\"$exe = Join-Path $env:LOCALAPPDATA 'agentcenter\\bin\\agentcenter-collector.exe'; "
-        f"Invoke-WebRequest -UseBasicParsing -Uri '{asset}' -OutFile $exe; "
-        f"$h=(Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLower(); "
-        f"if ($h -ne '{sha256}') {{ Remove-Item -LiteralPath $exe -Force; exit 1 }}\""
+        f"\"$ErrorActionPreference='Stop'; "
+        f"[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; "
+        f"$exe = Join-Path $env:LOCALAPPDATA 'agentcenter\\bin\\agentcenter-collector.exe'; "
+        f"$part = $exe + '.part'; "
+        f"New-Item -ItemType Directory -Force -Path (Split-Path $exe) | Out-Null; "
+        f"Invoke-WebRequest -UseBasicParsing -Uri '{asset}' -OutFile $part; "
+        f"$h=(Get-FileHash -Algorithm SHA256 -LiteralPath $part).Hash.ToLower(); "
+        f"if ($h -ne '{sha256}') {{ Remove-Item -LiteralPath $part -Force; exit 1 }}; "
+        f"Move-Item -LiteralPath $part -Destination $exe -Force\""
     )
     return f"""@echo off
 setlocal

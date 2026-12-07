@@ -56,6 +56,9 @@ def test_windows_and_linux_scripts() -> None:
     assert "acik_" not in win_body
     assert "Get-FileHash -Algorithm SHA256" in win_body
     assert "9a51adef8f800962d1f2c34525937b8102eab6a53e5db029b3da40c61c3d3235" in win_body
+    assert "$ErrorActionPreference='Stop'" in win_body
+    assert "SecurityProtocol" in win_body
+    assert "$exe + '.part'" in win_body and "Move-Item" in win_body
 
     arm, _m2, arm_body = build_installer("linux", "https://x.test", arch="arm")
     assert arm.endswith(".sh")

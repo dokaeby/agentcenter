@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
-#[cfg(target_os = "macos")]
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -135,6 +134,26 @@ fn pick_credential(from_server: Option<String>, local: &str) -> String {
     from_server.unwrap_or_else(|| local.to_string())
 }
 
+/// 승인 URL을 기본 브라우저로 연다. 실패해도 CLI 출력의 URL로 진행할 수 있다.
+fn open_approval_page(url: &str) {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return;
+    }
+    // rundll32는 셸을 거치지 않아 URL의 &가 명령으로 해석되지 않는다.
+    let (program, args): (&str, Vec<&str>) = if cfg!(target_os = "macos") {
+        ("open", vec![url])
+    } else if cfg!(target_os = "windows") {
+        ("rundll32.exe", vec!["url.dll,FileProtocolHandler", url])
+    } else {
+        ("xdg-open", vec![url])
+    };
+    let _ = ProcessCommand::new(program)
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
 /// device-code 승인을 기다린 뒤 자격증명을 저장한다.
 async fn enroll_device(url: &str, name: &str, ca_file: &str) -> Result<()> {
     // 서버가 해시를 저장하므로 응답이 유실돼도 같은 값으로 재시도할 수 있다.
@@ -149,6 +168,7 @@ async fn enroll_device(url: &str, name: &str, ca_file: &str) -> Result<()> {
     .await?;
     println!("to approve this device, open: {}", start.verification_uri);
     println!("user code: {}", start.user_code);
+    open_approval_page(&start.verification_uri);
     let interval = ac_net::poll_interval(start.interval);
     let deadline = expiry_deadline(&start.expires_at);
     let mut failures = 0u32;
@@ -658,6 +678,13 @@ fn install_service(_config: &LocalConfig, config_file: &Path) -> Result<()> {
         .status()?;
     if !status.success() {
         bail!("schtasks failed");
+    }
+    // ONLOGON 작업은 다음 로그온까지 실행되지 않는다 — 설치 직후 한 번 시작한다.
+    let run = ProcessCommand::new("schtasks")
+        .args(["/Run", "/TN", "AgentCenter Collector"])
+        .status();
+    if !matches!(run, Ok(status) if status.success()) {
+        eprintln!("warning: could not start AgentCenter Collector; it will start at next logon");
     }
     println!("installed scheduled task AgentCenter Collector");
     Ok(())
