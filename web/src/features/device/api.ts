@@ -26,6 +26,11 @@ export function deviceVerifyPath(code: string, tick = 0): string {
   return `${DEVICE_VERIFY_PATH}?code=${encodeURIComponent(code)}${suffix}`;
 }
 
+/** OIDC 로그인 후 같은 기기 코드 화면으로 돌아오는 링크. */
+export function loginHref(userCode: string): string {
+  return `/api/v1/auth/oidc/login?next=${encodeURIComponent(`#device?code=${userCode}`)}`;
+}
+
 export function approveDevice(userCode: string): Promise<DeviceApproveResult> {
   return apiPost<DeviceApproveResult>(DEVICE_VERIFY_PATH, { user_code: userCode });
 }

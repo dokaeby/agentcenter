@@ -62,10 +62,11 @@ function parseSseBlock(block: string): { id: string; event: string; data: string
 
 export function useEventStream(
   path = "/api/v1/events/stream",
-  opts: { maxEvents?: number; enabled?: boolean } = {},
+  opts: { maxEvents?: number; enabled?: boolean; initialCursor?: number } = {},
 ): EventStreamState {
   const maxEvents = opts.maxEvents ?? MAX_EVENTS;
   const enabled = opts.enabled ?? true;
+  const initialCursor = opts.initialCursor ?? 0;
   const [state, setState] = useState<EventStreamState>({
     events: [],
     lastCursor: 0,
@@ -74,6 +75,12 @@ export function useEventStream(
     error: null,
   });
   const lastCursorRef = useRef(0);
+  // 시작 커서는 한 번만 고정한다 — 이력 폴링이 갱신한 커서로 재연결하면
+  // 끊긴 동안의 이벤트를 건너뛴다.
+  const initialCursorRef = useRef(initialCursor);
+  if (initialCursorRef.current === 0 && initialCursor > 0) {
+    initialCursorRef.current = initialCursor;
+  }
   const lastPathRef = useRef(path);
 
   const pushEvent = useCallback(
@@ -177,7 +184,8 @@ export function useEventStream(
     const connect = async (): Promise<void> => {
       while (!ctrl.signal.aborted) {
         try {
-          const cursor = lastCursorRef.current;
+          // 첫 연결은 초기 이력의 최신 커서에서 시작해 조회와 구독 사이 이벤트를 받는다.
+          const cursor = lastCursorRef.current || initialCursorRef.current;
           // path가 이미 쿼리를 포함할 수 있다 — ?/ & 구분을 정확히.
           const sep = path.includes("?") ? "&" : "?";
           const url = cursor > 0 ? `${path}${sep}cursor=${cursor}` : path;

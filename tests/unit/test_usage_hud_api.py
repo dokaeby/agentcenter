@@ -607,3 +607,40 @@ def test_providers_multi_machine_same_instance(api_env) -> None:
         claudes = [p for p in r.json()["providers"] if p["instance"] == "claude"]
         assert len(claudes) == 2
         assert {p["machine"] for p in claudes} == {"mbp", "studio"}
+
+
+def test_month30_bucket_reads_beyond_daily_window(api_env) -> None:
+    """days=14로 조회해도 30일 summary는 15~30일 전 사용량을 포함한다."""
+    store, app = api_env
+    _, _, _, credit, token = _seed(store)
+    _seed_price_table(store)
+    today = datetime.now(UTC).strftime("%Y-%m-%d")
+    old = (datetime.now(UTC) - timedelta(days=20)).strftime("%Y-%m-%d")
+    rows = [
+        {
+            "day": today,
+            "source": "claude",
+            "model": "claude-opus-4",
+            "input": 100,
+            "output": 0,
+            "cache_read": 0,
+            "cache_write": 0,
+            "logged_cost": None,
+        },
+        {
+            "day": old,
+            "source": "claude",
+            "model": "claude-opus-4",
+            "input": 1_000,
+            "output": 0,
+            "cache_read": 0,
+            "cache_write": 0,
+            "logged_cost": None,
+        },
+    ]
+    with TestClient(app) as c:
+        assert _post(c, credit, _report_body(token_daily=rows)).status_code == 200
+        data = c.get(f"{BASE}/tokens?days=14", headers=_cookie(token)).json()
+        assert [d["day"] for d in data["daily"]] == [today]
+        assert data["summary"]["month30"]["tokens"] == 1_100
+        assert data["summary"]["week7"]["tokens"] == 100

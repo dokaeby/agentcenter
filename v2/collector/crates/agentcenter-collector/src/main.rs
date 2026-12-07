@@ -368,6 +368,25 @@ fn doctor(config: &LocalConfig) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn systemd_quote(value: &str) -> String {
+    let escaped = value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%");
+    format!("\"{escaped}\"")
+}
+
 #[cfg(target_os = "macos")]
 fn service_plist(config: &LocalConfig, config_file: &Path) -> Result<PathBuf> {
     let home = dirs::home_dir().context("no home dir")?;
@@ -381,6 +400,10 @@ fn service_plist(config: &LocalConfig, config_file: &Path) -> Result<PathBuf> {
     };
     std::fs::create_dir_all(&state_dir)?;
     let log = state_dir.join("collector.log");
+    let exe_xml = xml_escape(&exe.display().to_string());
+    let config_xml = xml_escape(&config_file.display().to_string());
+    let home_xml = xml_escape(&home.display().to_string());
+    let log_xml = xml_escape(&log.display().to_string());
     let plist = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -397,11 +420,7 @@ fn service_plist(config: &LocalConfig, config_file: &Path) -> Result<PathBuf> {
   <key>StandardErrorPath</key><string>{}</string>
 </dict></plist>
 "#,
-        exe.display(),
-        config_file.display(),
-        home.display(),
-        log.display(),
-        log.display()
+        exe_xml, config_xml, home_xml, log_xml, log_xml
     );
     let path = dir.join("com.agentcenter.collector.plist");
     std::fs::write(&path, plist)?;
@@ -582,8 +601,8 @@ fn install_service(_config: &LocalConfig, config_file: &Path) -> Result<()> {
         "[Unit]\nDescription=AgentCenter collector\nAfter=network-online.target\n\n\
          [Service]\nType=simple\nExecStart={} --config {} run\nRestart=always\nRestartSec=5\n\n\
          [Install]\nWantedBy=default.target\n",
-        exe.display(),
-        config_file.display()
+        systemd_quote(&exe.display().to_string()),
+        systemd_quote(&config_file.display().to_string())
     );
     let path = dir.join("agentcenter-collector.service");
     std::fs::write(&path, unit)?;
@@ -657,11 +676,11 @@ fn uninstall_service() -> Result<()> {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     let path = config_path(&cli);
-    // 파싱 실패를 기본값으로 대체하면 사용자가 끈 소스가 다시 켜진다 — 즉시 실패.
+    // 파싱·읽기 실패를 기본값으로 대체하면 사용자가 끈 소스가 다시 켜진다 — 즉시 실패.
     let config = match load_local(&path) {
         Ok(config) => config,
         Err(err) => {
-            eprintln!("failed to parse {}: {err}", path.display());
+            eprintln!("failed to load config: {err}");
             std::process::exit(2);
         }
     };
@@ -705,6 +724,20 @@ mod tests {
             Ok(CliCommand::Run)
         ));
         assert!(Cli::try_parse_from(["agentcenter-collector", "bogus"]).is_err());
+    }
+
+    #[test]
+    fn xml_escape_handles_special_characters() {
+        assert_eq!(
+            xml_escape("/Users/a&b/<x>\"q\"/it's"),
+            "/Users/a&amp;b/&lt;x&gt;&quot;q&quot;/it&apos;s"
+        );
+    }
+
+    #[test]
+    fn systemd_quote_escapes_spaces_and_quotes() {
+        assert_eq!(systemd_quote("/a b/c\"d"), "\"/a b/c\\\"d\"");
+        assert_eq!(systemd_quote("/tmp/ac%h.toml"), "\"/tmp/ac%%h.toml\"");
     }
 
     #[test]

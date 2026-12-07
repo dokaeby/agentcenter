@@ -14,6 +14,7 @@ import hmac
 import logging
 import re
 import secrets
+from collections.abc import Mapping
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -26,6 +27,26 @@ from ...store.db import Store
 logger = logging.getLogger("agentcenter.api.auth")
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# OIDC 콜백 후 돌아갈 곳 — 해시 라우트의 기기 코드만 허용한다(오픈 리다이렉트 방지).
+_LOGIN_NEXT_RE = re.compile(r"^#device\?code=[A-Za-z0-9]{4}-[A-Za-z0-9]{4}$")
+OAUTH_NEXT_COOKIE = "agentcenter_oidc_next"
+
+
+def _safe_login_next(raw: Any) -> str:
+    value = str(raw or "")
+    return value if _LOGIN_NEXT_RE.fullmatch(value) else ""
+
+
+def _login_email(claims: Mapping[str, Any], stored_email: str) -> tuple[str, str]:
+    """(허용 목록 검사용 이메일, 저장할 이메일).
+
+    기존 계정이라도 새 이메일 클레임이 미검증이면 신뢰하지 않는다 —
+    허용 목록을 미검증 주소로 통과시키거나 저장된 검증 주소를 덮어쓰지 않는다."""
+    stored = str(stored_email or "").strip().lower()
+    email = str(claims.get("email") or "").strip().lower()
+    if email and claims.get("email_verified") is not True:
+        return stored, stored_email
+    return (email or stored), (email or stored_email)
 
 
 def register(app: FastAPI, ctx: Any) -> None:
@@ -89,6 +110,20 @@ def register(app: FastAPI, ctx: Any) -> None:
             secure=secure,
             path="/",
         )
+        next_path = _safe_login_next(request.query_params.get("next", ""))
+        if next_path:
+            resp.set_cookie(
+                OAUTH_NEXT_COOKIE,
+                next_path,
+                max_age=600,
+                httponly=True,
+                samesite="lax",
+                secure=secure,
+                path="/",
+            )
+        else:
+            # 이전 로그인 시도가 남긴 복귀 경로가 엉뚱한 화면으로 보내지 않게 지운다.
+            resp.delete_cookie(OAUTH_NEXT_COOKIE, path="/")
         return resp
 
     @app.get("/api/v1/auth/oidc/callback")
@@ -187,13 +222,14 @@ def register(app: FastAPI, ctx: Any) -> None:
         else:
             # 기존 신원의 재로그인도 허용 목록은 적용한다 — 목록 변경 뒤에도
             # 차단된 도메인의 기존 연결 계정이 로그인되는 것을 막는다.
-            check_email = email or str(user.get("email") or "")
+            # 미검증 이메일 클레임은 신뢰하지 않는다(신규 가입과 동일 기준).
+            check_email, store_email = _login_email(claims, str(user.get("email") or ""))
             if check_email and not email_allowed(check_email):
                 logger.warning("oidc login denied (not allowed): %s", check_email)
                 return _back(request, "email_not_allowed")
             # IdP 측 표시 정보 갱신(이름/이메일) — 신원은 그대로.
-            if name != user.get("display_name") or (email and email != user.get("email")):
-                store.upsert_oidc_user(issuer, sub, display_name=name, email=email or "")
+            if name != user.get("display_name") or store_email != user.get("email"):
+                store.upsert_oidc_user(issuer, sub, display_name=name, email=store_email)
 
         uid = str(user["id"])
         ctx._audit(
@@ -204,10 +240,14 @@ def register(app: FastAPI, ctx: Any) -> None:
             details={"method": "oidc"},
         )
         logger.info("auth login via oidc: user=%s", uid)
-        resp = RedirectResponse(str(getattr(_settings(request), "web_url", "") or "/app/"))
+        web_url = str(getattr(_settings(request), "web_url", "") or "/app/")
+        next_path = _safe_login_next(request.cookies.get(OAUTH_NEXT_COOKIE, ""))
+        target = web_url.rstrip("/") + "/" + next_path if next_path else web_url
+        resp = RedirectResponse(target)
         ctx._set_session(resp, request, uid)
         resp.delete_cookie(OAUTH_STATE_COOKIE, path="/")
         resp.delete_cookie(oidc_svc.PKCE_COOKIE, path="/")
+        resp.delete_cookie(OAUTH_NEXT_COOKIE, path="/")
         return resp
 
     @app.post("/api/v1/auth/logout")

@@ -23,7 +23,10 @@ def build_tokens_view(
     # 가격표 갱신은 app.py의 백그라운드 poll loop이 담당 — 요청 경로에서
     # 외부 fetch(최대 30s)를 하면 GitHub 장애 시 뷰어 요청이 전부 묶인다.
     table = load_price_table(store)
-    since = (now - timedelta(days=days - 1)).strftime("%Y-%m-%d")
+    # month30 버킷은 days와 무관하게 30일을 봐야 한다 — 요청 윈도우(기본 14일)만
+    # 읽으면 15~30일 전 사용량이 조용히 빠진다. 30일보다 긴 요청은 그만큼 읽는다.
+    since = (now - timedelta(days=max(days, 30) - 1)).strftime("%Y-%m-%d")
+    daily_since = (now - timedelta(days=days - 1)).strftime("%Y-%m-%d")
     rows = store.list_token_daily(organization_id, since_day=since, limit=50000)
 
     # (day,source,model) 합산 — connector 무관 org 전체.
@@ -65,6 +68,7 @@ def build_tokens_view(
             "unpriced_tokens": v["unpriced"],
         }
         for k, v in sorted(agg.items())
+        if k[0] >= daily_since
     ]
 
     def bucket(n_days: int) -> dict[str, Any]:

@@ -8,6 +8,7 @@ version = "0.1.5"
 dependencies = [
  "chrono",
  "serde",
+ "thiserror 2.0.21",
  "toml",
 ]
 

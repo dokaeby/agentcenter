@@ -215,6 +215,52 @@ pub fn backoff(attempt: u32) -> Duration {
     Duration::from_millis(1000u64 << attempt.min(3))
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost") || matches!(host, "127.0.0.1" | "::1")
+}
+
+/// 수집기 credential이 평문으로 흐르지 않도록 loopback 외에는 HTTPS만 허용한다.
+fn validate_base(base: &str) -> Result<()> {
+    let (scheme, rest) = base
+        .split_once("://")
+        .ok_or_else(|| NetError::Config("base url must include a scheme".into()))?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() {
+        return Err(NetError::Config("base url has no host".into()));
+    }
+    if scheme.eq_ignore_ascii_case("https")
+        || (scheme.eq_ignore_ascii_case("http") && is_loopback_host(host))
+    {
+        Ok(())
+    } else {
+        Err(NetError::Config(
+            "base url must use https (http is allowed only for loopback)".into(),
+        ))
+    }
+}
+
+/// 응답 본문을 4MB까지만 읽는다 — 크기 검사 전에 전체를 메모리에 올리지 않는다.
+async fn read_limited(mut resp: reqwest::Response) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| NetError::Transport(e.to_string()))?
+    {
+        if out.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+            return Err(NetError::Decode("response exceeds 4MB".into()));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
 pub struct ApiClient {
     base: String,
     token: String,
@@ -240,6 +286,7 @@ fn build_http_client(ca_file: Option<&str>) -> Result<reqwest::Client> {
 
 impl ApiClient {
     pub fn new(base: &str, token: &str, ca_file: Option<&str>) -> Result<Self> {
+        validate_base(base)?;
         let http = build_http_client(ca_file)?;
         Ok(Self {
             base: base.trim_end_matches('/').into(),
@@ -255,6 +302,7 @@ impl ApiClient {
         fingerprint: Option<&str>,
         ca_file: Option<&str>,
     ) -> Result<EnrollResponse> {
+        validate_base(base)?;
         let client = build_http_client(ca_file)?;
         let url = format!("{}/api/v1/connectors/enroll", base.trim_end_matches('/'));
         let mut machine = serde_json::json!({
@@ -274,10 +322,8 @@ impl ApiClient {
             .await
             .map_err(|e| NetError::Transport(e.to_string()))?;
         let status = resp.status().as_u16();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| NetError::Transport(e.to_string()))?;
+        let bytes = read_limited(resp).await?;
+        let text = String::from_utf8_lossy(&bytes);
         if !(200..300).contains(&status) {
             let message = serde_json::from_str::<Value>(&text)
                 .ok()
@@ -300,6 +346,7 @@ impl ApiClient {
         fingerprint: Option<&str>,
         ca_file: Option<&str>,
     ) -> Result<DeviceStartResponse> {
+        validate_base(base)?;
         let client = build_http_client(ca_file)?;
         let url = format!(
             "{}/api/v1/collector/device/start",
@@ -319,14 +366,12 @@ impl ApiClient {
             .await
             .map_err(|e| NetError::Transport(e.to_string()))?;
         let status = resp.status().as_u16();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| NetError::Transport(e.to_string()))?;
+        let bytes = read_limited(resp).await?;
+        let text = String::from_utf8_lossy(&bytes);
         if !(200..300).contains(&status) {
             return Err(response_error(status, &text));
         }
-        serde_json::from_str(&text).map_err(|e| NetError::Decode(e.to_string()))
+        serde_json::from_slice(&bytes).map_err(|e| NetError::Decode(e.to_string()))
     }
 
     /// device-code 폴링. 202는 대기, 200은 승인이다.
@@ -339,6 +384,7 @@ impl ApiClient {
         credential: &str,
         ca_file: Option<&str>,
     ) -> Result<DeviceTokenOutcome> {
+        validate_base(base)?;
         let client = build_http_client(ca_file)?;
         let url = format!(
             "{}/api/v1/collector/device/token",
@@ -354,16 +400,13 @@ impl ApiClient {
             .await
             .map_err(|e| NetError::Transport(e.to_string()))?;
         let status = resp.status().as_u16();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| NetError::Transport(e.to_string()))?;
+        let bytes = read_limited(resp).await?;
         match status {
             202 => Ok(DeviceTokenOutcome::Pending),
-            200 => serde_json::from_str(&text)
+            200 => serde_json::from_slice(&bytes)
                 .map(DeviceTokenOutcome::Approved)
                 .map_err(|e| NetError::Decode(e.to_string())),
-            _ => Err(response_error(status, &text)),
+            _ => Err(response_error(status, &String::from_utf8_lossy(&bytes))),
         }
     }
 
@@ -387,13 +430,7 @@ impl ApiClient {
             match request.send().await {
                 Ok(resp) => {
                     let status = resp.status().as_u16();
-                    let bytes = resp
-                        .bytes()
-                        .await
-                        .map_err(|e| NetError::Transport(e.to_string()))?;
-                    if bytes.len() > MAX_RESPONSE_BYTES {
-                        return Err(NetError::Decode("response exceeds 4MB".into()));
-                    }
+                    let bytes = read_limited(resp).await?;
                     if retryable(status) && attempt + 1 < MAX_ATTEMPTS {
                         tokio::time::sleep(backoff(attempt)).await;
                         continue;
@@ -856,6 +893,27 @@ mod device_tests {
             Err(NetError::DeviceInvalid(message)) => assert_eq!(message, "expired"),
             other => panic!("unexpected: {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn oversized_response_is_rejected_before_full_buffering() {
+        let body = "x".repeat(MAX_RESPONSE_BYTES + 1);
+        let base = serve_once(200, &body);
+        let client = ApiClient::new(&base, "token", None).unwrap();
+        let err = client.heartbeat().await.unwrap_err();
+        assert!(matches!(err, NetError::Decode(_)), "unexpected: {err:?}");
+    }
+
+    #[test]
+    fn base_url_requires_https_except_loopback() {
+        assert!(ApiClient::new("https://agentcenter.example.com", "t", None).is_ok());
+        assert!(ApiClient::new("http://127.0.0.1:8000", "t", None).is_ok());
+        assert!(ApiClient::new("http://localhost:8000", "t", None).is_ok());
+        assert!(ApiClient::new("HTTP://LOCALHOST:8000", "t", None).is_ok());
+        assert!(ApiClient::new("http://[::1]:8000", "t", None).is_ok());
+        assert!(ApiClient::new("http://agentcenter.example.com", "t", None).is_err());
+        assert!(ApiClient::new("ftp://agentcenter.example.com", "t", None).is_err());
+        assert!(ApiClient::new("agentcenter.example.com", "t", None).is_err());
     }
 
     #[tokio::test]

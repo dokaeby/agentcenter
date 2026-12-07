@@ -20,7 +20,11 @@ def api_env(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENTCENTER_API_KEY", "test-machine-key")
     store = Store(tmp_path / "agentcenter.db")
     app = create_app(
-        settings=Settings(mode="debug", db_path=tmp_path / "agentcenter.db"),
+        settings=Settings(
+            mode="debug",
+            db_path=tmp_path / "agentcenter.db",
+            public_base_url="https://agentcenter.test",
+        ),
         store=store,
     )
     yield store, app
@@ -38,6 +42,9 @@ def test_macos_script_uses_device_enrollment() -> None:
     assert "enroll --url \"$BASE\" --device" in body
     assert "acik_" not in body and "TOKEN=" not in body
     assert "install-service" in body
+    mac_sha = "3c93e6395a2a1206834908fd8572a9310eabb2cff64346e261b5f9b35d6e6d6b"
+    assert f"EXPECTED_SHA256='{mac_sha}'" in body
+    assert "sha256sum" in body and "shasum -a 256" in body
 
 
 def test_windows_and_linux_scripts() -> None:
@@ -47,6 +54,8 @@ def test_windows_and_linux_scripts() -> None:
     assert 'set "BASE=https://x.test"' in win_body
     assert 'enroll --url "%BASE%" --device' in win_body
     assert "acik_" not in win_body
+    assert "Get-FileHash -Algorithm SHA256" in win_body
+    assert "9a51adef8f800962d1f2c34525937b8102eab6a53e5db029b3da40c61c3d3235" in win_body
 
     arm, _m2, arm_body = build_installer("linux", "https://x.test", arch="arm")
     assert arm.endswith(".sh")
@@ -61,9 +70,13 @@ def test_rejects_injection_attempts() -> None:
     for bad in (
         "https://x/%PATH%", "https://x/a&calc", "https://x/a(b)",
         "https://x/?a=1", "https://x/a b",
+        "http://agentcenter.example.com",
     ):
         with pytest.raises(ValueError):
             build_installer("windows", bad)
+    # loopback http는 로컬 개발용으로 허용한다.
+    assert "http://127.0.0.1:8000" in build_installer("macos", "http://127.0.0.1:8000")[2]
+    assert "http://localhost:8000" in build_installer("macos", "http://localhost:8000")[2]
 
 
 def test_scripts_delete_themselves_on_any_exit() -> None:
@@ -103,3 +116,12 @@ def test_api_bad_public_base_url_rejected(tmp_path, monkeypatch) -> None:
             assert r.status_code == 422
     finally:
         store.close()
+
+
+def test_unpinned_release_is_rejected(monkeypatch) -> None:
+    """해시 맵에 없는 릴리스 태그는 설치 스크립트를 발급하지 않는다."""
+    from agentcenter.services import installer
+
+    monkeypatch.setattr(installer, "_RELEASE", "collector-v9.9.9")
+    with pytest.raises(ValueError):
+        installer.build_installer("macos", "https://x.test")

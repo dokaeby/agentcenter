@@ -3,7 +3,7 @@ import { ApiError } from "../../api/client";
 import { useApi } from "../../api/hooks";
 import { FieldTable, dash, fmtTime } from "../../components/common";
 import { labelMap, t } from "../../i18n";
-import { approveDevice, deviceVerifyPath, type DeviceVerifyInfo } from "./api";
+import { approveDevice, deviceVerifyPath, loginHref, type DeviceVerifyInfo } from "./api";
 import {
   approveErrorKey,
   DEVICE_STATUSES,
@@ -21,13 +21,13 @@ interface Notice {
   login?: boolean;
 }
 
-function LoginNotice({ kind }: { kind: "auth" | "forbidden" }) {
+function LoginNotice({ kind, code }: { kind: "auth" | "forbidden"; code: string }) {
   return (
     <p className="notice" role="status">
       {kind === "auth" ? (
         <>
           {t("device.loginPre")}
-          <a href="/api/v1/auth/oidc/login">{t("common.login")}</a>
+          <a href={loginHref(code)}>{t("common.login")}</a>
           {t("device.loginPost")}
         </>
       ) : (
@@ -143,7 +143,7 @@ export default function DevicePage() {
           {!target ? (
             <p className="empty">{t("device.enterCode")}</p>
           ) : authStatus ? (
-            <LoginNotice kind={authStatus} />
+            <LoginNotice kind={authStatus} code={target} />
           ) : info.loading && !d ? (
             <p className="empty" role="status">{t("device.verifying")}</p>
           ) : info.status === 404 ? (
@@ -189,7 +189,7 @@ export default function DevicePage() {
             <p className="notice" role="status">
               {notice.text}
               {notice.login && (
-                <> <a href="/api/v1/auth/oidc/login">{t("common.login")}</a></>
+                <> <a href={loginHref(target)}>{t("common.login")}</a></>
               )}
             </p>
           )}

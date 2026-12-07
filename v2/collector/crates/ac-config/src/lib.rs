@@ -195,10 +195,35 @@ pub fn merge(local: &LocalConfig, server: Option<&ServerConfigDoc>) -> Effective
     }
 }
 
-pub fn load_local(path: &Path) -> Result<LocalConfig, toml::de::Error> {
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("read {path}: {source}")]
+    Io {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("parse {path}: {source}")]
+    Parse {
+        path: String,
+        #[source]
+        source: toml::de::Error,
+    },
+}
+
+/// 로컬 설정을 읽는다 — 파일이 없을 때만 기본값, 읽기 실패는 에러로 올린다.
+/// 권한 오류를 기본값으로 대체하면 사용자가 꺼둔 소스·스킬이 다시 켜진다.
+pub fn load_local(path: &Path) -> Result<LocalConfig, ConfigError> {
     match std::fs::read_to_string(path) {
-        Ok(text) => toml::from_str(&text),
-        Err(_) => Ok(LocalConfig::default()),
+        Ok(text) => toml::from_str(&text).map_err(|source| ConfigError::Parse {
+            path: path.display().to_string(),
+            source,
+        }),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(LocalConfig::default()),
+        Err(source) => Err(ConfigError::Io {
+            path: path.display().to_string(),
+            source,
+        }),
     }
 }
 
@@ -235,6 +260,30 @@ mod tests {
             defaults.heartbeat,
             Duration::from_secs(DEFAULT_HEARTBEAT_SECONDS)
         );
+    }
+
+    #[test]
+    fn missing_file_uses_defaults() {
+        let path = std::env::temp_dir().join("agentcenter-config-missing.toml");
+        let _ = std::fs::remove_file(&path);
+        assert!(load_local(&path).is_ok());
+    }
+
+    #[test]
+    fn unreadable_path_is_an_error_not_defaults() {
+        // 디렉터리는 read_to_string이 실패한다(권한 오류와 같은 Io 경로).
+        let dir = std::env::temp_dir();
+        let err = load_local(&dir).expect_err("directory must not fall back");
+        assert!(matches!(err, ConfigError::Io { .. }));
+    }
+
+    #[test]
+    fn invalid_toml_is_an_error() {
+        let path = std::env::temp_dir().join("agentcenter-config-bad.toml");
+        std::fs::write(&path, "not = [valid").expect("write");
+        let err = load_local(&path).expect_err("invalid toml must not fall back");
+        let _ = std::fs::remove_file(&path);
+        assert!(matches!(err, ConfigError::Parse { .. }));
     }
 
     #[test]
