@@ -21,6 +21,9 @@
 - [x] 4C-a. `services/usage_hud/service.py`(2151줄) → validation/ingest/providers/queries/views/tokens/prefs/snapshots/formatting + 42줄 facade, pytest 1366·ruff 통과
 - [x] 4C-b. `web/src/styles.css`(817줄) → `styles/*.css` 7개 partial + @import entrypoint, 빌드 CSS 42,071바이트 동일
 - [x] 4D. `.dockerignore`에 로컬 전용 표면 추가, 미추적 `dist/`·`.playwright-mcp/` 제거
+- [x] 4E-a. `store/observability.py`(1105줄, 단일 mixin) → observability/{runs,sessions,events,agents,usage,_common}/__init__ 패키지, pytest 1366 통과
+- [x] 4E-b. `features/skills/SkillManager.tsx`(758줄) → page 343 + components/ 5파일, 323 테스트·빌드 통과
+- [x] 4E-c. `ac-sources/devin.rs`(914줄) → devin/{steps,sqlite,titles}.rs, 79 테스트·clippy·fmt 통과
 
 ## Phase 3 — 경계 강제 + 마무리
 - [x] 3A. import-linter(또는 아키텍처 테스트)로 계층 방향 강제
