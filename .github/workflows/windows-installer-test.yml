@@ -75,6 +75,7 @@ jobs:
                   -ContentType "application/json" -Body '{"os":"windows"}' -OutFile $installer
               $text = Get-Content $installer -Raw
               $text = $text -replace 'set "BASE=[^"]+"', 'set "BASE=http://127.0.0.1:8765"'
+              $text = $text -replace '(?m)^pause\r?$', 'rem pause'
               [IO.File]::WriteAllText($installer, $text, [Text.UTF8Encoding]::new($false))
               Get-Content $installer | Select-Object -First 12 | Out-Host
 
