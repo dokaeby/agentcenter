@@ -139,33 +139,33 @@ def _windows_script(base: str, asset: str, sha256: str) -> str:
     )
     body = f"""@echo off
 setlocal
-rem AgentCenter 수집기 — 더블클릭하면 서버 등록과 로그온 작업 등록까지 끝난다.
+rem AgentCenter collector - double-click to enroll and register startup.
 set "BASE={base}"
 set "SYS=%SystemRoot%\\System32"
 set "DIR=%LOCALAPPDATA%\\agentcenter\\bin"
 set "EXE=%DIR%\\agentcenter-collector.exe"
 set "PART=%EXE%.part"
 if not exist "%DIR%" mkdir "%DIR%"
-echo ==^> 수집기 다운로드
+echo ==^> Downloading collector
 "%SYS%\\curl.exe" -fsSL --retry 3 -o "%PART%" "{asset}"
 {fallback}if errorlevel 1 goto fail
 {hash_line}if /I not "%HASH%"=="{sha256}" goto fail
-rem 실행 중인 구버전은 exe 파일을 잠그므로 교체 전에 종료한다.
+rem Stop the running old collector before replacing its locked exe.
 "%SYS%\\taskkill.exe" /F /IM agentcenter-collector.exe >nul 2>&1
 move /Y "%PART%" "%EXE%" >nul
 if errorlevel 1 goto fail
-echo ==^> 관제센터 등록
-rem 디바이스 코드 승인 — 설치 키를 파일에 넣지 않는다.
+echo ==^> Enrolling with AgentCenter
+rem Device-code approval - no install key is written to this file.
 "%EXE%" enroll --url "%BASE%" --device
 if errorlevel 1 goto fail
-echo ==^> 로그온 작업 등록
+echo ==^> Registering startup entry
 "%EXE%" install-service
 if errorlevel 1 goto fail
-echo ==^> 설치 완료. 관제센터 인프라 화면에서 새 머신을 확인하세요.
+echo ==^> Install complete. Check the dashboard for this machine.
 pause
 exit /b 0
 :fail
-echo 설치 실패 - 위 오류를 관리자에게 전달하세요.
+echo Install failed - send the error above to your administrator.
 pause
 exit /b 1
 """

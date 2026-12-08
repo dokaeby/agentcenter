@@ -96,7 +96,7 @@ jobs:
               Write-Host $stdout
               Write-Host $stderr
               if ($proc.ExitCode -ne 0) { throw "installer exited $($proc.ExitCode)" }
-              if ($stdout -notmatch "설치 완료") { throw "installer did not report completion" }
+              if ($stdout -notmatch "Install complete") { throw "installer did not report completion" }
 
               $exe = Join-Path $env:LOCALAPPDATA "agentcenter\bin\agentcenter-collector.exe"
               if (-not (Test-Path $exe)) { throw "collector exe missing" }
