@@ -921,6 +921,30 @@ def test_verify_backup_script_reports_secret_file_error_as_json(tmp_path) -> Non
     assert report["error"] == "secret_file_error"
 
 
+def test_verify_backup_script_reports_non_utf8_secret_file_as_json(tmp_path) -> None:
+    """비-UTF-8 비밀 파일도 스크립트 경계에서 UnicodeDecodeError를 잡아 JSON
+    오류 리포트가 나와야 한다(L1) — traceback 크래시가 아니어야 한다."""
+    script = Path(__file__).resolve().parents[2] / "scripts" / "verify_backup.py"
+    binary = tmp_path / "binary.key"
+    binary.write_bytes(b"\xff\xfe\x00not-utf8")
+    proc = subprocess.run(  # noqa: S603
+        [sys.executable, str(script), str(tmp_path / "unused-set")],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={
+            "PATH": os.environ.get("PATH", ""),
+            "SESSION_SIGNING_KEY_FILE": str(binary),
+        },
+    )
+    assert proc.returncode == 2, proc.stderr
+    report = json.loads(proc.stdout)
+    assert report["ok"] is False
+    assert report["error"] == "secret_file_error"
+    # 메시지 안전 브랜치(verify_backup.py:47)가 바이트 파편을 노출하지 않을 것.
+    assert report["message"] == "UnicodeDecodeError"
+
+
 def test_verify_backup_script_reports_db_error_as_json(env) -> None:
     """Store(dsn) 접속 실패는 JSON 오류 리포트 + exit 2(F2b) — traceback
     크래시가 아니어야 한다."""
@@ -945,6 +969,40 @@ def test_verify_backup_script_reports_db_error_as_json(env) -> None:
         env={"PATH": os.environ.get("PATH", "")},
     )
     assert proc.returncode == 2, proc.stderr
+    report = json.loads(proc.stdout)
+    assert report["ok"] is False
+    assert report["error"] == "db_error"
+
+
+def test_verify_backup_script_db_error_message_hides_dsn_fragments(env) -> None:
+    """db_error 메시지는 malformed DSN의 자격증명 파편을 에코하면 안 된다(L2) —
+    예외 타입명만 남긴다."""
+    store, settings, tmp_path = env
+    org = store.create_organization("OrgDbLeak")
+    _add_artifact(store, settings, str(org["id"]), b"db-leak-blob")
+    dest = tmp_path / "backupDbLeak"
+    bk.create_backup(store, settings, dest)
+    script = Path(__file__).resolve().parents[2] / "scripts" / "verify_backup.py"
+    # 비밀번호에 공백이 있는 DSN은 접속 전에 libpq conninfo 파싱에서 실패한다 —
+    # psycopg가 문제 파편을 오류 메시지에 원문 그대로 싣는다.
+    proc = subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            str(script),
+            str(dest),
+            "--dsn",
+            "postgresql://u:pa ss@h/db",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={"PATH": os.environ.get("PATH", "")},
+    )
+    assert proc.returncode == 2, proc.stderr
+    # 리포트(stdout)에 자격증명 파편이 나타나면 안 된다.
+    assert "pa ss" not in proc.stdout
+    # stderr에도 자격증명 파편이 없어야 한다.
+    assert "pa ss" not in proc.stderr
     report = json.loads(proc.stdout)
     assert report["ok"] is False
     assert report["error"] == "db_error"

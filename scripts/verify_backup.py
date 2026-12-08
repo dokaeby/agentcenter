@@ -41,8 +41,11 @@ def main() -> int:
 
     try:
         apply_contract_env()
-    except SecretFileError as e:
-        print(json.dumps({"ok": False, "error": "secret_file_error", "message": str(e)}))
+    except (SecretFileError, UnicodeDecodeError) as e:
+        # SecretFileError 메시지는 경로·예외 타입명만 — 노출 안전.
+        # UnicodeDecodeError 메시지는 디코딩 바이트 파편을 담을 수 있어 타입명만 노출한다.
+        message = str(e) if isinstance(e, SecretFileError) else type(e).__name__
+        print(json.dumps({"ok": False, "error": "secret_file_error", "message": message}))
         return 2
     try:
         set_check = verify_backup_set(args.backup_dir)
@@ -65,7 +68,7 @@ def main() -> int:
     try:
         store = Store(dsn)
     except (OSError, psycopg.Error) as e:
-        print(json.dumps({"ok": False, "error": "db_error", "message": str(e)}))
+        print(json.dumps({"ok": False, "error": "db_error", "message": type(e).__name__}))
         return 2
     try:
         refs = verify_db_refs(store, manifest)

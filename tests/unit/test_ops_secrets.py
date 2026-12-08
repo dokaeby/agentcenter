@@ -35,6 +35,16 @@ def test_read_secret_file_empty_rejected(tmp_path) -> None:
         read_secret_file(f)
 
 
+def test_apply_contract_env_non_utf8_optional_file_not_silently_skipped(tmp_path) -> None:
+    """손상된(비-UTF-8) 선택 비밀 파일은 optional 스킵에 흡수되면 안 된다 —
+    디코딩 실패는 그대로 전파돼 기동을 막아야 한다(fail-closed 패리티).
+    optional 스킵 계약은 '파일 부재·빈 파일' 두 상태만 전제한다."""
+    f = tmp_path / "keys16"
+    f.write_bytes('{"k":"v"}'.encode("utf-16"))  # BOM 0xff 0xfe → invalid utf-8
+    with pytest.raises(UnicodeDecodeError):
+        apply_contract_env(env={"AGENTCENTER_ENCRYPTION_KEYS_FILE": str(f)}, export=False)
+
+
 def test_secret_file_refs_collects_only_file_vars() -> None:
     env = {
         "DATABASE_URL_FILE": "/run/secrets/db",
