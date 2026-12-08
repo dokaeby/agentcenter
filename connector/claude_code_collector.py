@@ -34,29 +34,23 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 if __package__ in (None, ""):
     # `python connector/claude_code_collector.py` 직접 실행 대비 — 리포 루트를
     # sys.path에 추가해 `connector.adapters` 임포트를 가능하게 한다.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from connector.adapters.claude_code import ClaudeCodeAdapter
 from connector.collector_common import (
-    CollectorEngine,
     SessionSnapshot,
     _alive,
     _base_status,
     _blocks,
     _clip,
-    _env_float,
-    _env_int,
     _has_tool_result,
     _iso,
     _iter_jsonl,
@@ -65,9 +59,8 @@ from connector.collector_common import (
     _text_of_content,
     _tool_use_names,
     _usage_int,
-    acquire_instance_lock,
-    load_env_file,
 )
+from connector.source_registry import TOOL_SPECS, collector_class, run_main
 
 logger = logging.getLogger("agentcenter.claude_code_collector")
 
@@ -120,10 +113,24 @@ def _claude_slug_project(slug: str) -> str:
     return decoded.rsplit("/", 1)[-1] if decoded else slug
 
 
-def _claude_tokens(entries: Iterable[dict]) -> tuple[int | None, int | None]:
-    """assistant 메시지의 usage 합산 (head+tail 스캔 범위 내 best-effort)."""
-    tin = tout = 0
+def _claude_usage_values(usage: dict) -> tuple[int | None, int | None, int | None]:
+    """Claude의 일반·캐시 생성·캐시 읽기 입력을 전체 입력으로 합친다."""
+    plain = _usage_int(usage.get("input_tokens"))
+    created = _usage_int(usage.get("cache_creation_input_tokens"))
+    cached = _usage_int(usage.get("cache_read_input_tokens"))
+    output = _usage_int(usage.get("output_tokens"))
+    inputs = (plain, created, cached)
+    total = (
+        sum(value or 0 for value in inputs) if any(value is not None for value in inputs) else None
+    )
+    return total, output, cached
+
+
+def _claude_tokens(entries: Iterable[dict]) -> tuple[int | None, int | None, int | None]:
+    """assistant usage를 합산한다. 세 번째 값은 캐시 읽기 입력이다."""
+    tin = tout = cached_total = 0
     seen = False
+    saw_cached = False
     for e in entries:
         if e.get("type") != "assistant":
             continue
@@ -131,14 +138,33 @@ def _claude_tokens(entries: Iterable[dict]) -> tuple[int | None, int | None]:
         usage = msg.get("usage") if isinstance(msg, dict) else None
         if not isinstance(usage, dict):
             continue
-        i = _usage_int(usage.get("input_tokens"))
-        o = _usage_int(usage.get("output_tokens"))
+        i, o, cached = _claude_usage_values(usage)
         if i is None and o is None:
             continue
         tin += i or 0
         tout += o or 0
+        if cached is not None:
+            cached_total += cached
+            saw_cached = True
         seen = True
-    return (tin, tout) if seen else (None, None)
+    return (tin, tout, cached_total if saw_cached else None) if seen else (None, None, None)
+
+
+def _claude_origin(entries: Iterable[dict]) -> tuple[str, str, str]:
+    """명시된 실행 출처만 분류한다. 충돌·결측 시 unknown으로 둔다."""
+    desktop = False
+    cli = False
+    for entry in entries:
+        desktop |= (
+            entry.get("entrypoint") == "claude-desktop"
+            or entry.get("clientPlatform") == "desktop_app"
+        )
+        cli |= entry.get("entrypoint") in ("cli", "sdk-cli")
+    if desktop and not cli:
+        return "claude-desktop", "desktop-app", "claude-desktop"
+    if cli and not desktop:
+        return "claude-code", "claude-cli", "claude-code-cli"
+    return "claude-unknown", "unknown", "claude-local"
 
 
 def _step_text(content: object) -> str:
@@ -146,9 +172,7 @@ def _step_text(content: object) -> str:
         return content
     if isinstance(content, list):
         return "\n".join(
-            b.get("text")
-            for b in content
-            if isinstance(b, dict) and isinstance(b.get("text"), str)
+            b.get("text") for b in content if isinstance(b, dict) and isinstance(b.get("text"), str)
         )
     if isinstance(content, dict) and isinstance(content.get("text"), str):
         return content["text"]
@@ -265,16 +289,17 @@ class _ClaudeSnapshot(SessionSnapshot):
 # 델타 기준선(마지막 emit 누적값)보다 작아져 usage가 영구히 멈춘다.
 # 스트리밍 + 라인 단위 `"usage"` 프리필터라 메모리는 O(1)이고 큰
 # 파일도 순차 I/O 1회분 비용만 든다 — 정확성을 위해 상한을 두지 않는다.
-def _claude_usage_scan(path: Path) -> tuple[int | None, int | None]:
+def _claude_usage_scan(path: Path) -> tuple[int | None, int | None, int | None]:
     """transcript 전체를 스트리밍해 assistant usage를 합산한다.
 
     head/tail 부분 파싱만으로는 큰 파일의 중간 구간 usage가 누락돼
     누적 토큰이 과소집계된다 — usage가 영향받는 레코드는 절대 건너뛰지
     않도록 파일을 끝까지 순회한다. `"usage"` 부분문자열이 없는 라인은
-    json 파싱 없이 건너뛰어 비용을 줄인다. I/O 오류 시 (None, None) —
+    json 파싱 없이 건너뛰어 비용을 줄인다. I/O 오류 시 세 값 모두 None —
     호출자가 윈도우 합산으로 폴백한다."""
-    tin = tout = 0
+    tin = tout = cached_total = 0
     seen = False
+    saw_cached = False
     try:
         with path.open("rb") as f:
             for raw in f:
@@ -290,16 +315,18 @@ def _claude_usage_scan(path: Path) -> tuple[int | None, int | None]:
                 usage = msg.get("usage") if isinstance(msg, dict) else None
                 if not isinstance(usage, dict):
                     continue
-                i = _usage_int(usage.get("input_tokens"))
-                o = _usage_int(usage.get("output_tokens"))
+                i, o, cached = _claude_usage_values(usage)
                 if i is None and o is None:
                     continue
                 tin += i or 0
                 tout += o or 0
+                if cached is not None:
+                    cached_total += cached
+                    saw_cached = True
                 seen = True
     except OSError:
-        return None, None
-    return (tin, tout) if seen else (None, None)
+        return None, None, None
+    return (tin, tout, cached_total if saw_cached else None) if seen else (None, None, None)
 
 
 # 사람 입력이 필요한 interactive tool만 decision(waiting_input)으로 본다 —
@@ -375,13 +402,14 @@ def scan_claude(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessi
         # waiting_input으로 오분류하지 않는다.
         decision = any(_is_claude_decision_tool(n) for n in pending)
 
-        tokens_in = tokens_out = None
+        client_name, surface, evidence = _claude_origin(entries)
+        tokens_in = tokens_out = tokens_cached = None
         try:
             # 우선 전체 스트리밍 스캔 — head/tail 윈도우 밖 usage 누락 방지.
-            # (None, None)이면 윈도우 합산으로 폴백(대용량 파일 부분 집계).
-            tokens_in, tokens_out = _claude_usage_scan(path)
+            # 값이 없으면 윈도우 합산으로 폴백(대용량 파일 부분 집계).
+            tokens_in, tokens_out, tokens_cached = _claude_usage_scan(path)
             if tokens_in is None:
-                tokens_in, tokens_out = _claude_tokens(head_entries + tail_entries)
+                tokens_in, tokens_out, tokens_cached = _claude_tokens(entries)
         except Exception as e:
             logger.debug("claude token scan failed %s: %s", path, e)
 
@@ -401,11 +429,15 @@ def scan_claude(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessi
                 model=model,
                 tokens_in=tokens_in,
                 tokens_out=tokens_out,
+                tokens_cached=tokens_cached,
                 event_at=_iso(mtime),
                 path=str(path),
                 requests=requests or None,
                 tool_calls=tool_calls or None,
                 steps=steps,
+                client_name=client_name,
+                surface=surface,
+                evidence=evidence,
             )
         )
 
@@ -453,121 +485,12 @@ def scan_claude(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessi
 # ---------------------------------------------------------------------------
 
 
-class _StepPassthroughAdapter(ClaudeCodeAdapter):
-    """run_step 레코드의 계약 payload를 그대로 통과시킨다.
-
-    상위 DevinAdapter는 payload에 화이트리스트 필드만 남기므로 step
-    필드가 전부 사라진다 — 이 kind만 원본 payload를 쓴다."""
-
-    def normalize(self, record: dict[str, Any]) -> dict[str, Any]:
-        event = super().normalize(record)
-        if record.get("kind") == "run_step":
-            event["type"] = "run_step"
-            payload = record.get("payload")
-            # client_name은 다른 이벤트와 동일하게 payload에 넣어야 서버가
-            # connector-agent를 해석한다(_resolve_agent).
-            event["payload"] = (
-                {**payload, "client_name": self.client_name}
-                if isinstance(payload, dict)
-                else {"client_name": self.client_name}
-            )
-        return event
-
-
-class ClaudeCodeCollector(CollectorEngine):
-    """scan_claude 결과를 diff해 events/batch로 emit한다."""
-
-    tool = "claude"
-    client_name = "claude-code"
-    provider_family = "anthropic"
-    surface = "claude-code"
-    evidence = "claude-code"
-    event_prefix = "claude-"
-    session_cls = _ClaudeSnapshot
-    adapter_cls = _StepPassthroughAdapter
-
-    def __init__(self, **kwargs: Any) -> None:
-        super().__init__(**kwargs)
-        self._scan_states: list = []
-        self._seen_steps: set[str] = set()
-
-    def _scan_sessions(self, now: float) -> list[SessionSnapshot]:
-        states = scan_claude(self.data_dir, now, max_sessions=self.max_sessions)
-        self._scan_states = states
-        return states
-
-    def cycle(self) -> dict[str, int]:
-        counts = super().cycle()
-        counts["steps"] = self._emit_steps()
-        return counts
-
-    def _emit_steps(self) -> int:
-        """스냅샷별 run_step 추가 emit — event_id가 stable이라 재전송은
-        서버 dedupe로 흡수된다. 같은 프로세스 안에서는 seen 집합으로 재전송도
-        막는다."""
-        records: list[dict[str, Any]] = []
-        current: set[str] = set()
-        for st in self._scan_states:
-            for step in getattr(st, "steps", ()):
-                eid = f"step:{st.session_key}:{step['step_key']}"
-                current.add(eid)
-                if eid in self._seen_steps:
-                    continue
-                records.append(
-                    {
-                        "id": eid,
-                        "kind": "run_step",
-                        "occurred_at": step["ended_at"] or step["started_at"] or st.event_at,
-                        "session_id": st.session_key,
-                        "run_id": st.session_key,
-                        "payload": step,
-                    }
-                )
-        if not records:
-            # 윈도우를 벗어난 step id는 버려 집합 크기를 현재 스캔 범위로 제한.
-            self._seen_steps = current
-            return 0
-        events = [self.adapter.normalize(rec) for rec in records]
-        if self.http.post_batch(events) is None:
-            # 전송 실패 — 다음 사이클이 같은 id로 재시도(서버 dedupe 안전).
-            self._seen_steps = current - {rec["id"] for rec in records}
-            return 0
-        self._seen_steps = current
-        return len(records)
+# 수집기 클래스와 단독 실행 진입점은 도구 표(source_registry)에서 생성한다.
+ClaudeCodeCollector = collector_class(TOOL_SPECS["claude"])
 
 
 def main() -> int:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
-    env_file = os.environ.get("AGENTCENTER_CLAUDE_CONNECTOR_ENV")
-    if env_file:
-        load_env_file(Path(env_file))
-    base_url = os.environ.get("AGENTCENTER_BASE_URL", "").strip()
-    token = os.environ.get("AGENTCENTER_CONNECTOR_TOKEN", "").strip()
-    if not base_url or not token:
-        logger.error("AGENTCENTER_BASE_URL and AGENTCENTER_CONNECTOR_TOKEN are required")
-        return 2
-    data_dir = Path(os.environ.get("CLAUDE_PROJECTS_DIR") or (Path.home() / ".claude" / "projects"))
-    state_path = Path(
-        os.environ.get("CLAUDE_STATE_PATH")
-        or (Path.home() / ".agentcenter-claude-collector" / "state.json")
-    )
-    lock_fh = acquire_instance_lock(state_path.with_name(state_path.name + ".lock"), "claude")
-    if lock_fh is None:
-        return 3
-    collector = ClaudeCodeCollector(
-        base_url=base_url,
-        token=token,
-        data_dir=data_dir,
-        state_path=state_path,
-        poll_seconds=_env_float("CLAUDE_POLL_SECONDS", 30.0),
-        heartbeat_seconds=_env_float("CLAUDE_HEARTBEAT_SECONDS", 60.0),
-        max_sessions=_env_int("CLAUDE_MAX_SESSIONS", 50),
-    )
-    collector.run()
-    return 0
+    return run_main("claude")
 
 
 if __name__ == "__main__":

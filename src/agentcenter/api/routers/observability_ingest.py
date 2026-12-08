@@ -145,11 +145,27 @@ def register(app: FastAPI, ctx: Any) -> None:
         if binding_err is not None:
             return binding_err
 
+        observations = payload.get("runtime_observations")
+        if observations is not None and (
+            not isinstance(observations, dict)
+            or any(
+                key not in {"codex", "codex-desktop"}
+                or not isinstance(value, str)
+                or value not in {"running", "stopped", "unknown"}
+                for key, value in observations.items()
+            )
+        ):
+            return ctx.err(422, "validation_failed", "invalid runtime observations", request)
+
         # 서버 수신 시각으로 last_seen_at만 갱신 — Run 상태·이벤트는 건드리지
         # 않는다(FR-OBS-005, SC-002). heartbeat 자체는 멱등이라
         # Idempotency-Key를 요구하지 않는다(선택 적용 결정).
         store.touch_connector_seen(scope.connector_id)
         connector = store.get_connector(scope.connector_id) or {}
+        if observations:
+            store.update_runtime_observations(
+                scope.connector_id, observations, str(connector["last_seen_at"])
+            )
         now_state = conn_svc.connection_state_for(
             connector,
             stale_after_seconds=float(ctx_settings(request).conn_stale_after_seconds),

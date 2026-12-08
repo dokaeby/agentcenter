@@ -3,11 +3,20 @@ import type { Agent } from "../api/metrics";
 import { hudApi } from "../features/usage/hud/api";
 import { MachineTag } from "../features/infra/MachineDirectory";
 import { labelMap, t } from "../i18n";
+import { fmtTime } from "./common";
 
 const labels: Record<string, string> = labelMap(
   ["running", "planning", "waiting", "idle", "online", "offline", "stale", "unregistered"] as const,
   "agentStatus",
 );
+
+export function runtimeState(agent: Agent): "running" | "stopped" | "unknown" {
+  return agent.connection_state === "online" ? agent.runtime_state ?? "unknown" : "unknown";
+}
+
+export function runtimeLabel(agent: Agent): string {
+  return t(`agent.runtime.${runtimeState(agent)}`);
+}
 
 /** 프로바이더 문자열 → HUD 로고 id. 매칭 안 되면 null(모노그램 폴백). */
 const LOGO_HINTS: [RegExp, string][] = [
@@ -69,18 +78,27 @@ export default function AgentStatus({ agents }: { agents: Agent[] }) {
   return <div className="agent-list">
     {agents.length === 0 && <p className="empty">{t("agent.empty")}</p>}
     {agents.map((agent) => {
-      const name = agent.display_name || agent.client_name;
-      const model = agent.response_model || agent.model_label || t("agent.modelUnknown");
-      const status = agent.connection_state === "online"
-        && agent.reported_work_status
-        && Object.prototype.hasOwnProperty.call(labels, agent.reported_work_status)
-        ? agent.reported_work_status : agent.connection_state;
+      const host = agent.client_name === "local-agent";
+      const surface = agent.surface === "cli" || agent.surface?.endsWith("-cli") ? "CLI"
+        : ["desktop", "desktop-app", "app"].includes(agent.surface ?? "") ? t("agent.desktop")
+        : t("agent.surfaceUnknown");
+      const name = host ? t("agent.hostCollector")
+        : agent.client_name.startsWith("codex") ? `Codex · ${surface}`
+        : agent.display_name || agent.client_name;
+      const model = host ? t("agent.noModel")
+        : agent.last_observed_model ? t("agent.recentModel", {
+          model: agent.last_observed_model, time: fmtTime(agent.model_observed_at),
+        }) : agent.response_model || agent.model_label || t("agent.modelUnknown");
+      const runtime = runtimeState(agent);
+      const status = host ? agent.connection_state
+        : runtime === "running" ? "online" : runtime === "stopped" ? "offline" : "stale";
       return <article className="agent-card" key={agent.id}>
         <AgentAvatar agent={agent} />
         <div className="agent-info"><strong title={name}>{name}</strong><span title={model}>{model}</span>
           {agent.machine_id ? <MachineTag id={agent.machine_id} /> : null}</div>
         <div className="agent-state">
-          <div><span className={`pill ${status}`}>{statusLabel(status)}</span><span>–</span></div>
+          <div><span className={`pill ${status}`}>{host ? t("agent.hostCollector") : runtimeLabel(agent)}</span></div>
+          <small>{t("agent.collectorConnection")} · {statusLabel(agent.connection_state)}</small>
         </div>
       </article>;
     })}

@@ -7,7 +7,7 @@
 
 | 항목 | 근거 | 상태 | 비고 |
 |---|---|---|---|
-| 실측 이벤트 1조합+ 원본 증거 대조 | IT-022, US6 | **NOT RUN** | 동의된 임시 환경 필요 — fake adapter 계약만 검증(T047) |
+| 실측 이벤트 1조합+ 원본 증거 대조 | IT-022, US6 | **통과** | Codex CLI 0.173.0/0.174.0 실측 — `verification_record.md` 결과란 |
 | capability `verified_auto`는 실측 대조 후에만 | FR-OBS-021 | **통과(로직)** | fake 성공으로 verified_auto 부여 불가 — capability 게이트 기존 테스트 유지 |
 | 중복 batch 재전송 멱등 | IT-017 | **통과** | `test_events_batch_dedupe_conflict_and_cursor` — duplicate/conflict |
 | 역순·늦은 이벤트 상태 미회귀 | UT-027 | **통과** | `test_run_projection.py` — stale/terminal 불변 |
@@ -22,7 +22,7 @@
 | 수동 등록 provenance 강제 | IT-019 | **통과** | `test_manual_agents_lifecycle` — manual/evidence/confirmed_by/response_model=null, CAS 409 |
 | manual+connector 공존·보존 | IT-019 | **통과** | `test_manual_and_connector_agents_coexist` |
 | 비밀 마스킹(감사 로그) | UT-030, IT-021 일부 | **통과(관제 경로)** | `test_audit_masking_canary` — audit details에 카나리아 없음 |
-| 실기기 종단간(실제 커넥터) | IT-017 실환경 | **NOT RUN** | 커넥터 실기기·동의 환경 필요 |
+| 실기기 종단간(실제 커넥터) | IT-017 실환경 | **통과(1조합)** | codex 파일 수집기→API→DB 실전송 확인(WSL·Windows) — `verification_record.md` |
 
 ## 커버된 테스트 파일
 
@@ -36,4 +36,4 @@
 
 - `observability_batch_per_minute` rate limit은 설정 예약만 — 파일럿 기준선 후 구현(T054).
 - SSE 동시 연결 상한 미설정 — 프록시 측 제한 권장.
-- US6 실측 대조·verified_auto 승격은 동의된 환경에서 별도 수행.
+- US6 실측 대조는 Codex CLI 조합에서 완료(2026-12-04, `verification_record.md`). 나머지 플랫폼 조합의 실측·`verified_auto` 승격은 별도 수행.

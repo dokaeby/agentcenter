@@ -191,6 +191,23 @@ def _resolve_agent(
 
     agent = store.get_connector_agent(organization_id, machine_id, client_name)
     if agent is not None:
+        # 이전 수집기가 만든 connector agent는 새 출처 분류를 보내도
+        # 기존 surface가 남는다. 새 분류로 승격하되 오래된 수집기의
+        # client_name 그대로인 surface가 구체적 분류를 되돌리지 않게 한다.
+        surface = str(payload.get("surface") or "").strip()
+        current_surface = str(agent.get("surface") or "").strip()
+        if (
+            surface not in {"", "unknown", client_name}
+            and current_surface in {"", "unknown", client_name}
+            and surface != current_surface
+        ):
+            updated = store.update_agent_cas(
+                str(agent["id"]),
+                expected_version=int(agent["version"]),
+                fields={"surface": surface},
+            )
+            # 다른 이벤트와 경합해도 낡은 값을 반환하지 않는다.
+            agent = updated or store.get_agent(str(agent["id"])) or agent
         return agent
     # 첫 실측 이벤트 — connector-mode agent를 관측 증거로 생성한다.
     # check-then-act 경합: 동시 배치가 같은 (org,machine,client_name)을

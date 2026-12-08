@@ -13,6 +13,9 @@ steps.step_payload는 protobuf blob) + ``../conversation_summaries.db``
 - session_started / session_ended — agent_session 수명주기
 - run_state_changed — status ∈ running|idle (스캔 상태는 mtime
   기반 working/rest 뿐 — decision 판정 없음)
+- 응답 모델 — conversations/*.db의 gen_metadata(생성 호출당 1행)에서 모델 id를
+  읽어 response_model로 싣는다(없으면 비워 둔다). 요청 모델은 별도 필드를
+  확인하지 못해 보내지 않는다.
 - usage_reported — antigravity-cli 대화 db에는 누적 토큰 필드를
   확인하지 못했으므로 현재 emit하지 않는다(스키마 안정화 후 추가).
 - run_step — steps.step_type=132(도구 실행) 행의 metadata protobuf에서
@@ -41,7 +44,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import sqlite3
 import sys
@@ -54,21 +56,15 @@ if __package__ in (None, ""):
     # sys.path에 추가해 `connector.adapters` 임포트를 가능하게 한다.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from connector.adapters.gemini import GeminiAdapter
 from connector.collector_common import (
-    CollectorEngine,
     SessionSnapshot,
     _alive,
     _base_status,
     _clip,
-    _env_float,
-    _env_int,
     _iso,
     _mtime,
-    _now_iso,
-    acquire_instance_lock,
-    load_env_file,
 )
+from connector.source_registry import TOOL_SPECS, collector_class, run_main
 
 logger = logging.getLogger("agentcenter.gemini_collector")
 
@@ -290,18 +286,101 @@ def _gemini_steps(con: sqlite3.Connection) -> tuple[list[dict], int]:
     return steps, missing
 
 
-def _step_event_id(session_key: str, step_key: str) -> str:
-    return f"step:{session_key}:{step_key}"[:256]
+_MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{1,63}")
+_MODEL_LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._()+-]{1,63}")
+# gen_metadata(생성 호출당 1행)의 최근 몇 행까지 모델을 찾을지. 행은 수백 KB라
+# 상한을 둔다 — 마지막 행에 모델 id가 없는 경우가 있어 1행으로는 부족하다.
+_GEN_METADATA_ROWS = 3
+# gen_metadata.data → 필드 1(메시지) → 19=모델 id, 21=표시명 (실측: 필드 19는
+# 'gemini-4-hydrogen', 21은 'Gemini 4 Hydrogen (High)'). 스키마가 불안정하므로
+# 형식이 맞지 않으면 빈 문자열로 degrade한다.
+_GEN_MODEL_ID_FIELD = 19
+_GEN_MODEL_LABEL_FIELD = 21
+
+
+def _pb_text(value: object, pattern: re.Pattern[str]) -> str:
+    if not isinstance(value, (bytes, bytearray)) or not value:
+        return ""
+    text = bytes(value).decode("utf-8", "ignore").strip()
+    return text if pattern.fullmatch(text) else ""
+
+
+def _gemini_model(con: sqlite3.Connection, tables: set[str]) -> str:
+    """gen_metadata 최근 행에서 응답 모델을 읽는다(없으면 빈 문자열).
+
+    모델 id(필드 19)를 우선하고, 최근 행에 id가 없을 때만 표시명(필드 21)을
+    쓴다. 프롬프트·응답 본문은 읽지 않는다."""
+    if "gen_metadata" not in tables:
+        return ""
+    try:
+        rows = con.execute(
+            "SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT ?",
+            (_GEN_METADATA_ROWS,),
+        ).fetchall()
+    except sqlite3.Error:
+        return ""
+    label = ""
+    for (blob,) in rows:
+        if not isinstance(blob, (bytes, bytearray)) or not blob:
+            continue
+        inner = _pb_fields(bytes(blob)).get(1)
+        if not isinstance(inner, (bytes, bytearray)):
+            continue
+        fields = _pb_fields(bytes(inner))
+        model_id = _pb_text(fields.get(_GEN_MODEL_ID_FIELD), _MODEL_ID_RE)
+        if model_id:
+            return model_id
+        label = label or _pb_text(fields.get(_GEN_MODEL_LABEL_FIELD), _MODEL_LABEL_RE)
+    return label
+
+
+_DESKTOP_DIR_NAME = "antigravity"
+_CLI_DIR_NAME = "antigravity-cli"
+
+
+def _gemini_origin(root: Path) -> tuple[str, str, str]:
+    """대화 폴더의 상위 폴더로 출처를 분류한다 → (client_name, surface, evidence).
+
+    데스크톱 앱은 ``~/.gemini/antigravity``, CLI는 ``~/.gemini/antigravity-cli``에
+    같은 형식의 대화 db를 남긴다(2026-12-07 Windows 점검). 데스크톱만 별도로
+    표시하고, 그 밖(CLI·알 수 없는 폴더)은 빈 값 → 수집기 기본값(CLI)을 쓴다."""
+    if root.parent.name == _DESKTOP_DIR_NAME:
+        return "antigravity-desktop", "desktop-app", "antigravity-desktop"
+    return "", "", ""
+
+
+def desktop_conversations_dir(cli_root: Path) -> Path | None:
+    """CLI 대화 폴더에서 같은 ``.gemini`` 아래 데스크톱 앱 대화 폴더를 유추한다."""
+    if cli_root.parent.name != _CLI_DIR_NAME:
+        return None
+    return cli_root.parent.parent / _DESKTOP_DIR_NAME / cli_root.name
+
+
+def scan_gemini_all(
+    root: Path, now: float, *, max_sessions: int = 50
+) -> list[SessionSnapshot]:
+    """CLI 폴더와 데스크톱 앱 폴더를 함께 스캔한다(없는 폴더는 건너뜀).
+
+    ``root``가 기본 CLI 폴더가 아니면(테스트·사용자 지정 경로) 그 폴더만 읽는다."""
+    states = scan_gemini(root, now, max_sessions=max_sessions)
+    desktop = desktop_conversations_dir(root)
+    if desktop is not None and desktop.is_dir():
+        states.extend(scan_gemini(desktop, now, max_sessions=max_sessions))
+        if max_sessions > 0 and len(states) > max_sessions:
+            states.sort(key=lambda s: s.event_at or "", reverse=True)
+            states = states[:max_sessions]
+    return states
 
 
 def scan_gemini(root: Path, now: float, *, max_sessions: int = 50) -> list[SessionSnapshot]:
-    """root = ~/.gemini/antigravity-cli/conversations 디렉터리.
+    """root = ~/.gemini/antigravity-cli/conversations(또는 데스크톱 앱 폴더).
 
     주의: steps 테이블은 protobuf blob 기반이라 스키마가 불안정하다.
     최신 step의 payload에서 텍스트 조각을 best-effort로 추출하고,
     실패하면 mtime 기반 working/rest + doing='gemini session'으로 degrade한다.
     """
     states: list[SessionSnapshot] = []
+    origin_client, origin_surface, origin_evidence = _gemini_origin(root)
     summaries = _gemini_summaries(root)
     mtimes: dict[str, float] = {}  # session_key → db 파일 mtime (lock 병합용)
     if not root.is_dir():
@@ -315,6 +394,7 @@ def scan_gemini(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessi
             continue
         mtimes[path.stem] = mtime
         doing = "gemini session"
+        model = ""
         steps: list[dict] = []
         steps_unmatched = 0
         try:
@@ -326,6 +406,8 @@ def scan_gemini(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessi
                         "SELECT name FROM sqlite_master WHERE type='table'"
                     ).fetchall()
                 }
+                # 모델은 steps 파싱 실패와 무관하게 읽는다(스키마 불안정 대비).
+                model = _gemini_model(con, tables)
                 if "steps" in tables:
                     row = con.execute(
                         "SELECT step_payload FROM steps ORDER BY idx DESC LIMIT 1"
@@ -346,10 +428,14 @@ def scan_gemini(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessi
                 title=meta.get("title", ""),
                 status=_base_status(mtime, now),
                 doing=doing,
+                model=model,
                 event_at=_iso(mtime),
                 path=str(path),
                 steps=steps,
                 steps_unmatched=steps_unmatched,
+                client_name=origin_client,
+                surface=origin_surface,
+                evidence=origin_evidence,
             )
         )
 
@@ -381,6 +467,9 @@ def scan_gemini(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessi
                     doing="gemini session",
                     event_at=_iso(lm),
                     path=str(lock),
+                    client_name=origin_client,
+                    surface=origin_surface,
+                    evidence=origin_evidence,
                 )
                 states.append(st)
                 by_key[lock.stem] = st
@@ -403,123 +492,12 @@ def scan_gemini(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessi
 # ---------------------------------------------------------------------------
 
 
-class GeminiCollector(CollectorEngine):
-    """scan_gemini 결과를 diff해 events/batch로 emit한다."""
-
-    tool = "gemini"
-    client_name = "antigravity"
-    provider_family = "google"
-    surface = "antigravity-cli"
-    evidence = "antigravity-cli"
-    event_prefix = "gemini-"
-    session_cls = SessionSnapshot
-    adapter_cls = GeminiAdapter
-
-    def __init__(self, **kwargs) -> None:
-        super().__init__(**kwargs)
-        self._scan_steps: dict[str, list[dict]] = {}
-        self._steps_missing = 0
-        self._emitted_steps: set[str] = set()
-
-    def _scan_sessions(self, now: float) -> list[SessionSnapshot]:
-        states = scan_gemini(self.data_dir, now, max_sessions=self.max_sessions)
-        for state in states:
-            steps = getattr(state, "steps", None)
-            if steps:
-                self._scan_steps[state.session_key] = steps
-            self._steps_missing += getattr(state, "steps_unmatched", 0)
-        return states
-
-    def cycle(self) -> dict[str, int]:
-        self._scan_steps = {}
-        self._steps_missing = 0
-        counts = super().cycle()
-        counts["steps"] = self._emit_steps()
-        if self._steps_missing:
-            self._log.debug("run_step skipped: %d tool steps without verdict", self._steps_missing)
-        return counts
-
-    def _emit_steps(self) -> int:
-        events: list[dict] = []
-        event_ids: list[str] = []
-        seq0: dict[str, int] = {}
-        for skey, steps in self._scan_steps.items():
-            tr = self.state.sessions.get(skey)
-            if tr is None or tr.seq == 0:
-                continue
-            for step in steps:
-                eid = _step_event_id(skey, step["step_key"])
-                if eid in self._emitted_steps:
-                    continue
-                if skey not in seq0:
-                    seq0[skey] = tr.seq
-                rec = {
-                    "kind": "run_step",
-                    "id": eid,
-                    "occurred_at": step["ended_at"] or step["started_at"] or _now_iso(),
-                    "session_id": skey,
-                    "run_id": skey,
-                    "source_sequence": self._alloc_seq(skey),
-                    "title": tr.title,
-                    "doing": _clip(step["name"], 80),
-                    "project": tr.project,
-                    "provider_family": self.provider_family,
-                    "surface": self.surface,
-                    "evidence": self.evidence,
-                }
-                env = self.adapter.normalize(rec)
-                env["type"] = "run_step"
-                env["payload"].update(step)
-                events.append(env)
-                event_ids.append(eid)
-        if not events:
-            return 0
-        resp = self.http.post_batch(events)
-        if resp is None:
-            for key, seq in seq0.items():
-                self.state.sessions[key].seq = seq
-            self._log.warning("run_step emit failed — will retry next cycle")
-            return 0
-        self._emitted_steps.update(event_ids)
-        self._maybe_save()
-        return len(events)
+# 수집기 클래스와 단독 실행 진입점은 도구 표(source_registry)에서 생성한다.
+GeminiCollector = collector_class(TOOL_SPECS["gemini"])
 
 
 def main() -> int:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
-    env_file = os.environ.get("AGENTCENTER_GEMINI_CONNECTOR_ENV")
-    if env_file:
-        load_env_file(Path(env_file))
-    base_url = os.environ.get("AGENTCENTER_BASE_URL", "").strip()
-    token = os.environ.get("AGENTCENTER_CONNECTOR_TOKEN", "").strip()
-    if not base_url or not token:
-        logger.error("AGENTCENTER_BASE_URL and AGENTCENTER_CONNECTOR_TOKEN are required")
-        return 2
-    data_dir = Path(
-        os.environ.get("GEMINI_CONVERSATIONS_DIR")
-        or (Path.home() / ".gemini" / "antigravity-cli" / "conversations")
-    )
-    state_path = Path(
-        os.environ.get("GEMINI_STATE_PATH")
-        or (Path.home() / ".agentcenter-gemini-collector" / "state.json")
-    )
-    lock_fh = acquire_instance_lock(state_path.with_name(state_path.name + ".lock"), "gemini")
-    if lock_fh is None:
-        return 3
-    collector = GeminiCollector(
-        base_url=base_url,
-        token=token,
-        data_dir=data_dir,
-        state_path=state_path,
-        poll_seconds=_env_float("GEMINI_POLL_SECONDS", 30.0),
-        heartbeat_seconds=_env_float("GEMINI_HEARTBEAT_SECONDS", 60.0),
-        max_sessions=_env_int("GEMINI_MAX_SESSIONS", 50),
-    )
-    collector.run()
-    return 0
+    return run_main("gemini")
 
 
 if __name__ == "__main__":

@@ -18,7 +18,12 @@ export interface Agent {
   provider_family?: string | null;
   model_label: string | null;
   response_model: string | null;
+  surface?: string | null;
+  last_observed_model?: string | null;
+  model_observed_at?: string | null;
   connection_state: string;
+  runtime_state?: "running" | "stopped" | "unknown";
+  runtime_observed_at?: string | null;
   reported_work_status: string | null;
   machine_id?: string | null;
 }

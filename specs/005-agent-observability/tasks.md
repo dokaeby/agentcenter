@@ -163,7 +163,7 @@
 
 - [x] T046 [US6] `connector/adapters/`에 최소 1개 클라이언트 어댑터 구현 — 후보: Claude Code CLI 모니터링 경로(19 §5.1) 또는 Gemini CLI telemetry(19 §7.1). 공식 문서 확인 결과에 따라 선택, 공식 경로만 사용
 - [x] T047 [US6] 어댑터 계약 테스트 — fake adapter로 이벤트 스키마·필드 매핑 검증(실제 플랫폼 검수와 분리, 12 §6)
-- [ ] T048 [US6] 실측 대조 절차 실행 — 별도 동의된 임시 환경에서 이벤트 수집→`GET /runs/{id}` 필드별 원본 증거 대조→evidence_ref·확인 시각 기록. 결과를 `docs/v1.0.0/` 갱신 없이 별도 검수 기록으로 남김(문서 수정 금지 조건 준수 — 검수 증거는 spec 외부 산출물)
+- [x] T048 [US6] 실측 대조 절차 실행 — 별도 동의된 임시 환경에서 이벤트 수집→`GET /runs/{id}` 필드별 원본 증거 대조→evidence_ref·확인 시각 기록. 결과를 `docs/v1.0.0/` 갱신 없이 별도 검수 기록으로 남김(문서 수정 금지 조건 준수 — 검수 증거는 spec 외부 산출물)
 - [x] T049 [US6] 미검증 조합 표시 검증 — ChatGPT 앱·웹, Gemini 앱·웹, 미확인 버전이 manual/unknown으로 표시되고 `verified_auto` 미부여 확인
 - [x] T050 [US6] capability·evidence 연결 — 대조 결과를 capability_records.evidence_ref와 연결하되 fake 성공만으로 verified_auto 부여 금지 로직 검증(12 §9)
 

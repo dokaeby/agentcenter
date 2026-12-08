@@ -30,7 +30,10 @@ export function elapsed(from: string, to: string | number): string {
 
 export function toWorkRow(run: Run, machine?: string): WorkRow {
   const ended = terminal.has(run.status);
-  const agent = [run.client_name, machine].filter(Boolean).join(" · ") || "–";
+  const client = run.client_name === "codex-desktop" ? `Codex · ${t("agent.desktop")}`
+    : run.client_name === "codex-unknown" ? `Codex · ${t("agent.surfaceUnknown")}`
+    : run.client_name;
+  const agent = [client, machine].filter(Boolean).join(" · ") || "–";
   return {
     id: run.id,
     label: run.external_run_id || run.session_external_id || run.id,

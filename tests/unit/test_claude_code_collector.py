@@ -354,11 +354,69 @@ def test_helpers_title_tokens_entries():
         _assistant("ans", usage={"input_tokens": 3, "output_tokens": 2}),
     ]
     assert _claude_title(entries) == "hello"
-    assert _claude_tokens(entries) == (3, 2)
+    assert _claude_tokens(entries) == (3, 2, None)
     head, tail = _claude_entries(b'{"a":1}\n', b"")
     assert head == [{"a": 1}] and tail == []
-    # usage 없는 assistant만 있으면 (None, None)
-    assert _claude_tokens([_assistant("x")]) == (None, None)
+    # usage 없는 assistant만 있으면 세 항목 모두 미수집이다.
+    assert _claude_tokens([_assistant("x")]) == (None, None, None)
+
+
+def test_claude_desktop_origin_and_cache_usage(tmp_path):
+    root = tmp_path / "projects"
+    _write_jsonl(
+        root,
+        "-repo-proj",
+        "desktop1",
+        [
+            {"type": "system", "entrypoint": "claude-desktop", "clientPlatform": "desktop_app"},
+            _user("sample"),
+            _assistant(
+                "OK",
+                usage={
+                    "input_tokens": 2,
+                    "cache_creation_input_tokens": 22437,
+                    "cache_read_input_tokens": 40817,
+                    "output_tokens": 4,
+                },
+            ),
+        ],
+    )
+    (snap,) = scan_claude(root, NOW)
+    assert (snap.client_name, snap.surface, snap.evidence) == (
+        "claude-desktop",
+        "desktop-app",
+        "claude-desktop",
+    )
+    assert (snap.tokens_in, snap.tokens_cached, snap.tokens_out) == (63256, 40817, 4)
+
+
+def test_claude_cli_and_unknown_origin(tmp_path):
+    root = tmp_path / "projects"
+    _write_jsonl(
+        root,
+        "-repo-proj",
+        "cli1",
+        [
+            {"type": "session-owner", "entrypoint": "cli"},
+            _user("sample"),
+            _assistant("OK", usage={"input_tokens": 2, "output_tokens": 4}),
+        ],
+    )
+    _write_jsonl(
+        root,
+        "-repo-proj",
+        "unknown1",
+        [
+            _user("sample"),
+            _assistant("OK", usage={"input_tokens": 2, "output_tokens": 4}),
+        ],
+    )
+    snaps = {s.session_key: s for s in scan_claude(root, NOW)}
+    assert (snaps["cli1"].client_name, snaps["cli1"].surface) == ("claude-code", "claude-cli")
+    assert (snaps["unknown1"].client_name, snaps["unknown1"].surface) == (
+        "claude-unknown",
+        "unknown",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -410,6 +468,7 @@ def _types(events):
 
 def _sess_entries(text="working", usage=None):
     return [
+        {"type": "session-owner", "entrypoint": "cli"},
         _user("hello task"),
         _assistant(text, usage=usage or {"input_tokens": 100, "output_tokens": 40}),
     ]
@@ -433,7 +492,7 @@ def test_cycle_first_emit(tmp_path):
     assert rsc["session_id"] == "s1" and rsc["run_id"] == "s1"
     assert rsc["payload"]["client_name"] == "claude-code"
     assert rsc["payload"]["provider_family"] == "anthropic"
-    assert rsc["payload"]["surface"] == "claude-code"
+    assert rsc["payload"]["surface"] == "claude-cli"
     assert rsc["project_id"] == "proj"
     assert rsc["payload"]["response_model"] == "claude-x"
     usage = next(e for e in events if e["type"] == "usage_reported")
@@ -441,6 +500,70 @@ def test_cycle_first_emit(tmp_path):
     assert usage["payload"]["usage"]["output_tokens"] == 40
     assert all(e["id"].startswith("claude-") for e in events)
     assert c.state.sessions["s1"].seq >= 3
+
+
+def test_cycle_desktop_origin_usage_and_step_delta(tmp_path):
+    http = FakeHTTP()
+    c, root, _ = _collector(tmp_path, http)
+    first = [
+        {"type": "system", "entrypoint": "claude-desktop", "clientPlatform": "desktop_app"},
+        _user("sample"),
+        _assistant(
+            "OK",
+            usage={
+                "input_tokens": 2,
+                "cache_creation_input_tokens": 10,
+                "cache_read_input_tokens": 5,
+                "output_tokens": 4,
+            },
+            tools=["Bash"],
+            tool_ids=["tool1"],
+            timestamp=T0,
+        ),
+        _tool_result(tool_use_id="tool1", content="done", timestamp=T1),
+    ]
+    _write_jsonl(root, "-repo-proj", "desktop1", first)
+    c.cycle()
+    first_events = [event for batch in http.batches for event in batch]
+    assert {e["type"] for e in first_events} >= {
+        "session_started",
+        "run_state_changed",
+        "usage_reported",
+        "run_step",
+    }
+    assert all(e["payload"]["client_name"] == "claude-desktop" for e in first_events)
+    assert all(e["payload"]["surface"] == "desktop-app" for e in first_events)
+    usage = next(e["payload"]["usage"] for e in first_events if e["type"] == "usage_reported")
+    assert usage == {"input_tokens": 17, "output_tokens": 4, "cached_tokens": 5}
+
+    _write_jsonl(
+        root,
+        "-repo-proj",
+        "desktop1",
+        first
+        + [
+            _assistant(
+                "more",
+                usage={
+                    "input_tokens": 3,
+                    "cache_creation_input_tokens": 20,
+                    "cache_read_input_tokens": 7,
+                    "output_tokens": 2,
+                },
+            ),
+        ],
+    )
+    c.cycle()
+    later = [e for e in http.batches[-1] if e["type"] == "usage_reported"]
+    assert len(later) == 1
+    assert later[0]["payload"]["usage"] == {
+        "input_tokens": 30,
+        "output_tokens": 2,
+        "cached_tokens": 7,
+    }
+    batches = len(http.batches)
+    c.cycle()
+    assert len(http.batches) == batches
 
 
 def test_cycle_no_change_skips(tmp_path):

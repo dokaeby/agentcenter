@@ -113,6 +113,8 @@ CREATE TABLE IF NOT EXISTS connectors (
   agent_version TEXT,
   collector_status TEXT,
   collector_status_at TEXT,
+  runtime_observations TEXT,
+  runtime_observed_at TEXT,
   -- install key로 enroll된 경우 그 키 id — 키 폐기 시 파생 credential
   -- 추적·선별 회수의 근거. 일회용 토큰 enroll은 ''.
   install_key_id TEXT NOT NULL DEFAULT ''

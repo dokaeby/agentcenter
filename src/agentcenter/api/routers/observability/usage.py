@@ -19,6 +19,21 @@ from ...pagination import (
 )
 
 
+def _token_total(
+    input_tokens: int | None, output_tokens: int | None, cached_tokens: int | None
+) -> int | None:
+    """usage_records 3필드의 총 토큰.
+
+    cached_tokens는 input_tokens의 부분집합이다 — 수집기가 캐시
+    읽기를 포함한 전체 입력을 input_tokens로 보내므로 다시 더하면
+    중복 계산이다. 입력·출력이 모두 미수집이면 캐시 단독 측정값을
+    폴백으로 사용한다."""
+    parts = [v for v in (input_tokens, output_tokens) if v is not None]
+    if parts:
+        return sum(parts)
+    return cached_tokens
+
+
 def register(app: FastAPI, ctx: Any) -> None:
     @app.get("/api/v1/usage/summary")
     def usage_summary(request: Request) -> Any:
@@ -130,7 +145,11 @@ def register(app: FastAPI, ctx: Any) -> None:
                     totals[key] = (totals[key] or 0) + int(v)
 
             # 차트용 일별 프로바이더 토큰 — 측정된 값만 합산(미수집은 제외).
-            measured = [int(r[k]) for k in token_keys if r.get(k) is not None]
+            # cached_tokens는 input_tokens의 부분집합이라 더하지 않는다. 캐시만
+            # 담은 델타 행(Codex 캐시 보정 등)은 합계에 기여하지 않는다.
+            measured = [
+                int(r[k]) for k in ("input_tokens", "output_tokens") if r.get(k) is not None
+            ]
             if measured:
                 day_prov[(day, pkey)] = day_prov.get((day, pkey), 0) + sum(measured)
 
@@ -145,12 +164,12 @@ def register(app: FastAPI, ctx: Any) -> None:
                 ):
                     _add_cost(costs, cur, cost)
 
-        has_tokens = any(totals[k] is not None for k in token_keys)
-        grand_tokens = sum(totals[k] or 0 for k in token_keys) if has_tokens else None
+        grand_tokens = _token_total(
+            totals["input_tokens"], totals["output_tokens"], totals["cached_tokens"]
+        )
 
         def _group_out(g: dict[str, Any]) -> dict[str, Any]:
-            parts = [g[k] for k in token_keys]
-            total = sum(v or 0 for v in parts) if any(v is not None for v in parts) else None
+            total = _token_total(g["input_tokens"], g["output_tokens"], g["cached_tokens"])
             out = {
                 "key": g["key"],
                 "records": g["records"],
@@ -193,8 +212,10 @@ def register(app: FastAPI, ctx: Any) -> None:
         recent, prev = dates[-7:], dates[-14:-7]
 
         def _day_tokens(dd: dict[str, Any]) -> int:
-            vals = [dd[k] for k in token_keys if dd[k] is not None]
-            return sum(vals) if vals else 0
+            return (
+                _token_total(dd["input_tokens"], dd["output_tokens"], dd["cached_tokens"])
+                or 0
+            )
 
         last7 = sum(_day_tokens(daily[x]) for x in recent)
         prev7 = sum(_day_tokens(daily[x]) for x in prev)

@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 
 from ....services import agents as agents_svc
 from ....services import connection as conn_svc
+from ....store.util import _dt, _now
 from ...idempotency import IdempotencyGuard
 
 _FIELD_MAX = 256
@@ -46,7 +47,39 @@ def _agent_view(
         stale_after_seconds=float(settings.conn_stale_after_seconds),
         offline_after_seconds=float(settings.conn_offline_after_seconds),
     )
-    return agents_svc.agent_response(agent, state)
+    view = agents_svc.agent_response(agent, state)
+    # 수집기 연결과 앱 실행은 별도 근거다. 옛 하트비트는 앱 상태를 증명하지 않는다.
+    connector = conn_cache[machine_id] or {}
+    try:
+        observations = json.loads(connector.get("runtime_observations") or "{}")
+        candidate = observations.get(str(agent.get("client_name") or ""))
+        if not isinstance(candidate, str) or candidate not in {"running", "stopped", "unknown"}:
+            candidate = None
+    except (ValueError, TypeError, AttributeError):
+        candidate = None
+    observed_at = connector.get("runtime_observed_at") if candidate is not None else None
+    observed_dt = _dt(observed_at)
+    runtime = "unknown"
+    if (
+        agent.get("registration_mode") == "connector"
+        and state == "online"
+        and observed_dt is not None
+        and 0 <= (_now() - observed_dt).total_seconds() < settings.conn_stale_after_seconds
+    ):
+        runtime = candidate or "unknown"
+    view["runtime_state"] = runtime
+    view["runtime_observed_at"] = observed_at
+    machine = store.get_machine(machine_id)
+    org_id = str(agent.get("organization_id") or "")
+    if machine and str(machine.get("organization_id") or "") == org_id:
+        view["machine_name"] = machine.get("name")
+        view["machine_os"] = machine.get("os")
+    model = None
+    if agent.get("registration_mode") == "connector":
+        model = store.latest_observed_model_for_agent(org_id, str(agent["id"]))
+    view["last_observed_model"] = model.get("response_model") if model else None
+    view["model_observed_at"] = model.get("last_observed_at") if model else None
+    return view
 
 
 def _event_view(row: dict[str, Any]) -> dict[str, Any]:

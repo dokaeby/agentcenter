@@ -12,7 +12,11 @@
 
 from __future__ import annotations
 
+import json
+import os
 import secrets
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest  # noqa: E402
@@ -89,6 +93,80 @@ def _batch(events: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 # ---------------- US1: heartbeat + events/batch ----------------
+
+
+def test_runtime_observations_are_per_tool_and_expire_independently(env):
+    store, app, _ = env
+    org, user = _org_user(store, org_name="Runtime", role="viewer", sub="runtime")
+    oid = str(org["id"])
+    machine = _machine(store, oid)
+    conn = _connector(store, oid, str(machine["id"]))
+    with TestClient(app) as client:
+        for index, name in enumerate(("codex", "codex-desktop", "claude-desktop")):
+            response = client.post(
+                "/api/v1/events/batch",
+                json=_batch([_event(
+                    f"runtime-{index}", session_id=f"s-{index}", run_id=f"r-{index}",
+                    payload={"status": "idle", "client_name": name},
+                )]),
+                headers={**_auth(), "Idempotency-Key": f"runtime-{index}"},
+            )
+            assert response.status_code == 200
+        token = _session_token(store, str(user["id"]), oid)
+
+        def read_agents():
+            return client.get("/api/v1/agents", headers={
+                "Cookie": f"{SESSION_COOKIE}={token}",
+            }).json()["items"]
+
+        assert client.post("/api/v1/heartbeats", json={}, headers=_auth()).status_code == 200
+        assert all(a["runtime_state"] == "unknown"
+                   for a in read_agents())
+        report = {"runtime_observations": {"codex": "running", "codex-desktop": "stopped"}}
+        assert client.post("/api/v1/heartbeats", json=report, headers=_auth()).status_code == 200
+        agents = {a["client_name"]: a for a in read_agents()}
+        assert agents["codex"]["runtime_state"] == "running"
+        assert agents["codex-desktop"]["runtime_state"] == "stopped"
+        assert agents["claude-desktop"]["runtime_state"] == "unknown"
+        assert agents["claude-desktop"]["runtime_observed_at"] is None
+        assert {a["connection_state"] for a in agents.values()} == {"online"}
+        # 구형 수집기의 빈 하트비트는 도구 관측의 시각을 갱신하지 않는다.
+        store.update_runtime_observations(str(conn["id"]), report["runtime_observations"],
+                                          "2020-01-01T00:00:00+00:00")
+        client.post("/api/v1/heartbeats", json={}, headers=_auth())
+        assert all(a["runtime_state"] == "unknown"
+                   for a in read_agents())
+        for invalid in ({"codex": "online"}, {"other-tool": "running"}, ["codex"]):
+            assert client.post("/api/v1/heartbeats", json={"runtime_observations": invalid},
+                               headers=_auth()).status_code == 422
+
+
+def test_agent_cards_include_machine_and_latest_observed_model(env) -> None:
+    store, app, _ = env
+    org, user = _org_user(store, org_name="Cards", role="viewer", sub="cards")
+    oid = str(org["id"])
+    machine = _machine(store, oid, "WSL Ubuntu")
+    _connector(store, oid, str(machine["id"]))
+    with TestClient(app) as client:
+        event = _event("card-model", payload={
+            "status": "completed", "client_name": "codex",
+            "surface": "codex-cli", "response_model": "observed-model",
+            "requested_model": "configured-model", "evidence": "observed",
+        })
+        response = client.post(
+            "/api/v1/events/batch", json=_batch([event]),
+            headers={**_auth(), "Idempotency-Key": "card-model"},
+        )
+        assert response.status_code == 200
+        client.cookies.set(SESSION_COOKIE, _session_token(store, str(user["id"]), oid))
+        cards = client.get("/api/v1/agents").json()["items"]
+        card = cards[0]
+        assert card["machine_name"] == "WSL Ubuntu"
+        assert card["surface"] == "codex-cli"
+        assert card["last_observed_model"] == "observed-model"
+        assert card["model_observed_at"]
+        assert card["response_model"] is None
+        assert store.latest_observed_model_for_agent("other-org", card["id"]) is None
 
 
 def test_heartbeat_updates_seen_only(env) -> None:
@@ -242,6 +320,146 @@ def test_events_batch_run_projection_end_to_end(env) -> None:
         evs = re_.json()["items"]
         assert len(evs) == 2
         assert evs[0]["event_id"] == "p2"  # receive_cursor DESC
+
+
+def test_codex_verified_turn_replay_preserves_observed_fields(env) -> None:
+    """실제 Codex 검증 기록의 계량값을 수신 API와 Run 조회에 대조한다."""
+    store, app, _ = env
+    org, user = _org_user(store, org_name="Codex verification", role="viewer", sub="codex-check")
+    machine = store.create_machine(str(org["id"]), "windows-demo", os="windows")
+    _connector(store, str(org["id"]), str(machine["id"]))
+    token = _session_token(store, str(user["id"]), str(org["id"]))
+    source_time = "2026-12-03T03:44:19Z"
+    external_run_id = "20261203T034419Z-fd281df6"
+    common = {"session_id": external_run_id, "run_id": external_run_id,
+              "occurred_at": source_time, "source_epoch": "codex-verification"}
+    state = _event("codex-state", source_sequence=1, **common,
+                   payload={"client_name": "codex", "status": "completed",
+                            "requested_model": "gpt-6.2-sol",
+                            "response_model": "gpt-6.2-sol", "evidence": "observed"})
+    usage = _event("codex-usage", etype="usage_reported", source_sequence=2,
+                   **common, payload={"client_name": "codex", "usage": {
+                       "input_tokens": 19205, "output_tokens": 5,
+                       "cached_tokens": 15488}})
+
+    with TestClient(app) as client:
+        result = client.post("/api/v1/events/batch", json=_batch([state, usage]),
+                             headers={**_auth(), "Idempotency-Key": "codex-replay-1"})
+        assert result.status_code == 200, result.text
+        assert [item["status"] for item in result.json()["results"]] == ["accepted", "accepted"]
+        runs = client.get("/api/v1/runs", headers={"Cookie": f"{SESSION_COOKIE}={token}"})
+        assert runs.status_code == 200, runs.text
+        assert len(runs.json()["items"]) == 1
+        run_id = runs.json()["items"][0]["id"]
+        detail = client.get(f"/api/v1/runs/{run_id}",
+                            headers={"Cookie": f"{SESSION_COOKIE}={token}"})
+        assert detail.status_code == 200, detail.text
+        body = detail.json()
+        assert body["run"]["requested_model"] == body["run"]["response_model"] == "gpt-6.2-sol"
+        assert body["run"]["status"] == "completed"
+        assert body["agent"]["client_name"] == "codex"
+        assert body["agent"]["machine_id"] == str(machine["id"])
+        assert len(body["usage"]) == 1
+        assert (body["usage"][0]["input_tokens"], body["usage"][0]["output_tokens"],
+                body["usage"][0]["cached_tokens"]) == (19205, 5, 15488)
+        assert all(event["occurred_at"].startswith("2026-12-03T03:44:19")
+                   for event in body["history"])
+
+
+def test_usage_summary_does_not_double_count_cached_tokens(env) -> None:
+    """cached_tokens는 input_tokens의 부분집합 — 총 토큰에 다시 더하지 않는다.
+
+    실측 Claude Desktop 표본(입력 63,256·캐시 40,817·출력 4)은 총 63,260이어야
+    하며 이전 구현은 104,077로 중복 계산했다."""
+    store, app, _ = env
+    org, user = _org_user(store, org_name="Usage total", role="viewer", sub="usage-total")
+    machine = store.create_machine(str(org["id"]), "windows-demo", os="windows")
+    _connector(store, str(org["id"]), str(machine["id"]))
+    token = _session_token(store, str(user["id"]), str(org["id"]))
+    now = datetime.now(UTC).replace(microsecond=0).isoformat()
+    common = {"session_id": "usage-total", "run_id": "usage-total",
+              "occurred_at": now, "source_epoch": "usage-total"}
+    state = _event("ut-state", source_sequence=1, **common,
+                   payload={"client_name": "claude-desktop", "status": "completed"})
+    usage = _event("ut-usage", etype="usage_reported", source_sequence=2, **common,
+                   payload={"client_name": "claude-desktop", "usage": {
+                       "input_tokens": 63256, "output_tokens": 4, "cached_tokens": 40817}})
+
+    with TestClient(app) as client:
+        result = client.post("/api/v1/events/batch", json=_batch([state, usage]),
+                             headers={**_auth(), "Idempotency-Key": "usage-total-1"})
+        assert result.status_code == 200, result.text
+        assert [i["status"] for i in result.json()["results"]] == ["accepted", "accepted"]
+        res = client.get("/api/v1/usage/summary?days=7",
+                         headers={"Cookie": f"{SESSION_COOKIE}={token}"})
+        assert res.status_code == 200, res.text
+        body = res.json()
+
+    totals = body["totals"]
+    assert (totals["input_tokens"], totals["output_tokens"], totals["cached_tokens"]) == (
+        63256, 4, 40817)
+    assert totals["total_tokens"] == 63260
+    assert [g["total_tokens"] for g in body["by_provider"]] == [63260]
+    assert [g["share"] for g in body["by_provider"]] == [1.0]
+    assert [g["total_tokens"] for g in body["by_model"]] == [63260]
+    chart_total = sum(sum(d["tokens"].values()) + d["other"] for d in body["providers_daily"])
+    assert chart_total == 63260
+
+
+def test_codex_live_turn_evidence_reaches_run_view(env) -> None:
+    """실제 App Server 턴 증거 파일을 API에 전송해 모델·토큰을 대조한다."""
+    evidence_path = os.environ.get("AGENTCENTER_CODEX_EVIDENCE_PATH")
+    if not evidence_path:
+        pytest.skip("live Codex evidence path is not configured")
+    evidence = json.loads(Path(evidence_path).read_text(encoding="utf-8"))
+    assert evidence["status"] == "completed"
+    assert evidence["requested_model"] == evidence["observed_model"]
+    usage = evidence["usage"]["last"]
+    assert usage["inputTokens"] + usage["outputTokens"] == usage["totalTokens"]
+
+    store, app, _ = env
+    org, user = _org_user(
+        store, org_name="Live Codex verification", role="viewer", sub="live-codex"
+    )
+    machine = store.create_machine(str(org["id"]), "windows-demo", os="windows")
+    _connector(store, str(org["id"]), str(machine["id"]))
+    token = _session_token(store, str(user["id"]), str(org["id"]))
+    source_at = evidence.get("source_at") or evidence["observed_at"]
+    common = {"session_id": evidence["thread_id"], "run_id": evidence["turn_id"],
+              "occurred_at": source_at, "source_epoch": evidence["thread_id"]}
+    state = _event(f"{evidence['turn_id']}-state", source_sequence=1, **common,
+                   payload={"client_name": "codex", "status": evidence["status"],
+                            "requested_model": evidence["requested_model"],
+                            "response_model": evidence["observed_model"],
+                            "evidence": "observed"})
+    usage_event = _event(f"{evidence['turn_id']}-usage", etype="usage_reported",
+                         source_sequence=2, **common,
+                         payload={"client_name": "codex", "usage": {
+                             "input_tokens": usage["inputTokens"],
+                             "output_tokens": usage["outputTokens"],
+                             "cached_tokens": usage["cachedInputTokens"]}})
+    with TestClient(app) as client:
+        accepted = client.post("/api/v1/events/batch", json=_batch([state, usage_event]),
+                               headers={**_auth(), "Idempotency-Key": evidence["turn_id"]})
+        assert accepted.status_code == 200, accepted.text
+        assert [row["status"] for row in accepted.json()["results"]] == ["accepted", "accepted"]
+        runs = client.get("/api/v1/runs", headers={"Cookie": f"{SESSION_COOKIE}={token}"})
+        assert len(runs.json()["items"]) == 1
+        run_id = runs.json()["items"][0]["id"]
+        detail = client.get(f"/api/v1/runs/{run_id}",
+                            headers={"Cookie": f"{SESSION_COOKIE}={token}"})
+        assert detail.status_code == 200, detail.text
+        body = detail.json()
+        assert body["run"]["status"] == evidence["status"]
+        assert body["run"]["requested_model"] == evidence["requested_model"]
+        assert body["run"]["response_model"] == evidence["observed_model"]
+        assert body["usage"][0]["input_tokens"] == usage["inputTokens"]
+        assert body["usage"][0]["output_tokens"] == usage["outputTokens"]
+        assert body["usage"][0]["cached_tokens"] == usage["cachedInputTokens"]
+        assert body["history"][0]["occurred_at"].startswith(source_at[:19])
+        assert all(event["received_at"] for event in body["history"])
+        assert all(event["received_at"] != event["occurred_at"]
+                   for event in body["history"])
 
 
 def test_sessions_list_viewer_scoped(env) -> None:
@@ -489,6 +707,30 @@ def test_manual_and_connector_agents_coexist(env) -> None:
         # manual 확인 기록 보존 — evidence/confirmed_at 그대로.
         assert manual["evidence"] == "manual"
         assert manual["confirmed_by"]
+
+
+def test_existing_connector_agent_surface_tracks_explicit_source(env) -> None:
+    """기존 CLI agent도 새 원본 출처를 관측하면 surface를 갱신한다."""
+    store, app, _ = env
+    org, _ = _org_user(store, org_name="OrgSurface", role="viewer", sub="surf1")
+    machine = _machine(store, str(org["id"]))
+    _connector(store, str(org["id"]), str(machine["id"]))
+
+    with TestClient(app) as c:
+        for seq, surface in enumerate(("claude-code", "claude-cli", "claude-code"), start=1):
+            ev = _event(
+                f"surface-{seq}",
+                payload={"status": "running", "client_name": "claude-code", "surface": surface},
+            )
+            response = c.post(
+                "/api/v1/events/batch",
+                json=_batch([ev]),
+                headers={**_auth(), "Idempotency-Key": f"surface-{seq}"},
+            )
+            assert response.status_code == 200
+        agent = store.get_connector_agent(str(org["id"]), str(machine["id"]), "claude-code")
+        assert agent is not None
+        assert agent["surface"] == "claude-cli"
 
 
 def test_audit_masking_canary(env) -> None:

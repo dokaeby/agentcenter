@@ -6,8 +6,26 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+from connector.phosphor import keychain
+from connector.phosphor.catalog import PROVIDER_CATALOG
 from connector.phosphor.collector import UsageHudCollector
 from connector.phosphor.models import ProviderInfo, ProviderSnapshot, UsageWindow
+
+
+@pytest.fixture(autouse=True)
+def _isolate_provider_detection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """프로바이더 API 키 감지를 호스트 환경에서 격리한다(PT-03).
+
+    ``UsageHudCollector._detected()``는 Detector 결과에 더해 카탈로그 프로바이더의
+    API 키 환경변수와 키체인 보유 여부를 합친다. 개발자 PC의 실제 키나 다른 테스트가
+    남긴 환경변수가 있으면 ``detected`` 단언이 순서·환경에 따라 깨지므로, 이 파일의
+    모든 테스트에서 해당 변수를 제거하고 키체인 조회를 막는다.
+    """
+    for spec in PROVIDER_CATALOG:
+        if spec.api_key_env:
+            monkeypatch.delenv(spec.api_key_env, raising=False)
+    monkeypatch.setattr(keychain, "api_key_exists", lambda spec: False)
 
 
 class FakeHTTP:
@@ -60,6 +78,23 @@ def _collector(
         data_enabled=data_enabled,
         **kw,
     )
+
+
+def test_detection_isolated_from_host_env(tmp_path: Path) -> None:
+    """호스트 API 키 환경변수·키체인이 detected에 섞이지 않는다(PT-03)."""
+    c = _collector(tmp_path, sources={"claude": FakeSource([_ok_snapshot()]), "__custom__": None})
+    assert c._detected() == {"claude": "bin claude"}
+
+
+def test_detection_includes_api_key_env_when_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """격리 픽스처가 동작을 바꾸지 않는다 — API 키 환경변수가 있으면 감지된다."""
+    spec = next(s for s in PROVIDER_CATALOG if s.api_key_env and s.id != "claude")
+    monkeypatch.setenv(spec.api_key_env, "dummy-value")
+    c = _collector(tmp_path, sources={"claude": FakeSource([_ok_snapshot()]), "__custom__": None})
+    found = c._detected()
+    assert found.get(spec.id) == f"${spec.api_key_env}"
 
 
 def test_payload_shape(tmp_path: Path) -> None:

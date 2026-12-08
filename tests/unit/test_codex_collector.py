@@ -21,9 +21,77 @@ from connector.codex_collector import (
     _zstd_edges,
     scan_codex,
 )
+from connector.collector_common import ENDED_SECONDS, acquire_instance_lock
 
 NOW = time.time()
 UUID = "01a21b74-f68a-7b92-9397-b8d9049829b2"
+
+
+@pytest.mark.parametrize(
+    ("processes", "expected"),
+    [
+        ([], {"codex": "stopped", "codex-desktop": "stopped"}),
+        ([(1, 0, "pwsh.exe", "C:/pwsh.exe"), (2, 1, "codex.exe", "C:/cli/codex.exe")],
+         {"codex": "running", "codex-desktop": "stopped"}),
+        ([(1, 0, "ChatGPT.exe", "C:/Program Files/WindowsApps/OpenAI.Codex_1/app/ChatGPT.exe"),
+          (2, 1, "codex.exe",
+           "C:/Program Files/WindowsApps/OpenAI.Codex_1/app/resources/codex.exe")],
+         {"codex": "stopped", "codex-desktop": "running"}),
+        ([(1, 0, "Code.exe", "C:/Code.exe"),
+          (2, 1, "codex.exe", "C:/extensions/openai.chatgpt-1/bin/codex.exe")],
+         {"codex": "stopped", "codex-desktop": "stopped"}),
+        ([(2, 99, "codex.exe", None)],
+         {"codex": "unknown", "codex-desktop": "unknown"}),
+        ([(2, 99, "codex.exe", "C:/cli/codex.exe")],
+         {"codex": "unknown", "codex-desktop": "stopped"}),
+        ([(1, 2, "node", "C:/node.exe"), (2, 1, "codex", "C:/cli/codex.exe")],
+         {"codex": "unknown", "codex-desktop": "stopped"}),
+        ([(1, 0, "ChatGPT.exe", "C:/OtherApp/ChatGPT.exe")],
+         {"codex": "stopped", "codex-desktop": "stopped"}),
+        ([(1, 0, "ChatGPT.exe", "C:/Program Files/WindowsApps/OpenAI.Codex_1/app/ChatGPT.exe"),
+          (2, 0, "pwsh", "C:/pwsh.exe"), (3, 2, "codex.exe", "C:/cli/codex.exe")],
+         {"codex": "running", "codex-desktop": "running"}),
+    ],
+)
+def test_codex_runtime_classification(processes, expected):
+    from connector.codex_collector import CodexProcess, classify_codex_processes
+
+    assert classify_codex_processes(CodexProcess(*p) for p in processes) == expected
+
+
+def test_codex_runtime_incomplete_scan_does_not_claim_stopped():
+    from connector.codex_collector import classify_codex_processes
+
+    assert set(classify_codex_processes([], complete=False).values()) == {"unknown"}
+
+
+def test_codex_runtime_scan_failure_is_unknown(monkeypatch):
+    import connector.codex_collector as mod
+
+    monkeypatch.setattr(mod.sys, "platform", "win32")
+
+    def denied():
+        raise OSError("access denied")
+
+    monkeypatch.setattr(mod, "_windows_codex_processes", denied)
+    assert set(mod.observe_codex_runtime().values()) == {"unknown"}
+
+
+def test_codex_runtime_unsupported_platform_is_unknown(monkeypatch):
+    import connector.codex_collector as mod
+
+    monkeypatch.setattr(mod.sys, "platform", "linux")
+    assert set(mod.observe_codex_runtime().values()) == {"unknown"}
+
+
+def test_instance_lock_rejects_second_collector(tmp_path):
+    path = tmp_path / "state.json.lock"
+    first = acquire_instance_lock(path, "codex")
+    assert first is not None
+    try:
+        assert acquire_instance_lock(path, "codex") is None
+    finally:
+        first.close()
 
 
 def _write_rollout(
@@ -43,11 +111,13 @@ def _write_rollout(
     return path
 
 
-def _meta(cwd: str = "/repo/proj", model: str = "gpt-5") -> dict:
+def _meta(cwd: str = "/repo/proj", model: str = "gpt-5",
+          originator: str = "codex_exec") -> dict:
     return {
         "timestamp": "2026-11-27T05:22:59.877Z",
         "type": "session_meta",
-        "payload": {"cwd": cwd, "model": model, "id": UUID},
+        "payload": {"cwd": cwd, "model": model, "id": UUID,
+                    "originator": originator, "source": "vscode"},
     }
 
 
@@ -83,18 +153,64 @@ def _output(
     }
 
 
-def _token_count(i: int, o: int) -> dict:
+def _token_count(i: int, o: int, cached: int | None = None) -> dict:
+    usage = {"input_tokens": i, "output_tokens": o}
+    if cached is not None:
+        usage["cached_input_tokens"] = cached
     return {
         "type": "event_msg",
         "payload": {
             "type": "token_count",
-            "info": {"total_token_usage": {"input_tokens": i, "output_tokens": o}},
+            "info": {"total_token_usage": usage},
         },
     }
 
 
 def _task_complete() -> dict:
     return {"type": "event_msg", "payload": {"type": "task_complete"}}
+
+
+def _thread_settings(model: str) -> dict:
+    return {
+        "type": "event_msg",
+        "payload": {
+            "type": "thread_settings_applied",
+            "thread_settings": {"model": model},
+        },
+    }
+
+
+def _turn_context(turn_id: str) -> dict:
+    return {
+        "timestamp": "2026-11-27T05:23:00.000Z",
+        "type": "turn_context",
+        "payload": {"turn_id": turn_id, "model": "gpt-5"},
+    }
+
+
+def _token_usage_record(
+    turn_id: str, i: int, o: int, cached: int | None = None
+) -> dict:
+    """token_usage_record — 턴 누적(turn_token_usage) 원천."""
+    ttu: dict = {"input_tokens": i, "output_tokens": o}
+    if cached is not None:
+        ttu["cached_input_tokens"] = cached
+    return {
+        "type": "token_usage_record",
+        "payload": {"turn_id": turn_id, "turn_token_usage": ttu},
+    }
+
+
+def _task_complete_turn(turn_id: str, completed_at: float = 1764243780.0) -> dict:
+    return {
+        "type": "event_msg",
+        "payload": {
+            "type": "task_complete",
+            "turn_id": turn_id,
+            "completed_at": completed_at,
+            "last_agent_message": "turn finished",
+        },
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -126,6 +242,157 @@ def test_scan_basic(tmp_path):
     assert s.tokens_in == 130  # 누적 마지막 값
     assert s.tokens_out == 55
     assert s.requests == 2
+
+
+def test_scan_requested_model_from_thread_settings(tmp_path):
+    """thread_settings_applied.thread_settings.model이 requested_model이 된다.
+    turn_context의 model(관측)과 구분되며 세션 중 변경 시 마지막 값을 취한다."""
+    root = tmp_path / "sessions"
+    _write_rollout(
+        root,
+        [
+            _meta(model="gpt-6.2-sol"),  # 관측 모델
+            _thread_settings("gpt-6.1-sol"),
+            _thread_settings("gpt-6-luna"),  # /model 변경 — 마지막 값
+            _msg("user", "hi"),
+        ],
+    )
+    states = scan_codex(root, NOW)
+    s = states[0]
+    assert s.requested_model == "gpt-6-luna"
+    assert s.model == "gpt-6.2-sol"
+
+
+def test_scan_turns_completed_and_running(tmp_path):
+    """turn_context+task_complete가 턴 run 스냅샷이 된다.
+    완료 이벤트를 놓친 중간 running 턴은 배제하고 마지막 turn_context만
+    running으로 남긴다."""
+    root = tmp_path / "sessions"
+    _write_rollout(
+        root,
+        [
+            _meta(),
+            _turn_context("turn-0"),  # 완료 이벤트 미관측 — 중간 running → 배제
+            _turn_context("turn-1"),
+            _task_complete_turn("turn-1"),
+            _turn_context("turn-2"),  # 진행 중 — 마지막이므로 running 유지
+            _msg("user", "next"),
+        ],
+    )
+    states = scan_codex(root, NOW)
+    s = states[0]
+    by_id = {t.turn_id: t for t in s.turns}
+    assert set(by_id) == {"turn-1", "turn-2"}
+    assert by_id["turn-1"].status == "completed"
+    assert by_id["turn-1"].doing == "turn finished"
+    assert by_id["turn-2"].status == "running"
+
+
+def test_scan_turn_tokens_from_usage_record(tmp_path):
+    """token_usage_record.turn_token_usage(턴 내 누적)가 턴 스냅샷에 붙는다."""
+    root = tmp_path / "sessions"
+    _write_rollout(
+        root,
+        [
+            _meta(),
+            _turn_context("turn-1"),
+            _token_usage_record("turn-1", 100, 10, 50),
+            _token_usage_record("turn-1", 150, 15, 60),  # 누적 갱신 — 마지막 값
+            _task_complete_turn("turn-1"),
+        ],
+    )
+    s = scan_codex(root, NOW)[0]
+    t = s.turns[0]
+    assert t.tokens_in == 150
+    assert t.tokens_out == 15
+    assert t.tokens_cached == 60
+
+
+def test_cycle_turn_usage_and_session_residual(tmp_path):
+    """턴 토큰은 턴 run의 usage_reported로, 세션 run에는 잔여만 간다 —
+    총량(세션 누적)과 이중 집계 없이 일치해야 한다."""
+    http = FakeHTTP()
+    c, root, t = _collector(tmp_path, http)
+    _write_rollout(
+        root,
+        [
+            _meta(),
+            _turn_context("turn-1"),
+            _token_usage_record("turn-1", 100, 10, 50),
+            _task_complete_turn("turn-1"),
+            _turn_context("turn-2"),
+            _token_usage_record("turn-2", 50, 5, 20),
+            _token_count(200, 20, 80),  # 세션 누적 — 턴 합계(150/15/70)보다 큼
+            _msg("user", "next"),
+        ],
+    )
+    counts = c.cycle()
+    assert counts["usage"] == 3  # 세션 잔여 1 + 턴 2
+    events = http.batches[0]
+    usage_events = [e for e in events if e["type"] == "usage_reported"]
+    by_run = {e["run_id"]: e["payload"]["usage"] for e in usage_events}
+    assert by_run[UUID] == {
+        "input_tokens": 50,  # 200 - (100+50)
+        "output_tokens": 5,  # 20 - (10+5)
+        "cached_tokens": 10,  # 80 - (50+20)
+    }
+    assert by_run["turn-1"] == {
+        "input_tokens": 100,
+        "output_tokens": 10,
+        "cached_tokens": 50,
+    }
+    assert by_run["turn-2"] == {
+        "input_tokens": 50,
+        "output_tokens": 5,
+        "cached_tokens": 20,
+    }
+
+    # 턴 토큰 증가 → 턴 run에 델타만. 세션 총량도 증가시켜 잔여 유지.
+    _write_rollout(
+        root,
+        [
+            _meta(),
+            _turn_context("turn-1"),
+            _token_usage_record("turn-1", 150, 15, 60),
+            _task_complete_turn("turn-1"),
+            _turn_context("turn-2"),
+            _token_usage_record("turn-2", 50, 5, 20),
+            _token_count(260, 25, 95),
+            _msg("user", "next"),
+        ],
+    )
+    t["now"] = NOW
+    c.cycle()
+    usage2 = [
+        e for e in http.batches[-1] if e["type"] == "usage_reported"
+    ]
+    by_run2 = {e["run_id"]: e["payload"]["usage"] for e in usage2}
+    # 턴1 델타 50/5/10, 세션 잔여 = 260-(150+50)=60 → 델타 10/3/5
+    assert by_run2["turn-1"] == {
+        "input_tokens": 50,
+        "output_tokens": 5,
+        "cached_tokens": 10,
+    }
+    assert by_run2[UUID]["input_tokens"] == 10
+    assert "turn-2" not in by_run2  # 증가 없음 — emit 안 함
+
+
+def test_scan_requested_model_empty_without_settings(tmp_path):
+    root = tmp_path / "sessions"
+    _write_rollout(root, [_meta(), _msg("user", "hi")])
+    states = scan_codex(root, NOW)
+    assert states[0].requested_model == ""
+
+
+def test_scan_skips_agentcenter_probe_to_avoid_double_count(tmp_path):
+    root = tmp_path / "sessions"
+    _write_rollout(
+        root,
+        [_meta(), _msg("user", "# AGENTS.md instructions"),
+         _msg("user", "AgentCenter demo health check. Reply with OK."),
+         _token_count(100, 5)],
+    )
+    assert scan_codex(root, NOW) == []
 
 
 def test_scan_stale_skipped(tmp_path):
@@ -260,6 +527,79 @@ def test_catalog_merge_and_recency_boost(tmp_path):
     assert "thread-old" not in by_key
 
 
+def test_catalog_join_fills_fields_from_stale_rollout(tmp_path):
+    """catalog 행에 대응하는 rollout이 생존 창 밖이어도 thread_id로 조인해
+    모델·토큰·상태를 보강한다 (catalog 스키마에는 해당 컬럼이 없다)."""
+    root = tmp_path / "sessions"
+    # rollout mtime이 ENDED_SECONDS 밖 — scan_codex 본루프에서는 제외된다
+    _write_rollout(
+        root,
+        [
+            _meta(model="gpt-6.2-sol"),
+            _msg("user", "joined task"),
+            _msg("assistant", "working on it"),
+            _token_count(500, 60, 400),
+        ],
+        mtime=NOW - 700,
+    )
+    dbdir = tmp_path / "sqlite"
+    dbdir.mkdir()
+    db = dbdir / "codex.db"
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE local_thread_catalog (thread_id TEXT, display_title TEXT,"
+        " cwd TEXT, source_kind TEXT, source_recency_at REAL, missing_candidate INTEGER)"
+    )
+    con.execute(
+        "INSERT INTO local_thread_catalog VALUES (?,?,?,?,?,0)",
+        (UUID, "catalog title", "/repo/other", "vscode", NOW - 5),
+    )
+    con.commit()
+    con.close()
+
+    states = scan_codex(root, NOW)
+    assert len(states) == 1
+    s = states[0]
+    assert s.session_key == UUID
+    assert s.model == "gpt-6.2-sol"
+    assert s.tokens_in == 500
+    assert s.tokens_out == 60
+    assert s.tokens_cached == 400
+    assert s.title == "joined task"
+    assert s.project == "proj"
+    assert s.doing == "working on it"
+    # catalog recency(NOW-5)가 rollout mtime(NOW-700)보다 최신 → working
+    assert s.status == "working"
+
+
+def test_catalog_row_without_rollout_stays_bare(tmp_path):
+    """rollout이 없는 catalog 행은 기존처럼 제목·프로젝트만 보낸다."""
+    root = tmp_path / "sessions"
+    root.mkdir(parents=True)
+    dbdir = tmp_path / "sqlite"
+    dbdir.mkdir()
+    db = dbdir / "codex.db"
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE local_thread_catalog (thread_id TEXT, display_title TEXT,"
+        " cwd TEXT, source_kind TEXT, source_recency_at REAL, missing_candidate INTEGER)"
+    )
+    con.execute(
+        "INSERT INTO local_thread_catalog VALUES (?,?,?,?,?,0)",
+        ("thread-orphan", "orphan", "/repo/orphan", "chatgpt", NOW - 3),
+    )
+    con.commit()
+    con.close()
+
+    states = scan_codex(root, NOW)
+    assert len(states) == 1
+    s = states[0]
+    assert s.session_key == "thread-orphan"
+    assert s.title == "orphan"
+    assert s.model == ""
+    assert s.tokens_in is None
+
+
 def test_catalog_corrupt_db_degrades(tmp_path):
     root = tmp_path / "sessions"
     root.mkdir(parents=True)
@@ -277,9 +617,9 @@ def test_helpers():
     assert _codex_text({}) == ""
     assert _codex_title_entry(_msg("user", "title here")) == "title here"
     assert _codex_title_entry(_msg("assistant", "no")) == ""
-    entries = [_token_count(1, 1), _token_count(5, 9)]
-    assert _codex_tokens(entries) == (5, 9)
-    assert _codex_tokens([_meta()]) == (None, None)
+    entries = [_token_count(1, 1, 0), _token_count(5, 9, 3)]
+    assert _codex_tokens(entries) == (5, 9, 3)
+    assert _codex_tokens([_meta()]) == (None, None, None)
 
 
 # ---------------------------------------------------------------------------
@@ -429,12 +769,12 @@ def _steps(http):
     return [e for b in http.batches for e in b if e["type"] == "run_step"]
 
 
-def _sess_entries(i: int = 100, o: int = 40):
+def _sess_entries(i: int = 100, o: int = 40, cached: int | None = None):
     return [
         _meta(),
         _msg("user", "hello task"),
         _msg("assistant", "working"),
-        _token_count(i, o),
+        _token_count(i, o, cached),
     ]
 
 
@@ -464,6 +804,148 @@ def test_cycle_first_emit(tmp_path):
     assert usage["payload"]["usage"]["output_tokens"] == 40
     assert all(e["id"].startswith("codex-") for e in events)
     assert c.state.sessions[UUID].seq >= 3
+
+
+def test_desktop_originator_is_not_classified_as_vscode_cli(tmp_path):
+    http = FakeHTTP()
+    c, root, _ = _collector(tmp_path, http)
+    path = _write_rollout(root, [_meta(originator="Codex Desktop"), _msg("user", "hello")])
+    c.cycle()
+    event = http.batches[0][0]
+    assert event["payload"]["client_name"] == "codex-desktop"
+    assert event["payload"]["surface"] == "desktop-app"
+    assert event["payload"]["evidence"] == "codex-desktop"
+    path.unlink()
+    c.cycle()
+    ended = next(e for e in http.batches[-1] if e["type"] == "session_ended")
+    assert ended["payload"]["client_name"] == "codex-desktop"
+    assert ended["payload"]["surface"] == "desktop-app"
+
+
+def test_unrecognized_originator_keeps_surface_unknown(tmp_path):
+    http = FakeHTTP()
+    c, root, _ = _collector(tmp_path, http)
+    _write_rollout(root, [_meta(originator="new-client"), _msg("user", "hello")])
+    c.cycle()
+    event = http.batches[0][0]
+    assert event["payload"]["client_name"] == "codex-unknown"
+    assert event["payload"]["surface"] == "unknown"
+    assert event["payload"]["evidence"] == "codex-local"
+
+
+def test_desktop_rollout_uses_event_time_when_file_mtime_is_stale(tmp_path):
+    root = tmp_path / "sessions"
+    recent = {"timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW)),
+              "type": "event_msg", "payload": {"type": "task_complete"}}
+    _write_rollout(root, [_meta(originator="Codex Desktop"), recent],
+                   mtime=NOW - ENDED_SECONDS - 60)
+    states = scan_codex(root, NOW)
+    assert len(states) == 1
+    assert states[0].client_name == "codex-desktop"
+
+
+def test_cycle_emits_turn_runs_once(tmp_path):
+    """턴 완료·진행이 run_id=turn_id의 run_state_changed로 1회 emit된다."""
+    http = FakeHTTP()
+    c, root, t = _collector(tmp_path, http)
+    _write_rollout(
+        root,
+        [
+            _meta(),
+            _turn_context("turn-1"),
+            _task_complete_turn("turn-1"),
+            _turn_context("turn-2"),
+            _msg("user", "still working"),
+        ],
+    )
+    counts = c.cycle()
+    assert counts["turns"] == 2
+    events = http.batches[0]
+    turn_events = [
+        e
+        for e in events
+        if e["type"] == "run_state_changed" and e["run_id"] in ("turn-1", "turn-2")
+    ]
+    assert len(turn_events) == 2
+    assert all(e["session_id"] == UUID for e in turn_events)
+    by_run = {e["run_id"]: e for e in turn_events}
+    assert by_run["turn-1"]["payload"]["status"] == "completed"
+    assert by_run["turn-2"]["payload"]["status"] == "running"
+
+    t["now"] += 5
+    counts2 = c.cycle()
+    assert counts2["turns"] == 0  # turns_sent 영속 — 중복 emit 없음
+
+
+def test_cycle_emits_turn_completion_after_running(tmp_path):
+    http = FakeHTTP()
+    c, root, _ = _collector(tmp_path, http)
+    entries = [_meta(), _turn_context("turn-1"), _msg("user", "working")]
+    _write_rollout(root, entries)
+    c.cycle()
+    assert any(e["run_id"] == "turn-1" and e["payload"]["status"] == "running"
+               for e in http.batches[-1] if e["type"] == "run_state_changed")
+    _write_rollout(root, entries + [_task_complete_turn("turn-1")])
+    c.cycle()
+    assert any(e["run_id"] == "turn-1" and e["payload"]["status"] == "completed"
+               for e in http.batches[-1] if e["type"] == "run_state_changed")
+    count = len(http.batches)
+    c.cycle()
+    assert len(http.batches) == count
+    reloaded, _, _ = _collector(tmp_path, http)
+    reloaded.cycle()
+    assert len(http.batches) == count
+
+
+def test_cycle_late_turn_usage_does_not_double_session_total(tmp_path):
+    http = FakeHTTP()
+    c, root, _ = _collector(tmp_path, http)
+    entries = [_meta(), _token_count(100, 10, 40)]
+    _write_rollout(root, entries)
+    c.cycle()
+    _write_rollout(root, entries + [_turn_context("turn-1"),
+                                    _token_usage_record("turn-1", 100, 10, 40),
+                                    _task_complete_turn("turn-1")])
+    c.cycle()
+    usage = [e["payload"]["usage"] for batch in http.batches
+             for e in batch if e["type"] == "usage_reported"]
+    assert sum(u.get("input_tokens", 0) for u in usage) == 100
+    assert sum(u.get("output_tokens", 0) for u in usage) == 10
+    assert sum(u.get("cached_tokens", 0) for u in usage) == 40
+    reloaded, _, _ = _collector(tmp_path, http)
+    reloaded.cycle()
+    usage_after_restart = [e["payload"]["usage"] for batch in http.batches
+                           for e in batch if e["type"] == "usage_reported"]
+    assert usage_after_restart == usage
+
+
+def test_cycle_rejected_event_is_retried(tmp_path):
+    class RejectOnce(FakeHTTP):
+        def __init__(self):
+            super().__init__()
+            self.reject = True
+
+        def post_batch(self, events):
+            self.batches.append(events)
+            return {"results": [{"event_id": e["id"],
+                                  "status": ("rejected" if i == 0 else "accepted")
+                                  if self.reject else
+                                  ("accepted" if i == 0 else "duplicate")}
+                                 for i, e in enumerate(events)]}
+
+    http = RejectOnce()
+    c, root, _ = _collector(tmp_path, http)
+    _write_rollout(root, [_meta(), _msg("user", "hi")])
+    counts = c.cycle()
+    assert counts["rejected"] == 1
+    assert c.state.sessions[UUID].seq == 0
+    http.reject = False
+    c.cycle()
+    assert http.batches[1][0]["id"] == http.batches[0][0]["id"]
+    assert c.state.sessions[UUID].seq > 0
+    batch_count = len(http.batches)
+    c.cycle()
+    assert len(http.batches) == batch_count
 
 
 def test_cycle_no_change_skips(tmp_path):
@@ -506,6 +988,18 @@ def test_cycle_usage_delta_only(tmp_path):
     # 델타만 — 130-100=30, 70-50=20
     assert u["input_tokens"] == 30
     assert u["output_tokens"] == 20
+
+
+def test_cycle_reports_cached_tokens_after_existing_state(tmp_path):
+    http = FakeHTTP()
+    collector, root, _ = _collector(tmp_path, http)
+    _write_rollout(root, _sess_entries(100, 5))
+    collector.cycle()
+    _write_rollout(root, _sess_entries(100, 5, 40))
+    counts = collector.cycle()
+    assert counts["usage"] == 1
+    usage_events = [event for event in http.batches[-1] if event["type"] == "usage_reported"]
+    assert usage_events[0]["payload"]["usage"] == {"cached_tokens": 40}
 
 
 def test_cycle_session_ended_once_and_reappear(tmp_path):
@@ -615,3 +1109,89 @@ def test_zst_rollout_scanned_with_cap(tmp_path, monkeypatch):
     states = scan_codex(root, NOW)
     assert len(states) == 1
     assert states[0].session_key == UUID
+
+
+# ---------------------------------------------------------------------------
+# PT-04 — 과거 .jsonl 스캔 상한(CV-05)과 probe + catalog 조합(CV-07)
+# ---------------------------------------------------------------------------
+
+
+def _make_catalog_db(tmp_path: Path, rows: list[tuple]) -> None:
+    dbdir = tmp_path / "sqlite"
+    dbdir.mkdir(exist_ok=True)
+    con = sqlite3.connect(dbdir / "codex.db")
+    con.execute(
+        "CREATE TABLE local_thread_catalog (thread_id TEXT, display_title TEXT,"
+        " cwd TEXT, source_kind TEXT, source_recency_at REAL, missing_candidate INTEGER)"
+    )
+    con.executemany("INSERT INTO local_thread_catalog VALUES (?,?,?,?,?,0)", rows)
+    con.commit()
+    con.close()
+
+
+def test_scan_does_not_open_jsonl_older_than_stale_cutoff(tmp_path, monkeypatch):
+    """24h보다 오래된 .jsonl은 파일을 열지 않는다 — 매 폴링 전수 재읽기 방지(CV-05)."""
+    import connector.codex_collector as cc
+
+    root = tmp_path / "sessions"
+    _write_rollout(
+        root,
+        [_meta(), _msg("user", "ancient")],
+        mtime=NOW - cc._CODEX_JSONL_MAX_STALE_SECONDS - 60,
+    )
+
+    def _must_not_read(*args, **kwargs):
+        raise AssertionError("stale rollout must not be read")
+
+    monkeypatch.setattr(cc, "_read_edges", _must_not_read)
+    assert scan_codex(root, NOW) == []
+
+
+def test_scan_still_reads_desktop_rollout_with_65_minute_mtime_lag(tmp_path):
+    """Windows 데스크톱의 실측 mtime 지연(약 65분)은 상한 안이라 계속 수집된다(CV-05)."""
+    root = tmp_path / "sessions"
+    recent = {
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW)),
+        "type": "event_msg",
+        "payload": {"type": "task_complete"},
+    }
+    _write_rollout(
+        root,
+        [_meta(originator="Codex Desktop"), recent],
+        mtime=NOW - 65 * 60,
+    )
+    states = scan_codex(root, NOW)
+    assert len(states) == 1
+    assert states[0].client_name == "codex-desktop"
+
+
+def test_catalog_join_reads_rollout_older_than_stale_cutoff(tmp_path):
+    """상한은 본 스캔에만 적용 — catalog 조인(check_alive=False)은 오래된 rollout도 읽는다."""
+    import connector.codex_collector as cc
+
+    root = tmp_path / "sessions"
+    _write_rollout(
+        root,
+        [_meta(model="gpt-6.2-sol"), _msg("user", "joined"), _token_count(500, 60, 400)],
+        mtime=NOW - cc._CODEX_JSONL_MAX_STALE_SECONDS * 3,
+    )
+    _make_catalog_db(tmp_path, [(UUID, "catalog title", "/repo/other", "vscode", NOW - 5)])
+    states = scan_codex(root, NOW)
+    assert len(states) == 1
+    assert states[0].model == "gpt-6.2-sol"
+    assert states[0].tokens_in == 500
+
+
+def test_catalog_row_with_agentcenter_probe_rollout_is_not_emitted(tmp_path):
+    """점검 턴 rollout에 대응하는 catalog 행이 codex-unknown 세션으로 새지 않는다(CV-07)."""
+    root = tmp_path / "sessions"
+    _write_rollout(
+        root,
+        [
+            _meta(),
+            _msg("user", "AgentCenter demo health check. Reply with OK."),
+            _token_count(100, 5),
+        ],
+    )
+    _make_catalog_db(tmp_path, [(UUID, "probe", "/repo/proj", "vscode", NOW - 5)])
+    assert scan_codex(root, NOW) == []

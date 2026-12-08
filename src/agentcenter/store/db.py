@@ -190,6 +190,7 @@ class Store(
             "asset_version_embedding",
             self._migrate_asset_version_embedding,
         )
+        self._run_migration(9, "runtime_observations", self._migrate_runtime_observations)
 
     @property
     def _conn(self) -> Any:
