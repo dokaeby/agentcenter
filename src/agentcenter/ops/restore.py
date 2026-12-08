@@ -92,6 +92,24 @@ def load_manifest(backup_dir: str | os.PathLike[str]) -> tuple[Path, dict[str, A
         raise RestoreError("manifest_invalid", f"manifest unreadable: {type(e).__name__}") from e
     if not isinstance(doc, dict) or doc.get("v") != 1:
         raise RestoreError("manifest_invalid", "manifest schema version unsupported")
+    db = doc.get("db")
+    if db is not None and not isinstance(db, dict):
+        raise RestoreError("manifest_invalid", "manifest 'db' must be an object")
+    artifacts = doc.get("artifacts")
+    if artifacts is not None:
+        if not isinstance(artifacts, dict):
+            raise RestoreError("manifest_invalid", "manifest 'artifacts' must be an object")
+        entries = artifacts.get("entries")
+        if entries is not None:
+            if not isinstance(entries, list):
+                raise RestoreError(
+                    "manifest_invalid", "manifest 'artifacts.entries' must be a list"
+                )
+            if any(not isinstance(e, dict) for e in entries):
+                raise RestoreError("manifest_invalid", "manifest artifact entry must be an object")
+    deletion_markers = doc.get("deletion_markers")
+    if deletion_markers is not None and not isinstance(deletion_markers, dict):
+        raise RestoreError("manifest_invalid", "manifest 'deletion_markers' must be an object")
     return bdir, doc
 
 
@@ -620,6 +638,7 @@ def run_post_restore(
     if not isinstance(db_section, dict):
         db_section = {}
     source_id = str(db_section.get("source_id") or "")
+    source_id_kind = str(db_section.get("source_id_kind") or "")
     source_id_omitted = db_section.get("source_id_omitted") == "unparseable_dsn"
 
     live_identity = ""
@@ -635,12 +654,14 @@ def run_post_restore(
         if same_source_db is False:
             logger.warning(
                 "restore target fingerprint differs from backup source "
-                "(source=%s live=%s) — proceeding without same-db confirmation",
+                "(source=%s%s live=%s) — proceeding without same-db confirmation",
                 source_id,
+                f" kind={source_id_kind}" if source_id_kind else "",
                 live_identity,
             )
     report["target_db"] = {
         "backup_source_id": source_id,
+        "backup_source_kind": source_id_kind,
         "same_as_backup_source": same_source_db,
     }
 

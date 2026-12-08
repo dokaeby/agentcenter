@@ -40,7 +40,7 @@ MCP·서비스 쓰기는 중앙 DB 복원으로 과거로 돌아가지 않는다
 |---|---|---|
 | DB 논리 백업 | `db-<id>.dump`(PG `pg_dump -Fc`) 또는 `db-<id>.sqlite3`(sqlite3 backup API) | 전체 스키마·데이터 |
 | artifact | `artifacts/<sha256[:16]>-<name>` | `artifact_refs` 전체 blob — 삭제 표식된 ref도 포함(복원 시 재삭제가 되살림을 막는다) |
-| manifest | `manifest-<id>.json` + `.sha256` 사이드카 | 백업 ID·`db_snapshot_at`·schema revision·파일별 크기/sha256·삭제표식 수·키 참조·배포 호환성·원본 DB 지문(`db.source_id`) |
+| manifest | `manifest-<id>.json` + `.sha256` 사이드카 | 백업 ID·`db_snapshot_at`·schema revision·파일별 크기/sha256·삭제표식 수·키 참조·배포 호환성·원본 DB 지문(`db.source_id`·종류 `db.source_id_kind`) |
 | 삭제표식 스냅샷 | `deletion_markers.jsonl` | 마커 저장소 파일 복사본 |
 | 암호화 산출물 | `<id>.tar.enc` + `.meta.json` | `--encrypt` 시에만 — tar.gz를 `openssl enc -aes-256-cbc -pbkdf2`로 암호화 |
 
@@ -49,6 +49,8 @@ DB 신원은 `db.source_id` 지문으로만 기록한다 — PG는
 `postgres(ql)://host:port/dbname`으로 정규화(사용자·비밀번호·쿼리 파라미터 제외)하고
 SQLite는 절대 경로를 resolve한 뒤 각각 `sha256:<hex>`로 해시하므로 DSN 원문·
 자격증명·경로 문자열은 남지 않는다(`backup.db_identity`).
+지문이 가리키는 출처 DB 종류는 `db.source_id_kind`(`pg`/`sqlite`)로 함께
+기록한다 — 감사·리포트용 정보이며 복원 게이트 판정은 바뀌지 않는다.
 키 참조는 `encryption_key_ref`·`SECRET_KEY_REFERENCE` 같은 "참조 문자열"만
 기록하고 실제 키는 백업에 포함하지 않는다(`key_refs.raw_keys_included=false`).
 manifest 무결성은 `.sha256` 사이드카 기준 — manifest 내부의
@@ -167,7 +169,7 @@ outbox·connector polling 비활성, 빈 DB에 `pg_restore`/SQLite 복원,
 옵션)로 통과하며, 이 게이트는 `--force-destructive`로 우회되지 않는다.
 지문이 다르면(`false`) 확인 없이 진행한다 — 이 때 경고 로그("restore target
 fingerprint differs from backup source")가 사후 감사용으로 남고, 리포트
-`target_db.backup_source_id`·`target_db.same_as_backup_source`가 판정 근거를 남긴다.
+`target_db.backup_source_id`·`target_db.backup_source_kind`·`target_db.same_as_backup_source`가 판정 근거를 남긴다.
 
 compose 모드(`scripts/restore.sh`)에서 리포트는
 `<backup_dir>/restore-report.json`에 저장된다 — 동일 DB 게이트 거부(rc 2)

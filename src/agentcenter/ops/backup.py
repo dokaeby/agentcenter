@@ -694,6 +694,8 @@ def create_backup(
     # 게이트는 이 마커를 보고 fail-closed로 거부한다(원문 폴백 없음).
     try:
         db_section["source_id"] = db_identity(source_db)
+        # 지문이 가리키는 출처 DB 종류 — 감사·리포트용 정보(게이트 로직 불변).
+        db_section["source_id_kind"] = "pg" if _db_is_pg(source_db) else "sqlite"
     except DbIdentityError as exc:
         db_section["source_id_omitted"] = "unparseable_dsn"
         logger.warning("backup source fingerprint omitted: %s", exc)

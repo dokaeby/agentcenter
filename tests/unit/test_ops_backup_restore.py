@@ -640,3 +640,107 @@ def test_backup_encryption_roundtrip(env) -> None:
         bk.decrypt_backup_set(
             archive, tmp_path / "dec-wrong", key="wrong-passphrase"
         )
+
+
+def _malformed_db_str(doc: dict) -> None:
+    doc["db"] = "not-an-object"
+
+
+def _malformed_artifacts_list(doc: dict) -> None:
+    doc["artifacts"] = ["not-an-object"]
+
+
+def _malformed_entry_str(doc: dict) -> None:
+    doc["artifacts"]["entries"] = ["not-an-object"]
+
+
+def _malformed_deletion_markers_list(doc: dict) -> None:
+    doc["deletion_markers"] = ["not-an-object"]
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        _malformed_db_str,
+        _malformed_artifacts_list,
+        _malformed_entry_str,
+        _malformed_deletion_markers_list,
+    ],
+    ids=["db_str", "artifacts_list", "entry_str", "deletion_markers_list"],
+)
+def test_load_manifest_rejects_malformed_structure(env, mutate) -> None:
+    """구조가 망가진 manifest — 후속 AttributeError 대신 load_manifest가
+    manifest_invalid로 거부해야 한다(호출부 전체를 한 지점에서 막는다)."""
+    store, settings, tmp_path = env
+    org = store.create_organization("OrgMal")
+    _add_artifact(store, settings, str(org["id"]), b"mal-blob")
+    dest = tmp_path / "backupMal"
+    bk.create_backup(store, settings, dest)
+
+    mpath = next(dest.glob("manifest-*.json"))
+    doc = json.loads(mpath.read_text(encoding="utf-8"))
+    mutate(doc)
+    mpath.write_text(
+        json.dumps(doc, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(rs.RestoreError) as ei:
+        rs.load_manifest(dest)
+    assert ei.value.reason == "manifest_invalid"
+    # verify_backup_set도 동일 오류를 전파한다 — AttributeError로 크래시하면 안 된다.
+    with pytest.raises(rs.RestoreError) as ei2:
+        rs.verify_backup_set(dest)
+    assert ei2.value.reason == "manifest_invalid"
+
+
+def test_create_backup_records_source_id_kind(env, monkeypatch) -> None:
+    """지문이 가리키는 출처 DB 종류를 manifest에 기록한다 — sqlite 환경과
+    PG 더미 dump 환경 각각에서 kind가 정확해야 한다."""
+    store, settings, tmp_path = env
+    org = store.create_organization("OrgKind")
+    _add_artifact(store, settings, str(org["id"]), b"kind-blob")
+
+    dest = tmp_path / "backupKind"
+    manifest = bk.create_backup(store, settings, dest)
+    assert manifest["db"]["source_id"]
+    assert manifest["db"]["source_id_kind"] == "sqlite"
+    text = (dest / manifest["manifest_file"]).read_text(encoding="utf-8")
+    assert "source_id_kind" in text
+
+    def fake_dump(dsn, dest_dir, backup_id):
+        p = dest_dir / f"db-{backup_id}.dump"
+        p.write_bytes(b"fake-dump")
+        return p
+
+    monkeypatch.setattr(bk, "_dump_pg", fake_dump)
+    dest_pg = tmp_path / "backupKindPg"
+    manifest_pg = bk.create_backup(
+        store, settings, dest_pg, dsn="postgresql://u:p@h1:5432/app"
+    )
+    assert manifest_pg["db"]["source_id_kind"] == "pg"
+
+
+def test_run_post_restore_reports_source_id_kind(env) -> None:
+    """복원 리포트가 백업 출처 kind를 노출한다(target_db.backup_source_kind)."""
+    import shutil
+
+    store, settings, tmp_path = env
+    org = store.create_organization("OrgKindRep")
+    _add_artifact(store, settings, str(org["id"]), b"kindrep-blob")
+    dest = tmp_path / "backupKindRep"
+    manifest = bk.create_backup(store, settings, dest)
+
+    iso = tmp_path / "iso_kindrep" / "agentcenter.db"
+    iso.parent.mkdir()
+    shutil.copy2(dest / str(manifest["db"]["file"]), iso)
+    store_iso = Store(iso)
+    settings_iso = Settings(
+        mode="debug", db_path=iso, artifact_root=settings.artifact_root
+    )
+    try:
+        report = rs.run_post_restore(store_iso, settings_iso, backup_dir=dest, actor="t")
+    finally:
+        store_iso.close()
+    assert report["target_db"]["backup_source_kind"] == "sqlite"
+    assert report["target_db"]["same_as_backup_source"] is False

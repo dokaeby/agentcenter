@@ -100,7 +100,7 @@ fi
 ARGS=("$CONT_BACKUP_DIR" --actor "$ACTOR" "${EXTRA_ARGS[@]}")
 [[ "$RESTORE_ARTIFACTS" -eq 1 ]] && ARGS+=(--restore-artifacts)
 log "step2: post-restore verification & invalidation -> $CONT_BACKUP_DIR"
-REPORT_OUT="$(mktemp -t agentcenter-restore-report.XXXXXX.json)"
+REPORT_OUT="$(mktemp "${TMPDIR:-/tmp}/agentcenter-restore-report.XXXXXX")"
 set +e
 "${COMPOSE[@]}" --profile ops run --rm -T ops \
     python -m agentcenter.ops.restore "${ARGS[@]}" > "$REPORT_OUT" 2>"$REPORT_OUT.err"
