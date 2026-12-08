@@ -16,7 +16,7 @@ import re
 from urllib.parse import urlsplit
 
 # 릴리스 태그/에셋은 한 곳에서 관리 — 새 릴리스 시 env로 덮어쓸 수 있다.
-_PINNED_RELEASE = "collector-v0.1.9"
+_PINNED_RELEASE = "collector-v0.1.10"
 _RELEASE = os.environ.get("AGENTCENTER_COLLECTOR_RELEASE", _PINNED_RELEASE)
 _ASSET_BASE = (
     f"https://github.com/dokaeby/agentcenter/releases/download/{_RELEASE}"
@@ -34,7 +34,7 @@ _ASSET_SHA256 = {
     "agentcenter-collector-macos-universal":
         "3c93e6395a2a1206834908fd8572a9310eabb2cff64346e261b5f9b35d6e6d6b",
     "agentcenter-collector-windows-x86_64.exe":
-        "cc3b1ce0054e6a6d3f3e1b83121ce3e4fdb634713723382415efb19227034312",
+        "348f4e9c873439f0606287cef565f731166d869a87c0ed7f6f66ca5c39721c2d",
     "agentcenter-collector-linux-x86_64":
         "08c574de10b87ee60da891b49d7aaa37f88b39e78e5cde4fff8c894f3938e218",
     "agentcenter-collector-linux-aarch64":
@@ -124,12 +124,13 @@ echo "==> 설치 완료. 관제센터 인프라 화면에서 새 머신을 확�
 
 def _windows_script(base: str, asset: str, sha256: str) -> str:
     fallback = (
-        'if errorlevel 1 powershell -NoProfile -ExecutionPolicy Bypass -Command "'
+        'if errorlevel 1 "%SYS%\\WindowsPowerShell\\v1.0\\powershell.exe" '
+        '-NoProfile -ExecutionPolicy Bypass -Command "'
         "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; "
         f"Invoke-WebRequest -UseBasicParsing -Uri '{asset}' -OutFile '%PART%'\"\n"
     )
     hash_line = (
-        'certutil -hashfile "%PART%" SHA256 > "%TEMP%\\agentcenter-hash.txt"\n'
+        '"%SYS%\\certutil.exe" -hashfile "%PART%" SHA256 > "%TEMP%\\agentcenter-hash.txt"\n'
         'if errorlevel 1 goto fail\n'
         'set "HASH="\n'
         'for /f "skip=1 delims=" %%H in (\'type "%TEMP%\\agentcenter-hash.txt"\') do '
@@ -140,14 +141,17 @@ def _windows_script(base: str, asset: str, sha256: str) -> str:
 setlocal
 rem AgentCenter 수집기 — 더블클릭하면 서버 등록과 로그온 작업 등록까지 끝난다.
 set "BASE={base}"
+set "SYS=%SystemRoot%\\System32"
 set "DIR=%LOCALAPPDATA%\\agentcenter\\bin"
 set "EXE=%DIR%\\agentcenter-collector.exe"
 set "PART=%EXE%.part"
 if not exist "%DIR%" mkdir "%DIR%"
 echo ==^> 수집기 다운로드
-curl.exe -fsSL --retry 3 -o "%PART%" "{asset}"
+"%SYS%\\curl.exe" -fsSL --retry 3 -o "%PART%" "{asset}"
 {fallback}if errorlevel 1 goto fail
 {hash_line}if /I not "%HASH%"=="{sha256}" goto fail
+rem 실행 중인 구버전은 exe 파일을 잠그므로 교체 전에 종료한다.
+"%SYS%\\taskkill.exe" /F /IM agentcenter-collector.exe >nul 2>&1
 move /Y "%PART%" "%EXE%" >nul
 if errorlevel 1 goto fail
 echo ==^> 관제센터 등록

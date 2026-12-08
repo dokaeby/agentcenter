@@ -8,7 +8,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - name: Download and run the production installer
+      - uses: actions/checkout@v4
+      - name: Generate and run the Windows installer
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -70,11 +71,11 @@ jobs:
               if (-not $ready) { throw "mock server did not start" }
 
               $installer = Join-Path $env:TEMP "install-agentcenter-collector.cmd"
-              Invoke-WebRequest -UseBasicParsing -Method Post `
-                  -Uri "https://agentcenter.tail9fdb3c.ts.net/api/v1/collector/installer" `
-                  -ContentType "application/json" -Body '{"os":"windows"}' -OutFile $installer
+              $env:PYTHONPATH = Join-Path $PWD "src"
+              python -c "import sys; from agentcenter.services.installer import build_installer; open(sys.argv[1], 'wb').write(build_installer('windows', 'http://127.0.0.1:8765')[2].encode('utf-8'))" $installer
+              if (-not (Test-Path $installer)) { throw "installer generation failed" }
               $text = Get-Content $installer -Raw
-              $text = $text -replace 'set "BASE=[^"]+"', 'set "BASE=http://127.0.0.1:8765"'
+              if ($text -notmatch '(?m)^pause\r?$') { throw "pause marker missing" }
               $text = $text -replace '(?m)^pause\r?$', 'rem pause'
               [IO.File]::WriteAllText($installer, $text, [Text.UTF8Encoding]::new($false))
               Get-Content $installer | Select-Object -First 12 | Out-Host
@@ -100,7 +101,7 @@ jobs:
               $exe = Join-Path $env:LOCALAPPDATA "agentcenter\bin\agentcenter-collector.exe"
               if (-not (Test-Path $exe)) { throw "collector exe missing" }
               $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLower()
-              if ($hash -ne "cc3b1ce0054e6a6d3f3e1b83121ce3e4fdb634713723382415efb19227034312") {
+              if ($hash -ne "348f4e9c873439f0606287cef565f731166d869a87c0ed7f6f66ca5c39721c2d") {
                   throw "unexpected collector hash: $hash"
               }
               & $exe --version

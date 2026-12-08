@@ -135,17 +135,24 @@ fn pick_credential(from_server: Option<String>, local: &str) -> String {
 }
 
 /// 승인 URL을 기본 브라우저로 연다. 실패해도 CLI 출력의 URL로 진행할 수 있다.
+fn system32(name: &str) -> PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    root.join("System32").join(name)
+}
+
 fn open_approval_page(url: &str) {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return;
     }
     // rundll32는 셸을 거치지 않아 URL의 &가 명령으로 해석되지 않는다.
-    let (program, args): (&str, Vec<&str>) = if cfg!(target_os = "macos") {
-        ("open", vec![url])
+    let (program, args): (PathBuf, Vec<&str>) = if cfg!(target_os = "macos") {
+        (PathBuf::from("open"), vec![url])
     } else if cfg!(target_os = "windows") {
-        ("rundll32.exe", vec!["url.dll,FileProtocolHandler", url])
+        (system32("rundll32.exe"), vec!["url.dll,FileProtocolHandler", url])
     } else {
-        ("xdg-open", vec![url])
+        (PathBuf::from("xdg-open"), vec![url])
     };
     let _ = ProcessCommand::new(program)
         .args(args)
@@ -657,8 +664,25 @@ fn uninstall_service() -> Result<()> {
 }
 
 #[cfg(windows)]
+fn batch_quote(path: &Path) -> Result<String> {
+    let text = path.to_string_lossy();
+    if text.contains('"') || text.contains('\r') || text.contains('\n') {
+        bail!("invalid path for startup entry");
+    }
+    // cmd.exe는 배치 파일에서 %VAR%를 확장하므로 %를 두 번 쓴다.
+    Ok(text.replace('%', "%%").replace('^', "^^"))
+}
+
+#[cfg(windows)]
 fn install_service(_config: &LocalConfig, config_file: &Path) -> Result<()> {
     use std::os::windows::process::CommandExt;
+
+    // 이전 schtasks 기반 설치가 남아 있으면 새 Startup 항목과 중복 실행된다.
+    let _ = ProcessCommand::new(system32("schtasks.exe"))
+        .args(["/Delete", "/TN", "AgentCenter Collector", "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 
     let exe = std::env::current_exe()?;
     let startup_dir = dirs::config_dir()
@@ -666,10 +690,10 @@ fn install_service(_config: &LocalConfig, config_file: &Path) -> Result<()> {
         .join("Microsoft/Windows/Start Menu/Programs/Startup");
     std::fs::create_dir_all(&startup_dir)?;
     let path = startup_dir.join("AgentCenter Collector.cmd");
+    let exe_arg = batch_quote(&exe)?;
+    let cfg_arg = batch_quote(config_file)?;
     let line = format!(
-        "@echo off\r\n\"{}\" --config \"{}\" run\r\n",
-        exe.display(),
-        config_file.display()
+        "@echo off\r\n\"{exe_arg}\" --config \"{cfg_arg}\" run\r\n"
     );
     std::fs::write(&path, line)?;
     // 관리자 권한 없이 동작하도록 시작프로그램을 쓰고, 설치 직후에도 한 번 띄운다.
@@ -697,7 +721,7 @@ fn uninstall_service() -> Result<()> {
             std::fs::remove_file(&path)?;
         }
     }
-    let _ = ProcessCommand::new("schtasks")
+    let _ = ProcessCommand::new(system32("schtasks.exe"))
         .args(["/Delete", "/TN", "AgentCenter Collector", "/F"])
         .status();
     println!("removed startup entry AgentCenter Collector");
