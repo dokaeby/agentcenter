@@ -10,6 +10,14 @@ const labels: Record<string, string> = labelMap(
   "agentStatus",
 );
 
+export function runtimeState(agent: Agent): "running" | "stopped" | "unknown" {
+  return agent.connection_state === "online" ? agent.runtime_state ?? "unknown" : "unknown";
+}
+
+export function runtimeLabel(agent: Agent): string {
+  return t(`agent.runtime.${runtimeState(agent)}`);
+}
+
 /** 프로바이더 문자열 → HUD 로고 id. 매칭 안 되면 null(모노그램 폴백). */
 const LOGO_HINTS: [RegExp, string][] = [
   [/antigravity/i, "antigravity"],
@@ -81,16 +89,16 @@ export default function AgentStatus({ agents }: { agents: Agent[] }) {
         : agent.last_observed_model ? t("agent.recentModel", {
           model: agent.last_observed_model, time: fmtTime(agent.model_observed_at),
         }) : agent.response_model || agent.model_label || t("agent.modelUnknown");
-      const status = agent.connection_state === "online"
-        && agent.reported_work_status
-        && Object.prototype.hasOwnProperty.call(labels, agent.reported_work_status)
-        ? agent.reported_work_status : agent.connection_state;
+      const runtime = runtimeState(agent);
+      const status = host ? agent.connection_state
+        : runtime === "running" ? "online" : runtime === "stopped" ? "offline" : "stale";
       return <article className="agent-card" key={agent.id}>
         <AgentAvatar agent={agent} />
         <div className="agent-info"><strong title={name}>{name}</strong><span title={model}>{model}</span>
           {agent.machine_id ? <MachineTag id={agent.machine_id} /> : null}</div>
         <div className="agent-state">
-          <div><span className={`pill ${status}`}>{statusLabel(status)}</span><span>–</span></div>
+          <div><span className={`pill ${status}`}>{host ? t("agent.hostCollector") : runtimeLabel(agent)}</span></div>
+          <small>{t("agent.collectorConnection")} · {statusLabel(agent.connection_state)}</small>
         </div>
       </article>;
     })}

@@ -77,7 +77,7 @@ function AppShell() {
   const accessError = [data.agents.status, data.runs.status, data.history.status].includes(401);
   const agents = data.agents.data?.items ?? [];
   const runs = data.recentRuns;
-  const agentCount = data.agents.data ? agents.filter((agent) => agent.connection_state === "online").length : null;
+  const agentCount = data.agents.data ? agents.filter((agent) => agent.connection_state === "online" && agent.runtime_state === "running").length : null;
   const sessionCount = data.runs.data
     ? new Set(runs.filter((run) => isLiveRun(run) && run.session_id).map((run) => run.session_id)).size
     : null;

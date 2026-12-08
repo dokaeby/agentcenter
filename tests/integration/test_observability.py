@@ -95,6 +95,52 @@ def _batch(events: list[dict[str, Any]]) -> dict[str, Any]:
 # ---------------- US1: heartbeat + events/batch ----------------
 
 
+def test_runtime_observations_are_per_tool_and_expire_independently(env):
+    store, app, _ = env
+    org, user = _org_user(store, org_name="Runtime", role="viewer", sub="runtime")
+    oid = str(org["id"])
+    machine = _machine(store, oid)
+    conn = _connector(store, oid, str(machine["id"]))
+    with TestClient(app) as client:
+        for index, name in enumerate(("codex", "codex-desktop", "claude-desktop")):
+            response = client.post(
+                "/api/v1/events/batch",
+                json=_batch([_event(
+                    f"runtime-{index}", session_id=f"s-{index}", run_id=f"r-{index}",
+                    payload={"status": "idle", "client_name": name},
+                )]),
+                headers={**_auth(), "Idempotency-Key": f"runtime-{index}"},
+            )
+            assert response.status_code == 200
+        token = _session_token(store, str(user["id"]), oid)
+
+        def read_agents():
+            return client.get("/api/v1/agents", headers={
+                "Cookie": f"{SESSION_COOKIE}={token}",
+            }).json()["items"]
+
+        assert client.post("/api/v1/heartbeats", json={}, headers=_auth()).status_code == 200
+        assert all(a["runtime_state"] == "unknown"
+                   for a in read_agents())
+        report = {"runtime_observations": {"codex": "running", "codex-desktop": "stopped"}}
+        assert client.post("/api/v1/heartbeats", json=report, headers=_auth()).status_code == 200
+        agents = {a["client_name"]: a for a in read_agents()}
+        assert agents["codex"]["runtime_state"] == "running"
+        assert agents["codex-desktop"]["runtime_state"] == "stopped"
+        assert agents["claude-desktop"]["runtime_state"] == "unknown"
+        assert agents["claude-desktop"]["runtime_observed_at"] is None
+        assert {a["connection_state"] for a in agents.values()} == {"online"}
+        # 구형 수집기의 빈 하트비트는 도구 관측의 시각을 갱신하지 않는다.
+        store.update_runtime_observations(str(conn["id"]), report["runtime_observations"],
+                                          "2020-01-01T00:00:00+00:00")
+        client.post("/api/v1/heartbeats", json={}, headers=_auth())
+        assert all(a["runtime_state"] == "unknown"
+                   for a in read_agents())
+        for invalid in ({"codex": "online"}, {"other-tool": "running"}, ["codex"]):
+            assert client.post("/api/v1/heartbeats", json={"runtime_observations": invalid},
+                               headers=_auth()).status_code == 422
+
+
 def test_agent_cards_include_machine_and_latest_observed_model(env) -> None:
     store, app, _ = env
     org, user = _org_user(store, org_name="Cards", role="viewer", sub="cards")

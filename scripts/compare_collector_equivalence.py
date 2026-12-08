@@ -96,6 +96,7 @@ def key(e):
     drop = {"occurred_at", "observed_at", "received_at"}
     return (
         e["type"],
+        e.get("id") if e.get("type") == "run_step" else None,
         e.get("session_id"),
         e.get("run_id"),
         json.dumps(
@@ -131,5 +132,5 @@ for name in ARGS or CASES:
         for k in only:
             if shown >= 3:
                 break
-            print(f"   [{lab}] {k[0]} sid={str(k[1])[:12]} {k[3][:420]}")
+            print(f"   [{lab}] {k[0]} sid={str(k[2])[:12]} {k[4][:420]}")
             shown += 1

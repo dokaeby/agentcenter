@@ -690,8 +690,12 @@ class CollectorHTTP:
 
     def post_heartbeat(self) -> bool:
         """POST /api/v1/heartbeats — 성공 여부."""
+        from connector.codex_collector import observe_codex_runtime
+
         try:
-            status, _ = self._post_json("/api/v1/heartbeats", {})
+            status, _ = self._post_json(
+                "/api/v1/heartbeats", {"runtime_observations": observe_codex_runtime()}
+            )
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             logger.warning("heartbeats network error: %s", e)
             return False
@@ -939,13 +943,57 @@ class CollectorEngine:
             counts["steps"] = self._emit_steps()
         return counts
 
+    def _step_session_id(self, state: Any) -> str:
+        """run_step event_id에 쓰는 외부 세션 id — 서브클래스가 접두어를 복원할 수 있다."""
+        return str(state.session_key)
+
+    def _validate_batch_results(
+        self, resp: Any, events: list[dict[str, Any]]
+    ) -> tuple[bool, int]:
+        """events/batch 응답의 항목별 결과를 검증한다 → (전체 수용 여부, 거부 건수)."""
+        results = resp.get("results") if isinstance(resp, dict) else None
+        if not isinstance(results, list):
+            self._log.warning("events/batch response has no item results; retrying")
+            return False, 0
+        rejected = 0
+        for r in results:
+            if isinstance(r, dict) and r.get("status") in (
+                "rejected",
+                "conflict",
+                "unresolved",
+            ):
+                rejected += 1
+                self._log.warning(
+                    "event %s status=%s reason=%s",
+                    str(r.get("event_id") or "?")[:80],
+                    r.get("status"),
+                    str(r.get("reason") or "")[:120],
+                )
+        expected_ids = {event["id"] for event in events}
+        result_ids = [r.get("event_id") for r in results if isinstance(r, dict)]
+        if (
+            len(results) != len(events)
+            or set(result_ids) != expected_ids
+            or len(result_ids) != len(set(result_ids))
+            or any(
+                not isinstance(r, dict)
+                or r.get("status")
+                not in {"accepted", "duplicate", "rejected", "conflict", "unresolved"}
+                for r in results
+            )
+        ):
+            self._log.warning("events/batch item results mismatch; retrying")
+            return False, 0
+        return rejected == 0, rejected
+
     def _emit_steps(self) -> int:
         """스냅샷의 ``steps``를 run_step 이벤트로 보낸다 — 도구 공용.
 
-        event_id는 (세션 키, step_key)로 안정적이라 재전송은 서버가 duplicate로
+        event_id는 (외부 세션 id, step_key)로 안정적이라 전용 수집기와
+        local_agent_collector 간에도 동일하며 재전송은 서버가 duplicate로
         흡수한다. 세션 시작 배치가 아직 커밋되지 않았으면(seq==0) 다음 사이클로
-        미루고, 전송 실패 시 이번에 할당한 seq를 되돌린다. identity(client_name·
-        surface·evidence)는 ``_record``가 세션 스냅샷 기준으로 채운다."""
+        미루고, 전송 실패·개별 거부 시 이번에 할당한 seq를 되돌린다. identity
+        (client_name·surface·evidence)는 ``_record``가 세션 스냅샷 기준으로 채운다."""
         events: list[dict[str, Any]] = []
         event_ids: list[str] = []
         current: set[str] = set()
@@ -955,14 +1003,15 @@ class CollectorEngine:
             if not steps:
                 continue
             skey = st.session_key
+            step_sid = self._step_session_id(st)
             tr = self.state.sessions.get(skey)
             for step in steps:
-                eid = f"step:{skey}:{step['step_key']}"[:256]
+                eid = f"step:{step_sid}:{step['step_key']}"[:256]
                 current.add(eid)
             if tr is None or tr.seq == 0:
                 continue
             for step in steps:
-                eid = f"step:{skey}:{step['step_key']}"[:256]
+                eid = f"step:{step_sid}:{step['step_key']}"[:256]
                 if eid in self._emitted_steps:
                     continue
                 if skey not in seq0:
@@ -983,7 +1032,9 @@ class CollectorEngine:
             # 윈도우를 벗어난 step id는 버려 집합 크기를 현재 스캔 범위로 제한.
             self._emitted_steps &= current
             return 0
-        if self.http.post_batch(events) is None:
+        resp = self.http.post_batch(events)
+        ok, _ = self._validate_batch_results(resp, events) if resp is not None else (False, 0)
+        if not ok:
             for key, seq in seq0.items():
                 self.state.sessions[key].seq = seq
             self._log.warning("run_step emit failed — will retry next cycle")
@@ -1340,43 +1391,17 @@ class CollectorEngine:
             self._rollback()
             return counts
 
-        results = resp.get("results") if isinstance(resp, dict) else None
-        rejected = 0
-        if isinstance(results, list):
-            for r in results:
-                if isinstance(r, dict) and r.get("status") in (
-                    "rejected",
-                    "conflict",
-                    "unresolved",
-                ):
-                    rejected += 1
-                    self._log.warning(
-                        "event %s status=%s reason=%s",
-                        str(r.get("event_id") or "?")[:80],
-                        r.get("status"),
-                        str(r.get("reason") or "")[:120],
-                    )
-        else:
-            self._log.warning("events/batch response has no item results; retrying")
-            self._rollback()
-            return counts
-        expected_ids = {event["id"] for event in events}
-        result_ids = [r.get("event_id") for r in results if isinstance(r, dict)]
-        if (len(results) != len(events) or set(result_ids) != expected_ids
-            or len(result_ids) != len(set(result_ids))
-            or any(not isinstance(r, dict) or r.get("status") not in
-                   {"accepted", "duplicate", "rejected", "conflict", "unresolved"}
-                   for r in results)):
-            self._log.warning("events/batch item results mismatch; retrying")
-            self._rollback()
-            return counts
-        counts["accepted"] = len(events) - rejected
-        counts["rejected"] = rejected
-        if rejected:
+        ok, rejected = self._validate_batch_results(resp, events)
+        if not ok:
+            if rejected:
+                counts["accepted"] = len(events) - rejected
+                counts["rejected"] = rejected
             # 수용된 항목은 동일 이벤트 ID로 재전송돼 서버에서 중복 처리된다.
             # 일부 거부가 있어도 세션 스냅샷 전체를 확정하면 해당 항목이 유실된다.
             self._rollback()
             return counts
+        counts["accepted"] = len(events)
+        counts["rejected"] = 0
         self._log.info(
             "batch: sessions=%d emitted=%d ended=%d usage=%d accepted=%d rejected=%d skipped=%d",
             counts["sessions"],

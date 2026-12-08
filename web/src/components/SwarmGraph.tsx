@@ -1,6 +1,7 @@
 import type { Agent, Run } from "../api/metrics";
 import { labelMap, t } from "../i18n";
 import { Icon } from "./icons";
+import { runtimeLabel, runtimeState } from "./AgentStatus";
 
 // [x, y, w, 고유명, 라벨 키, 톤, 아이콘] — 실제 에이전트가 있으면 이 슬롯에
 // 이름·상태를 채우고, 없으면 단계 자리로 남긴다(레이아웃 원복).
@@ -59,7 +60,7 @@ export function orderedAgents(agents: Agent[], run?: Run): Agent[] {
 export default function SwarmGraph({ agents, run }: { agents: Agent[]; run?: Run }) {
   const ordered = orderedAgents(agents, run);
   const slots = nodes.map((_, i) => ordered[i]);
-  const online = (i: number) => slots[i]?.connection_state === "online";
+  const online = (i: number) => Boolean(slots[i] && runtimeState(slots[i]!) === "running");
   // 연결선은 실제 online 슬롯에만 그린다 — 미관측/오프라인을 연결된 것처럼
   // 보이지 않게 한다. 노드 간 임의 관계선(Coder→Tester)은 근거가 없어 그리지 않는다.
   const visibleEdges = [
@@ -67,7 +68,7 @@ export default function SwarmGraph({ agents, run }: { agents: Agent[]; run?: Run
     ...nodes.map((_, i) => (online(i) ? edges[i + 1] : null)),
   ].filter((e): e is string => Boolean(e));
   const visible = slots.filter((a): a is Agent => Boolean(a));
-  const onlineVisible = visible.filter((a) => a.connection_state === "online").length;
+  const onlineVisible = visible.filter((a) => runtimeState(a) === "running").length;
   const overflow = ordered.length - nodes.length;
   const runAgentShown = !run?.agent_id || ordered.some((a) => a.id === run.agent_id);
   return <div className="swarm-wrap">
@@ -81,14 +82,14 @@ export default function SwarmGraph({ agents, run }: { agents: Agent[]; run?: Run
         <g transform="translate(11 97)"><Icon name="user" size={18} /></g></g>
       {nodes.map((node, index) => {
         const agent = slots[index];
-        const tone = agent ? (agent.connection_state === "online" ? "green" : "") : node.tone;
+        const tone = agent ? (runtimeState(agent) === "running" ? "green" : "") : node.tone;
         const name = agent ? slotLabel(agent) : node.name;
         // 오프라인/미등록이면 남아 있는 작업 상태 대신 연결 상태를 보여준다.
         const status = !agent ? null
           : agent.connection_state === "online"
             ? (agent.reported_work_status ?? "online")
             : agent.connection_state;
-        const detail = status
+        const detail = agent ? runtimeLabel(agent) : status
           ? Object.prototype.hasOwnProperty.call(statusLabels, status)
             ? statusLabels[status]
             : String(status)

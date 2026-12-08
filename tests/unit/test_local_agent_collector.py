@@ -218,6 +218,49 @@ def test_cycle_usage_reported_only_for_usage_source(tmp_path):
     assert {e["payload"]["client_name"] for e in usage} == {"claude-code"}
 
 
+def test_cycle_suppresses_turn_usage_and_cached_tokens_for_unlisted_source(tmp_path):
+    """usage_sources 밖 소스는 세션뿐 아니라 턴(TurnSnapshot) 토큰·캐시도 억제한다(CV-01)."""
+    from connector.collector_common import TurnSnapshot
+
+    def scan_claude(root, now, *, max_sessions=50):
+        return [_snap("c1", tokens_in=100, tokens_out=10, tokens_cached=40)]
+
+    def scan_codex(root, now, *, max_sessions=50):
+        s = _snap("x1", tokens_in=500, tokens_out=50, tokens_cached=200)
+        s.turns = [
+            TurnSnapshot(
+                turn_id="turn-1",
+                status="completed",
+                event_at=s.event_at,
+                tokens_in=500,
+                tokens_out=50,
+                tokens_cached=200,
+            )
+        ]
+        return [s]
+
+    http = _FakeHTTP()
+    c, _ = _collector(
+        tmp_path,
+        http,
+        sources=[_src("claude", scan_claude), _src("codex", scan_codex)],
+        usage_sources=["claude"],
+    )
+    c.cycle()
+    events = _all_events(http)
+    usage = [e for e in events if e["type"] == "usage_reported"]
+    assert len(usage) == 1
+    assert usage[0]["payload"]["client_name"] == "claude-code"
+    assert not any(e["run_id"] == "turn-1" and e["type"] == "usage_reported" for e in events)
+    # 턴 토큰은 억제하되 턴 상태(run_state_changed)는 정상 emit되어야 한다.
+    assert any(
+        e["run_id"] == "turn-1"
+        and e["type"] == "run_state_changed"
+        and e["payload"].get("status") == "completed"
+        for e in events
+    )
+
+
 def test_cycle_keeps_scanner_classification_for_desktop_session(tmp_path):
     """스캐너가 세션별로 분류한 client_name/surface는 소스 기본값으로 덮지 않는다."""
 
@@ -332,6 +375,7 @@ def test_cycle_emits_run_step_with_original_identity(tmp_path):
     steps = [e for e in _all_events(http) if e["type"] == "run_step"]
     assert len(steps) == 1
     ev = steps[0]
+    assert ev["id"] == "step:s1:call_1"
     assert ev["session_id"] == "s1" and ev["run_id"] == "s1"
     assert ev["payload"]["client_name"] == "claude-desktop"
     assert ev["payload"]["surface"] == "desktop-app"
@@ -339,6 +383,67 @@ def test_cycle_emits_run_step_with_original_identity(tmp_path):
     n = len([e for e in _all_events(http) if e["type"] == "run_step"])
     c.cycle()
     assert len([e for e in _all_events(http) if e["type"] == "run_step"]) == n
+
+
+def test_run_step_rejected_in_200_rolls_back_and_retries(tmp_path):
+    """run_step 배치가 HTTP 200 내 rejected를 반환하면 seq를 롤백하고 재시도한다(CV-03)."""
+    from connector.local_agent_collector import SessionSnapshot as Base
+
+    step = {
+        "step_key": "call_1",
+        "name": "Bash",
+        "kind": "tool",
+        "status": "completed",
+        "started_at": "2026-12-07T00:00:00Z",
+        "ended_at": "2026-12-07T00:00:01Z",
+        "duration_ms": 1000,
+        "attempt": 0,
+        "error": None,
+        "result_summary": "ok",
+    }
+
+    class _Snap(Base):
+        steps: list = []
+
+    def scan(root, now, *, max_sessions=50):
+        s = _Snap(session_key="s1", title="t", status="rest", event_at="")
+        s.steps = [step]
+        return [s]
+
+    class _RejectStepHTTP(_FakeHTTP):
+        def __init__(self) -> None:
+            super().__init__()
+            self.reject_steps = True
+
+        def post_batch(self, events):
+            self.batches.append(events)
+            if self.reject_steps and any(e.get("type") == "run_step" for e in events):
+                return {
+                    "summary": {"accepted": 0},
+                    "results": [
+                        {"event_id": e["id"], "status": "rejected", "reason": "temp"}
+                        for e in events
+                    ],
+                }
+            return {
+                "summary": {"accepted": len(events)},
+                "results": [{"event_id": e["id"], "status": "accepted"} for e in events],
+            }
+
+    http = _RejectStepHTTP()
+    c, _ = _collector(tmp_path, http, sources=[_src("claude", scan)])
+    first = c.cycle()
+    assert first["steps"] == 0
+    seq_after_reject = c.state.sessions["claude:s1"].seq
+    # 거부된 step은 _emitted_steps에 확정되지 않으므로 다음 사이클에 재전송된다.
+    http.reject_steps = False
+    second = c.cycle()
+    assert second["steps"] == 1
+    assert c.state.sessions["claude:s1"].seq == seq_after_reject + 1
+    step_events = [e for e in _all_events(http) if e["type"] == "run_step"]
+    assert len(step_events) == 2
+    assert step_events[0]["id"] == step_events[1]["id"] == "step:s1:call_1"
+    assert step_events[0]["source_sequence"] == step_events[1]["source_sequence"]
 
 
 def test_scan_aggregate_status_priority(tmp_path):

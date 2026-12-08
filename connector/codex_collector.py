@@ -74,6 +74,12 @@ logger = logging.getLogger("agentcenter.codex_collector")
 _CODEX_HEAD_BYTES = 256 * 1024
 _CODEX_TAIL_BYTES = 256 * 1024
 
+# 일반 ``.jsonl`` rollout을 열어 볼 mtime 상한 — Windows 데스크톱은 내용이 추가돼도
+# 파일 수정 시각이 뒤처질 수 있어(실측 약 65분) ENDED_SECONDS 대신 넉넉한 상한을 둔다.
+# 이보다 오래된 파일은 매 폴링마다 512KB씩 다시 읽지 않도록 열지 않는다.
+# catalog 조인(check_alive=False)에는 적용하지 않는다.
+_CODEX_JSONL_MAX_STALE_SECONDS = 24 * 3600.0
+
 _CODEX_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 # 마지막 100개 호출만 단계로 승격한다 — tail 스캔 범위와 무관하게 상한 고정.
@@ -267,11 +273,30 @@ def _scan_rollout(
 
     None은 스킵 대상(생존 창 밖·AgentCenter probe·판독 불가)이다.
     check_alive=False면 catalog 조인용으로 mtime과 무관하게 파싱한다."""
+    snap, activity_at, _probe = _scan_rollout_ex(path, now, check_alive=check_alive)
+    return snap, activity_at
+
+
+def _scan_rollout_ex(
+    path: Path, now: float, *, check_alive: bool = True
+) -> tuple[SessionSnapshot | None, float, bool]:
+    """``_scan_rollout`` 본체 — (snapshot|None, mtime, is_probe).
+
+    ``is_probe``는 AgentCenter 점검 턴이라 의도적으로 제외했음을 뜻한다. catalog 조인이
+    이 경우를 "rollout 없음"과 구분해 점검 스레드를 별도 세션으로 만들지 않게 한다."""
     mtime = _mtime(path)
     # Windows 데스크톱 rollout은 내용이 추가되어도 파일 수정 시각이 뒤처질 수 있다.
     # 압축된 옛 파일은 재해제 비용이 커서 기존 mtime 상한을 유지한다.
     if check_alive and path.name.endswith(".zst") and not _alive(mtime, now):
-        return None, mtime
+        return None, mtime, False
+    # 일반 jsonl은 넉넉한 상한(24h)보다 오래되면 열지 않는다 — 과거 파일 전수 재읽기 방지.
+    if (
+        check_alive
+        and not path.name.endswith(".zst")
+        and mtime > 0
+        and (now - mtime) > _CODEX_JSONL_MAX_STALE_SECONDS
+    ):
+        return None, mtime, False
     if path.name.endswith(".zst"):
         head, tail = _zstd_edges(path, _CODEX_HEAD_BYTES, _CODEX_TAIL_BYTES)
     else:
@@ -289,7 +314,7 @@ def _scan_rollout(
         if observed_at <= now + 60:
             activity_at = max(activity_at, observed_at)
     if check_alive and not _alive(activity_at, now):
-        return None, activity_at
+        return None, activity_at, False
     # claude와 동일 — head+tail 모두 사용해 중간 구간 엔트리 누락 방지.
     entries = head_entries + tail_entries
 
@@ -320,7 +345,7 @@ def _scan_rollout(
     if is_agentcenter_probe:
         # App Server 전용 점검 수집기가 같은 턴의 사용량을 보고한다.
         # 파일 수집기가 다시 투영하면 별도 Run으로 이중 집계된다.
-        return None, activity_at
+        return None, activity_at, True
     if not project:
         # sessions/YYYY/MM/DD 구조 — 날짜 디렉터리를 건너뛰고
         # 프로젝트명에 가까운 조상을 사용 (없으면 "")
@@ -523,6 +548,7 @@ def _scan_rollout(
                       "codex-cli" if surface == "codex-cli" else "codex-local"),
         ),
         activity_at,
+        False,
     )
 
 
@@ -729,7 +755,11 @@ def _codex_catalog_sessions(
         # rollout이 없거나 probe/판독 불가면 기존처럼 제목·프로젝트만 보낸다.
         rollout_path = (rollout_by_key or {}).get(thread_id)
         if rollout_path is not None:
-            snap, rmtime = _scan_rollout(rollout_path, now, check_alive=False)
+            snap, rmtime, is_probe = _scan_rollout_ex(rollout_path, now, check_alive=False)
+            if is_probe:
+                # AgentCenter 점검 턴 — App Server 수집기가 이미 보고한다.
+                # catalog 행을 별도 codex-unknown 세션으로 만들면 이중 집계된다.
+                continue
             if snap is not None:
                 eff = max(rmtime, recency_f)
                 if snap.status != "decision":
@@ -757,6 +787,149 @@ def _codex_catalog_sessions(
             )
         )
     return states
+
+
+# ---------------------------------------------------------------------------
+# Codex 실행 여부 — 로그 활동과 분리된 읽기 전용 프로세스 관측
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CodexProcess:
+    pid: int
+    parent_pid: int
+    name: str
+    executable: str | None
+
+
+def classify_codex_processes(
+    processes: Iterable[CodexProcess], *, complete: bool = True
+) -> dict[str, str]:
+    """프로세스 이름만으로 CLI를 추정하지 않는다. 실패·모호함은 unknown.
+
+    반환값은 앱 실행 여부(running/stopped/unknown)다. 수집기 연결이나
+    AI 작업 상태가 아니며, 경로·PID·대화 내용은 결과에 포함하지 않는다.
+    """
+    rows = list(processes)
+    by_pid = {p.pid: p for p in rows}
+    result = dict.fromkeys(("codex", "codex-desktop"), "stopped" if complete else "unknown")
+    shells = {"bash", "zsh", "fish", "sh", "pwsh", "powershell", "cmd"}
+
+    def normalized(path: str | None) -> str:
+        return (path or "").replace("\\", "/").lower()
+
+    def desktop(path: str) -> bool:
+        return (
+            "/windowsapps/openai.codex_" in path
+            and path.endswith(("/app/chatgpt.exe", "/app/codex.exe"))
+        ) or path.endswith("/codex.app/contents/macos/codex")
+
+    def mark_unknown(key: str) -> None:
+        if result[key] != "running":
+            result[key] = "unknown"
+
+    for p in rows:
+        path = normalized(p.executable)
+        name = p.name.lower().removesuffix(".exe")
+        if desktop(path):
+            result["codex-desktop"] = "running"
+            continue
+        if name != "codex":
+            # ChatGPT.exe는 다른 앱과 이름이 겹칠 수 있어 경로 확인이 필요하다.
+            if name == "chatgpt" and not path:
+                mark_unknown("codex-desktop")
+            continue
+        if not path:
+            mark_unknown("codex")
+            mark_unknown("codex-desktop")
+            continue
+        # 데스크톱에 포함된 보조 프로그램과 IDE 확장은 독립 CLI가 아니다.
+        if "/windowsapps/openai.codex_" in path or "/codex.app/contents/" in path:
+            continue
+        if "/extensions/openai.chatgpt-" in path:
+            continue
+        seen = {p.pid}
+        parent = by_pid.get(p.parent_pid)
+        resolved = False
+        while parent and parent.pid not in seen:
+            seen.add(parent.pid)
+            parent_path = normalized(parent.executable)
+            parent_name = parent.name.lower().removesuffix(".exe")
+            if desktop(parent_path) or parent_name == "code":
+                # IDE 안의 터미널은 중간의 셸에서 먼저 판정한다.
+                resolved = True
+                break
+            if parent_name in shells:
+                result["codex"] = "running"
+                resolved = True
+                break
+            parent = by_pid.get(parent.parent_pid)
+        if not resolved:
+            mark_unknown("codex")
+    return result
+
+
+def _windows_codex_processes() -> list[CodexProcess]:
+    """Windows 프로세스 목록·실행 경로만 읽는다. 인자는 읽지 않으며 실패는 예외다."""
+    import ctypes
+    from ctypes import wintypes as w
+
+    class Entry(ctypes.Structure):
+        _fields_ = [
+            ("size", w.DWORD), ("usage", w.DWORD), ("pid", w.DWORD),
+            ("heap", ctypes.c_size_t), ("module", w.DWORD), ("threads", w.DWORD),
+            ("ppid", w.DWORD), ("priority", w.LONG), ("flags", w.DWORD),
+            ("name", w.WCHAR * 260),
+        ]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateToolhelp32Snapshot.argtypes = [w.DWORD, w.DWORD]
+    kernel.CreateToolhelp32Snapshot.restype = w.HANDLE
+    kernel.Process32FirstW.argtypes = [w.HANDLE, ctypes.POINTER(Entry)]
+    kernel.Process32NextW.argtypes = [w.HANDLE, ctypes.POINTER(Entry)]
+    kernel.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+    kernel.OpenProcess.restype = w.HANDLE
+    kernel.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR,
+                                                ctypes.POINTER(w.DWORD)]
+    kernel.CloseHandle.argtypes = [w.HANDLE]
+    handle = kernel.CreateToolhelp32Snapshot(2, 0)
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    rows = []
+    try:
+        entry = Entry()
+        entry.size = ctypes.sizeof(Entry)
+        if not kernel.Process32FirstW(handle, ctypes.byref(entry)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        while True:
+            path = None
+            process = kernel.OpenProcess(0x1000, False, entry.pid)
+            if process:
+                try:
+                    buffer = ctypes.create_unicode_buffer(32768)
+                    size = w.DWORD(len(buffer))
+                    if kernel.QueryFullProcessImageNameW(process, 0, buffer, ctypes.byref(size)):
+                        path = buffer.value
+                finally:
+                    kernel.CloseHandle(process)
+            rows.append(CodexProcess(entry.pid, entry.ppid, entry.name, path))
+            if not kernel.Process32NextW(handle, ctypes.byref(entry)):
+                if ctypes.get_last_error() != 18:  # ERROR_NO_MORE_FILES
+                    raise ctypes.WinError(ctypes.get_last_error())
+                break
+    finally:
+        kernel.CloseHandle(handle)
+    return rows
+
+
+def observe_codex_runtime() -> dict[str, str]:
+    """1단계 Windows 관측. 미지원 OS와 조사 실패는 종료로 판단하지 않는다."""
+    if sys.platform != "win32":
+        return dict.fromkeys(("codex", "codex-desktop"), "unknown")
+    try:
+        return classify_codex_processes(_windows_codex_processes())
+    except OSError:
+        return dict.fromkeys(("codex", "codex-desktop"), "unknown")
 
 
 # ---------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Agent } from "../api/metrics";
-import { providerIconId } from "./AgentStatus";
+import { providerIconId, runtimeState } from "./AgentStatus";
 
 function agent(overrides: Partial<Agent>): Agent {
   return {
@@ -34,5 +34,16 @@ describe("providerIconId", () => {
 
   it("returns null when no provider is recognizable", () => {
     expect(providerIconId(agent({ client_name: "unknown" }))).toBeNull();
+  });
+});
+
+describe("runtimeState", () => {
+  it("does not infer app execution from collector connectivity", () => {
+    expect(runtimeState(agent({ connection_state: "online" }))).toBe("unknown");
+    expect(runtimeState(agent({ runtime_state: "stopped" }))).toBe("stopped");
+    expect(runtimeState(agent({ runtime_state: "running" }))).toBe("running");
+  });
+  it("does not retain a running claim when collector connectivity expires", () => {
+    expect(runtimeState(agent({ connection_state: "stale", runtime_state: "running" }))).toBe("unknown");
   });
 });

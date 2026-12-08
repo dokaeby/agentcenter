@@ -60,6 +60,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -1112,9 +1113,12 @@ def _v2_collector_running() -> bool:
 
     ps를 쓸 수 없는 환경에서는 False를 반환한다 — 감지 실패가 v1을
     멈추게 해서는 안 되므로 fail-open."""
+    ps = shutil.which("ps")
+    if not ps:
+        return False
     try:
-        proc = subprocess.run(
-            ["ps", "-axo", "pid=,command="],
+        proc = subprocess.run(  # noqa: S603 - 고정 argv, 읽기 전용 조회
+            [ps, "-axo", "pid=,command="],
             capture_output=True,
             text=True,
             timeout=5,

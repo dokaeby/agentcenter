@@ -121,7 +121,7 @@ export const ko: Record<string, string> = {
 
   // KPI 카드
   "kpi.aria": "핵심 지표",
-  "kpi.activeAgents": "활성 에이전트",
+  "kpi.activeAgents": "실행 확인 에이전트",
   "kpi.activeSessions": "실행 중 세션",
   "kpi.llmRequests": "LLM 요청수",
   "kpi.tokens": "토큰 사용량",
@@ -212,6 +212,10 @@ export const ko: Record<string, string> = {
   "agentStatus.waiting": "대기중",
   "agentStatus.idle": "대기",
   "agentStatus.online": "온라인",
+  "agent.runtime.running": "프로그램 실행 중",
+  "agent.runtime.stopped": "프로그램 미실행",
+  "agent.runtime.unknown": "실행 여부 확인 불가",
+  "agent.collectorConnection": "수집기 연결",
   "agentStatus.offline": "오프라인",
   "agentStatus.stale": "지연",
   "agentStatus.unregistered": "미등록",

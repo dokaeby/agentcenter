@@ -4,7 +4,7 @@
 
 ## 다음 작업자 인수인계 — Claude 로컬 수집 1단계 (2026-12-07)
 
-**작업 위치·상태:** `C:/TeamProject_2/agentcenter`, 브랜치 `khj`. 아래 코드·문서 변경은 작업 트리에만 있으며 **커밋·푸시하지 않았다**(사용자가 직접 수행). Python v1을 현행 기준으로 유지하고 Rust v2는 이 단계에서 수정하지 않았다. 개인 위키 Daily·Knowledge 갱신은 사용자가 승인했지만 이 인수인계 작성 시점에는 아직 수행하지 않았다.
+**작업 위치·상태:** `C:/TeamProject_2/agentcenter`, 브랜치 `khj`. 작성 시점에는 아래 코드·문서 변경이 작업 트리에만 있었고 **커밋·푸시하지 않았다**(사용자가 직접 수행). 이후 문서를 포함한 변경이 `5ccb9c1`로 커밋됐다(푸시 여부는 별도 확인). Python v1을 현행 기준으로 유지하고 Rust v2는 이 단계에서 수정하지 않았다. 개인 위키 Daily·Knowledge 갱신은 사용자가 승인했고 이후 완료했다(아래 "확인된 미해결" 참조).
 
 **실측 완료:** Windows Claude Desktop **Code → Local**의 기존 표본을 현행 `scan_claude`로 읽어 `claude-desktop`/`desktop-app`, 입력 63,256·캐시 읽기 40,817·출력 4로 분류했다. 기존 Windows 커넥터 인증을 값 출력 없이 메모리에서 불러와 데모 API에 1회 전송했고 `accepted=3, rejected=0`; DB·사용량 API·관제 화면 `#usage`의 개별 입력·캐시·출력이 일치했다. 사용자가 2026-12-07 새 데스크톱 턴을 직접 보낸 뒤 원본 누적값이 입력 128,344·캐시 읽기 91,588·출력 8로 늘었다. 다시 1회 전송해 `accepted=2, rejected=0`; DB의 사용량 2행 합계와 **API의 개별 입력·캐시·출력 필드**가 정확히 이 누적값과 일치했다. 마지막 신규 턴의 브라우저 재대조는 아래 "배포·실측 확인"에서 수행했다. 증가분은 입력 65,088·캐시 읽기 50,771·출력 4다.
 
@@ -14,7 +14,7 @@ WSL Ubuntu Claude Code CLI에는 도구 없는 `OK` 새 턴을 만들었다. 현
 
 **확인된 미해결:** `GET /api/v1/usage/summary`는 각 필드 자체는 맞지만 `total_tokens = input + output + cached`로 캐시 읽기를 중복 더한다. 첫 Desktop 표본의 실제 입력 63,256·출력 4에 대해 API/화면 총 토큰이 104,077로 보였다. 새 Desktop 누적값의 API 총 토큰도 219,940으로 같은 문제가 있다. CLI는 입력 3,410·출력 4인데 총 토큰 4,063으로 보였다. 이는 **2단계 서버·웹 집계 수정** 대상이었으며 코드·테스트 수정은 아래 "2단계 — 총 토큰이…" 절, 배포·화면 대조는 "배포·실측 확인" 절에 기록했다(해결 완료). 현재 Claude 검증은 수집기를 **수동 실행**한 결과이며 Windows/WSL Claude 상주 서비스·로그온 자동 시작을 설치한 것은 아니다. 개인 위키 기록 갱신(Daily 2026-12-07·Knowledge)은 완료했다. 문서 내 아래쪽 과거의 `미검증` 표현은 당시 이력으로 보존하며 현재 상태와 다르면 해당 절의 날짜를 기준으로 읽는다. 원본 대화·인증 값은 문서에 기록하지 않는다.
 
-**다음 실행 순서:** ~~① 관제 화면 `#usage`의 새 데스크톱 누적 입력 128,344·캐시 91,588·출력 8을 대조한다~~ → "배포·실측 확인"에서 완료. ② 필요하면 Claude 전용 상주 수집기 설치 범위를 사용자에게 먼저 제시한다. ③ 승인된 개인 위키 `Daily/2026-12-07.md` 및 관련 `Knowledge/AgentCenter-실시간-관측과-화면표시.md`를 갱신한다. ④ Git diff와 링크를 검토하고 사용자에게 현재 완료·미완료를 보고한다.
+**다음 실행 순서:** ~~① 관제 화면 `#usage`의 새 데스크톱 누적 입력 128,344·캐시 91,588·출력 8을 대조한다~~ → "배포·실측 확인"에서 완료. ② 필요하면 Claude 전용 상주 수집기 설치 범위를 사용자에게 먼저 제시한다. ~~③ 승인된 개인 위키 `Daily/2026-12-07.md` 및 관련 `Knowledge/AgentCenter-실시간-관측과-화면표시.md`를 갱신한다.~~ → 완료. ④ Git diff와 링크를 검토하고 사용자에게 현재 완료·미완료를 보고한다.
 
 ## 2단계 — 총 토큰이 캐시를 두 번 세던 문제 수정 (2026-12-07)
 
@@ -35,7 +35,7 @@ WSL Ubuntu Claude Code CLI에는 도구 없는 `OK` 새 턴을 만들었다. 현
 | Windows Desktop 새 턴 누적 | 128,344 | 91,588 | 8 | 219,940 | 128,352 |
 | WSL CLI | 3,410 | 649 | 4 | 4,063 | 3,414 |
 
-"이전 총 토큰"은 문서에 기록된 화면·API 값이고, "수정 후"는 같은 입력·출력 값에 새 계산식을 적용한 값이다. 후자는 아직 실행 중인 서버·화면에서 읽은 값이 아니다.
+"이전 총 토큰"은 문서에 기록된 화면·API 값이고, "수정 후"는 같은 입력·출력 값에 새 계산식을 적용한 값이다. 후자는 이후 "배포·실측 확인"에서 실행 중인 서버·화면 값으로 확인했다.
 
 **수정한 곳과 역할:**
 
@@ -158,7 +158,7 @@ Claude 로그 (~/.claude/projects/**/*.jsonl, 읽기 전용)
 | Python v1 로컬 수집기 | `connector/`를 기준으로 Codex CLI·데스크톱과 Claude Code CLI·데스크톱 Local의 원본 로그를 읽고, 출처별 `client_name`·`surface`와 토큰 사용량을 정규화한다. Codex와 Claude의 수동 전송은 데모 DB까지 실측했다. Claude의 첫 CLI·Desktop 표본은 API·`#usage` 화면의 개별 토큰까지 대조했다. | Claude 전용 상주 수집기 설치·자동 시작은 남았다(방식은 1번 채택, "Claude 상주 수집기 설치안 비교" 절). 마지막 데스크톱 신규 턴의 화면 재대조는 "배포·실측 확인"에서 끝냈다. |
 | Antigravity | 현재 `gemini_collector.py`는 Antigravity CLI의 대화 DB와 presence 파일을 읽고, 2026-12-07부터 `gen_metadata`에서 응답 모델 id를 읽어 `response_model`로 보낸다(아래 "Antigravity CLI 모델 수집" 절). | 서버 DB까지 모델 저장을 확인했다(아래 절). 카드 화면 표시와 새 대화에서의 읽기는 남았다. 데스크톱 앱 전용 원본·출처 판별·토큰 필드는 확인되지 않았다. |
 | Rust v2 | `v2/collector/` 코드는 유지한다. | Python v1과 기능 동등성은 확보되지 않았다. 코드 대조(2026-12-07): Python `codex_collector.py`는 `.jsonl.zst`(시스템 `zstd` 필요)·턴·캐시 토큰·originator 분류를 처리하지만, Rust `codex.rs`는 `total_token_usage`의 입력·출력만 읽고 `zst`·캐시 일치가 없으며 `claude.rs`에는 `entrypoint`·`clientPlatform` 분류가 없다. 이 차이를 기준으로 추후 이식한다(일치 건수 검색 결과이며 다른 파일의 구현 가능성은 배제하지 못했다). |
-| 토큰 표시·비용 | 원본 토큰을 수집하고 서버의 사용량 저장 경로가 있다. 비용은 확인된 가격·과금 방식이 있을 때만 단순 추정 대상으로 본다. | 캐시 재합산은 코드·테스트에서 수정했다(2단계 절). 서버 재시작·웹 재빌드 뒤 원본→DB→API→화면을 대조해야 한다. 실제 청구 비용은 미확인이다. |
+| 토큰 표시·비용 | 원본 토큰을 수집하고 서버의 사용량 저장 경로가 있다. 비용은 확인된 가격·과금 방식이 있을 때만 단순 추정 대상으로 본다. | 캐시 재합산은 코드·테스트에서 수정했고(2단계 절), 서버 재시작·웹 재빌드 뒤 원본→DB→API→화면 대조도 "배포·실측 확인"에서 끝냈다. 실제 청구 비용은 미확인이다. |
 
 **동작 원리:** 원본 로그에서 클라이언트 출처와 사용량 필드를 읽는다. 출처가 명시되면 CLI와 데스크톱을 다른 에이전트로 보내고, 출처가 없거나 충돌하면 `unknown`으로 둔다. Claude 사용량은 일반 입력·캐시 생성 입력·캐시 읽기 입력을 합쳐 전체 입력으로 보낸다. 서버와 화면이 그 값을 다시 합산하지 않아야 원본과 같은 총량이 된다.
 
@@ -371,7 +371,7 @@ WSL codex 수집기가 재기동된 뒤 `heartbeats`/`events/batch`가 network t
 
 WSL Ubuntu의 Claude Code 2.1.337(`~/.local/bin/claude`)로 새 세션을 실행했다(`claude -p`, 모델 `claude-sonnet-5-5`). CLI 자체 보고값은 일반 입력 2·캐시 생성 11,756·캐시 읽기 9,444·출력 4이며, 수집기 계약상 기대 전송값은 입력 21,202(=2+11,756+9,444)·출력 4·캐시 9,444다.
 
-발견 1 — **WSL 상시 서비스(`local_agent_collector`)는 Claude 세션·상태만 보내고 토큰은 보내지 않는다.** 이 수집기는 전용 수집기와의 이중 계상을 막으려고 `usage_reported`를 내지 않는다. 상태 파일의 `claude:*` 세션 3건에도 토큰이 비어 있었다. 따라서 "Claude 상주 수집기 설치안 비교"의 1번(`local_agent_collector`)을 택하면 Claude 토큰은 수집되지 않는다. 토큰까지 얻으려면 2번(Claude 전용 수집기)이거나 1번에서 Claude의 usage 억제를 풀어야 한다.
+발견 1 — **WSL 상시 서비스(`local_agent_collector`)는 Claude 세션·상태만 보내고 토큰은 보내지 않는다.** 이 수집기는 전용 수집기와의 이중 계상을 막으려고 `usage_reported`를 내지 않는다. 상태 파일의 `claude:*` 세션 3건에도 토큰이 비어 있었다. 따라서 이 시점에는 "Claude 상주 수집기 설치안 비교"의 1번(`local_agent_collector`)을 택하면 Claude 토큰은 수집되지 않았다. 이후 `AGENTCENTER_LOCAL_USAGE_SOURCES=claude` 허용으로 1번에서도 토큰을 계량하게 됐다(아래 "1단계 구현 — 소스별 usage 허용" 참조).
 
 발견 2 — **WSL에 배포된 `connector/` 사본이 저장소보다 오래돼 있었다.** 첫 전송은 입력 2·캐시 없음으로 올라갔고(분류 코드도 없었다). 사본을 저장소 기준으로 교체한 뒤(백업 `connector.bak-20261207b`) 같은 수집기를 다시 실행하자 상태 파일이 입력 21,202·출력 4·캐시 9,444, 분류 `claude-code`/`claude-cli`로 갱신됐다.
 
@@ -397,7 +397,7 @@ Claude를 Codex 수준으로 올릴 후보: 요청 모델이 원본에 있는지
 
 ## 수집 방식 결정 및 진행 계획 (2026-12-07)
 
-목적은 하나의 프로그램으로 모든 AI 에이전트를 관제하는 것이다. 이에 따라 머신당 수집기 하나(`local_agent_collector`, 1번)로 가기로 정했다. 지금은 Claude만 1번으로 옮기고 Codex는 전용 수집기를 유지한다(Codex 검증은 코드가 바뀌지 않아 재검증하지 않는다). Codex 합치기는 요청 모델·캐시·턴 Run 로직(현재 `local_agent_collector.py`에 없음)을 옮겨야 하는 별도 작업이다.
+목적은 하나의 프로그램으로 모든 AI 에이전트를 관제하는 것이다. 이에 따라 머신당 수집기 하나(`local_agent_collector`, 1번)로 가기로 정했다. 지금은 Claude만 1번으로 옮기고 Codex는 전용 수집기를 유지한다(Codex 검증은 코드가 바뀌지 않아 재검증하지 않는다). ~~Codex 합치기는 요청 모델·캐시·턴 Run 로직(현재 `local_agent_collector.py`에 없음)을 옮겨야 하는 별도 작업이다.~~ 정정: 그 로직은 공용 엔진과 스캐너에 있어 옮길 필요가 없다(아래 "전용 수집기와 `local_agent_collector` 동등성 비교" 참조).
 
 1. `local_agent_collector`에 소스별 usage 허용(Claude만, 예: `AGENTCENTER_LOCAL_USAGE_SOURCES=claude`)과 Codex 억제 회귀 테스트 추가
 2. WSL에서 Claude 토큰 수집 검증(세션 키가 `claude:` 접두어로 바뀌므로 상태 파일·데모 데이터 정리 선행)
@@ -536,11 +536,341 @@ Windows에서 `python -m connector.local_agent_collector`(소스 `claude`, usage
 - 동등성 비교(`scripts/compare_collector_equivalence.py`, 실제 로컬 데이터): 전용 수집기 대 `local_agent` — Codex 59/59, Claude 26/26, Gemini 141/141 동일. 표에서 생성한 클래스(`--generated`)도 동일했고(Claude 27/27 포함), 전환 뒤 기본 모드도 동일.
 - 단위 테스트 `tests/unit/test_source_registry.py` 추가(identity, 허용 `client_name`, 세션·usage·turn·`run_step` emit, `run_main` 자격증명 검사, 소스 표 일치).
 - 진입점 4개: 자격증명 없으면 종료 코드 2, Codex는 상주 수집기 락 때문에 3.
-- 전체 테스트: Windows symlink 권한(개발자 모드)을 푼 뒤 1472 통과·6 실패. 6개는 모두 이번 변경 밖의 Windows 환경 차이(tar의 `C:` 경로, `\r\n` 줄바꿈, `HOME` 대 `USERPROFILE`, 환경변수 누수)이며, 변경 파일 관련 실패는 없다.
+- 전체 테스트: 이 시점 기록은 **1472 통과·6 실패**였으나, 이후 Windows Python 3.12.10 환경 재측정에서는 **1467 통과·10 실패·6 스킵**으로 달라졌다. 실패 10건 중 일부는 Windows 환경 차이(cp949, symlink, `HOME`/`USERPROFILE`)지만, 자산·인벤토리 최신순 tie-break, 사용량 비용 숫자 문자열 검증, 스킬 경로 `..` 가드처럼 코드·테스트 결함으로 봐야 하는 항목도 포함된다. 전역 테스트 수치와 실패 목록은 `21_demo_verified_test.md`에서 관리하고, 이 문서에서는 특정 시점의 기록으로만 남긴다.
 - ruff: 변경 파일에서는 `pc_collector.py`의 기존 S607만 남았다.
 
 **한계·미반영**
 - 상주 수집기(Windows Codex 예약 작업, WSL 서비스)와 WSL 배포 사본은 옛 코드 그대로다. 재시작·재배포는 설치·운영 영역이라 건드리지 않았다.
 - D안(전용 진입점 삭제, `local_agent_collector` 하나로 일원화)은 예약 작업 이전과 상태 이식(`resid_*`)이 필요해 보류.
 - 백업 `data/connector-backup-pre-registry`는 전환 직전 `connector/` 복사본이며 아직 지우지 않았다.
-- 미해결: Antigravity 토큰 수집 불가(null), 새 Antigravity 데스크톱 대화 확인, Windows Claude CLI 세션(CLI 미설치).
+- 미해결: Antigravity 토큰 수집 불가(null), 새 Antigravity 데스크톱 대화 확인은 2026-12-08 완료, Windows Claude CLI 세션(CLI 미설치).
+
+## 결정·용어·남은 일 정리 (2026-12-07)
+
+**결정: 백업 폴더 유지.** `data/connector-backup-pre-registry`는 C안 전환 직전 `connector/` 전체 복사본이다(실행에는 쓰이지 않음). 이 결정 당시에는 변경이 전부 미커밋이라 git에 전환 전 기준점이 없고 Antigravity 새 데스크톱 대화 확인도 끝나지 않았으므로 지우지 않았다. **삭제 조건:** ① 변경을 커밋한다(커밋은 사용자가 한다) ② Antigravity 새 대화 확인이 끝난다. ②는 2026-12-08 확인으로 충족됐고, 남은 조건은 ①이다. 커밋할 때 이 폴더가 포함되지 않게 주의한다.
+
+**용어: 상주 수집기.** 한 번 실행하고 끝나지 않고 PC가 켜져 있는 동안 계속 돌며 전송하는 수집기를 이 문서에서 이렇게 부른다. 현재는 Windows Codex 수집기(예약 작업)와 WSL의 수집기 서비스들이다. 파이썬 프로세스는 시작할 때 코드를 읽으므로 **파일을 바꿔도 재시작 전에는 반영되지 않는다.** 그래서 새 구조(도구 표)는 데모 확인용 수동 실행에서만 검증됐고, 상주 수집기와 WSL 배포 사본은 옛 코드로 돌고 있다. 반영하려면 재시작(WSL은 재배포 포함)이 필요하며 설치·운영 영역이라 건드리지 않았다. `state.json`의 `resid_*` 기준선을 잘못 옮기면 토큰이 두 번 합산될 수 있다.
+
+**비용 KPI 표시 정책 — 선택지(미결정).** 원인은 위 "사용량 경로" 절에 정리했다(HUD 경로의 `pc_collector` 미실행으로 `usage_token_daily`가 비어 있음).
+
+| 선택지 | 장점 | 단점 |
+|---|---|---|
+| `pc_collector`를 띄워 HUD 경로를 채움 | 기존 설계 그대로 | 상주 프로세스 추가, 두 경로의 입력 토큰 정의가 달라 합계가 어긋날 수 있음 |
+| `usage_records`에서 서버가 비용을 계산해 표시 | 수집기 하나, 숫자 일치 | 서버 코드 변경 필요 |
+| 두고 "HUD 수집기 미실행"을 화면에 안내 | 작업 최소 | 비용은 계속 비어 있음 |
+
+기획서 우선순위(수집 기능 → 비용 → UI)에 따라 수집 검증이 끝난 뒤에 정한다. 데모 기준 권고안과 계산 조건은 아래 "4개 기능 적용 계획" 1)에 정리했으며, 최종 선택은 아직이다.
+
+**남은 일 (우선순위 순)**
+
+| 구분 | 항목 | 비고 |
+|---|---|---|
+| A 수집 검증 | 1. 새 Antigravity 데스크톱 대화 확인 | **완료(2026-12-08)** — Gemini·Claude 모델 2건과 다턴 1건 확인. 아래 "Antigravity 데스크톱 새 대화 실측" 참조 |
+| | 2. Claude 토큰 수집 상주화 | usage 허용(`usage_sources`) + `resid_*` 이식. 운영 조율 필요 |
+| | 3. Codex를 `local_agent_collector`로 통합 | 표 도입으로 작은 작업. 급하지 않음 |
+| | 4. Windows Claude CLI 세션 | CLI 미설치로 보류 |
+| B 동기화 | 상주 수집기·WSL 사본을 새 코드로 | 설치·운영 영역 |
+| C 이후 | 비용 KPI 표시 정책, UI 라벨(`WorkTable`의 `antigravity-desktop`) | 수집 검증 뒤 |
+| D 정리 | 전용 진입점 삭제(D안), 백업 폴더 삭제 | D안은 설치 조율 필요. Antigravity 토큰은 수집 불가(null) |
+
+이 표는 2026-12-07 시점의 남은 일이다. 이후 네 기능(비용·provider/model·승인·중간 표시)의 현재 판정과 다음 순서는 아래 2026-12-08 "4개 기능 적용 계획" 절로 분리했다.
+
+## 로컬 수집기 코드 구조 정리 (2026-12-08)
+
+`connector/`가 로컬 수집기 코드다. 다만 `skill_actions.py`·`skill_inventory.py`·`skill_ops.py`(스킬 관리)는 수집 본류가 아니다.
+
+**파일 역할**
+
+| 구분 | 파일 | 역할 |
+|---|---|---|
+| 핵심 엔진 | `collector_common.py` | `CollectorEngine`: 스냅샷 비교, 이벤트 생성, 전송, seq·상태 파일 관리. 도구와 무관한 공통 처리 |
+| 도구 정의 | `source_registry.py` | `ToolSpec` 표(`TOOL_SPECS`)와 수집기 클래스·어댑터·`main()` 생성 |
+| 도구별 스캐너 | `claude_code_collector.py`, `codex_collector.py`, `gemini_collector.py`, `devin_collector.py` | 원본 로그를 `SessionSnapshot`으로 변환 |
+| 추가 세션 소스 | `local_session_sources.py` | 전용 수집기가 없는 opencode·goose·crush(SQLite)와 omp(JSONL) 스캐너. `local_agent_collector`가 사용 |
+| 통합 실행 | `local_agent_collector.py`, `pc_collector.py` | 세션 단위 다도구 수집 / PC 단위 통합(프로세스 스캔, HUD `token_daily`) |
+| 변환 | `adapters/` | 수집 레코드를 서버 이벤트 봉투로 정규화 |
+| 기타 | `phosphor/`(HUD 토큰 스캔 `logscanner.py`), `pc_config.py` | HUD·PC 설정 |
+
+**실행 흐름:** 진입(`run_main`: env 로드, 자격증명 확인 → 없으면 종료 2, 상태 파일 락 → 이미 실행 중이면 종료 3) → 표에서 클래스 생성 → 주기 반복(기본 30초, 하트비트 60초): ① 스캔 ② 직전 스냅샷과 서명 비교 → `session_started`·`run_state_changed`·`usage_reported`·`run_step` ③ 어댑터로 정규화(`client_name`은 허용 목록 안에서만 세션별 분류 유지) ④ `/events/batch` 전송, 성공 시 `state.json` 갱신, 실패 시 seq 롤백 후 재시도 → 서버가 (org, machine, `client_name`)으로 에이전트를 식별.
+
+**`local_session_sources.py` (이번에 코드를 읽고 확인)**
+- opencode: `opencode.db`의 `session_v2`(없으면 `session`) 표. goose: `sessions/sessions.db`(서브에이전트·보관 세션 제외). crush: `projects.json`이 가리키는 프로젝트별 `crush.db`. 모두 `mode=ro` 읽기 전용 연결.
+- omp: `sessions/<프로젝트>/*.jsonl`. 심볼릭 링크를 따라가지 않고 파일 수·바이트 상한을 두고 최근 순으로 읽음.
+- 표·컬럼 존재를 먼저 확인하고 없으면 빈 목록을 반환해 도구 버전 변화가 다른 소스에 영향을 주지 않는다. 토큰은 DB 컬럼이 있을 때만 채우고 없으면 `None`.
+- 한계: 이 4개 도구의 실제 수집 동작은 이번 세션에서 실행해 확인하지 않았다(코드 읽기 기준).
+
+**설계 판단**
+- 스캐너 통합: 원본 형식이 다르므로(JSONL: Claude·Codex·omp, SQLite: Antigravity·opencode·goose·crush) 도구별 스캐너는 필요하다. 읽은 뒤의 처리는 이미 공용 엔진이 맡는다. 형식별 공용 스캐너 + 표 규칙은 같은 형식의 도구를 코드 없이 추가할 수 있으나 필드 의미 차이 때문에 규칙이 복잡해진다. SQLite는 이미 공용 헬퍼를 공유한다.
+- 통합 실행 파일이 2개인 이유: `local_agent_collector`는 세션 관측(여러 도구, usage는 허용한 도구만), `pc_collector`는 PC 상태·HUD 비용 경로를 맡는다. 개발 흐름이 달랐던 것으로 보이며 설계 의도를 직접 확인하지는 않았다. 같은 도구를 둘이 동시에 돌리면 이중 보고 위험이 있다(둘 다 같은 표를 쓰게 한 이유). 어느 쪽으로 합칠지는 미결정이며 설치·운영과 이어진다.
+
+## Antigravity 데스크톱 새 대화 실측 — Gemini·Claude 모델 (2026-12-08)
+
+**목적:** 앞선 "남은 일" A-1(새 Antigravity 데스크톱 대화 확인)을 수행하고, Antigravity가 Gemini와 Claude 모델을 모두 쓸 수 있을 때 수집·분류가 어떻게 되는지 확인한다. 사용자가 데스크톱 앱에서 서로 다른 세션 두 개를 만들었다(하나는 Gemini 모델, 하나는 Claude 모델, 각각 도구 호출 없이 `OK`만 출력하도록 요청). 대화 본문은 읽지 않고 제목·상태·모델 필드만 확인했다.
+
+| 단계 | 결과 |
+|---|---|
+| 원본 파일 | `~/.gemini/antigravity/conversations/`에 새 DB 2개(`148dbd06…`, `2a08b3e6…`)가 14:20~14:21에 즉시 생겼다. 앱에서 만든 새 대화는 이 폴더에 바로 기록된다. |
+| 읽기 전용 스캔 | `scan_gemini`가 2건 모두 `client_name=antigravity-desktop`, `surface=desktop-app`, `evidence=antigravity-desktop`으로 분류했다. 상태는 대화 직후라 `working`이었다. |
+| 모델 | Gemini 대화 `gemini-4-neon-h`, Claude 대화 `claude-sonnet-5-5-medium`. 둘 다 `gen_metadata` 필드 19(모델 id)에서 읽혔고 코드 수정이 필요하지 않았다. 제목은 각각 "No Tool Call Confirmation", "Do Not Call Tools"였다. |
+| 서버 전송 | `local_agent_collector`(소스 `gemini`, 상태 파일 `data/local-demo/windows-lac-gemini/state.json`, Windows 데모 커넥터 인증)를 약 45초 포그라운드로 실행했다. 첫 배치 `sessions=3 emitted=3 accepted=8 rejected=0`, 이후 사이클 `accepted=3 rejected=0`, 호스트 지표 `accepted=1`이다. |
+| 서버 DB | 읽기 전용 조회로 Run 2건이 각각 위 모델·`model_evidence=observed`·`idle`로 저장된 것을 확인했다. 에이전트는 `antigravity-desktop`/`desktop-app` 하나(CLI 에이전트 `antigravity`/`antigravity-cli`는 별도)다. |
+| 토큰 | `usage=0`. 원본에 토큰 필드가 없으므로 null 유지(기획서 "null≠0")이다. |
+
+**모델이 달라도 데이터 구조는 같다.** 두 대화 DB의 테이블은 7개로 같고, `gen_metadata` 안의 필드 번호도 `[1, 2, 3, 4, 8, 9, 10, 11, 12, 16, 17, 19, 20, 21]`로 동일하다. `steps`도 둘 다 2행이다. 기록은 모델 제공자가 아니라 Antigravity 앱이 자기 형식으로 남기므로 모델에 따라 바뀌는 것은 필드 19·21의 값뿐이다. 그래서 모델별로 에이전트를 나누지 않고 모델은 Run 속성으로 둔다(Codex가 모델을 속성으로 다루는 방식과 같다). Claude 모델을 써도 Antigravity 토큰은 생기지 않는다. 토큰이 남는지는 모델이 아니라 거친 앱(Claude Code 등)이 정한다.
+
+**관찰한 점(원인 미확인):** 모델 id에 등급 접미사(`-medium`, `-h`)가 붙고 어제 표본 `gemini-4-hydrogen`과 형태가 다르다. 모델 카탈로그·가격표와 이름을 맞춰야 하는 단계(비용 계산)에서는 정규화가 필요할 수 있다. 한 대화 안에서 모델을 바꾸면 최근 3행만 보므로 마지막 값만 남는다(턴별 모델은 턴 Run 도입 전까지 미지원).
+
+**한계:** 대화가 각각 1턴(OK 한 줄)이며 도구 호출·여러 턴의 대화는 시험하지 않았다. 필드 번호의 존재 여부만 비교했고 값 전체를 대조하지 않았다. 어느 세션이 어느 모델인지는 제목으로만 구분했다. 관제센터 카드·작업 표에서 모델이 실제로 보이는지와 Claude 모델이 붙은 `antigravity-desktop` 카드의 제공자 표시는 화면을 보지 않았다. 상주 등록은 하지 않았고 이 실행은 수동이다. 상태 `working`→`idle` 전이의 시간 조건도 확인하지 않았다.
+
+**정리:** 백업 폴더 삭제 조건 ②(Antigravity 새 대화 확인)는 충족됐다. 조건 ①(커밋)은 사용자가 수행하며, 폴더 삭제 판단도 사용자에게 맡긴다. 남은 일 표의 A-1은 완료로 본다.
+
+### 화면 표시 확인 (2026-12-08, 같은 날 후속)
+
+로컬 데모 화면(`http://127.0.0.1:8000/app/?demo=0`)을 브라우저로 열어 관제센터 메인·"전체 에이전트"·`#runs`를 읽었다(로그인 안 한 상태이며 콘솔에 401 1건이 있었으나 원인은 확인하지 않았다).
+
+| 화면 | 관측 |
+|---|---|
+| `#runs` 실행 내역 | 두 Run이 `antigravity-desktop`으로 각각 `claude-sonnet-5-5-medium`(세션 `2a08b3e6…`), `gemini-4-neon-h`(세션 `148dbd06…`)와 함께 표시된다. **Run 단위로는 모델이 정확히 보인다.** |
+| 메인 "에이전트 실시간 상태 (9)" | 카드는 5개만 먼저 보이며 `antigravity-desktop` 카드는 여기에 없다. `antigravity` 카드(WSL, CLI)만 보이고 모델은 `Gemini 4 Hydrogen (High)`(12-07 17:03)이다. |
+| "전체 에이전트 보기" | `antigravity-desktop` 카드가 있고 **"최근 수집 모델: claude-sonnet-5-5-medium · 14:22:31"** 한 줄만 보인다. Gemini 모델(`gemini-4-neon-h`)은 카드에 나타나지 않는다. |
+| 작업 명세 표 | 두 세션이 `antigravity-desktop · Windows demo host`, 단계 `대기`, 상태 `시작`으로 보인다. 표에 모델 열은 없다. |
+
+**원인(코드 확인, 2026-12-08):** 카드는 서버가 내려 준 `last_observed_model` 하나를 그대로 출력한다(`web/src/components/AgentStatus.tsx:81`). 서버는 `store.latest_observed_model_for_agent`(`src/agentcenter/store/observability/agents.py:259`)로 이 값을 만든다. 이 함수는 에이전트의 세션에 속한 Run 중 `model_evidence='observed'`이고 모델이 비어 있지 않은 것을 `last_observed_at DESC, id DESC`로 정렬해 **1건만(`LIMIT 1`)** 돌려준다. 따라서 카드는 설계상 에이전트당 "가장 최근 관측 모델" 하나다. 이번 두 Run은 관측 시각이 10ms 차이(Gemini 14:22:31.567, Claude 14:22:31.577)여서 Claude가 선택됐다. 버그가 아니라 의도된 동작이며, 시각이 정확히 같으면 `id` 내림차순(무작위 16진수 id)이라 어느 쪽이 보일지 정해져 있지 않다(이번에는 해당하지 않음, 실제 발생은 확인하지 않음). 카드에서 여러 모델을 보이려면 이 함수와 응답 필드(`last_observed_model`)를 목록 형태로 확장해야 하므로 서버·웹을 함께 바꾸는 UI 단계 작업이다.
+
+**제공자 라벨:** 카드 제목은 `antigravity-desktop` 원문이고 제공자(Gemini/Claude)를 추정해 붙이지 않는다. Claude 모델이 붙어도 "Gemini"로 잘못 표시되는 문제는 관측되지 않았다.
+
+**후속 후보(미결정):** 에이전트 카드에 최근 모델 여러 개를 보이거나 "모델 N개" 표시, 메인 카드 5개 제한에서 데스크톱 카드가 가려지는 것, 작업 표에 모델 열 추가, `WorkTable`의 `antigravity-desktop` 라벨. 모두 UI 단계 과제로 분류한다. 구체적인 적용 범위는 아래 "4개 기능 적용 계획" 1)의 UI 후보에서 다룬다.
+
+### 도구 호출이 있는 여러 턴 대화 실측 (2026-12-08, 후속)
+
+사용자가 Antigravity 데스크톱에서 작업 중이던 실제 대화(`6fb6f62b…`, 제목 "Connector 코드 검증 및 계획 수정", 프로젝트 `agentcenter`)를 읽었다. 대화 본문·명령 내용은 읽지 않았고 분류·상태·모델·단계 종류와 건수만 확인했다. 14:47 기준 `steps` 118행·`gen_metadata` 31행이던 DB가 14:49에는 단계 91건·모델 호출 35행으로 늘었다(대화가 진행 중).
+
+| 항목 | 관측 |
+|---|---|
+| 분류 | `antigravity-desktop`/`desktop-app`, 프로젝트 `agentcenter` |
+| 도구 단계 | 처음 스캔한 81건 모두 `kind=tool`·`status=completed`·오류 없음. 이름별 `read_file` 33, `run_command` 22, `edit_file` 10, `update_steps` 9, `update_focus` 4, `write_file` 3 |
+| 서버 전송 | `local_agent_collector`(소스 `gemini`) 약 45초 실행, `accepted=7`(첫 배치)·`3`(이후), `rejected=0` |
+| 서버 이벤트 | 이 세션의 `run_step` **87건**, `session_started` 1, `run_state_changed` 1이 저장됐다. 단계 payload에 `name`, `kind`, `status`, `started_at`, `ended_at`, `duration_ms`, `attempt`, `step_key`(도구 호출 id)가 들어 있다. `result_summary`는 비어 있다. |
+| 토큰 | `tokens_in/out`·`requests`·`tool_calls`가 모두 `None` — 이 대화에서도 토큰은 수집되지 않는다. |
+| 상태 | 서버 Run `running`(대화 진행 중이라 맞음). 앞서 의문이던 `working`→`idle` 전이의 시간 조건은 이번에도 확인하지 못했다. |
+
+**한 대화 안에서 모델이 바뀐 실제 사례:** `gen_metadata`를 호출 순서대로 읽으니 호출 0~30은 `gemini-4-neon-h`, 호출 31부터는 `claude-sonnet-5-5-medium`이다. 사용자가 대화 도중 모델을 바꾼 것이다. 수집기는 최근 3행에서 모델을 읽으므로 처음 스캔 때는 `gemini-4-neon-h`, 14:49 이후에는 `claude-sonnet-5-5-medium`이고, 서버 Run에는 마지막 값만 저장된다(응답 모델 `claude-sonnet-5-5-medium`, `observed`). 즉 앞의 31회 Gemini 호출은 이 세션의 모델 이력에서 사라진다. 앞서 한계로 적은 "한 대화 안 모델 변경 시 마지막 값만 남음"이 실제로 확인됐다. 모델별 사용 이력이 필요하면 Codex처럼 호출·턴 단위로 모델을 보내야 하며 별도 설계가 필요하다.
+
+**제공자 필드:** 단계 payload의 `provider_family`가 Claude 모델인데도 `google`이다. 이 값은 모델이 아니라 도구 표(`source_registry.py`)의 Antigravity 항목에 고정된 도구 제공사 값이다. `usage.py`가 `provider_family`로 제공사별 집계를 하므로(`usage.py:135`) 토큰이 있다면 Claude 모델 사용이 `google`로 집계될 수 있다. Antigravity는 토큰이 null이라 지금은 집계에 들어가지 않는다. 토큰이 생기거나 비용을 다룰 때는 모델 기준 제공사 판별이 필요하다(미결정). 이 판단의 설계 선택지는 아래 "4개 기능 적용 계획" 2)에 정리했다.
+
+**한계:** 사용자의 실제 작업 대화 하나를 읽었으므로 통제된 시험이 아니다. 도구 호출 `result_summary`·`error`가 채워지는 경우와 `edit_file` 같은 쓰기 도구가 실패한 경우는 보지 못했다. 카드·작업 표에서 이 단계 기록이 어떻게 보이는지는 화면을 다시 열어 확인하지 않았다. 수집기는 수동 실행이다.
+
+## 상주 수집기 현황 조사와 이식 절차안 (2026-12-08)
+
+**범위:** 남은 일 B(상주 수집기·WSL 사본 동기화)와 A-2(Claude 토큰 상주화)를 위한 **읽기 전용 조사**다. 서비스·예약 작업·설정·상태 파일은 바꾸지 않았다. 환경 파일의 값(토큰 등)은 출력하지 않고 키 이름만 확인했다.
+
+### 현재 상주 구성
+
+| 위치 | 대상 | 상태 | 비고 |
+|---|---|---|---|
+| Windows | 예약 작업 `AgentCenter Windows Codex` (`python -m connector.codex_collector`) | **실행 중**, 시작 14:52:43, 로그온 트리거 | 코드 파일의 마지막 수정(14:48)보다 늦게 시작해 **새 코드(도구 표 포함)로 동작**한다. 프로세스 2개는 venv 런처와 실제 파이썬이다. |
+| Windows | `AgentCenter Demo API` | 준비됨, 마지막 실행 13:44 결과 0 | 8000(로컬)·8001(WSL 게이트웨이) uvicorn 정상 |
+| Windows | `AgentCenter Demo Collector`(node) | 준비됨(실행 안 함), 마지막 결과 `3221225786`(= 0xC000013A, 강제 종료) | Python Codex 수집기가 대신하는 구형 경로로 보인다. 정리 여부는 미결정. |
+| Windows | **Claude·Antigravity 상주 수집기** | **없음** | 지금까지 모두 수동 실행(45~100초) |
+| WSL | `agentcenter-demo-collector.service` (`local_agent_collector`) | 실행 중, 13:53 시작 | 환경 파일에 `LOCAL_SOURCES`·`USAGE_SOURCES` 없음 → 모든 소스 수집, **usage 전부 억제** |
+| WSL | `agentcenter-demo-codex.service` (`codex_collector`) | 실행 중, 13:53 시작 | 위와 같은 환경 파일(`~/.config/agentcenter/collector.env`) 공유 |
+
+- 두 WSL 서비스는 `Restart=on-failure`, 재시작 0회다. **`Linger=no`** 이므로 사용자 세션이 없으면 사용자 서비스가 멈출 수 있고, WSL 배포판 자동 시작도 구성하지 않았다(기존 미검증 항목과 같음).
+- 환경 파일의 키는 `AGENTCENTER_BASE_URL`, `AGENTCENTER_CONNECTOR_TOKEN`, `AGENTCENTER_LOCAL_NOTIFY`, `AGENTCENTER_LOCAL_ACTIVITY` 네 개뿐이다.
+
+### WSL 배포 사본은 옛 코드다
+`~/.local/share/agentcenter-demo/connector/`에는 **`source_registry.py`와 `phosphor/` 폴더가 없다**. 공통 파일 17개 중 11개(어댑터 3, 수집기 6, `pc_collector.py` 등)의 내용 해시가 저장소와 다르다(줄바꿈 차이 가능성은 배제하지 않았다. 파일 부재는 확실). 서비스는 시작 시점의 코드를 메모리에 올려 두므로 파일을 바꿔도 재시작 전에는 반영되지 않는다. 이전 백업 폴더 `connector.bak-20261207b/c`가 남아 있다.
+
+### 상태 파일(`resid_*`) 현황
+상태 폴더는 WSL이 4개(`.agentcenter-local-collector` = **서비스가 쓰는 것**, 갱신 15:05; `.agentcenter-codex-collector` = Codex 서비스; `.agentcenter-lac-test`·`.agentcenter-claude-collector` = 시험 흔적)이고 Windows는 `data/local-demo/windows-{codex,claude,lac,lac-gemini}/`다.
+
+서비스 상태의 `claude:*` 5건은 usage가 억제돼 `resid_in/out/cached`가 **전부 비어 있다**. Claude usage를 켜면 이 세션들의 현재 누적 전체가 다시 전송되므로 기준선(baseline)을 먼저 채워야 한다. 서버가 이미 가진 값(`usage_records` 합계)과 상태 파일을 대조했다.
+
+| 세션 | 서버 합계 입력/출력/캐시 | 서비스 상태 | 다른 상태 폴더 | 필요한 조치 |
+|---|---|---|---|---|
+| WSL `2368e0e5` | 19,485 / 4 / 11,450 | 비어 있음 | `lac-test`에 동일 값 | 기준선 이식 |
+| WSL `8e28b36b` | 21,202 / 4 / 9,444 | 비어 있음 | 전용 수집기 상태에만(`lac-test`에는 없음) | 기준선 이식 |
+| WSL `f8a39cea` | 3,410 / 4 / 649 | 비어 있음 | **어디에도 없음** | 서버 합계로 기준선 생성 |
+| WSL `c3f874d6`, `4aaccf2d` | 사용량 행 없음 | 비어 있음 | 없음 | 조치 불필요(서버에 없으므로 처음 계량이 정상) |
+| Windows `ce334428` | 135,378,871 / 656,642 / 134,062,748 | — | `windows-lac`에 **동일 값** | 이미 맞음 |
+| Windows `47896f9f` | 128,344 / 8 / 91,588 | — | `windows-claude`에만 있음(`windows-lac`에는 없음) | 기준선 이식(재활성 시 재전송 방지) |
+| Windows `5308d7a9` | 서버에 없음 | — | 없음 | 조치 불필요. 지금 활성 세션(입력 약 2,877만)이며 처음 계량이 정상 |
+
+**원칙:** 기준선은 상태 폴더끼리 복사하기보다 **서버 `usage_records` 세션별 합계**를 기준으로 채운다. 서버에 실제 반영된 값이 곧 "이미 보낸 값"이기 때문이다.
+
+### 이식 절차안 (미실행, 승인 필요)
+1. **사전 백업:** 데모 DB(`data/local-demo/agentcenter_demo.db`)와 WSL 서비스 상태·`connector/`를 복사한다. 작업 전 세션별 사용량 합계를 기록해 둔다(기준값).
+2. **WSL 코드 교체:** 서비스를 멈추고 `connector/`를 저장소 최신으로 교체(`source_registry.py`·`phosphor/` 포함)한 뒤 `__pycache__`를 정리한다.
+3. **WSL 기준선 이식:** 서비스 상태 `claude:2368e0e5…`, `claude:8e28b36b…`, `claude:f8a39cea…`의 `resid_in/out/cached`·`tokens_*`를 위 서버 합계로 채운다.
+4. **복사본으로 시험 실행:** 서비스 상태를 복사해 `AGENTCENTER_LOCAL_SOURCES=claude`, `AGENTCENTER_LOCAL_USAGE_SOURCES=claude`로 약 100초 실행하고 서버 합계가 늘지 않는지 확인한다(이전 2단계와 같은 방식).
+5. **서비스 적용:** `collector.env`에 `AGENTCENTER_LOCAL_USAGE_SOURCES=claude`를 추가하고 서비스를 시작한다. 새 코드는 Codex 서비스도 재시작해야 반영되므로 함께 처리하되, Codex는 상태·환경을 바꾸지 않는다.
+6. **Windows:** 새 예약 작업(예: `AgentCenter Windows Local Agent`, 로그온 트리거)을 만들어 `local_agent_collector`를 `SOURCES=claude`(필요 시 `gemini` 추가), `USAGE_SOURCES=claude`, 상태 폴더 `windows-lac`로 실행한다. 이 작업에 `codex`를 넣지 않는다(기존 Codex 작업과 중복 방지). 먼저 `windows-lac`에 `47896f9f` 기준선을 추가한다.
+7. **검증:** (a) 서버 세션별 합계가 기준값과 같고(중복 0), (b) 새 사용량이 생기면 델타만큼만 늘며, (c) 같은 도구를 전용 수집기와 통합 수집기가 동시에 돌리지 않는지 프로세스를 확인하고, (d) 재시작·로그오프 뒤 동작은 사용자가 직접 확인한다.
+
+### 위험과 결정 필요 사항
+- **중복 집계:** 기준선을 잘못 채우면 세션 누적 전체가 다시 합산된다. 단계 1의 백업과 단계 4의 복사본 시험이 안전장치다. 잘못 들어간 사용량 행은 이전처럼 백업에서 정리할 수 있다.
+- **동시 실행 금지:** 같은 머신에서 Claude를 전용 수집기와 통합 수집기가 함께 계량하면 이중 집계다. WSL 서비스 쌍(Codex 전용 + 통합)은 통합 쪽 usage가 억제돼 지금은 안전하다.
+- **코드가 계속 바뀌고 있다:** `collector_common.py`(14:48)·`local_agent_collector.py`(14:44)가 오늘 수정됐고 코드 검증 문서가 생겼다(`21_demo_verified_test.md`). 배포 전에 그 수정이 끝났는지 확인하고 마지막 상태로 교체해야 한다.
+- **자동 시작:** WSL `Linger=no`와 배포판 자동 시작 미구성, Windows 재로그인 자동 시작은 직접 확인이 필요하다.
+- **결정 필요:** (1) 구형 `AgentCenter Demo Collector`(node) 작업 정리 여부, (2) Windows 새 예약 작업에 `gemini`(Antigravity)를 포함할지, (3) WSL Codex를 통합 수집기로 합칠지(지금은 전용 서비스 유지), (4) 실행 시점과 코드 동결 시점.
+
+**한계:** 서비스 로그·실제 전송 이력은 열어 보지 않았고, 상태 대조는 값 비교(세션 키·숫자)이며 대화 내용은 읽지 않았다. WSL의 활성 Claude 세션이 현재 없어(10분 창) 새 코드의 전송은 시험하지 않았다. 해시 비교는 줄바꿈 차이를 구분하지 않았다.
+
+### WSL 적용 실행 기록 (2026-12-08 15:0x~15:13)
+
+위 절차안의 1~5단계(WSL)를 사용자 승인 후 실행했다. Windows 새 예약 작업(6단계)은 아직 하지 않았다.
+
+| 단계 | 수행 내용 | 결과 |
+|---|---|---|
+| 사전 점검 | 수집기 단위 테스트 5개 파일 | **211 passed, 2 skipped** (코드 파일 최종 수정: `collector_common.py` 14:48, `codex_collector.py` 14:50) |
+| 백업 | 데모 DB(`data/local-demo/agentcenter_demo.db.bak-20261208-pre-wsl-usage`, 무결성 ok), 세션별 사용량 기준값(`data/local-demo/evidence/usage_baseline_20261208_pre_wsl.json`), WSL의 `connector.bak-20261208`·`.agentcenter-local-collector.bak-20261208`·`.agentcenter-codex-collector.bak-20261208`·`collector.env.bak-20261208`(권한 600) | 완료 |
+| 코드 교체 | 두 서비스 정지 → `__pycache__` 정리 → 저장소 `connector/`를 복사(`source_registry.py`, `phosphor/` 포함) → WSL에서 `local_agent_collector`·`source_registry`·`codex_collector`·`pc_collector` import | `import ok` |
+| 기준선 이식 | 서비스 상태 `claude:2368e0e5…`, `8e28b36b…`, `f8a39cea…`의 `resid_in/out/cached`·`tokens_*`를 **서버 합계**로 채움: (19,485 / 4 / 11,450), (21,202 / 4 / 9,444), (3,410 / 4 / 649). `requests`·`tool_calls`는 비워 둠(비어 있으면 첫 전송에서 제외되어 중복 위험 없음, 코드 `collector_common.py:1191~1202`로 확인) | 완료 |
+| 시험(가짜 전송) | 서비스 상태 복사본 + 가짜 HTTP로 세션별 시계를 맞춰 실행(서버 무변경) | 기준선을 채운 상태: 3건 모두 **usage 0건**. **대조군**(기준선 이식 전 백업 상태): 같은 3건이 서버 합계와 정확히 같은 양으로 전량 재전송됨. 즉 이식이 중복 방지에 효력이 있음을 확인 |
+| 서비스 적용 | `collector.env`에 `AGENTCENTER_LOCAL_USAGE_SOURCES=claude` 추가(키 이름만 확인) → 두 서비스 시작 | 둘 다 active, `NRestarts=0`, 로그 `rejected=0` |
+| 서버 대조 | 적용 후 `usage_records` 세션별 합계를 기준값과 비교 | 전체 행 321→324. **Claude 세션은 하나도 변하지 않음.** 변한 것은 `codex-desktop` 세션 `01a25410…` 하나(6,427,504→7,594,437 입력 등) — 오늘 사용 중인 Codex 데스크톱의 정상 증가분이며 이 작업과 무관 |
+
+**기준선 원칙 검증:** 서버 `usage_records` 세션별 합계로 채운 값이 중복 방지에 충분했다(상태 폴더끼리 복사하지 않음).
+
+**남은 것·주의**
+- **새 코드로의 Claude 전송은 아직 실제로 일어나지 않았다.** 서비스 시작 뒤 WSL에서 활성 Claude 세션이 없어 `usage=0`이다. 다음에 WSL Claude를 쓸 때 증가분만 `usage_reported`로 가고 서버 합계가 델타만큼만 늘어야 한다(미확인).
+- **기준선 없는 세션 `4aaccf2d`:** 서버에 사용량이 없고 원본 누적은 입력 3,231·출력 4·캐시 649다. 이 세션이 다시 활성이 되면 이 값이 **처음으로 한 번 전송**된다(서버에 없던 값이라 정상이지만 합계가 3,231 늘어난다). `c3f874d6`은 원본 usage가 0으로 읽혀 전송이 없었다.
+- **코드 동결:** 배포한 코드는 14:50 기준이다. 이후 `connector/`가 바뀌면 WSL 사본과 달라지므로 같은 방식(서비스 정지 → 복사 → 시작)으로 다시 맞춰야 한다. 상태 형식이 바뀌면 복사본 시험부터 다시 한다.
+- 시험 스크립트: `data/test-runs/wsl_trial.py`, `wsl_trial2.py`, `wsl_trial2_control.py`(저장소 밖 비추적 영역, 삭제해도 무방).
+- **되돌리기:** 서비스 정지 → `connector.bak-20261208`을 `connector`로 되돌림 → `.agentcenter-local-collector.bak-20261208`을 `.agentcenter-local-collector`로 되돌림 → `collector.env.bak-20261208`로 환경 복원 → 시작. 서버에 잘못 들어간 사용량 행이 생기면 DB 백업과 기준값 파일로 대조해 정리한다.
+- 자동 시작: WSL `Linger=no`와 배포판 자동 시작, 재부팅 뒤 동작은 확인하지 않았다.
+
+## 4개 기능 적용 계획 — UI·provider/model·승인·중간 표시 (2026-12-08)
+
+이 절은 앞선 구현·실측 기록을 바탕으로, 다음 단계에서 논의할 네 기능을 **현재 코드 기준**으로 판정한 것이다. 상태 라벨은 다음 의미로 쓴다.
+
+| 라벨 | 의미 |
+|---|---|
+| `현재 가능` | 코드·API·화면이 이미 동작하며 데모에서 보여 줄 수 있다. |
+| `부분 가능` | 일부 경로만 동작하거나, 수집은 되지만 집계·표시가 안 된다. |
+| `미구현` | API·커넥터·화면 경로가 없다. |
+| `정책 결정 필요` | 구현 전에 수집 범위·비용 기준·보존 정책을 정해야 한다. |
+
+| # | 기능 | 판정 | 한 줄 요약 |
+|---|---|---|---|
+| 1 | UI 개선·비용 계산 | `부분 가능` + `정책 결정 필요` | UI 라벨·모델 열은 가능. 비용은 `usage_records`에 값이 없고 HUD 경로도 비어 있다. |
+| 2 | provider·model 일괄 처리 | `부분 가능` | 한 수집기가 provider+model을 함께 보낼 수는 있으나, 모델별 제공자 귀속·집계는 안 된다. |
+| 3 | 승인·대기 인터랙션 | `미구현` | 변경 작업 승인만 동작. 에이전트 실행 승인/답변은 표시 전용이다. |
+| 4 | 작업 중간 내용·답변 표시 | `부분 가능` | `run_step` 단계는 보인다. 어시스턴트 답변 전문은 수집·표시하지 않는다. |
+
+### 1) UI 개선·비용 계산 — `부분 가능`, 비용은 `정책 결정 필요`
+
+**현재 경로가 둘로 갈라져 있다.**
+
+1. `usage_records` → `GET /api/v1/usage/summary` → `UsagePage`
+   - 수집기가 보낸 토큰을 집계한다.
+   - 비용은 수집기가 넣은 `estimated_cost`를 합산한다. 서버가 모델 가격표로 다시 계산하지 않는다.
+2. HUD 경로: `pc_collector` → `usage_token_daily` → `usage_price_table` → `/usage/hud/*`
+   - LiteLLM 가격표로 비용을 계산하는 경로다.
+   - 현재 `pc_collector`가 상주하지 않아 `usage_token_daily`가 비어 있고, 화면의 비용 패널도 빈 상태다.
+
+**2026-12-08T05:52Z 조회 기준:** `usage_records` 311행 중 `estimated_cost`가 채워진 행은 0행, `usage_token_daily` 0행, `usage_price_table` 1행(LiteLLM)이었다. `usage_records` 311행은 모두 `runs`와 조인되어 모델이 있었고, `claude-sonnet-5-5`·`gpt-6.1-sol`·`gpt-6.2-sol`·`claude-opus-5-5`는 가격표 조회가 됐지만 `claude-sonnet-5-5-medium`·`gemini-4-neon-h`·`codex-auto-review`는 `None`이었다.
+
+**권고:** 데모에서는 **서버가 `usage_records` + `runs.response_model` + `usage_price_table`로 비용을 계산**하는 안(기존 선택지 2)이 가장 단순하다. 상주 프로세스를 늘리지 않고, `usage_records` 한 경로로 숫자를 맞출 수 있다. 조건은 다음과 같다.
+
+- `usage_records` 행의 Run 모델을 조인해 가격표를 조회한다. 모델이 없거나 가격표에 없으면 `0`이 아니라 `null`(미상)로 둔다.
+- `input_tokens`에 캐시가 포함되어 있으므로 비용 계산 시 `cache_read`와 중복 계산하지 않는다. 현재 `usage_hud.pricing.PriceTable.cost()`는 `input * input_price + cache_read * cache_read_price` 구조라, `usage_records.input_tokens`가 캐시 포함 총량이면 그대로 쓰면 안 된다.
+- 모델 ID 접미사(`-medium`, `-h`, `-sol`, `codex-auto-review`)를 정규화하거나 별도 가격 매핑을 둔다. 지금은 일부 모델이 `None`이 된다.
+
+비용을 계산하지 않을 경우에는 **기존 선택지 3**(“HUD 수집기 미실행” 안내)을 유지하고, 비용 KPI에 숫자를 넣지 않는다. 두 경로를 동시에 켜면 입력 토큰 정의가 달라 합계가 어긋날 수 있으므로, 데모에서는 한 경로만 쓴다.
+
+**UI 개선 후보(비용과 분리):**
+- `WorkTable`에 모델 열 추가. 현재 단계·상태만 보인다.
+- `antigravity-desktop` 원문 대신 `Antigravity · 데스크톱`처럼 표시.
+- 에이전트 카드의 `last_observed_model` 1개 제한을 “최근 모델 N개” 또는 “모델 N개”로 확장.
+- 메인 카드 5개 제한에서 데스크톱 카드가 가려지는 문제.
+- **도넛 범례 버그:** `UsagePage.tsx` L225는 `totals.input_tokens`(캐시 포함)를 표시하지만, `model.ts`의 도넛 세그먼트는 `input - cached`인 신규 입력을 쓴다. 범례를 신규 입력 기준으로 고치거나, 세그먼트를 총 입력 기준으로 바꿔야 한다. `18` L261의 “input/output/cached 비중” 문구도 함께 정리 대상이다.
+
+### 2) provider·model 일괄 처리 — `부분 가능`
+
+**“한 수집기에서 provider와 model을 한 번에 처리할 수 있나?”**를 두 계층으로 나눠 답해야 한다.
+
+- **수집 계층: 가능하다.** `local_agent_collector`는 8개 소스를 한 프로세스에서 스캔하고, 세션별 `client_name`·`surface`·`provider_family`와 Run 모델을 함께 이벤트로 보낸다. 여러 도구의 provider+model을 한 배치에서 처리하는 구조는 이미 있다.
+- **집계 계층: 아직 불가능하다.** `source_registry.ToolSpec`의 `provider_family`는 도구 단위 고정값(Claude=anthropic, Codex=openai, Antigravity=google, Devin=cognition)이다. `local_agent_collector._record()` L1774는 `rec["provider_family"] = provider_family`로 스캐너 분류를 덮어쓴다. 그래서 Antigravity에서 Claude 모델을 써도 `google`이 된다.
+- `usage_records`에는 `provider`·`model` 컬럼이 없다. `usage/summary`의 `by_provider`는 `client_name`을 `provider_key`로 묶고 `provider_family`를 라벨로 쓰며, `by_model`은 `runs.response_model`/`requested_model`에서 모델을 가져온다. 따라서 “Antigravity를 통해 쓴 Claude 모델은 Anthropic” 같은 모델 기준 제공자 집계가 안 된다.
+- 모델 ID도 정규화되어 있지 않다. `claude-sonnet-5-5-medium`, `gemini-4-neon-h`, `codex-auto-review`는 현재 가격표에서 `None`이다.
+
+**필요한 설계(택일 또는 조합):**
+1. 모델→제공자 카탈로그(예: `claude-*`→anthropic, `gemini-*`→google)로 집계 시 제공자를 판별.
+2. 스캐너가 세션별 `provider_family`를 넘길 수 있게 하고, `_record()`가 도구 고정값보다 우선 적용.
+3. `usage_records`에 `provider`·`model`을 저장하거나, 집계 시 Run을 조인해 `by_provider_model`을 제공.
+4. 모델 ID 정규화 표를 두고 가격표 조회 전에 적용.
+
+이 절의 결론은 **“provider+model 일괄 처리 완료”가 아니라 “수집은 가능, 제공자 귀속·비용 집계는 미구현”**이다. Antigravity는 토큰이 null이라 지금은 비용에 영향이 없지만, 토큰이 생기면 `google` 오집계가 드러난다. 이 내용은 위 “제공자 필드”(L657)와 “한 대화 안에서 모델이 바뀐 실제 사례”(L655)를 근거로 한다.
+
+### 3) 승인·대기 인터랙션 — `미구현`
+
+| 구분 | 대상 | 현재 상태 | API·UI |
+|---|---|---|---|
+| 변경 작업 승인 | `operations` | **동작** | `GET /api/v1/operations?status=awaiting_approval`, `POST /api/v1/approvals/{id}/decisions`, `ApprovalsPage` |
+| 에이전트 실행 승인·대기 | `runs`의 `waiting_input`·`waiting_approval` | **표시 전용** | `GET /api/v1/runs?status=...` 조회만. 결정·응답 API 없음 |
+
+- `waiting_input`은 Claude `AskUserQuestion`/`ExitPlanMode`, Codex/Devin decision tool에서 실제로 emit된다.
+- `waiting_approval`은 스키마·어댑터가 받아 주지만, 에이전트에 승인·거절·답변을 돌려보내는 경로가 없다.
+- `ApprovalsPage.tsx`와 `i18n/ko.ts`의 `approvals.obsNote`가 “로컬 결정 경로가 없으므로 승인·거절을 제공하지 않는다”고 명시한다.
+- `connector/commands.py`는 변경 작업의 apply/rollback 명령 프로토콜이지, 에이전트 입력 채널이 아니다.
+
+**데모 문안:** “변경 작업 승인은 동작한다. 에이전트 실행의 `waiting_input`/`waiting_approval`은 관측·표시 전용이며, 관제센터에서 승인·거절·답변을 보낼 수 없다. 실제 결정은 해당 CLI/앱에서 수행한다.”
+
+**구현하려면:** 새 API(예: `POST /api/v1/runs/{id}/input`), 커넥터의 응답 전달 채널, idempotency, lease/fencing, audit, timeout, 비밀 마스킹, UI 응답 폼이 필요하다. 문서만 고쳐서 되는 기능이 아니므로 데모 범위에서는 “표시 전용”으로 두는 것이 안전하다. `18` L203~213은 `runs?status=waiting_approval`를 승인 센터에 나열하므로, 결정 API가 변경 작업 승인에 한정된다는 문장을 보강하는 것이 좋다(별도 문서 패치).
+
+### 4) 작업 중간 내용·답변 표시 — `부분 가능`
+
+**보이는 것:**
+- `run_step` 이벤트: `step_key`, `name`, `status`(doing/completed/failed 등), `kind`, `started_at`, `ended_at`, `duration_ms`, `attempt`, `error`, `result_summary`, `doing`.
+- `StepTrace.tsx`가 실행 상세에서 단계명·상태·소요 시간·오류·상세·원본 payload를 표시한다.
+- Antigravity 실제 대화에서 `run_step` 87건이 저장된 사례가 있다(L651).
+- Claude는 assistant 텍스트 일부를 `doing`에 80자로, Codex는 `last_agent_message`를 `doing`에 넣는다.
+
+**안 보이는 것:**
+- 어시스턴트 답변 전문, 대화 transcript, prompt 본문.
+- `05` L187이 “원문 대화와 prompt 본문은 기본 수집 대상이 아니다”라고 못박고 있다.
+- Antigravity `result_summary`는 비어 있는 경우가 많고, `WorkTable`에는 답변 텍스트·모델 열이 없다.
+
+**데모 문안:** “진행 중 작업은 `run_step`과 `StepTrace`로 단계 수준까지 보인다. 답변은 전체 문장이 아니라 `doing`/`result_summary` 요약 일부만 보이며, 원문 대화·prompt 전문은 수집하지 않는다.”
+
+**답변 전문을 보여 주려면:** `assistant_message` 같은 새 이벤트 계약, 크기 상한·마스킹·보존 정책, transcript UI가 필요하다. 이는 `05`의 수집 범위 정책을 바꾸는 일이므로 `정책 결정 필요`로 분리한다.
+
+### 5) 결정이 필요한 항목과 다음 순서
+
+| 순서 | 결정·작업 | 선행 조건 | 문서 반영 |
+|---|---|---|---|
+| 1 | 비용 KPI를 서버 계산으로 할지, HUD 경로를 띄울지, 비용을 비울지 | 데모에서 보여 줄 숫자 범위 | 이 절 1) |
+| 2 | 모델 기준 제공자 판별을 할지, 도구 기준을 유지할지 | 비용·모델별 집계 요구 | 이 절 2) |
+| 3 | 에이전트 승인·답변 채널을 데모 범위에 넣을지 | API·커넥터·보안 설계 | 이 절 3) |
+| 4 | 답변 전문·transcript를 수집할지 | 개인정보·보존 정책 | 이 절 4) |
+| 5 | UI 라벨·모델 열·카드 다중 모델 표시 | 수집 검증 완료 | 이 절 1) UI 후보 |
+
+**숫자 표기 원칙:** 이 문서의 DB·API 수치는 조회 시점 값이다. 상주 수집기가 계속 전송하므로 재조회하면 달라진다(예: 2026-12-08T05:52Z에 `usage_records` 311행, `runs` 188건, `events` 3,139건). 고정 총계를 “현재 값”으로 반복하지 말고, 필요한 경우 조회 시각을 붙인다. 전역 테스트 수치·실패 목록은 `21_demo_verified_test.md`에서 관리한다.
+
+**별도 문서 패치 대상(2026-12-08 기준 미수정):** `18` L261 도넛 문구, `18` L203~213 승인 범위, `01` L305 usage opt-in, `01` L307~308·`19` L63~65 `run_step`/`host_metric`, `19` L83·L238 8개 소스.
+
+## Codex CLI·데스크톱 실행 상태 분리 — Windows 1차 구현·배포 (2026-12-08)
+
+**문제와 변경:** 수집기 신호 하나가 같은 PC의 모든 도구를 온라인으로 보이게 했다. PC 연결(`connection_state`)을 보존하고 도구 실행(`runtime_state`: running/stopped/unknown)을 분리했다. 실행 근거가 없으면 앱이 켜졌다고 추정하지 않는다. 이번 지원 범위는 Windows Codex이며 Claude·Antigravity·WSL은 실행 여부 확인 불가다.
+
+**단계별 수행:** ① Windows 프로세스 실측·판별 함수 ② 하트비트에 도구별 실행 관측 추가·DB 보존·조회 ③ 카드/구성도/실행 확인 개수 표시 분리 ④ 데모 DB 백업·API 8000/8001 및 Windows Codex 예약 작업 재시작·실제 응답 대조. 프로세스 이름만 보는 대안은 실제 오탐을 확인해 제외했다. 실행 인자에 포함될 수 있는 대화 내용은 읽지 않고 실행 경로·부모 관계만 사용했다.
+
+**핵심 용어와 동작:** 하트비트는 수집기의 연결 확인 신호다. 프로세스는 현재 실행 중인 프로그램이고, 부모 프로세스는 그 프로그램을 실행한 프로그램이다. 수집기가 실행 파일 경로·부모 관계를 읽어 Codex CLI와 데스크톱을 구분한다. 하트비트에 결과 두 개만 담고 원본 경로·PID·인자는 보내지 않는다. 서버는 인증된 커넥터에 별도 JSON·서버 수신 시각으로 보존한다. 최근 90초 내 관측이며 수집기가 online일 때만 실행/미실행을 표시한다. 오래된 관측·조사 실패·미지원 환경은 unknown이며 구형 수집기의 빈 하트비트로 관측 시각을 연장하지 않는다. 작업 실행/완료 상태는 이 값으로 변경하지 않는다.
+
+**실측 근거:** Codex 데스크톱 본체는 WindowsApps/OpenAI.Codex_…/app/ChatGPT.exe였다. app/resources/codex.exe는 데스크톱 내부 보조 프로그램이고 VS Code 확장의 codex.exe도 별도로 존재했다. 이들을 독립 CLI로 세지 않는다. 셸(터미널 명령 실행 프로그램) 아래의 독립 codex 실행 파일은 CLI로 판별하며 부모 관계나 경로를 확인할 수 없으면 unknown이다. 실제 14:53~14:54 API에서 Windows codex=stopped, codex-desktop=running, 두 행의 connection_state=online을 확인했다. Claude·Antigravity·WSL은 runtime_state=unknown, runtime_observed_at=null이었다.
+
+**주요 파일과 역할:**
+- `connector/codex_collector.py`: Windows 기본 API로 실행 프로그램 조사·순환 부모 관계 방어·도구별 분류.
+- `connector/collector_common.py`: 기존 하트비트에 runtime_observations 추가. 이 파일에는 다른 기존 수정도 있었으므로 전체 diff가 이번 변경만을 뜻하지 않는다.
+- `src/agentcenter/api/routers/observability_ingest.py`: 허용 도구·상태 검증 및 인증된 커넥터에 저장.
+- `src/agentcenter/store/connector_status.py`, `schema_sqlite.py`, `schema_pg.py`, `migrations.py`, `db.py`: 실행 관측을 기존 수집기 자기보고와 분리해 보존. 마이그레이션 9로 기존 DB 컬럼 보강.
+- `src/agentcenter/api/routers/observability/_common.py`: 도구별 실행 상태·관측 시각 응답, 관측 만료 처리. 미관측 도구에 타 도구 관측 시각을 복사하지 않는다.
+- `web/src/api/metrics.ts`, `components/AgentStatus.tsx`, `components/SwarmGraph.tsx`, `App.tsx`, `i18n/ko.ts`, `i18n/en.ts`: 실행 여부와 수집기 연결을 분리하고 실제 실행 확인된 도구만 실행 확인 개수·녹색 구성도에 반영.
+- `tests/unit/test_codex_collector.py`, `tests/integration/test_observability.py`, `web/src/components/AgentStatus.test.ts`: CLI 단독/데스크톱 단독/동시/IDE 보조/접근 실패/미지원/관측 만료/구형 하트비트/잘못된 값 검사.
+
+**검증:** Codex·소스 표 단위 검사와 관측 통합 검사 89 passed, 3 skipped. 마지막 관측 시각 보정 후 통합 검사 22 passed, 1 skipped 재통과. 웹 관련 2개 파일 11 passed. TypeScript 검사·Vite 빌드, 변경 서버/스캐너/테스트 Ruff check와 git diff --check 통과. API 두 주소 health=ok. /app가 index-B1F8YOkl.js 번들을 제공함을 HTTP로 확인했다. 브라우저에서 실제 카드 배치·문구 렌더링은 이번에 직접 확인하지 않았다.
+
+**운영 반영:** `data/local-demo/agentcenter_demo.db.bak-runtime-20261208`에 SQLite 백업 후 API 2개를 재시작했다. Windows Codex 예약 작업은 첫 재실행 때 기존 프로세스 종료 중 락이 남아 한 번 실패했고, 종료 확인 후 다시 실행해 Running 및 실제 관측 전송을 확인했다. WSL 배포 사본은 바꾸지 않았다. 실행 관측은 현재 하트비트와 함께 약 60초마다, 화면 조회는 실시간 모드에서 15초마다이므로 정상 통신 시 변경 반영은 최대 약 75초+처리 시간이다.
+
+**한계와 다음 작업:** Windows Codex의 현재 실행 표본과 자동 모형 검사까지 검증했다. 실제 CLI 시작/종료, 데스크톱 종료/재실행, 로그아웃/로그인 시험은 미검증이다. Linux/macOS 관측은 아직 unknown이며 다른 설치 경로·래퍼는 추가 검증 필요다. 재시작 후 기존 run_step 이벤트의 event_id reused with different payload 충돌 경고를 관측했다. 이번 런타임 하트비트는 성공했으나 단계 이벤트 충돌 원인과 영향은 미확정이며 별도 조사해야 한다. 기존 작업 트리에 있던 수집기 리팩터링 등 변경은 보존했고 커밋은 하지 않았다. 실행 여부 외의 작업 상태를 더 자세히 표시하는 것은 후속 범위다.

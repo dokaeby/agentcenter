@@ -1604,8 +1604,13 @@ class LocalAgentCollector(CollectorEngine):
                 if src.name not in self._usage_sources:
                     s.tokens_in = None
                     s.tokens_out = None
+                    s.tokens_cached = None
                     s.requests = None
                     s.tool_calls = None
+                    for turn in getattr(s, "turns", None) or ():
+                        turn.tokens_in = None
+                        turn.tokens_out = None
+                        turn.tokens_cached = None
                 if s.status == "decision":
                     any_decision = True
                 elif s.status == "working":
@@ -1717,6 +1722,13 @@ class LocalAgentCollector(CollectorEngine):
         )
 
     # -- 레코드 identity ---------------------------------------------------
+
+    def _step_session_id(self, state: Any) -> str:
+        """내부 접두어 ``<tool>:<external>``에서 원래 external 세션 id를 복원한다."""
+        tool, _, external = str(state.session_key).partition(":")
+        if tool in _TOOL_IDENTITIES and external:
+            return external
+        return str(state.session_key)
 
     def _record(
         self,

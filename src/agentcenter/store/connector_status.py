@@ -17,6 +17,17 @@ from .util import _iso, _now
 
 
 class ConnectorStatusStoreMixin:
+    def update_runtime_observations(
+        self, connector_id: str, observations: dict[str, str], received_at: str
+    ) -> None:
+        """실행 관측은 PC 연결·수집기 자기보고와 별도로 보존한다."""
+        with self.tx() as c:
+            c.execute(
+                "UPDATE connectors SET runtime_observations=?, runtime_observed_at=?"
+                " WHERE id=? AND revoked_at IS NULL",
+                (json.dumps(observations), received_at, connector_id),
+            )
+
     # ---- connectors 수집기 상태 ----
 
     def update_connector_status(

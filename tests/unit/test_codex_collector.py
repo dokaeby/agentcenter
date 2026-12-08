@@ -27,6 +27,63 @@ NOW = time.time()
 UUID = "01a21b74-f68a-7b92-9397-b8d9049829b2"
 
 
+@pytest.mark.parametrize(
+    ("processes", "expected"),
+    [
+        ([], {"codex": "stopped", "codex-desktop": "stopped"}),
+        ([(1, 0, "pwsh.exe", "C:/pwsh.exe"), (2, 1, "codex.exe", "C:/cli/codex.exe")],
+         {"codex": "running", "codex-desktop": "stopped"}),
+        ([(1, 0, "ChatGPT.exe", "C:/Program Files/WindowsApps/OpenAI.Codex_1/app/ChatGPT.exe"),
+          (2, 1, "codex.exe",
+           "C:/Program Files/WindowsApps/OpenAI.Codex_1/app/resources/codex.exe")],
+         {"codex": "stopped", "codex-desktop": "running"}),
+        ([(1, 0, "Code.exe", "C:/Code.exe"),
+          (2, 1, "codex.exe", "C:/extensions/openai.chatgpt-1/bin/codex.exe")],
+         {"codex": "stopped", "codex-desktop": "stopped"}),
+        ([(2, 99, "codex.exe", None)],
+         {"codex": "unknown", "codex-desktop": "unknown"}),
+        ([(2, 99, "codex.exe", "C:/cli/codex.exe")],
+         {"codex": "unknown", "codex-desktop": "stopped"}),
+        ([(1, 2, "node", "C:/node.exe"), (2, 1, "codex", "C:/cli/codex.exe")],
+         {"codex": "unknown", "codex-desktop": "stopped"}),
+        ([(1, 0, "ChatGPT.exe", "C:/OtherApp/ChatGPT.exe")],
+         {"codex": "stopped", "codex-desktop": "stopped"}),
+        ([(1, 0, "ChatGPT.exe", "C:/Program Files/WindowsApps/OpenAI.Codex_1/app/ChatGPT.exe"),
+          (2, 0, "pwsh", "C:/pwsh.exe"), (3, 2, "codex.exe", "C:/cli/codex.exe")],
+         {"codex": "running", "codex-desktop": "running"}),
+    ],
+)
+def test_codex_runtime_classification(processes, expected):
+    from connector.codex_collector import CodexProcess, classify_codex_processes
+
+    assert classify_codex_processes(CodexProcess(*p) for p in processes) == expected
+
+
+def test_codex_runtime_incomplete_scan_does_not_claim_stopped():
+    from connector.codex_collector import classify_codex_processes
+
+    assert set(classify_codex_processes([], complete=False).values()) == {"unknown"}
+
+
+def test_codex_runtime_scan_failure_is_unknown(monkeypatch):
+    import connector.codex_collector as mod
+
+    monkeypatch.setattr(mod.sys, "platform", "win32")
+
+    def denied():
+        raise OSError("access denied")
+
+    monkeypatch.setattr(mod, "_windows_codex_processes", denied)
+    assert set(mod.observe_codex_runtime().values()) == {"unknown"}
+
+
+def test_codex_runtime_unsupported_platform_is_unknown(monkeypatch):
+    import connector.codex_collector as mod
+
+    monkeypatch.setattr(mod.sys, "platform", "linux")
+    assert set(mod.observe_codex_runtime().values()) == {"unknown"}
+
+
 def test_instance_lock_rejects_second_collector(tmp_path):
     path = tmp_path / "state.json.lock"
     first = acquire_instance_lock(path, "codex")
@@ -1052,3 +1109,89 @@ def test_zst_rollout_scanned_with_cap(tmp_path, monkeypatch):
     states = scan_codex(root, NOW)
     assert len(states) == 1
     assert states[0].session_key == UUID
+
+
+# ---------------------------------------------------------------------------
+# PT-04 — 과거 .jsonl 스캔 상한(CV-05)과 probe + catalog 조합(CV-07)
+# ---------------------------------------------------------------------------
+
+
+def _make_catalog_db(tmp_path: Path, rows: list[tuple]) -> None:
+    dbdir = tmp_path / "sqlite"
+    dbdir.mkdir(exist_ok=True)
+    con = sqlite3.connect(dbdir / "codex.db")
+    con.execute(
+        "CREATE TABLE local_thread_catalog (thread_id TEXT, display_title TEXT,"
+        " cwd TEXT, source_kind TEXT, source_recency_at REAL, missing_candidate INTEGER)"
+    )
+    con.executemany("INSERT INTO local_thread_catalog VALUES (?,?,?,?,?,0)", rows)
+    con.commit()
+    con.close()
+
+
+def test_scan_does_not_open_jsonl_older_than_stale_cutoff(tmp_path, monkeypatch):
+    """24h보다 오래된 .jsonl은 파일을 열지 않는다 — 매 폴링 전수 재읽기 방지(CV-05)."""
+    import connector.codex_collector as cc
+
+    root = tmp_path / "sessions"
+    _write_rollout(
+        root,
+        [_meta(), _msg("user", "ancient")],
+        mtime=NOW - cc._CODEX_JSONL_MAX_STALE_SECONDS - 60,
+    )
+
+    def _must_not_read(*args, **kwargs):
+        raise AssertionError("stale rollout must not be read")
+
+    monkeypatch.setattr(cc, "_read_edges", _must_not_read)
+    assert scan_codex(root, NOW) == []
+
+
+def test_scan_still_reads_desktop_rollout_with_65_minute_mtime_lag(tmp_path):
+    """Windows 데스크톱의 실측 mtime 지연(약 65분)은 상한 안이라 계속 수집된다(CV-05)."""
+    root = tmp_path / "sessions"
+    recent = {
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW)),
+        "type": "event_msg",
+        "payload": {"type": "task_complete"},
+    }
+    _write_rollout(
+        root,
+        [_meta(originator="Codex Desktop"), recent],
+        mtime=NOW - 65 * 60,
+    )
+    states = scan_codex(root, NOW)
+    assert len(states) == 1
+    assert states[0].client_name == "codex-desktop"
+
+
+def test_catalog_join_reads_rollout_older_than_stale_cutoff(tmp_path):
+    """상한은 본 스캔에만 적용 — catalog 조인(check_alive=False)은 오래된 rollout도 읽는다."""
+    import connector.codex_collector as cc
+
+    root = tmp_path / "sessions"
+    _write_rollout(
+        root,
+        [_meta(model="gpt-6.2-sol"), _msg("user", "joined"), _token_count(500, 60, 400)],
+        mtime=NOW - cc._CODEX_JSONL_MAX_STALE_SECONDS * 3,
+    )
+    _make_catalog_db(tmp_path, [(UUID, "catalog title", "/repo/other", "vscode", NOW - 5)])
+    states = scan_codex(root, NOW)
+    assert len(states) == 1
+    assert states[0].model == "gpt-6.2-sol"
+    assert states[0].tokens_in == 500
+
+
+def test_catalog_row_with_agentcenter_probe_rollout_is_not_emitted(tmp_path):
+    """점검 턴 rollout에 대응하는 catalog 행이 codex-unknown 세션으로 새지 않는다(CV-07)."""
+    root = tmp_path / "sessions"
+    _write_rollout(
+        root,
+        [
+            _meta(),
+            _msg("user", "AgentCenter demo health check. Reply with OK."),
+            _token_count(100, 5),
+        ],
+    )
+    _make_catalog_db(tmp_path, [(UUID, "probe", "/repo/proj", "vscode", NOW - 5)])
+    assert scan_codex(root, NOW) == []

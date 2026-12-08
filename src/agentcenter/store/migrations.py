@@ -603,6 +603,11 @@ class MigrationStoreMixin:
             "asset_versions", {"embedding": "TEXT NOT NULL DEFAULT ''"}
         )
 
+    def _migrate_runtime_observations(self) -> bool:
+        return self._ensure_columns(
+            "connectors", {"runtime_observations": "TEXT", "runtime_observed_at": "TEXT"}
+        )
+
     # ---- schema_migrations 버전 bookkeeping ----
     # 실제 업그레이드 메커니즘은 여전히 각 _migrate_*의 멱등 ALTER이다.
     # schema_migrations 테이블은 "어느 스텝이 적용됐는지"를 ops 가시성

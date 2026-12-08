@@ -650,6 +650,7 @@ def test_v2_collector_running_detects(monkeypatch):
             "  2 python connector/pc_collector.py\n"
         )
 
+    monkeypatch.setattr(pc_col.shutil, "which", lambda name: "/bin/ps")
     monkeypatch.setattr(pc_col.subprocess, "run", lambda *a, **k: _Proc())
     assert pc_col._v2_collector_running() is True
 
@@ -658,6 +659,7 @@ def test_v2_collector_running_negative_and_failopen(monkeypatch):
     class _Proc:
         stdout = "  2 python connector/pc_collector.py\n"
 
+    monkeypatch.setattr(pc_col.shutil, "which", lambda name: "/bin/ps")
     monkeypatch.setattr(pc_col.subprocess, "run", lambda *a, **k: _Proc())
     assert pc_col._v2_collector_running() is False
 
@@ -665,4 +667,15 @@ def test_v2_collector_running_negative_and_failopen(monkeypatch):
         raise OSError("ps missing")
 
     monkeypatch.setattr(pc_col.subprocess, "run", _boom)
+    assert pc_col._v2_collector_running() is False
+
+
+def test_v2_collector_running_failopen_when_ps_not_found(monkeypatch):
+    """ps 실행 파일이 없으면(Windows 등) subprocess를 호출하지 않고 False(fail-open)."""
+    monkeypatch.setattr(pc_col.shutil, "which", lambda name: None)
+
+    def _must_not_run(*a, **k):
+        raise AssertionError("subprocess.run must not be called without ps")
+
+    monkeypatch.setattr(pc_col.subprocess, "run", _must_not_run)
     assert pc_col._v2_collector_running() is False
