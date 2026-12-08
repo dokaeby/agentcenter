@@ -76,6 +76,27 @@ def test_backup_flags_missing_artifact(env) -> None:
     assert manifest["artifacts"]["entries"][0]["status"] == "missing"
 
 
+def test_backup_rerun_same_dest_rejected(env) -> None:
+    """같은 dest로 두 번째 백업은 명시 거부 — manifest가 2개 쌓이면
+    restore.load_manifest가 영구히 manifest_invalid가 된다."""
+    store, settings, tmp_path = env
+    org = store.create_organization("OrgDup")
+    _add_artifact(store, settings, str(org["id"]), b"dup-blob")
+    dest = tmp_path / "backupDup"
+    bk.create_backup(store, settings, dest)
+    files_before = sorted(p.name for p in dest.iterdir())
+
+    with pytest.raises(bk.BackupError) as ei:
+        bk.create_backup(store, settings, dest)
+    assert ei.value.reason == "dest_not_empty"
+    # 거부는 아무것도 쓰지 않는다 — 기존 백업 집합이 그대로 복원 가능해야 한다.
+    assert sorted(p.name for p in dest.iterdir()) == files_before
+    assert len(list(dest.glob("manifest-*.json"))) == 1
+    assert rs.verify_backup_set(dest)["ok"] is True
+    _, manifest = rs.load_manifest(dest)
+    assert manifest["backup_id"]
+
+
 def test_verify_backup_set_and_db_refs(env) -> None:
     store, settings, tmp_path = env
     org = store.create_organization("OrgV")
@@ -173,7 +194,12 @@ def test_run_post_restore_invalidates_authority(env) -> None:
     os.environ["AGENTCENTER_DELETION_MARKER_PATH"] = str(marker_path)
     try:
         report = rs.run_post_restore(
-            store, settings, backup_dir=dest, actor="test", bump_epoch=True
+            store,
+            settings,
+            backup_dir=dest,
+            actor="test",
+            bump_epoch=True,
+            allow_same_db=True,
         )
     finally:
         os.environ.pop("AGENTCENTER_DELETION_MARKER_PATH", None)
@@ -320,12 +346,202 @@ def test_run_post_restore_force_destructive_overrides_read_only(env) -> None:
         actor="t",
         bump_epoch=True,
         force_destructive=True,
+        allow_same_db=True,
     )
     assert report["read_only"] is True
     assert report["destructive_allowed"] is True
     assert report["authority"]["pending_invalidated"] >= 1
     pa = store.get_approval(str(approval["id"]))
     assert pa is not None and pa["decision"] == "invalidated"
+
+
+def test_run_post_restore_refuses_same_db_without_confirmation(env) -> None:
+    """복원 대상 DB가 백업 원본과 같으면(라이브 DB 타격) 파괴적 무효화를
+    확인(--allow-same-db) 없이 실행하지 않는다."""
+    store, settings, tmp_path = env
+    org = store.create_organization("OrgSame")
+    org_id = str(org["id"])
+    _add_artifact(store, settings, org_id, b"same-db-blob")
+    user = store.create_user("iss-same", "sub-same")
+    assert user is not None
+    store.create_session(str(user["id"]), "same-sess")
+    dest = tmp_path / "backupSame"
+    bk.create_backup(store, settings, dest)
+
+    with pytest.raises(rs.RestoreError) as ei:
+        rs.run_post_restore(store, settings, backup_dir=dest, actor="t")
+    assert ei.value.reason == "same_db_confirmation_required"
+    # 거부 시점까지 무효화·epoch bump는 하나도 적용되지 않는다.
+    sess = store._conn.execute(
+        "SELECT revoked_at FROM auth_sessions WHERE id='same-sess'"
+    ).fetchone()
+    assert sess is not None and sess["revoked_at"] is None
+    assert settings.recovery_epoch == 1
+
+    report = rs.run_post_restore(
+        store, settings, backup_dir=dest, actor="t", allow_same_db=True
+    )
+    assert report["target_db"]["same_as_backup_source"] is True
+    assert report["authority"]["sessions_revoked"] == 1
+    assert report["new_epoch"] == 2
+
+
+def test_db_identity_normalizes_pg_and_sqlite(env) -> None:
+    """지문은 비밀번호·사용자·스킴 표기·상대 경로에 흔들리지 않는다."""
+    store, settings, tmp_path = env
+    a = bk.db_identity("postgresql://u1:p1@db.example:5432/app")
+    b = bk.db_identity("postgres://u2:p2@DB.EXAMPLE/app")
+    assert a == b
+    assert a != bk.db_identity("postgresql://db.example:5432/other")
+    assert a != bk.db_identity("postgresql://db.example:5433/app")
+    assert bk.db_identity(str(tmp_path / "x.db")) == bk.db_identity(
+        str((tmp_path / "x.db").resolve())
+    )
+
+
+def test_run_post_restore_refuses_manifest_without_source_id(env) -> None:
+    """db.source_id를 지운 manifest는 대조 불가 — 필드 하나로 가드를
+    우회할 수 없도록 확인 없이는 거부한다."""
+    import hashlib
+
+    store, settings, tmp_path = env
+    org = store.create_organization("OrgNoSrc")
+    _add_artifact(store, settings, str(org["id"]), b"nosrc-blob")
+    dest = tmp_path / "backupNoSrc"
+    bk.create_backup(store, settings, dest)
+
+    mpath = next(dest.glob("manifest-*.json"))
+    doc = json.loads(mpath.read_text(encoding="utf-8"))
+    doc["db"].pop("source_id")
+    mpath.write_text(
+        json.dumps(doc, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    mpath.with_name(mpath.name + ".sha256").write_text(
+        f"{hashlib.sha256(mpath.read_bytes()).hexdigest()}  {mpath.name}\n",
+        encoding="utf-8",
+    )
+
+    # 서명(사이드카)은 맞으므로 백업 집합 검증은 통과 — 게이트에서 거부된다.
+    assert rs.verify_backup_set(dest)["ok"] is True
+    with pytest.raises(rs.RestoreError) as ei:
+        rs.run_post_restore(store, settings, backup_dir=dest, actor="t")
+    assert ei.value.reason == "same_db_confirmation_required"
+    assert settings.recovery_epoch == 1
+
+
+def test_run_post_restore_allows_isolated_target_db(env) -> None:
+    """격리 DB(백업 덤프 사본)로의 복원은 확인 없이 진행된다."""
+    import shutil
+
+    store, settings, tmp_path = env
+    org = store.create_organization("OrgIso")
+    _add_artifact(store, settings, str(org["id"]), b"iso-blob")
+    dest = tmp_path / "backupIso"
+    manifest = bk.create_backup(store, settings, dest)
+
+    iso = tmp_path / "iso" / "agentcenter.db"
+    iso.parent.mkdir()
+    shutil.copy2(dest / str(manifest["db"]["file"]), iso)
+    store_iso = Store(iso)
+    settings_iso = Settings(
+        mode="debug", db_path=iso, artifact_root=settings.artifact_root
+    )
+    try:
+        report = rs.run_post_restore(store_iso, settings_iso, backup_dir=dest, actor="t")
+    finally:
+        store_iso.close()
+    assert report["target_db"]["same_as_backup_source"] is False
+    assert report["read_only"] is False
+    assert report["authority"] != {"skipped": "read_only"}
+
+
+def test_db_identity_multihost_rotation_and_order() -> None:
+    """멀티호스트 DSN 지문 — 자격증명 제외, host:port 쌍 정렬, 순서 무관."""
+    original = bk.db_identity("postgres://u1:p1@h2:5432,h1:5432/app")
+    rotated = bk.db_identity("postgres://u2:p2@h1:5432,h2:5432/app")
+    assert original == rotated
+    assert original != bk.db_identity("postgres://u1:p1@h1:5432,h3:5432/app")
+    assert original != bk.db_identity("postgres://u1:p1@h1:5432,h2:5433/app")
+
+
+def test_db_identity_socket_dsn() -> None:
+    """유닉스 소켓 DSN — 소켓 경로가 지문에 포함돼 TCP host DSN과 충돌하지 않는다."""
+    via_socket = bk.db_identity("postgresql://u:p@/app?host=/var/run/postgresql")
+    assert via_socket != bk.db_identity("postgresql://u:p@otherhost/app")
+    assert via_socket == bk.db_identity("postgresql://u2:p2@/app?host=/var/run/postgresql")
+
+
+def test_db_identity_rejects_missing_dbname() -> None:
+    """dbname 없는 PG DSN / libpq 파싱 실패 — DbIdentityError(fail-closed), 메시지에 DSN 미포함."""
+    for dsn in (
+        "postgresql://u:p@h1:5432",
+        "postgresql://u:p@h1:5432/",
+        "postgresql://",
+        "postgresql://u:p@h1:5432/db%zz",
+    ):
+        with pytest.raises(bk.DbIdentityError) as ei:
+            bk.db_identity(dsn)
+        assert "h1" not in str(ei.value)
+        assert "u:p" not in str(ei.value)
+
+
+def test_create_backup_unnormalizable_dsn_omits_source_id(env, monkeypatch) -> None:
+    """정규화 불가 DSN 백업 — 원문 지문 대신 누락 마커를 기록하고 manifest 기록은 계속된다."""
+    store, settings, tmp_path = env
+    org = store.create_organization("OrgOmit")
+    _add_artifact(store, settings, str(org["id"]), b"omit-blob")
+
+    def fake_dump(dsn, dest_dir, backup_id):
+        p = dest_dir / f"db-{backup_id}.dump"
+        p.write_bytes(b"fake-dump")
+        return p
+
+    monkeypatch.setattr(bk, "_dump_pg", fake_dump)
+    dest = tmp_path / "backupOmit"
+    manifest = bk.create_backup(store, settings, dest, dsn="postgresql://u:p@h1:5432")
+    assert "source_id" not in manifest["db"]
+    assert manifest["db"]["source_id_omitted"] == "unparseable_dsn"
+    text = (dest / manifest["manifest_file"]).read_text(encoding="utf-8")
+    assert "source_id_omitted" in text
+    assert "h1:5432" not in text
+
+    # 복원 게이트 — 백업 출처 지문을 만들 수 없으므로 fail-closed로 거부한다.
+    with pytest.raises(rs.RestoreError) as ei:
+        rs.run_post_restore(store, settings, backup_dir=dest, actor="t")
+    assert ei.value.reason == "same_db_confirmation_required"
+    assert "source_id omitted" in str(ei.value)
+    assert settings.recovery_epoch == 1
+
+
+def test_run_post_restore_refuses_unnormalizable_live_dsn(env, monkeypatch) -> None:
+    """복원 시점 라이브 DSN 정규화 불가 — 지문 대조가 불가능하므로 fail-closed로 거부한다."""
+    store, settings, tmp_path = env
+    org = store.create_organization("OrgLiveErr")
+    _add_artifact(store, settings, str(org["id"]), b"live-err-blob")
+    dest = tmp_path / "backupLiveErr"
+    bk.create_backup(store, settings, dest)
+
+    monkeypatch.setattr(settings, "database_url", "postgresql://u:p@h1:5432")
+    with pytest.raises(rs.RestoreError) as ei:
+        rs.run_post_restore(store, settings, backup_dir=dest, actor="t")
+    assert ei.value.reason == "same_db_confirmation_required"
+    assert "cannot be normalized" in str(ei.value)
+    assert settings.recovery_epoch == 1
+
+
+def test_create_backup_rejects_dest_with_leftovers(env) -> None:
+    """잔여 파일만 있는 dest도 거부 — 비어있지 않은 dest는 깨끗한 백업 디렉터리가 아니다."""
+    store, settings, tmp_path = env
+    dest = tmp_path / "backupLeftover"
+    dest.mkdir()
+    (dest / "db-bak-old000000000000.sqlite3").write_bytes(b"stale")
+    with pytest.raises(bk.BackupError) as ei:
+        bk.create_backup(store, settings, dest)
+    assert ei.value.reason == "dest_not_empty"
+    assert "db-bak-old000000000000.sqlite3" in str(ei.value)
+    # 아무것도 쓰지 않고 거부된다 — 잔여 파일은 그대로 남는다.
+    assert sorted(p.name for p in dest.iterdir()) == ["db-bak-old000000000000.sqlite3"]
 
 
 def test_restore_artifacts_from_backup_roundtrip(env) -> None:

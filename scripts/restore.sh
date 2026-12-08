@@ -13,7 +13,11 @@
 #
 # 사용:
 #   scripts/restore.sh <backup_dir> [--actor NAME] [--no-epoch-bump]
-#                     [--force-destructive] [--no-compose]
+#                     [--force-destructive] [--allow-same-db] [--no-compose]
+#
+# --allow-same-db: 복원 대상 DB 지문이 백업 출처와 같으면(원본일 수도, 동일 DSN/경로의 격리
+#   사본일 수도 — 지문으로는 구별 불가), 파괴 단계가 same_db_confirmation_required로 거부된다 —
+#   대상이 격리임을 확인한 뒤에만 이 플래그를 넘긴다.
 #
 # backup_dir: 호스트 경로(${BACKUP_HOST_DIR}/<name> 등) 또는 컨테이너
 # 경로(/backups/<name>). compose 모드에서 호스트 경로는 반드시
@@ -41,9 +45,10 @@ while [[ $# -gt 0 ]]; do
     --no-compose) USE_COMPOSE=0; shift ;;
     --no-restore-artifacts) RESTORE_ARTIFACTS=0; shift ;;
     --force-destructive) EXTRA_ARGS+=(--force-destructive); shift ;;
+    --allow-same-db) EXTRA_ARGS+=(--allow-same-db); shift ;;
     --no-epoch-bump) EXTRA_ARGS+=(--no-epoch-bump); shift ;;
     --actor) ACTOR="$2"; EXTRA_ARGS+=(--actor "$2"); shift 2 ;;
-    -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
     *)
       if [[ -z "$BACKUP_DIR" ]]; then BACKUP_DIR="$1"; else EXTRA_ARGS+=("$1"); fi
       shift ;;

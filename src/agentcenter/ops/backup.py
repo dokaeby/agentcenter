@@ -33,6 +33,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from psycopg.conninfo import conninfo_to_dict
+
 from ..artifacts.local import LocalArtifactStore
 from ..store.util import _iso, _now
 from . import deletion_markers, recovery_epoch
@@ -46,7 +48,7 @@ CONFIG_SCHEMA_VERSION = 1
 
 class BackupError(Exception):
     """백업 실패 — reason: no_dsn | db_dump_failed | artifact_missing |
-    verification_failed | io_error."""
+    verification_failed | io_error | dest_not_empty."""
 
     def __init__(self, reason: str, message: str = "", *, details: dict[str, Any] | None = None):
         self.reason = reason
@@ -93,6 +95,58 @@ def _all_artifact_refs(store: Any) -> list[dict[str, Any]]:
 
 def _db_is_pg(dsn: str) -> bool:
     return dsn.startswith(("postgres://", "postgresql://"))
+
+
+class DbIdentityError(Exception):
+    """DSN을 지문으로 정규화할 수 없음 — 복원 가드는 fail-closed로 거부해야 한다."""
+
+
+def db_identity(dsn: str) -> str:
+    """DB 동일성 지문 — 복원 대상이 백업 원본 DB인지 대조하는 값.
+
+    DSN 원문(자격증명 포함)·개인 절대 경로는 manifest에 남기지 않으므로
+    정규화한 식별자(host:port 쌍 목록/데이터베이스명, 또는 SQLite 절대
+    경로)의 sha256만 기록한다. 사용자·비밀번호·쿼리 파라미터는 제외 —
+    자격증명을 회전해도 같은 DB는 같은 지문이다. 멀티호스트 DSN은
+    host:port 쌍으로 정렬하므로 호스트 순서와 무관하고, 유닉스 소켓
+    경로는 host 컴포넌트에 포함되며, 포트 누락은 기본 5432로 정규화하고,
+    percent 인코딩된 데이터베이스명은 libpq 규칙대로 디코딩된다.
+    데이터베이스명(dbname)이 없거나 libpq conninfo 규칙으로 파싱할 수
+    없는 PG DSN은 DbIdentityError를 던진다 — 호출부는 fail-closed(거부
+    또는 누락 마커 기록)해야 하며 원문 문자열로 폴백하면 안 된다.
+    restore.run_post_restore의 오복원 가드가 이 값을 대조한다."""
+    value = str(dsn or "").strip()
+    if _db_is_pg(value):
+        try:
+            params = conninfo_to_dict(value)
+        except Exception as exc:
+            # libpq 파싱 실패(잘못된 옵션·잘못된 percent 인코딩 등) —
+            # fail-closed: 원문 폴백 대신 오류를 던진다(pg_dialect의
+            # _resolve_ipv4_hostaddr와 동일한 broad-catch 패턴).
+            raise DbIdentityError(
+                "postgres DSN cannot be parsed by libpq conninfo rules"
+            ) from exc
+        dbname = str(params.get("dbname") or "")
+        if not dbname:
+            raise DbIdentityError(
+                "postgres DSN has no database name (dbname) — "
+                "fingerprint not derivable"
+            )
+        # hostaddr는 libpq가 실제로 접속하는 주소 — host가 없을 때만
+        # 사용한다. host 기반 DSN은 host 컴포넌트를 유지해 백업측
+        # 표기와 일치한다.
+        host_part = str(params.get("host") or params.get("hostaddr") or "")
+        hosts = host_part.split(",") if host_part else [""]
+        ports = [p.strip() or "5432" for p in str(params.get("port") or "").split(",")]
+        # libpq는 host[i]와 port[i]를 쌍으로 묶는다 — 누락 포트는 기본 5432.
+        ports += ["5432"] * (len(hosts) - len(ports))
+        pairs = sorted(f"{h.strip().lower()}:{p}" for h, p in zip(hosts, ports, strict=False))
+        identity = f"postgresql://{','.join(pairs)}/{dbname}"
+    elif not value or value == ":memory:":
+        identity = value
+    else:
+        identity = str(Path(value).resolve())
+    return "sha256:" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
 def _dump_sqlite(db_path: Path, dest: Path) -> None:
@@ -580,12 +634,24 @@ def create_backup(
     """
     dest = Path(dest_dir)
     dest.mkdir(parents=True, exist_ok=True)
+    # 같은 dest 재사용은 manifest를 2개로 만들어 restore.load_manifest가
+    # 복원을 영구히 거부하게 한다 — 덮어쓰기·누적 대신 명시 거부.
+    # manifest 없는 잔여 파일(부분 쓰기·수동 복사)도 이 dest가 깨끗한
+    # 새 백업 디렉터리가 아니라는 뜻이므로 함께 거부한다.
+    leftover = sorted(p.name for p in dest.iterdir())
+    if leftover:
+        raise BackupError(
+            "dest_not_empty",
+            f"{dest} is not empty ({leftover[0]}) — use a new dest directory "
+            "per backup; clear it or choose a different one before retrying",
+        )
     backup_id = f"bak-{uuid.uuid4().hex[:16]}"
     started = _now()
     snapshot_at = _iso(now or started) or ""
 
     # 1) DB 논리 백업 — 스냅샷 시점을 먼저 기록한다.
     db_file: Path | None = None
+    source_db = ""
     db_section: dict[str, Any] = {"snapshot_at": snapshot_at}
     effective_dsn = (
         dsn
@@ -597,6 +663,7 @@ def create_backup(
     if effective_dsn:
         if _db_is_pg(effective_dsn):
             db_file = _dump_pg(effective_dsn, dest, backup_id)
+            source_db = effective_dsn
         else:
             # SQLite — 파일 DSN이면 경로로 간주, 아니면 settings.db_path.
             candidate = Path(effective_dsn)
@@ -604,12 +671,14 @@ def create_backup(
                 candidate = Path(settings.db_path)
             db_file = dest / f"db-{backup_id}.sqlite3"
             _dump_sqlite(candidate, db_file)
+            source_db = str(candidate)
     else:
         # DSN 없이 Store가 이미 연 SQLite — settings.db_path 사용.
         db_path = getattr(settings, "db_path", None)
         if db_path:
             db_file = dest / f"db-{backup_id}.sqlite3"
             _dump_sqlite(Path(db_path), db_file)
+            source_db = str(db_path)
     if db_file is None or not db_file.exists():
         raise BackupError("no_dsn", "no database source available for backup")
     db_section.update(
@@ -620,6 +689,14 @@ def create_backup(
             "format": "pg_dump-custom" if effective_dsn and _db_is_pg(effective_dsn) else "sqlite",
         }
     )
+    # 원본 DB 지문 — 복원 대상이 같은 DB인지 대조하는 오복원 가드.
+    # DSN을 정규화할 수 없으면 원문 대신 누락 마커를 기록한다 — 복원
+    # 게이트는 이 마커를 보고 fail-closed로 거부한다(원문 폴백 없음).
+    try:
+        db_section["source_id"] = db_identity(source_db)
+    except DbIdentityError as exc:
+        db_section["source_id_omitted"] = "unparseable_dsn"
+        logger.warning("backup source fingerprint omitted: %s", exc)
 
     # 2) artifact 스냅샷 + 해시 검증.
     artifact_entries, verification = _snapshot_artifacts(store, settings, dest, backup_id)
@@ -837,6 +914,10 @@ def main() -> int:
         print(json.dumps(result, ensure_ascii=False))
         # 불일치는 성공으로 집계하지 않는다 — 2로 종료.
         return 0 if verification["missing"] == 0 and verification["hash_mismatch"] == 0 else 2
+    except BackupError as e:
+        # 백업 거부(예: dest 재사용)는 트레이스백 대신 사유 JSON + 비정상 종료.
+        print(json.dumps({"ok": False, "error": e.reason, "message": str(e)}))
+        return 2
     finally:
         store.close()
 

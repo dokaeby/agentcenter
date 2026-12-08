@@ -4,7 +4,7 @@
 |---|---|
 | 문서 버전 | 1.0.4 |
 | 기준일 | 2026-12-07 |
-| 상태 | 구현 기준 — `agentcenter.ops.*` + `scripts/*.sh` 기준, 실 운영 리허설 미수행 (v1.0.1 이후 ops 코드 변경 없음) |
+| 상태 | 구현 기준 — `agentcenter.ops.*` + `scripts/*.sh` 기준, 실 운영 리허설 미수행 (v1.0.4: 백업 dest 재사용 거부·DB 지문·동일 DB 복원 게이트 추가) |
 | 관련 요구 | AC-AUDIT-01, AC-AUTH-01, AC-SM-06 |
 
 ## 1. 목적과 전제
@@ -13,7 +13,10 @@
 백업·복원 도구는 구현되어 있으나 실제 PostgreSQL 운영 인스턴스에서의
 복원 리허설은 미수행이다 — 본 문서는 구현 계약과 실행 절차를 기록한다.
 v1.0.4 기준 `src/agentcenter/ops/{backup,restore,recovery_epoch,deletion_markers,secrets,migrate,health}.py`와
-`scripts/{backup,restore,verify_backup,purge_observability_events}.sh/.py`는 v1.0.1 문서 작성 시점과 동일하다.
+`scripts/{backup,restore,verify_backup,purge_observability_events}.sh/.py` 중
+백업·복원 구현(`backup.py`·`restore.py`·`restore.sh`)은 v1.0.4에서 dest 재사용
+거부(`dest_not_empty`)·manifest `db.source_id` 지문·동일 DB 복원 게이트를
+추가했다(§3·§4·§6).
 
 DB는 PostgreSQL(compose `postgres:16-bookworm`) 또는 SQLite(개발·리허설·Coolify 단일 컨테이너 기본),
 artifact 저장소는 `AGENTCENTER_ARTIFACT_ROOT`(기본 `/data/artifacts`)의
@@ -37,11 +40,15 @@ MCP·서비스 쓰기는 중앙 DB 복원으로 과거로 돌아가지 않는다
 |---|---|---|
 | DB 논리 백업 | `db-<id>.dump`(PG `pg_dump -Fc`) 또는 `db-<id>.sqlite3`(sqlite3 backup API) | 전체 스키마·데이터 |
 | artifact | `artifacts/<sha256[:16]>-<name>` | `artifact_refs` 전체 blob — 삭제 표식된 ref도 포함(복원 시 재삭제가 되살림을 막는다) |
-| manifest | `manifest-<id>.json` + `.sha256` 사이드카 | 백업 ID·`db_snapshot_at`·schema revision·파일별 크기/sha256·삭제표식 수·키 참조·배포 호환성 |
+| manifest | `manifest-<id>.json` + `.sha256` 사이드카 | 백업 ID·`db_snapshot_at`·schema revision·파일별 크기/sha256·삭제표식 수·키 참조·배포 호환성·원본 DB 지문(`db.source_id`) |
 | 삭제표식 스냅샷 | `deletion_markers.jsonl` | 마커 저장소 파일 복사본 |
 | 암호화 산출물 | `<id>.tar.enc` + `.meta.json` | `--encrypt` 시에만 — tar.gz를 `openssl enc -aes-256-cbc -pbkdf2`로 암호화 |
 
 manifest에 기록되지 않는 것(15 §3 계약): 비밀값·토큰·개인 절대 경로.
+DB 신원은 `db.source_id` 지문으로만 기록한다 — PG는
+`postgres(ql)://host:port/dbname`으로 정규화(사용자·비밀번호·쿼리 파라미터 제외)하고
+SQLite는 절대 경로를 resolve한 뒤 각각 `sha256:<hex>`로 해시하므로 DSN 원문·
+자격증명·경로 문자열은 남지 않는다(`backup.db_identity`).
 키 참조는 `encryption_key_ref`·`SECRET_KEY_REFERENCE` 같은 "참조 문자열"만
 기록하고 실제 키는 백업에 포함하지 않는다(`key_refs.raw_keys_included=false`).
 manifest 무결성은 `.sha256` 사이드카 기준 — manifest 내부의
@@ -77,9 +84,17 @@ CLI 플래그(`python -m agentcenter.ops.backup`):
 | `--encrypt` | 완료 후 tar.gz+openssl 암호화 산출물 생성 |
 | `--verify-encrypted ARCHIVE` | `<backup_id>.tar.enc` 복호화+`verify_backup_set` 전수 검증(DB 불필요 — 별도 장애 영역 수신 검수용) |
 
-종료 코드: artifact missing/hash_mismatch·암호화 실패 시 2 — 불일치를
-성공으로 집계하지 않는다. 감사 `backup_created`의 `decision`은
+종료 코드: artifact missing/hash_mismatch·암호화 실패·dest 비어있지 않을 때 2 —
+불일치를 성공으로 집계하지 않는다. 감사 `backup_created`의 `decision`은
 `ok`/`degraded`로 기록된다(15 §8 즉시 경보 대상).
+
+**dest 비어있지 않음 거부**: `<dest_dir>`가 비어있지 않으면(잔여 파일 하나라도)
+`create_backup`이 파일을 쓰기 전에 `BackupError("dest_not_empty")`로 중단하고
+CLI는 사유 JSON(`{"ok":false,"error":"dest_not_empty",...}`)과 rc 2로 끝난다 —
+dest에 manifest가 2개 쌓이면 `restore.load_manifest`가 복원을 영구히 거부하기
+때문이다. 재실행하려면 dest를 비우거나 새 backup NAME/dest를 쓴다
+(`scripts/backup.sh`는 `/backups/<name>`마다 별도 디렉터리를 만든다).
+
 pg_dump는 DSN을 argv에 넣지 않고 libpq `PG*` env로 분리(sslmode 등
 쿼리 파라미터도 `PG<NAME>` 매핑), 산출물은 `pg_restore --list` TOC
 검사, stderr는 `_mask_pg_stderr`로 자격증명 마스킹한다.
@@ -121,7 +136,7 @@ outbox·connector polling 비활성, 빈 DB에 `pg_restore`/SQLite 복원,
 바이트를 artifact_root에 멱등 재배치) → ③ `recovery_epoch` bump 후
 제어 파일 값(`CONTROL_DIR/recovery_epoch` = 컨테이너
 `/data/control/recovery_epoch`)이 리포트 `new_epoch`와 일치 확인 →
-④ `read_only=true` 또는 비정상이면 **재기동하지 않고 중단** →
+④ `read_only=true`·비정상(동일 DB 게이트 거부 rc 2 포함)이면 **재기동하지 않고 중단** →
 ⑤ api+worker 재기동 후 컨테이너 내부 `recovery_epoch.current_epoch()` 재확인.
 
 복원 후 검증(`run_post_restore`) — **셋 중 하나라도 불일치면
@@ -137,7 +152,29 @@ outbox·connector polling 비활성, 빈 DB에 `pg_restore`/SQLite 복원,
 | epoch bump | `recovery_epoch.bump_epoch` | 제어 파일에 `flock`+임시파일/`os.replace` 원자 증가 — `recovery_epoch_bump` 감사 기록 |
 | `invalidate_restored_authority` | 권한 폐기 | 아래 §7 참조 |
 
-리포트는 `<backup_dir>/restore-report.json`에 저장된다. 수동 검증만
+**동일 DB 복원 게이트(오복원 가드)**: 파괴 단계(삭제표식·epoch bump·권한
+무효화) 진입 직전에 복원 대상 DB 지문(`db_identity(_resolve_dsn(settings))` —
+실행 중 DSN)을 manifest의 `db.source_id`와 대조한다. 지문은 DSN 표기의
+정규화 비교(자격증명 제거·host:port 쌍 정렬)일 뿐 서버 신원의 증거가 아니다
+— 원본과 동일 DSN/경로의 격리 사본은 지문으로 구별할 수 없다. 지문이 같거나
+(`target_db.same_as_backup_source=true`) 어느 한쪽이라도 지문을 만들 수 없으면
+(DSN 파싱 실패·`dbname` 없음 — `source_id_omitted` 마커) 또는 manifest에 지문이
+없으면(`null` — 구버전·편집된 manifest) 아무 파괴 단계도 실행하지 않고
+`RestoreError("same_db_confirmation_required")`로 거부한다(fail-closed —
+필드 하나를 지워 가드를 우회할 수 없다). CLI는 사유 JSON과 rc 2로 끝나고
+`scripts/restore.sh`도 rc≠0이면 재기동하지 않는다. 백업을 뜬 라이브 DB를
+의도적으로 무효화할 때만 `--allow-same-db`(`scripts/restore.sh` 동일
+옵션)로 통과하며, 이 게이트는 `--force-destructive`로 우회되지 않는다.
+지문이 다르면(`false`) 확인 없이 진행한다 — 이 때 경고 로그("restore target
+fingerprint differs from backup source")가 사후 감사용으로 남고, 리포트
+`target_db.backup_source_id`·`target_db.same_as_backup_source`가 판정 근거를 남긴다.
+
+compose 모드(`scripts/restore.sh`)에서 리포트는
+`<backup_dir>/restore-report.json`에 저장된다 — 동일 DB 게이트 거부(rc 2)
+시에는 같은 파일에 `{"ok":false,"error":"same_db_confirmation_required",...}`
+사유 JSON이 저장된다. `--no-compose`·직접 모듈 실행
+(`uv run python -m agentcenter.ops.restore`)은 리포트를 stdout으로만 출력하고
+파일을 저장하지 않는다. 수동 검증만
 필요하면 `uv run python scripts/verify_backup.py <backup_dir>`으로
 backup set + DB 참조 대조만 수행할 수 있다(대상은 반드시 "복원된" DB).
 DSN은 `--dsn` 인자 대신 `AGENTCENTER_DATABASE_URL`(또는
