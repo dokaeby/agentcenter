@@ -24,7 +24,12 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from agentcenter.ops.restore import load_manifest, verify_backup_set, verify_db_refs
+from agentcenter.ops.restore import (
+    RestoreError,
+    load_manifest,
+    verify_backup_set,
+    verify_db_refs,
+)
 from agentcenter.ops.secrets import apply_contract_env
 
 
@@ -35,8 +40,12 @@ def main() -> int:
     args = parser.parse_args()
 
     apply_contract_env()
-    set_check = verify_backup_set(args.backup_dir)
-    _, manifest = load_manifest(args.backup_dir)
+    try:
+        set_check = verify_backup_set(args.backup_dir)
+        _, manifest = load_manifest(args.backup_dir)
+    except RestoreError as e:
+        print(json.dumps({"ok": False, "error": e.reason, "message": str(e)}))
+        return 2
 
     dsn = args.dsn or os.environ.get("DATABASE_URL", "") or os.environ.get(
         "POSTGRES_URL", ""

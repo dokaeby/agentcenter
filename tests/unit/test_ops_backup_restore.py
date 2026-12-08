@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
 
 import pytest
 
@@ -744,3 +749,132 @@ def test_run_post_restore_reports_source_id_kind(env) -> None:
         store_iso.close()
     assert report["target_db"]["backup_source_kind"] == "sqlite"
     assert report["target_db"]["same_as_backup_source"] is False
+
+
+@pytest.mark.parametrize(
+    ("case_id", "rewrite"),
+    [
+        ("non_dict", lambda doc: "[1,2]"),
+        ("bad_version", lambda doc: json.dumps({**doc, "v": 2})),
+        ("db_str", lambda doc: json.dumps({**doc, "db": "not-an-object"})),
+    ],
+    ids=["non_dict", "bad_version", "db_str"],
+)
+def test_encrypt_backup_set_rejects_malformed_manifest(env, case_id, rewrite) -> None:
+    """encrypt_backup_set은 restore.load_manifest와 동일하게 manifest 구조를
+    검증해야 한다(H1) — 망가진 manifest면 tar/openssl 전에 BackupError로
+    거부된다."""
+    store, settings, tmp_path = env
+    org = store.create_organization("OrgEncBad")
+    _add_artifact(store, settings, str(org["id"]), b"enc-bad-blob")
+    dest = tmp_path / "backupEncBad"
+    bk.create_backup(store, settings, dest)
+    mpath = next(dest.glob("manifest-*.json"))
+    doc = json.loads(mpath.read_text(encoding="utf-8"))
+    mpath.write_text(rewrite(doc), encoding="utf-8")
+
+    with pytest.raises(bk.BackupError) as ei:
+        bk.encrypt_backup_set(dest, key="test-passphrase-0123456789abcdef")
+    assert ei.value.reason == "manifest_invalid", case_id
+
+
+@pytest.mark.parametrize(
+    "bad_id",
+    ["../escaped", {"a": 1}, "a/b", "  spaced  "],
+    ids=["traversal", "dict", "subdir", "whitespace"],
+)
+def test_encrypt_backup_set_rejects_unsafe_backup_id(env, bad_id) -> None:
+    """manifest의 backup_id는 산출물 파일명으로 직접 쓰인다(H1) — 경로
+    구분자·공백·비문자열 값은 BackupError로 거부돼야 한다."""
+    store, settings, tmp_path = env
+    org = store.create_organization("OrgEncId")
+    _add_artifact(store, settings, str(org["id"]), b"enc-id-blob")
+    dest = tmp_path / "backupEncId"
+    bk.create_backup(store, settings, dest)
+    mpath = next(dest.glob("manifest-*.json"))
+    doc = json.loads(mpath.read_text(encoding="utf-8"))
+    doc["backup_id"] = bad_id
+    mpath.write_text(
+        json.dumps(doc, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8"
+    )
+
+    with pytest.raises(bk.BackupError) as ei:
+        bk.encrypt_backup_set(dest, key="test-passphrase-0123456789abcdef")
+    assert ei.value.reason == "manifest_invalid"
+    assert not (tmp_path / "escaped.tar.enc").exists()
+
+
+def test_verify_backup_script_reports_manifest_error_as_json(tmp_path) -> None:
+    """scripts/verify_backup.py는 RestoreError를 잡지 않으면 traceback으로
+    죽는다(H2) — JSON 오류 리포트와 exit 2가 계약이다."""
+    script = Path(__file__).resolve().parents[2] / "scripts" / "verify_backup.py"
+    bad = tmp_path / "badset"
+    bad.mkdir()
+    (bad / "manifest-x.json").write_text("[1,2]", encoding="utf-8")
+    proc = subprocess.run(  # noqa: S603
+        [sys.executable, str(script), str(bad)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert proc.returncode == 2, proc.stderr
+    report = json.loads(proc.stdout)
+    assert report["ok"] is False
+    assert report["error"] == "manifest_invalid"
+
+
+def test_backup_cli_verify_encrypted_reports_restore_error(tmp_path, monkeypatch, capsys) -> None:
+    """backup CLI --verify-encrypted 검증 중 RestoreError가 나면 traceback이
+    아니라 JSON 오류 리포트와 exit 2가 나가야 한다(H2).
+
+    H1 수정 후 encrypt_backup_set은 망가진 manifest를 거부하므로, 수신측·
+    외부 archive 시나리오를 재현하기 위해 archive를 수작업으로 만든다."""
+    import shutil
+
+    openssl = shutil.which("openssl")
+    if openssl is None:
+        pytest.skip("openssl not available")
+    key = "test-passphrase-0123456789abcdef"
+    # 1) 망가진 manifest 디렉터리를 tar.gz로 묶는다(최상위 상대 경로).
+    src = tmp_path / "craft"
+    src.mkdir()
+    (src / "manifest-x.json").write_text("[1,2]", encoding="utf-8")
+    tar_path = tmp_path / "bundle.tar.gz"
+    with tarfile.open(tar_path, "w:gz") as tf:
+        for p in sorted(src.iterdir()):
+            tf.add(p, arcname=p.name)
+    # 2) encrypt_backup_set과 동일한 openssl 파라미터로 암호화한다
+    #    (패스프레이즈는 argv가 아니라 env로만 전달).
+    archive = tmp_path / "handcrafted.tar.enc"
+    pass_env = "TEST_BACKUP_PASSPHRASE"
+    enc_env = dict(os.environ)
+    enc_env[pass_env] = key
+    proc = subprocess.run(  # noqa: S603
+        [
+            openssl,
+            "enc",
+            "-aes-256-cbc",
+            "-pbkdf2",
+            "-salt",
+            "-pass",
+            f"env:{pass_env}",
+            "-in",
+            str(tar_path),
+            "-out",
+            str(archive),
+        ],
+        env=enc_env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert proc.returncode == 0, proc.stderr[-300:]
+    # 3) main()의 verify 분기는 키를 env=None(os.environ 폴백)으로 해석한다.
+    monkeypatch.setenv("AGENTCENTER_BACKUP_ENCRYPTION_KEY", key)
+    monkeypatch.setattr(sys, "argv", ["backup", "--verify-encrypted", str(archive)])
+    rc = bk.main()
+    out = capsys.readouterr().out
+    assert rc == 2
+    report = json.loads(out)
+    assert report["ok"] is False
+    assert report["error"] == "manifest_invalid"

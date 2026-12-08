@@ -421,8 +421,28 @@ def encrypt_backup_set(
     bdir = Path(backup_dir)
     if not bdir.is_dir():
         raise BackupError("io_error", f"backup dir not found: {bdir}")
-    _, manifest = _load_manifest_for_encrypt(bdir)
-    backup_id = str(manifest.get("backup_id") or bdir.name)
+    # restore.load_manifest가 강제하는 것과 동일한 manifest 검증을 쓴다
+    # (구조 검증 포함). restore가 backup을 top-level import하므로 순환
+    # import를 피해 호출 시점에 로드하고 RestoreError는 BackupError로
+    # 변환한다.
+    from .restore import RestoreError, load_manifest
+
+    try:
+        _, manifest = load_manifest(bdir)
+    except RestoreError as e:
+        raise BackupError(e.reason, f"manifest invalid: {e}") from e
+    raw_id = manifest.get("backup_id")
+    if not raw_id:
+        backup_id = bdir.name
+    elif isinstance(raw_id, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", raw_id):
+        # backup_id는 산출물 파일명이 된다 — 안전한 단일 경로 성분만 허용한다
+        # (create_backup의 bak-<hex16>은 항상 통과).
+        backup_id = raw_id
+    else:
+        raise BackupError(
+            "manifest_invalid",
+            f"manifest 'backup_id' is not a safe filename component: {raw_id!r:.120}",
+        )
     if key is None:
         key, resolved_ref = backup_encryption_key(env)
         key_ref = key_ref or resolved_ref
@@ -509,19 +529,6 @@ def encrypt_backup_set(
         key_ref or "-",
     )
     return meta
-
-
-def _load_manifest_for_encrypt(bdir: Path) -> tuple[Path, dict[str, Any]]:
-    """encrypt_backup_set용 manifest 로드 — restore.load_manifest와 동일
-    계약이지만 순환 import를 피해 로컬에서 최소 파싱한다."""
-    manifests = sorted(bdir.glob("manifest-*.json"))
-    if not manifests:
-        raise BackupError("io_error", f"no manifest-*.json in {bdir}")
-    try:
-        doc = json.loads(manifests[0].read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
-        raise BackupError("io_error", "manifest unreadable") from e
-    return bdir, doc if isinstance(doc, dict) else {}
 
 
 def decrypt_backup_set(
@@ -858,9 +865,13 @@ def main() -> int:
 
     # ---- 암호화 백업 검증 모드 — DB 접속 없이 산출물만 검증 ----
     if args.verify_encrypted:
+        # verify_backup_set은 RestoreError를 던질 수 있다(manifest 구조
+        # 검증) — 동일한 JSON 오류 계약으로 처리한다.
+        from .restore import RestoreError
+
         try:
             report = verify_encrypted_backup(args.verify_encrypted)
-        except BackupError as e:
+        except (BackupError, RestoreError) as e:
             print(json.dumps({"ok": False, "error": e.reason, "message": str(e)}))
             return 2
         print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
