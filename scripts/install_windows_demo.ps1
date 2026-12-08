@@ -61,8 +61,10 @@ $script = Join-Path $install 'windows_demo_collector.mjs'
 $action = New-ScheduledTaskAction -Execute $node -Argument "`"$script`" `"$configPath`""
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $principal
 $taskPrincipal = New-ScheduledTaskPrincipal -UserId $principal -LogonType Interactive -RunLevel Limited
+# 노트북이 배터리일 때도 시작하고, 전원을 뽑아도 중지하지 않는다(기본값은 둘 다 막음).
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger `
-    -Principal $taskPrincipal -Description 'Agent Center Windows demo collector' -Force | Out-Null
+    -Principal $taskPrincipal -Settings $settings -Description 'Agent Center Windows demo collector' -Force | Out-Null
 Start-ScheduledTask -TaskName $taskName
 
 Write-Host "Installed: $install"

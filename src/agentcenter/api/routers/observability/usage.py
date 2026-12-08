@@ -7,7 +7,7 @@ usage_records를 Python에서 집계한다 — estimated_cost가 TEXT
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from decimal import MAX_PREC, Decimal, InvalidOperation, Overflow, localcontext
 from typing import Any
 
@@ -32,6 +32,21 @@ def _token_total(
     if parts:
         return sum(parts)
     return cached_tokens
+
+
+def _server_local_day(created_at: Any, tz: tzinfo | None = None) -> str:
+    """저장된 UTC 시각을 서버 현지 시간대 날짜(YYYY-MM-DD)로 바꾼다.
+
+    저장은 UTC 그대로 두고 일별 경계만 서버 시간대를 따른다(대시보드 표시·계산 기준).
+    시간대 정보가 없는 값은 UTC로 해석하고, 해석할 수 없는 값은 앞 10자를 그대로 쓴다."""
+    text = str(created_at or "")
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text[:10]
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(tz).strftime("%Y-%m-%d")  # tz=None이면 서버 시간대
 
 
 def register(app: FastAPI, ctx: Any) -> None:
@@ -119,7 +134,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 missing_provider += 1
             if r.get("estimated_cost") in (None, ""):
                 missing_cost += 1
-            day = str(r.get("created_at") or "")[:10]
+            day = _server_local_day(r.get("created_at"))
             # 미해석(LEFT JOIN 실패)은 빈 키 — 실제 "unknown" 이름의
             # provider/model과 충돌하지 않도록 구분한다.
             pkey = str(r.get("provider_key") or "")

@@ -293,7 +293,7 @@ def _load_scan_inputs(
         )
     gap_marked = False
     for f in considered:
-        if time.monotonic() - started > max_seconds:
+        if time.monotonic() - started >= max_seconds:
             timed_out = True
             break
         if len(f.content) > _MAX_FILE_SCAN_BYTES:
@@ -419,7 +419,7 @@ def execute_scan(
     # 입력 로드 단계에서 이미 시간 초과면 규칙 실행을 생략한다 —
     # 부분 입력으로 timed_out을 기록하는 것이 추가 스캔보다 안전하다.
     for scanned in [] if timed_out else all_inputs:
-        if time.monotonic() - started > max_seconds:
+        if time.monotonic() - started >= max_seconds:
             timed_out = True
             break
         # 파일 단위로 규칙을 돌려 시간 초과 시 부분 결과를 보존한다.

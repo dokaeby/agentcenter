@@ -133,6 +133,7 @@ def test_parse_frontmatter_no_block():
 def test_parse_skill_dirs_env_default(monkeypatch, tmp_path):
     monkeypatch.delenv(si.SKILL_DIRS_ENV, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.chdir(tmp_path)
     dirs = si.parse_skill_dirs_env()
     assert set(dirs) == {"agents", "claude", "codex", "devin", "project"}

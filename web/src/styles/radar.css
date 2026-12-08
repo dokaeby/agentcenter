@@ -35,8 +35,9 @@
 .usage-legend b { margin-left: auto; font-variant-numeric: tabular-nums; }
 .usage-legend small { color: var(--muted); }
 .usage-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-.usage-table th { text-align: left; color: var(--muted); font-weight: 600; padding: 6px 10px; border-bottom: 1px solid #224252; }
-.usage-table td { padding: 8px 10px; border-bottom: 1px solid rgba(34,66,82,0.5); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.usage-table th { text-align: left; color: var(--on-surface-variant); background: var(--surface-container); font-size: 11px; font-weight: 500; padding: 10px 12px; border-bottom: 1px solid var(--outline-variant); }
+.usage-table td { padding: 10px 12px; border-bottom: 1px solid var(--outline-variant); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.usage-table tbody tr:last-child td { border-bottom: 0; }
 .usage-table pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; max-height: 160px; overflow: auto; }
 .usage-table .num { text-align: right; }
 .usage-pace { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; }

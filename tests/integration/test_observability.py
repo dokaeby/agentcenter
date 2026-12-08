@@ -95,6 +95,94 @@ def _batch(events: list[dict[str, Any]]) -> dict[str, Any]:
 # ---------------- US1: heartbeat + events/batch ----------------
 
 
+def test_linux_cli_observations_do_not_replace_windows_desktops(env):
+    store, app, _ = env
+    org, user = _org_user(store, org_name="OS runtime", role="viewer", sub="os-runtime")
+    oid = str(org["id"])
+    windows = store.create_machine(oid, "Windows", os="windows")
+    linux = store.create_machine(oid, "WSL", os="linux")
+    _connector(store, oid, str(windows["id"]))
+    _connector(store, oid, str(linux["id"]), credential="linux-runtime")
+    token = _session_token(store, str(user["id"]), oid)
+    with TestClient(app) as client:
+        for prefix, credential, names in [
+            ("windows", CONNECTOR_CREDENTIAL,
+             ("codex-desktop", "claude-desktop", "antigravity-desktop")),
+            ("linux", "linux-runtime", ("codex", "claude-code", "antigravity")),
+        ]:
+            events = [_event(f"{prefix}-{i}", session_id=f"{prefix}-s-{i}",
+                             run_id=f"{prefix}-r-{i}", payload={"client_name": name})
+                      for i, name in enumerate(names)]
+            response = client.post("/api/v1/events/batch", json=_batch(events),
+                                   headers={**_auth(credential), "Idempotency-Key": prefix})
+            assert response.status_code == 200
+            assert response.json()["summary"]["accepted"] == 3
+            report = dict.fromkeys(names, "running")
+            if prefix == "linux":
+                report.update(dict.fromkeys(
+                    ("codex-desktop", "claude-desktop", "antigravity-desktop"), "unknown",
+                ))
+            assert client.post("/api/v1/heartbeats", json={"runtime_observations": report},
+                               headers=_auth(credential)).status_code == 200
+        agents = client.get("/api/v1/agents", headers={
+            "Cookie": f"{SESSION_COOKIE}={token}",
+        }).json()["items"]
+        assert len(agents) == 6
+        assert all(a["runtime_state"] == "running" for a in agents)
+
+
+def test_legacy_step_replay_ignores_only_volatile_metadata(env):
+    """구형 단계와 새 단계가 공존해도 원본 보존·진짜 충돌 거부를 유지한다."""
+    store, app, _ = env
+    org, _ = _org_user(store, org_name="Step replay", role="viewer", sub="step-replay")
+    machine = _machine(store, str(org["id"]))
+    connector = _connector(store, str(org["id"]), str(machine["id"]))
+    eid = "step:sess-ext-1:call-1"
+    payload = {
+        "client_name": "codex-desktop", "surface": "desktop-app",
+        "step_key": "call-1", "name": "test_tool", "status": "completed",
+        "kind": "tool", "started_at": "2026-12-08T00:00:00Z",
+        "ended_at": "2026-12-08T00:00:01Z", "duration_ms": 1000,
+        "error": None, "result_summary": "synthetic OK", "attempt": 8,
+        "title": "old title", "response_model": "old-model", "project": "old",
+    }
+    with TestClient(app) as client:
+        def post(item, key):
+            response = client.post(
+                "/api/v1/events/batch", json=_batch([item]),
+                headers={**_auth(), "Idempotency-Key": key},
+            )
+            assert response.status_code == 200
+            return response.json()["results"][0]["status"]
+
+        first = _event(eid, "run_step", payload=payload)
+        assert post(first, "step-first") == "accepted"
+        prior = store.get_event_by_connector_event(str(connector["id"]), eid)
+        stable = {k: v for k, v in payload.items()
+                  if k not in {"title", "response_model", "project"}}
+        stable["attempt"] = None
+        replay = _event(eid, "run_step", payload=stable, source_epoch="after-restart")
+        assert post(replay, "step-replay") == "duplicate"
+        # 구형 수집기가 그대로 남아 순번·모델을 바꿔 보내도 같은 핵심 단계다.
+        assert post(_event(eid, "run_step", payload={
+            **payload, "attempt": 3, "response_model": "new-model",
+        }), "step-old-client") == "duplicate"
+        for index, change in enumerate([
+            {"status": "failed"}, {"result_summary": "changed result"},
+            {"ended_at": "2026-12-08T00:00:02Z"}, {"duration_ms": 2000},
+            {"name": "other_tool"}, {"client_name": "claude-code"},
+            {"surface": "cli"}, {"step_key": "different"},
+            {"extra_unrecognized": True}, {"error": "changed error"},
+        ]):
+            assert post(_event(eid, "run_step", payload={**stable, **change}),
+                        f"step-conflict-{index}") == "conflict"
+        assert post({**replay, "session_id": "other-session"}, "step-session") == "conflict"
+        assert post({**replay, "run_id": "other-run"}, "step-run") == "conflict"
+        assert post(_event(eid, "run_state_changed", payload={"status": "idle"}),
+                    "step-other-type") == "conflict"
+        assert store.get_event_by_connector_event(str(connector["id"]), eid) == prior
+
+
 def test_runtime_observations_are_per_tool_and_expire_independently(env):
     store, app, _ = env
     org, user = _org_user(store, org_name="Runtime", role="viewer", sub="runtime")
@@ -102,7 +190,9 @@ def test_runtime_observations_are_per_tool_and_expire_independently(env):
     machine = _machine(store, oid)
     conn = _connector(store, oid, str(machine["id"]))
     with TestClient(app) as client:
-        for index, name in enumerate(("codex", "codex-desktop", "claude-desktop")):
+        for index, name in enumerate((
+            "codex", "codex-desktop", "claude-desktop", "antigravity", "antigravity-desktop",
+        )):
             response = client.post(
                 "/api/v1/events/batch",
                 json=_batch([_event(
@@ -126,9 +216,23 @@ def test_runtime_observations_are_per_tool_and_expire_independently(env):
         assert client.post("/api/v1/heartbeats", json=report, headers=_auth()).status_code == 200
         agents = {a["client_name"]: a for a in read_agents()}
         assert agents["codex"]["runtime_state"] == "running"
+        report["runtime_observations"].update({
+            "antigravity": "stopped", "antigravity-desktop": "running",
+        })
+        assert client.post("/api/v1/heartbeats", json=report, headers=_auth()).status_code == 200
+        agents = {a["client_name"]: a for a in read_agents()}
+        assert agents["antigravity"]["runtime_state"] == "stopped"
+        assert agents["antigravity-desktop"]["runtime_state"] == "running"
         assert agents["codex-desktop"]["runtime_state"] == "stopped"
         assert agents["claude-desktop"]["runtime_state"] == "unknown"
         assert agents["claude-desktop"]["runtime_observed_at"] is None
+        report["runtime_observations"].update({
+            "claude-code": "stopped", "claude-desktop": "running",
+        })
+        assert client.post("/api/v1/heartbeats", json=report, headers=_auth()).status_code == 200
+        agents = {a["client_name"]: a for a in read_agents()}
+        assert agents["claude-desktop"]["runtime_state"] == "running"
+        assert agents["codex"]["runtime_state"] == "running"
         assert {a["connection_state"] for a in agents.values()} == {"online"}
         # 구형 수집기의 빈 하트비트는 도구 관측의 시각을 갱신하지 않는다.
         store.update_runtime_observations(str(conn["id"]), report["runtime_observations"],
@@ -707,6 +811,37 @@ def test_manual_and_connector_agents_coexist(env) -> None:
         # manual 확인 기록 보존 — evidence/confirmed_at 그대로.
         assert manual["evidence"] == "manual"
         assert manual["confirmed_by"]
+
+
+@pytest.mark.parametrize(("client_name", "surface"), [
+    ("claude-unknown", "unknown"), ("claude-conflict", "conflict"),
+])
+def test_claude_uncertain_origin_survives_db_and_api(env, client_name, surface):
+    store, app, _ = env
+    org, user = _org_user(store, org_name="Origin", role="viewer", sub="origin")
+    oid = str(org["id"])
+    machine = _machine(store, oid)
+    _connector(store, oid, str(machine["id"]))
+    legacy = store.create_agent(oid, machine_id=str(machine["id"]),
+                                client_name="claude-code", surface="claude-code",
+                                provider_family="anthropic", registration_mode="connector")
+    before = dict(legacy)
+    token = _session_token(store, str(user["id"]), oid)
+    with TestClient(app) as c:
+        ev = _event("origin", payload={
+            "status": "running", "client_name": client_name, "surface": surface,
+            "evidence": "claude-origin-conflict" if surface == "conflict" else "claude-local",
+        })
+        r = c.post("/api/v1/events/batch", json=_batch([ev]),
+                   headers={**_auth(), "Idempotency-Key": "origin"})
+        assert r.status_code == 200 and r.json()["summary"]["accepted"] == 1
+        c.cookies.set("agentcenter_session", token)
+        r = c.get("/api/v1/agents")
+        assert r.status_code == 200
+        item = next(a for a in r.json()["items"] if a["client_name"] == client_name)
+        assert item["surface"] == surface
+        assert item["runtime_state"] == "unknown"  # 출처 conflict를 실행 상태로 쓰지 않는다.
+        assert store.get_agent(str(legacy["id"])) == before
 
 
 def test_existing_connector_agent_surface_tracks_explicit_source(env) -> None:

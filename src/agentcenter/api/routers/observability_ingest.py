@@ -149,7 +149,10 @@ def register(app: FastAPI, ctx: Any) -> None:
         if observations is not None and (
             not isinstance(observations, dict)
             or any(
-                key not in {"codex", "codex-desktop"}
+                key not in {
+                    "codex", "codex-desktop", "claude-code", "claude-desktop",
+                    "antigravity", "antigravity-desktop",
+                }
                 or not isinstance(value, str)
                 or value not in {"running", "stopped", "unknown"}
                 for key, value in observations.items()

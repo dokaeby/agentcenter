@@ -25,7 +25,7 @@ function event(overrides: Partial<EventView>): EventView {
 
 describe("stepDetail", () => {
   it("combines the collected status and doing fields", () => {
-    expect(stepDetail({ status: "running", doing: "Bash" })).toBe("실행 중 · Bash");
+    expect(stepDetail({ status: "running", doing: "Bash" })).toBe("작업 중 · Bash");
   });
 
   it("summarizes usage deltas and cost", () => {

@@ -39,6 +39,62 @@ from typing import Any, BinaryIO
 
 logger = logging.getLogger("agentcenter.collector_common")
 
+
+def classify_native_tool_processes(
+    processes: Iterable[Any], *, cli_client: str, desktop_client: str,
+    cli_names: set[str], desktop_names: set[str],
+    desktop_match: Callable[[str], bool], cli_match: Callable[[str], bool],
+    helper_match: Callable[[str], bool] = lambda path: False,
+    complete: bool = True,
+) -> dict[str, str]:
+    """실행 경로·부모 관계로 네이티브 CLI와 앱을 구분한다. argv는 읽지 않는다."""
+    rows = list(processes)
+    by_pid = {p.pid: p for p in rows}
+    result = dict.fromkeys((cli_client, desktop_client), "stopped" if complete else "unknown")
+
+    def path_of(p: Any) -> str:
+        return (p.executable or "").replace("\\", "/").lower()
+
+    def name_of(p: Any) -> str:
+        return p.name.lower().removesuffix(".exe")
+
+    def uncertain(client: str) -> None:
+        if result[client] != "running":
+            result[client] = "unknown"
+
+    for p in rows:
+        path, name = path_of(p), name_of(p)
+        if desktop_match(path):
+            result[desktop_client] = "running"
+            continue
+        known_cli = cli_match(path)
+        if name not in cli_names | desktop_names and not known_cli:
+            continue
+        seen = {p.pid}
+        parent = by_pid.get(p.parent_pid)
+        app_parent = ambiguous_parent = False
+        while parent and parent.pid not in seen:
+            seen.add(parent.pid)
+            parent_path, parent_name = path_of(parent), name_of(parent)
+            app_parent |= desktop_match(parent_path)
+            ambiguous_parent |= parent_name in desktop_names and not parent_path
+            parent = by_pid.get(parent.parent_pid)
+        if parent is not None:
+            ambiguous_parent = True  # 순환 부모 관계는 실행 근거로 사용하지 않는다.
+        if app_parent or helper_match(path):
+            # 경로 접근이 막힌 앱 자식도 부모 앱이 확인되면 독립 CLI로 세지 않는다.
+            continue
+        if name in cli_names or known_cli:
+            if path and not ambiguous_parent and known_cli:
+                result[cli_client] = "running"
+            else:
+                uncertain(cli_client)
+                if name in desktop_names:
+                    uncertain(desktop_client)
+        elif name in desktop_names:
+            uncertain(desktop_client)
+    return result
+
 # ---------------------------------------------------------------------------
 # 상수 — bridge_common.py에서 포팅
 # ---------------------------------------------------------------------------
@@ -690,11 +746,11 @@ class CollectorHTTP:
 
     def post_heartbeat(self) -> bool:
         """POST /api/v1/heartbeats — 성공 여부."""
-        from connector.codex_collector import observe_codex_runtime
+        from connector.source_registry import observe_runtime
 
         try:
             status, _ = self._post_json(
-                "/api/v1/heartbeats", {"runtime_observations": observe_codex_runtime()}
+                "/api/v1/heartbeats", {"runtime_observations": observe_runtime()}
             )
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             logger.warning("heartbeats network error: %s", e)
@@ -993,7 +1049,9 @@ class CollectorEngine:
         local_agent_collector 간에도 동일하며 재전송은 서버가 duplicate로
         흡수한다. 세션 시작 배치가 아직 커밋되지 않았으면(seq==0) 다음 사이클로
         미루고, 전송 실패·개별 거부 시 이번에 할당한 seq를 되돌린다. identity
-        (client_name·surface·evidence)는 ``_record``가 세션 스냅샷 기준으로 채운다."""
+        (client_name·surface·evidence)는 ``_record``가 세션 스냅샷 기준으로 채운다.
+        현재 세션 모델·제목은 단계 payload에서 제외하고, 스캔 순번을 실제
+        재시도로 오인하지 않도록 attempt는 미상(None)으로 전송한다."""
         events: list[dict[str, Any]] = []
         event_ids: list[str] = []
         current: set[str] = set()
@@ -1026,6 +1084,13 @@ class CollectorEngine:
                 env = self.adapter.normalize(rec)
                 env["type"] = "run_step"
                 env["payload"].update(step)
+                # 고정 단계 ID에는 현재 세션의 가변 정보를 넣지 않는다.
+                # 각 스캐너의 attempt는 실제 재시도가 아닌 스캔 창 안의 순번이다.
+                for field_name in (
+                    "title", "response_model", "requested_model", "model_label", "project"
+                ):
+                    env["payload"].pop(field_name, None)
+                env["payload"]["attempt"] = None
                 events.append(env)
                 event_ids.append(eid)
         if not events:

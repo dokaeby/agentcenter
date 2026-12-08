@@ -8,6 +8,7 @@ import os
 import time
 from pathlib import Path
 
+import pytest
 from connector.claude_code_collector import (
     ClaudeCodeCollector,
     _claude_entries,
@@ -16,8 +17,100 @@ from connector.claude_code_collector import (
     _claude_tokens,
     scan_claude,
 )
+from connector.collector_common import SessionTrack, save_state
 
 NOW = time.time()
+
+
+@pytest.mark.parametrize(("origins", "expected"), [
+    ([], ("claude-unknown", "unknown", "claude-local")),
+    ([{"entrypoint": "cli"}], ("claude-code", "claude-cli", "claude-code-cli")),
+    ([{"clientPlatform": "desktop_app"}], ("claude-desktop", "desktop-app", "claude-desktop")),
+    ([{"entrypoint": "cli", "clientPlatform": "desktop_app"}],
+     ("claude-conflict", "conflict", "claude-origin-conflict")),
+    ([{"entrypoint": "claude-desktop"}, {"entrypoint": "sdk-cli"}],
+     ("claude-conflict", "conflict", "claude-origin-conflict")),
+])
+def test_origin_evidence_survives_scan_and_event_adapter(tmp_path, origins, expected):
+    http = FakeHTTP()
+    c, root, _ = _collector(tmp_path, http)
+    _write_jsonl(root, "-repo", "origin", [*origins, _user("task"), _assistant("done")])
+    c.cycle()
+    event = next(e for batch in http.batches for e in batch if e["type"] == "session_started")
+    assert tuple(event["payload"][k] for k in ("client_name", "surface", "evidence")) == expected
+
+
+@pytest.mark.parametrize("stored", [
+    {},
+    {"client_name": "claude-code", "surface": "claude-code", "evidence": "claude-code"},
+    {"client_name": "claude-desktop", "surface": "desktop-app", "evidence": "claude-desktop"},
+    {"client_name": "claude-conflict", "surface": "conflict", "evidence": "claude-origin-conflict"},
+])
+def test_restart_ended_keeps_stored_origin_and_missing_origin_is_unknown(tmp_path, stored):
+    http = FakeHTTP()
+    c, _, _ = _collector(tmp_path, http)
+    c.state.sessions["old"] = SessionTrack(seq=1, **stored)
+    save_state(tmp_path / "state.json", c.state, now=NOW)
+    restored, _, _ = _collector(tmp_path, http)
+    restored.cycle()
+    event = next(e for batch in http.batches for e in batch if e["type"] == "session_ended")
+    expected = stored or {
+        "client_name": "claude-unknown", "surface": "unknown", "evidence": "claude-local",
+    }
+    assert {k: event["payload"][k] for k in expected} == expected
+
+
+@pytest.mark.parametrize(("path", "complete", "expected"), [
+    ("/home/u/.local/share/claude/versions/2.1.339", True, "running"),
+    ("/home/u/.local/bin/claude", True, "running"),
+    (None, True, "unknown"), ("/other/claude", True, "unknown"),
+    ("/home/u/claude-code-sdk/claude", True, "unknown"),
+    ("/home/u/claude-code-sdk/claude", False, "unknown"),
+])
+def test_linux_claude_native_versions_and_uncertainty(path, complete, expected):
+    from connector.process_snapshot import ProcessInfo
+    from connector.scanners.claude import classify_claude_linux_processes
+
+    assert classify_claude_linux_processes(
+        [ProcessInfo(1, 0, "claude", path)], complete=complete,
+    ) == {"claude-code": expected}
+
+
+@pytest.mark.parametrize(("rows", "complete", "expected"), [
+    ([], True, ("stopped", "stopped")),
+    ([], False, ("unknown", "unknown")),
+    ([(1, 0, "claude.exe", "C:/WindowsApps/Claude_1/app/claude.exe"),
+      (2, 1, "claude.exe", "C:/Claude-Data/app/claude-code/claude.exe"),
+      (3, 1, "claude.exe", None)], True, ("stopped", "running")),
+    ([(1, 0, "pwsh.exe", "C:/pwsh.exe"),
+      (2, 1, "claude.exe", "C:/Users/u/.local/bin/claude.exe")],
+     True, ("running", "stopped")),
+    ([(1, 0, "claude.exe", "C:/Users/u/.local/bin/claude.exe")],
+     True, ("running", "stopped")),
+    ([(1, 0, "2.1.335", "C:/Users/u/.local/share/claude/versions/2.1.335")],
+     True, ("running", "stopped")),
+    ([(1, 0, "claude.exe", None)], True, ("unknown", "unknown")),
+    ([(1, 0, "claude.exe", "C:/other/claude.exe")], True, ("unknown", "unknown")),
+    ([(1, 0, "cmd.exe", "C:/cmd.exe"), (2, 1, "claude.exe", "C:/other/claude.exe")],
+     True, ("unknown", "unknown")),
+    ([(1, 0, "claude.exe", "C:/extensions/anthropic.claude-code-1/bin/claude.exe")],
+     True, ("stopped", "stopped")),
+    ([(1, 0, "claude.exe", "C:/WindowsApps/Claude_1/app/claude.exe"),
+      (2, 0, "claude.exe", "C:/Users/u/.local/bin/claude.exe")],
+     True, ("running", "running")),
+    ([(1, 0, "claude.exe", "C:/WindowsApps/Claude_1/app/claude.exe"),
+      (2, 1, "cmd.exe", "C:/cmd.exe"),
+      (3, 2, "claude.exe", "C:/Users/u/.local/bin/claude.exe")],
+     True, ("stopped", "running")),
+    ([(1, 2, "claude.exe", "C:/Users/u/.local/bin/claude.exe"),
+      (2, 1, "cmd.exe", "C:/cmd.exe")], True, ("unknown", "unknown")),
+])
+def test_claude_runtime_separates_app_and_native_cli(rows, complete, expected):
+    from connector.claude_code_collector import classify_claude_processes
+    from connector.codex_collector import CodexProcess
+
+    result = classify_claude_processes((CodexProcess(*row) for row in rows), complete=complete)
+    assert (result["claude-code"], result["claude-desktop"]) == expected
 
 
 def _write_jsonl(
@@ -110,6 +203,41 @@ def _step_events(http_batches: list[list[dict]]) -> list[dict]:
 # ---------------------------------------------------------------------------
 # scan_claude
 # ---------------------------------------------------------------------------
+
+
+def test_custom_title_last_rename_wins_over_first_prompt(tmp_path):
+    root = tmp_path / "projects"
+    _write_jsonl(root, "-repo", "s1", [
+        _user("first prompt"),
+        {"type": "custom-title", "customTitle": "old name", "sessionId": "s1"},
+        _assistant("ok"),
+        {"type": "custom-title", "customTitle": "new name", "sessionId": "s1"},
+    ])
+    assert scan_claude(root, NOW)[0].title == "new name"
+
+
+def test_custom_title_json_has_priority_and_falls_back(tmp_path):
+    root = tmp_path / "projects"
+    _write_jsonl(root, "-repo", "s1", [_user("first prompt"), _assistant("ok")])
+    _write_jsonl(root, "-repo", "s2", [_user("other prompt"), _assistant("ok")])
+    side = root / "-repo" / "s1"
+    side.mkdir()
+    (side / "custom-title.json").write_text(
+        json.dumps({"customTitle": "renamed"}), encoding="utf-8")
+    by_key = {s.session_key: s for s in scan_claude(root, NOW)}
+    assert by_key["s1"].title == "renamed"
+    assert by_key["s2"].title == "other prompt"
+
+
+def test_rename_alone_revives_old_session(tmp_path):
+    root = tmp_path / "projects"
+    _write_jsonl(root, "-repo", "s1", [_user("p")], mtime=NOW - 5000)
+    side = root / "-repo" / "s1"
+    side.mkdir()
+    (side / "custom-title.json").write_text(
+        json.dumps({"customTitle": "renamed"}), encoding="utf-8")
+    states = scan_claude(root, NOW)
+    assert [s.title for s in states] == ["renamed"]
 
 
 def test_scan_basic(tmp_path):
@@ -308,7 +436,7 @@ def test_exit_plan_mode_is_decision(tmp_path):
 
 def test_usage_scan_covers_middle_gap(tmp_path, monkeypatch):
     """head/tail 윈도우 밖 중간 구간의 usage도 합산된다 (회귀)."""
-    import connector.claude_code_collector as m
+    import connector.scanners.claude as m
 
     monkeypatch.setattr(m, "_CLAUDE_HEAD_BYTES", 300)
     monkeypatch.setattr(m, "_CLAUDE_TAIL_BYTES", 300)
@@ -719,7 +847,7 @@ def test_run_step_completed_with_duration(tmp_path):
     assert p["started_at"] == T0
     assert p["ended_at"] == T1
     assert p["duration_ms"] == 1500
-    assert p["attempt"] == 0
+    assert p["attempt"] is None
     assert p["error"] is None
     assert p["result_summary"] == "ok"
 
@@ -769,7 +897,7 @@ def test_run_step_attempt_per_name(tmp_path):
     )
     c.cycle()
     got = [(e["payload"]["name"], e["payload"]["attempt"]) for e in _step_events(http.batches)]
-    assert got == [("Bash", 0), ("Read", 0), ("Bash", 1)]
+    assert got == [("Bash", None), ("Read", None), ("Bash", None)]
 
 
 def test_run_step_event_id_stable_across_scans(tmp_path):

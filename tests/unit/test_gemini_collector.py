@@ -20,6 +20,56 @@ from connector.gemini_collector import (
     scan_gemini_all,
 )
 
+
+@pytest.mark.parametrize(("name", "path", "complete", "expected"), [
+    ("agy", "/home/u/.local/bin/agy", True, "running"),
+    ("agy", None, True, "unknown"),
+    ("agy", "/other/agy", True, "unknown"),
+    ("language_server", "/other/language_server", True, "stopped"),
+    ("language_server", "/other/language_server", False, "unknown"),
+])
+def test_linux_antigravity_native_cli_and_helper(name, path, complete, expected):
+    from connector.process_snapshot import ProcessInfo
+    from connector.scanners.gemini import classify_antigravity_linux_processes
+
+    assert classify_antigravity_linux_processes(
+        [ProcessInfo(1, 0, name, path)], complete=complete,
+    ) == {"antigravity": expected}
+
+
+@pytest.mark.parametrize(("rows", "complete", "expected"), [
+    ([], True, ("stopped", "stopped")),
+    ([], False, ("unknown", "unknown")),
+    ([(1, 0, "Antigravity.exe", "C:/u/AppData/Local/Programs/antigravity/Antigravity.exe"),
+      (2, 1, "Antigravity.exe", None),
+      (3, 1, "language_server.exe",
+       "C:/u/AppData/Local/Programs/antigravity/resources/bin/language_server.exe")],
+     True, ("stopped", "running")),
+    ([(1, 0, "agy.exe", "C:/u/AppData/Local/agy/bin/agy.exe")],
+     True, ("running", "stopped")),
+    ([(1, 0, "cmd.exe", "C:/cmd.exe"),
+      (2, 1, "Antigravity.exe", "C:/u/AppData/Local/Programs/antigravity/Antigravity.exe")],
+     True, ("stopped", "running")),
+    ([(1, 0, "Antigravity.exe", "C:/u/AppData/Local/Programs/antigravity/Antigravity.exe"),
+      (2, 0, "agy.exe", "C:/u/AppData/Local/agy/bin/agy.exe")],
+     True, ("running", "running")),
+    ([(1, 0, "Antigravity.exe", "C:/u/AppData/Local/Programs/antigravity/Antigravity.exe"),
+      (2, 1, "agy.exe", "C:/u/AppData/Local/agy/bin/agy.exe")],
+     True, ("stopped", "running")),
+    ([(1, 0, "agy.exe", None)], True, ("unknown", "stopped")),
+    ([(1, 0, "Antigravity.exe", None)], True, ("stopped", "unknown")),
+    ([(1, 0, "agy.exe", "C:/other/agy.exe")], True, ("unknown", "stopped")),
+    ([(1, 0, "language_server.exe",
+       "C:/u/AppData/Local/Programs/antigravity/resources/bin/language_server.exe")],
+     True, ("stopped", "stopped")),
+])
+def test_antigravity_runtime_separates_app_cli_and_helpers(rows, complete, expected):
+    from connector.codex_collector import CodexProcess
+    from connector.gemini_collector import classify_antigravity_processes
+
+    result = classify_antigravity_processes((CodexProcess(*row) for row in rows), complete=complete)
+    assert (result["antigravity"], result["antigravity-desktop"]) == expected
+
 NOW = time.time()
 
 
@@ -492,7 +542,7 @@ def test_run_step_completed(tmp_path):
     assert p["started_at"] == "2026-11-19T14:03:29.000Z"
     assert p["ended_at"] == "2026-11-19T14:03:29.500Z"
     assert p["duration_ms"] == 500
-    assert p["attempt"] == 0
+    assert p["attempt"] is None
     assert p["error"] is None
     assert p["result_summary"] is None  # 결과 본문은 암호문 — 비운다
 
@@ -521,8 +571,8 @@ def test_run_step_failed_and_attempts(tmp_path):
     c.cycle()
     steps = _steps(http)
     assert [(s["payload"]["name"], s["payload"]["attempt"]) for s in steps] == [
-        ("run_command", 0),
-        ("run_command", 1),
+        ("run_command", None),
+        ("run_command", None),
     ]
     assert steps[0]["payload"]["status"] == "completed"
     assert steps[1]["payload"]["status"] == "failed"

@@ -19,7 +19,7 @@ def _make_skill(root: Path, name: str = "demo") -> Path:
     d = root / name
     d.mkdir(parents=True, exist_ok=True)
     (d / "SKILL.md").write_text("---\ndescription: 데모\n---\n# hi\n", encoding="utf-8")
-    (d / "notes.txt").write_text("hello\n", encoding="utf-8")
+    (d / "notes.txt").write_bytes(b"hello\n")
     return d
 
 

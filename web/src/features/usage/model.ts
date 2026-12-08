@@ -26,7 +26,7 @@ export function fmtCost(costs: Record<string, string>): string {
 }
 
 export function dayLabel(iso: string): string {
-  return iso.slice(5); // MM-DD
+  return iso.slice(5).replace("-", "/"); // MM/DD
 }
 
 /** 총 토큰 = 입력 + 출력. cached_tokens는 input_tokens의 부분집합(수집기가

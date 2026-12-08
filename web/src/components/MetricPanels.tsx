@@ -3,15 +3,25 @@ import { Donut, LineChart } from "./charts";
 import { useApi } from "../api/hooks";
 import { usageApi, type UsageSummary } from "../features/usage/api";
 import { hudApi, type HudTokensResponse } from "../features/usage/hud/api";
-import { PROVIDER_COLORS } from "../features/usage/model";
+import { Icon } from "./icons";
 
 const USAGE_POLL = 60000;
 
-function EmptyMetric() {
-  return <p className="empty metric-empty">{t("mp.empty")}</p>;
+const DASH_CHART_COLORS = [
+  "#8AEBFF", "#9DCFDA", "#34D399", "#FFB957", "#FFB4AB", "#A0AEB1",
+];
+
+function EmptyMetric({ sub }: { sub?: string }) {
+  return (
+    <div className="metric-empty-box">
+      <Icon name="dollar" size={22} />
+      <p>{t("mp.empty")}</p>
+      {sub && <small>{sub}</small>}
+    </div>
+  );
 }
 
-const dayLabel = (iso: string) => iso.slice(5); // YYYY-MM-DD → MM-DD
+const dayLabel = (iso: string) => iso.slice(5).replace("-", "/"); // YYYY-MM-DD → MM/DD
 
 /** usage summary의 daily 버킷은 total_tokens를 내려주지 않는다 —
  *  서버 _group_out과 동일하게 수집된 토큰 필드만 합산(null은 0이 아니라 미수집). */
@@ -33,20 +43,30 @@ export function ThroughputPanel() {
     return total == null ? null : total / 1_000_000;
   });
   const max = Math.max(1, ...daily.map((d) => d.records), ...tokenM.map((v) => v ?? 0));
-  return <section className="panel metric-panel">
+  return <article className="panel metric-panel">
     <header className="panel-head"><h2>{t("mp.throughput")}</h2>
       <div className="chart-legend">
-        <span><i style={{ background: "#007bff" }} />{t("mp.legendReqDay")}</span>
-        <span><i style={{ background: "#00dcf6" }} />{t("mp.legendTokDay")}</span>
+        <span><i style={{ background: "#8AEBFF" }} />{t("mp.legendReqDay")}</span>
+        <span><i style={{ background: "#34D399" }} />{t("mp.legendTokDay")}</span>
       </div>
     </header>
-    {hasData ? <LineChart labels={daily.map((d) => dayLabel(d.date))} max={max} height={147}
+    {hasData ? <LineChart labels={daily.map((d) => dayLabel(d.date))} max={max} width={420} height={158}
       formatY={(value) => Math.round(value).toLocaleString()}
       series={[
-        { name: t("mp.legendReqDay"), color: "#007dff", values: daily.map((d) => d.records) },
-        { name: t("mp.legendTokDay"), color: "#00d9ed", values: tokenM },
+        {
+          name: t("mp.legendReqDay"),
+          color: "#8AEBFF",
+          values: daily.map((d) => d.records),
+          formatPoint: (v) => t("common.countItems", { n: Math.round(v).toLocaleString() }),
+        },
+        {
+          name: t("mp.legendTokDay"),
+          color: "#34D399",
+          values: tokenM,
+          formatPoint: (v) => `${v.toFixed(2)}M (${Math.round(v * 1_000_000).toLocaleString()})`,
+        },
       ]} /> : <EmptyMetric />}
-  </section>;
+  </article>;
 }
 
 const MODEL_TOP = 5;
@@ -61,20 +81,23 @@ export function ModelPanel() {
   const restRecords = byModel.slice(MODEL_TOP).reduce((acc, m) => acc + m.records, 0);
   const shareOf = (records: number) => (totalRecords > 0 ? (records / totalRecords) * 100 : 0);
   const segments = [
-    ...top.map((m, i) => ({ name: m.key, pct: shareOf(m.records), color: PROVIDER_COLORS[i % PROVIDER_COLORS.length] })),
-    ...(restRecords > 0 ? [{ name: t("common.other"), pct: shareOf(restRecords), color: PROVIDER_COLORS[MODEL_TOP % PROVIDER_COLORS.length] }] : []),
+    ...top.map((m, i) => ({ name: m.key, pct: shareOf(m.records), color: DASH_CHART_COLORS[i % DASH_CHART_COLORS.length] })),
+    ...(restRecords > 0 ? [{ name: t("common.other"), pct: shareOf(restRecords), color: DASH_CHART_COLORS[MODEL_TOP % DASH_CHART_COLORS.length] }] : []),
   ];
   const legend = [
-    ...top.map((m, i) => ({ key: m.key, name: m.key, pct: shareOf(m.records), color: PROVIDER_COLORS[i % PROVIDER_COLORS.length], count: m.records })),
-    ...(restRecords > 0 ? [{ key: "__other__", name: t("common.other"), pct: shareOf(restRecords), color: PROVIDER_COLORS[MODEL_TOP % PROVIDER_COLORS.length], count: restRecords }] : []),
+    ...top.map((m, i) => ({ key: m.key, name: m.key, pct: shareOf(m.records), color: DASH_CHART_COLORS[i % DASH_CHART_COLORS.length], count: m.records })),
+    ...(restRecords > 0 ? [{ key: "__other__", name: t("common.other"), pct: shareOf(restRecords), color: DASH_CHART_COLORS[MODEL_TOP % DASH_CHART_COLORS.length], count: restRecords }] : []),
   ];
-  return <section className="panel metric-panel">
-    <header className="panel-head"><h2>{t("mp.modelShare")} <small>{t("mp.modelShareSub")}</small></h2></header>
-    {hasData ? <div className="model-body"><Donut segments={segments} size={136} thickness={21}
-      centerTop={totalRecords.toLocaleString()} centerBottom={t("mp.totalRequests")} />
-      <ul>{legend.map((m) => <li key={m.key}><i style={{ background: m.color }} /><span title={m.name}>{m.name} ({m.pct.toFixed(1)}%)</span><span>{m.count.toLocaleString()}</span></li>)}</ul>
+  return <article className="panel metric-panel">
+    <header className="panel-head">
+      <h2>{t("mp.modelShare")} <small>{t("mp.modelShareSub")}</small></h2>
+      {hasData && <small style={{ color: "var(--primary)" }}>{t("common.totalCount", { n: totalRecords.toLocaleString() })}</small>}
+    </header>
+    {hasData ? <div className="model-body"><Donut segments={segments} size={112} thickness={18}
+      centerTop={totalRecords.toLocaleString()} centerBottom="" />
+      <ul>{legend.map((m) => <li key={m.key}><i style={{ background: m.color }} /><span title={m.name}>{m.name}</span><span style={{ color: m.color }}>{m.pct.toFixed(1)}% ({m.count.toLocaleString()})</span></li>)}</ul>
     </div> : <EmptyMetric />}
-  </section>;
+  </article>;
 }
 
 export function CostPanel() {
@@ -91,12 +114,16 @@ export function CostPanel() {
   const days = [...byDay.keys()].sort();
   const values = days.map((d) => byDay.get(d) ?? 0);
   const hasData = pricedDays > 0;
+  const totalUsd = values.reduce((acc, v) => acc + v, 0);
   const max = Math.max(0.01, ...values) * 1.15;
-  return <section className="panel metric-panel">
-    <header className="panel-head"><h2>{t("mp.costTrend")} <small>(USD)</small></h2></header>
-    {hasData ? <LineChart labels={days.map(dayLabel)} max={max} height={147}
+  return <article className="panel metric-panel">
+    <header className="panel-head">
+      <h2>{t("mp.costTrend")} <small>(USD)</small></h2>
+      <small>${hasData ? totalUsd.toFixed(2) : "0.00"}</small>
+    </header>
+    {hasData ? <LineChart labels={days.map(dayLabel)} max={max} width={420} height={158}
       formatY={(value) => `$${value >= 100 ? Math.round(value) : value.toFixed(value >= 10 ? 1 : 2)}`}
-      series={[{ name: "USD", color: "#a34fea", values }]}
-    /> : <EmptyMetric />}
-  </section>;
+      series={[{ name: "USD", color: "#8AEBFF", values }]}
+    /> : <EmptyMetric sub={t("mp.costEmptySub")} />}
+  </article>;
 }

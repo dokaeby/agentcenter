@@ -21,6 +21,7 @@ import os
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,21 @@ from connector.collector_common import (
 logger = logging.getLogger("agentcenter.source_registry")
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+COLLECTOR_LOG_MAX_BYTES = 5 * 1024 * 1024
+COLLECTOR_LOG_BACKUP_COUNT = 3
+
+
+def rotating_log_handler(path: str | Path) -> RotatingFileHandler:
+    """Windows 수집기 로그: 고정 파일에 덧붙이고 크기 초과 시 3세대 보관."""
+    log_path = Path(path)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    return RotatingFileHandler(
+        log_path,
+        maxBytes=COLLECTOR_LOG_MAX_BYTES,
+        backupCount=COLLECTOR_LOG_BACKUP_COUNT,
+        encoding="utf-8",
+    )
 
 
 @dataclass(frozen=True)
@@ -68,6 +84,9 @@ class ToolSpec:
     allowed_client_names: frozenset[str] = frozenset()
     session_cls: type = SessionSnapshot
     main_defaults: Callable[[], MainDefaults] | None = field(default=None)
+    runtime_clients: tuple[str, ...] = ()
+    runtime_classifier_ref: str = ""
+    runtime_linux_classifier_ref: str = ""
 
     @property
     def event_prefix(self) -> str:
@@ -83,16 +102,11 @@ def _codex_main_defaults() -> MainDefaults:
     """Windows Codex 데모 설치의 기본값(로그 파일·env 파일·상태 위치)."""
     if os.name != "nt":
         return MainDefaults()
-    from datetime import datetime
-
     log_dir = REPO_ROOT / "logs" / "local-demo"
     log_dir.mkdir(parents=True, exist_ok=True)
     return MainDefaults(
         log_handlers=[
-            logging.FileHandler(
-                log_dir / f"windows_codex_collector_{datetime.now():%Y%m%d}.log",
-                encoding="utf-8",
-            )
+            rotating_log_handler(log_dir / "windows_codex_collector.log")
         ],
         env_file=str(REPO_ROOT / "data" / "local-demo" / "secrets" / "windows_codex.env"),
         state_path=REPO_ROOT / "data" / "local-demo" / "windows-codex" / "state.json",
@@ -105,17 +119,22 @@ TOOL_SPECS: dict[str, ToolSpec] = {
         ToolSpec(
             name="claude",
             class_name="ClaudeCodeCollector",
-            client_name="claude-code",
+            client_name="claude-unknown",
             provider_family="anthropic",
-            surface="claude-code",
-            evidence="claude-code",
-            scanner_ref="connector.claude_code_collector:scan_claude",
+            surface="unknown",
+            evidence="claude-local",
+            scanner_ref="connector.scanners.claude:scan_claude",
             env_dir="CLAUDE_PROJECTS_DIR",
             default_dir=lambda: Path.home() / ".claude" / "projects",
             env_prefix="CLAUDE",
             connector_env="AGENTCENTER_CLAUDE_CONNECTOR_ENV",
             default_state=lambda: Path.home() / ".agentcenter-claude-collector" / "state.json",
-            allowed_client_names=frozenset({"claude-code", "claude-desktop", "claude-unknown"}),
+            allowed_client_names=frozenset({
+                "claude-code", "claude-desktop", "claude-unknown", "claude-conflict",
+            }),
+            runtime_clients=("claude-code", "claude-desktop"),
+            runtime_classifier_ref="connector.scanners.claude:classify_claude_processes",
+            runtime_linux_classifier_ref="connector.scanners.claude:classify_claude_linux_processes",
         ),
         ToolSpec(
             name="codex",
@@ -124,7 +143,7 @@ TOOL_SPECS: dict[str, ToolSpec] = {
             provider_family="openai",
             surface="codex-cli",
             evidence="codex-cli",
-            scanner_ref="connector.codex_collector:scan_codex",
+            scanner_ref="connector.scanners.codex:scan_codex",
             env_dir="CODEX_SESSIONS_DIR",
             default_dir=lambda: Path.home() / ".codex" / "sessions",
             env_prefix="CODEX",
@@ -132,6 +151,9 @@ TOOL_SPECS: dict[str, ToolSpec] = {
             default_state=lambda: Path.home() / ".agentcenter-codex-collector" / "state.json",
             allowed_client_names=frozenset({"codex", "codex-desktop", "codex-unknown"}),
             main_defaults=_codex_main_defaults,
+            runtime_clients=("codex", "codex-desktop"),
+            runtime_classifier_ref="connector.scanners.codex:classify_codex_processes",
+            runtime_linux_classifier_ref="connector.scanners.codex:classify_codex_linux_processes",
         ),
         ToolSpec(
             name="gemini",
@@ -140,13 +162,16 @@ TOOL_SPECS: dict[str, ToolSpec] = {
             provider_family="google",
             surface="antigravity-cli",
             evidence="antigravity-cli",
-            scanner_ref="connector.gemini_collector:scan_gemini_all",
+            scanner_ref="connector.scanners.gemini:scan_gemini_all",
             env_dir="GEMINI_CONVERSATIONS_DIR",
             default_dir=lambda: Path.home() / ".gemini" / "antigravity-cli" / "conversations",
             env_prefix="GEMINI",
             connector_env="AGENTCENTER_GEMINI_CONNECTOR_ENV",
             default_state=lambda: Path.home() / ".agentcenter-gemini-collector" / "state.json",
             allowed_client_names=frozenset({"antigravity", "antigravity-desktop"}),
+            runtime_clients=("antigravity", "antigravity-desktop"),
+            runtime_classifier_ref="connector.scanners.gemini:classify_antigravity_processes",
+            runtime_linux_classifier_ref="connector.scanners.gemini:classify_antigravity_linux_processes",
         ),
         ToolSpec(
             name="devin",
@@ -171,6 +196,39 @@ TOOL_SPECS: dict[str, ToolSpec] = {
 # ---------------------------------------------------------------------------
 # 생성 — 어댑터 · 수집기 클래스
 # ---------------------------------------------------------------------------
+
+def observe_runtime() -> dict[str, str]:
+    """OS별 프로세스 목록을 한 번 읽고 도구 표의 판별기로 나눠 관측한다."""
+    specs = [spec for spec in TOOL_SPECS.values() if spec.runtime_classifier_ref]
+    result = {client: "unknown" for spec in specs for client in spec.runtime_clients}
+    if sys.platform not in {"win32", "linux"}:
+        return result
+    from connector import process_snapshot
+
+    try:
+        if sys.platform == "win32":
+            processes = process_snapshot.read_windows_processes()
+            complete = True
+        else:
+            processes, complete = process_snapshot.read_linux_processes()
+    except OSError:
+        return result
+    for spec in specs:
+        ref = (spec.runtime_classifier_ref if sys.platform == "win32"
+               else spec.runtime_linux_classifier_ref)
+        if not ref:
+            continue
+        module, _, func = ref.partition(":")
+        try:
+            states = getattr(importlib.import_module(module), func)(processes, complete=complete)
+            for client in spec.runtime_clients:
+                value = states.get(client)
+                if value in {"running", "stopped", "unknown"}:
+                    result[client] = value
+        except (OSError, ImportError, AttributeError, TypeError, ValueError):
+            logger.warning("runtime classification unavailable: %s", spec.name)
+    return result
+
 
 _adapter_cache: dict[str, type] = {}
 _collector_cache: dict[str, type] = {}

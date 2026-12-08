@@ -35,6 +35,8 @@ export interface Run {
   client_name: string | null;
   agent_id: string | null;
   machine_id?: string | null;
+  requested_model?: string | null;
+  response_model?: string | null;
   status: string;
   created_at: string;
   updated_at: string;

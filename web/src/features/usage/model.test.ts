@@ -71,11 +71,11 @@ describe("fmtCost", () => {
 });
 
 describe("dayLabel", () => {
-  it("returns MM-DD slice of ISO date", () => {
-    expect(dayLabel("2025-01-15")).toBe("01-15");
-    expect(dayLabel("2025-12-31")).toBe("12-31");
+  it("returns MM/DD slice of ISO date", () => {
+    expect(dayLabel("2025-01-15")).toBe("01/15");
+    expect(dayLabel("2025-12-31")).toBe("12/31");
     // date-only 문자열 전제 — 타임스탬프가 붙으면 slice 결과가 길어진다
-    expect(dayLabel("2025-12-31T00:00:00Z")).toBe("12-31T00:00:00Z");
+    expect(dayLabel("2025-12-31T00:00:00Z")).toBe("12/31T00:00:00Z");
   });
 });
 
@@ -123,7 +123,7 @@ describe("dailyChart", () => {
       { ...bucket({ input_tokens: 10, output_tokens: null }), date: "2025-01-03" },
     ];
     const chart = dailyChart(daily);
-    expect(chart.labels).toEqual(["01-01", "01-02", "01-03"]);
+    expect(chart.labels).toEqual(["01/01", "01/02", "01/03"]);
     expect(chart.inputSeries).toEqual([100, null, 10]);
     expect(chart.outputSeries).toEqual([50, 200, null]);
     expect(chart.maxTokens).toBe(200);
@@ -164,7 +164,7 @@ describe("stackSeries", () => {
       [provider("claude"), provider("gpt")],
       daily,
     );
-    expect(labels).toEqual(["01-01", "01-02"]);
+    expect(labels).toEqual(["01/01", "01/02"]);
     expect(series).toHaveLength(3); // claude, gpt, 기타
     expect(series[0]).toMatchObject({
       name: "CLAUDE",

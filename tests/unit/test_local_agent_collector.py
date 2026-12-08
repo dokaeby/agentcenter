@@ -215,7 +215,7 @@ def test_cycle_usage_reported_only_for_usage_source(tmp_path):
     c.cycle()
     usage = [e for e in _all_events(http) if e["type"] == "usage_reported"]
     assert usage, "claude usage_reported must be emitted"
-    assert {e["payload"]["client_name"] for e in usage} == {"claude-code"}
+    assert {e["payload"]["client_name"] for e in usage} == {"claude-unknown"}
 
 
 def test_cycle_suppresses_turn_usage_and_cached_tokens_for_unlisted_source(tmp_path):
@@ -250,7 +250,7 @@ def test_cycle_suppresses_turn_usage_and_cached_tokens_for_unlisted_source(tmp_p
     events = _all_events(http)
     usage = [e for e in events if e["type"] == "usage_reported"]
     assert len(usage) == 1
-    assert usage[0]["payload"]["client_name"] == "claude-code"
+    assert usage[0]["payload"]["client_name"] == "claude-unknown"
     assert not any(e["run_id"] == "turn-1" and e["type"] == "usage_reported" for e in events)
     # 턴 토큰은 억제하되 턴 상태(run_state_changed)는 정상 emit되어야 한다.
     assert any(
@@ -268,6 +268,8 @@ def test_cycle_keeps_scanner_classification_for_desktop_session(tmp_path):
         return [
             _snap("d1", client_name="claude-desktop", surface="desktop-app",
                   evidence="claude-desktop"),
+                _snap("conflict", client_name="claude-conflict", surface="conflict",
+                      evidence="claude-origin-conflict"),
             _snap("c1"),
         ]
 
@@ -277,8 +279,10 @@ def test_cycle_keeps_scanner_classification_for_desktop_session(tmp_path):
     by_sid = {e["session_id"]: e for e in _all_events(http) if e["type"] == "session_started"}
     assert by_sid["d1"]["payload"]["client_name"] == "claude-desktop"
     assert by_sid["d1"]["payload"]["surface"] == "desktop-app"
+    assert by_sid["conflict"]["payload"]["client_name"] == "claude-conflict"
+    assert by_sid["conflict"]["payload"]["surface"] == "conflict"
     # 분류가 없는 세션은 소스 기본 identity를 쓴다
-    assert by_sid["c1"]["payload"]["client_name"] == "claude-code"
+    assert by_sid["c1"]["payload"]["client_name"] == "claude-unknown"
 
 
 def test_gemini_desktop_session_keeps_desktop_identity(tmp_path):
@@ -676,9 +680,9 @@ def test_cycle_first_emit_identity(tmp_path):
     sess = next(
         e for e in events if e["session_id"] == "uuid-1" and e["type"] == "run_state_changed"
     )
-    assert sess["payload"]["client_name"] == "claude-code"
+    assert sess["payload"]["client_name"] == "claude-unknown"
     assert sess["payload"]["provider_family"] == "anthropic"
-    assert sess["payload"]["surface"] == "claude-code"
+    assert sess["payload"]["surface"] == "unknown"
     assert sess["payload"]["status"] == "running"
     # 이벤트 id는 local- 접두사 — 전용 커넥터 이벤트와 dedupe 키가 다르다
     assert sess["id"].startswith("local-")
@@ -703,7 +707,7 @@ def test_cycle_per_tool_identities(tmp_path):
     c.cycle()
     events = _all_events(http)
     by_sid = {e["session_id"]: e for e in events if e["type"] == "session_started"}
-    assert by_sid["a"]["payload"]["client_name"] == "claude-code"
+    assert by_sid["a"]["payload"]["client_name"] == "claude-unknown"
     assert by_sid["b"]["payload"]["client_name"] == "devin"
     assert by_sid["b"]["payload"]["provider_family"] == "cognition"
 
@@ -762,7 +766,7 @@ def test_cycle_session_ended(tmp_path):
     ended = [e for e in _all_events(http) if e["type"] == "session_ended"]
     assert ended and ended[0]["session_id"] == "s1"
     # ended 이벤트도 원래 도구 identity를 유지한다
-    assert ended[0]["payload"]["client_name"] == "claude-code"
+    assert ended[0]["payload"]["client_name"] == "claude-unknown"
 
 
 def test_cycle_no_usage_reported(tmp_path):

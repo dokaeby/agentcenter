@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -128,10 +129,17 @@ def test_search_assets_matches_completed_analysis_summary(store: Store) -> None:
     assert {r["id"] for r in rows} == {str(asset["id"])}
 
 
-def test_asset_extras_recommendation_fields(store: Store) -> None:
+def test_asset_extras_recommendation_fields(store: Store, monkeypatch) -> None:
     asset = _mk_asset(store, name="demo-skill", license_="Apache-2.0")
-    v1 = _mk_version(store, asset, hash_="h-old", ref="v0.9")
-    v2 = _mk_version(store, asset, hash_="h-new", ref="v1.0")
+    # 실제 시계의 해상도와 무관하게 두 버전의 생성 순서를 정한다.
+    first = datetime(2026, 12, 8, tzinfo=UTC)
+    with monkeypatch.context() as clock:
+        clock.setattr("agentcenter.store.catalog_domain.assets._now", lambda: first)
+        v1 = _mk_version(store, asset, hash_="h-old", ref="v0.9")
+        clock.setattr(
+            "agentcenter.store.catalog_domain.assets._now", lambda: first + timedelta(seconds=1)
+        )
+        v2 = _mk_version(store, asset, hash_="h-new", ref="v1.0")
     latest = store.latest_asset_versions([str(asset["id"])])[str(asset["id"])]
     assert latest["id"] == str(v2["id"])
 

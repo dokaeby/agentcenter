@@ -51,6 +51,7 @@ def test_resolve_skills_dir_ignores_action_key(tmp_path, monkeypatch):
 def test_resolve_skills_dir_default_and_dotdot(tmp_path, monkeypatch):
     monkeypatch.delenv("AGENTCENTER_SKILLS_DIR", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     resolved = sa.resolve_skills_dir({"skills_dir": "/etc/evil"})
     assert resolved == (tmp_path / ".agents" / "skills").resolve()
     # '..' 세그먼트는 env 경로에서도 여전히 거부

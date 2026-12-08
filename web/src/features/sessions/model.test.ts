@@ -1,6 +1,19 @@
 import { describe, expect, it } from "vitest";
+import type { EventView, RunView } from "../../api/types";
 import type { SessionView } from "./api";
-import { SESSION_STATUS_LABELS, agentLabel, currentSession, sessionLabel, sessionPillClass } from "./model";
+import {
+  SESSION_STATUS_LABELS,
+  agentLabel,
+  cleanSessionTitle,
+  currentSession,
+  fmtSessionTime,
+  latestModelBySession,
+  latestTitleBySession,
+  sessionLabel,
+  sessionPillClass,
+  sessionTitleParts,
+  summarizeSessions,
+} from "./model";
 
 function session(overrides: Partial<SessionView>): SessionView {
   return {
@@ -35,10 +48,12 @@ describe("sessionPillClass", () => {
   });
 
   it("delegates other statuses to runPillClass", () => {
-    expect(sessionPillClass("active")).toBe("start"); // unknown → start
+    expect(sessionPillClass("active")).toBe("start");
     expect(sessionPillClass("running")).toBe("running");
-    expect(sessionPillClass("waiting_input")).toBe("waiting");
+    expect(sessionPillClass("waiting_input")).toBe("start");
+    expect(sessionPillClass("waiting_approval")).toBe("waiting");
     expect(sessionPillClass("completed")).toBe("end");
+    expect(sessionPillClass("unknown")).toBe("end");
     expect(sessionPillClass("failed")).toBe("planning");
     expect(sessionPillClass("queued")).toBe("start");
     expect(sessionPillClass("something-else")).toBe("start");
@@ -58,6 +73,10 @@ describe("sessionLabel", () => {
 });
 
 describe("agentLabel", () => {
+  it("distinguishes missing origin from conflicting origin", () => {
+    expect(agentLabel(session({ client_name: "claude-conflict" }))).toContain("conflict");
+    expect(agentLabel(session({ client_name: "claude-unknown" }))).toContain("unknown");
+  });
   it("prefers display_name over client_name", () => {
     const s = session({ display_name: "Worker A", client_name: "claude-code" });
     expect(agentLabel(s)).toBe("Worker A");
@@ -96,5 +115,95 @@ describe("currentSession", () => {
   it("does not match a different session id", () => {
     const selected = session({ id: "sess-3" });
     expect(currentSession([fresh, other], selected)).toBe(selected);
+  });
+});
+
+describe("fmtSessionTime", () => {
+  it("returns dash for null, empty, or invalid timestamps", () => {
+    expect(fmtSessionTime(null)).toBe("–");
+    expect(fmtSessionTime("")).toBe("–");
+    expect(fmtSessionTime("not-a-date")).toBe("–");
+  });
+
+  it("formats valid timestamps as YYYY. MM. DD HH:mm without seconds or timezone", () => {
+    const formatted = fmtSessionTime("2026-12-08T06:47:59Z");
+    expect(formatted).toMatch(/^\d{4}\. \d{2}\. \d{2} \d{2}:\d{2}$/);
+  });
+});
+
+describe("sessionTitleParts & summarizeSessions & latestModelBySession", () => {
+  it("extracts project title and short session id", () => {
+    expect(
+      sessionTitleParts(session({ id: "internal-12345", external_session_id: "claude:321c40e7-abcd", project_id: "agentcenter" })),
+    ).toEqual({ title: "agentcenter", shortId: "321c40e7" });
+    expect(
+      sessionTitleParts(session({ id: "abcdef123456", external_session_id: null, project_id: null })),
+    ).toEqual({ title: "abcdef123456", shortId: "abcdef12" });
+  });
+
+  it("summarizes total, active, ended, and run counts", () => {
+    const items = [
+      session({ id: "s1", status: "active", run_count: 3 }),
+      session({ id: "s2", status: "ended", run_count: 5 }),
+      session({ id: "s3", status: "active", run_count: null }),
+    ];
+    expect(summarizeSessions(items)).toEqual({ total: 3, active: 2, ended: 1, runs: 8 });
+  });
+
+  it("maps latest model per internal and external session id", () => {
+    const runs = [
+      {
+        id: "r1",
+        session_id: "s1",
+        session_external_id: "ext-1",
+        response_model: "claude-sonnet-5-5",
+        requested_model: null,
+      },
+      {
+        id: "r2",
+        session_id: "s1",
+        session_external_id: "ext-1",
+        response_model: "older-model",
+        requested_model: null,
+      },
+    ] as RunView[];
+    const map = latestModelBySession(runs);
+    expect(map.get("s1")).toBe("claude-sonnet-5-5");
+    expect(map.get("ext-1")).toBe("claude-sonnet-5-5");
+  });
+
+  it("filters polluted system titles and maps clean session titles", () => {
+    expect(cleanSessionTitle("# AGENTS.md instructions <INSTRUCTIONS>")).toBeNull();
+    expect(cleanSessionTitle("<environment_context>cwd</environment_context>")).toBeNull();
+    expect(cleanSessionTitle("The following is the Codex prompt")).toBeNull();
+    expect(cleanSessionTitle("DESKTOP-PSRU51G")).toBeNull();
+    expect(cleanSessionTitle("Windows demo host", "Windows demo host")).toBeNull();
+    expect(cleanSessionTitle("Connector 코드 검증 및 기획 검토")).toBe("Connector 코드 검증 및 기획 검토");
+
+    const events = [
+      {
+        id: "e1",
+        resolved_session_id: "s-codex",
+        session_id: "01a25410",
+        payload: { title: "# AGENTS.md instructions <INSTRUCTIONS>" },
+      },
+      {
+        id: "e2",
+        resolved_session_id: "s-agy",
+        session_id: "gemini:6fb6f62b",
+        payload: { title: "Connector 코드 검증 및 기획 검토" },
+      },
+    ] as unknown as EventView[];
+    const titleMap = latestTitleBySession(events);
+    expect(titleMap.has("s-codex")).toBe(false);
+    expect(titleMap.get("s-agy")).toBe("Connector 코드 검증 및 기획 검토");
+    expect(titleMap.get("6fb6f62b")).toBe("Connector 코드 검증 및 기획 검토");
+
+    expect(
+      sessionTitleParts(
+        session({ id: "s-agy", external_session_id: "6fb6f62b-0b63", project_id: "agentcenter" }),
+        titleMap.get("s-agy"),
+      ),
+    ).toEqual({ title: "Connector 코드 검증 및 기획 검토", shortId: "6fb6f62b · agentcenter" });
   });
 });

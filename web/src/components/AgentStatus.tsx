@@ -81,8 +81,11 @@ export default function AgentStatus({ agents }: { agents: Agent[] }) {
       const host = agent.client_name === "local-agent";
       const surface = agent.surface === "cli" || agent.surface?.endsWith("-cli") ? "CLI"
         : ["desktop", "desktop-app", "app"].includes(agent.surface ?? "") ? t("agent.desktop")
+        : agent.surface === "conflict" ? t("agent.originConflict")
         : t("agent.surfaceUnknown");
       const name = host ? t("agent.hostCollector")
+        : agent.client_name === "claude-conflict" ? `Claude · ${t("agent.originConflict")}`
+        : agent.client_name === "claude-unknown" ? `Claude · ${t("agent.originUnknown")}`
         : agent.client_name.startsWith("codex") ? `Codex · ${surface}`
         : agent.display_name || agent.client_name;
       const model = host ? t("agent.noModel")

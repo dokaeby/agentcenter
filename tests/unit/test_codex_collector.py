@@ -24,6 +24,22 @@ from connector.codex_collector import (
 from connector.collector_common import ENDED_SECONDS, acquire_instance_lock
 
 NOW = time.time()
+
+
+@pytest.mark.parametrize(("paths", "complete", "expected"), [
+    ([], True, "stopped"), ([], False, "unknown"),
+    (["/home/u/.codex/packages/standalone/releases/v/bin/codex"], True, "running"),
+    (["/home/u/.codex/packages/app-server-daemon/releases/v/bin/codex"], True, "stopped"),
+    (["/home/u/.codex/packages/app-server-daemon/releases/v/bin/codex"], False, "unknown"),
+    (["/home/u/node_modules/@openai/codex/vendor/linux/codex/codex"], True, "running"),
+    ([None], True, "unknown"), (["/unknown/codex"], True, "unknown"),
+])
+def test_linux_codex_distinguishes_standalone_and_daemon(paths, complete, expected):
+    from connector.process_snapshot import ProcessInfo
+    from connector.scanners.codex import classify_codex_linux_processes
+
+    rows = [ProcessInfo(index + 1, 0, "codex", path) for index, path in enumerate(paths)]
+    assert classify_codex_linux_processes(rows, complete=complete) == {"codex": expected}
 UUID = "01a21b74-f68a-7b92-9397-b8d9049829b2"
 
 
@@ -66,7 +82,7 @@ def test_codex_runtime_incomplete_scan_does_not_claim_stopped():
 
 
 def test_codex_runtime_scan_failure_is_unknown(monkeypatch):
-    import connector.codex_collector as mod
+    import connector.scanners.codex as mod
 
     monkeypatch.setattr(mod.sys, "platform", "win32")
 
@@ -78,7 +94,7 @@ def test_codex_runtime_scan_failure_is_unknown(monkeypatch):
 
 
 def test_codex_runtime_unsupported_platform_is_unknown(monkeypatch):
-    import connector.codex_collector as mod
+    import connector.scanners.codex as mod
 
     monkeypatch.setattr(mod.sys, "platform", "linux")
     assert set(mod.observe_codex_runtime().values()) == {"unknown"}
@@ -646,7 +662,7 @@ def test_run_step_completed(tmp_path):
     assert p["started_at"] == "2026-11-27T05:23:00.000Z"
     assert p["ended_at"] == "2026-11-27T05:23:01.500Z"
     assert p["duration_ms"] == 1500
-    assert p["attempt"] == 0
+    assert p["attempt"] is None
     assert p["error"] is None
     assert p["result_summary"] == "ok"
 
@@ -687,8 +703,8 @@ def test_run_step_same_name_attempts(tmp_path):
     c.cycle()
     steps = _steps(http)
     assert [(s["payload"]["name"], s["payload"]["attempt"]) for s in steps] == [
-        ("shell", 0),
-        ("shell", 1),
+        ("shell", None),
+        ("shell", None),
     ]
 
 
@@ -763,6 +779,35 @@ def _collector(tmp_path, http, *, heartbeat_seconds=3600.0, now=None):
 
 def _types(events):
     return [e["type"] for e in events]
+
+
+def test_step_payload_stable_after_restart_window_and_model_change(tmp_path):
+    from connector.codex_collector import _codex_steps
+    from connector.collector_common import SessionSnapshot, SessionTrack
+
+    def emit(ids, model, title, state_path):
+        http = FakeHTTP()
+        collector = CodexCollector(
+            base_url="http://unused", token="unused", data_dir=tmp_path,
+            state_path=state_path, http=http,
+        )
+        calls = [{
+            "name": "tool", "call_id": key, "started": "2026-12-08T00:00:00Z",
+            "ended": "2026-12-08T00:00:01Z", "output": {"output": "synthetic OK"},
+        } for key in ids]
+        state = SessionSnapshot(session_key="s1", title=title, model=model,
+                                requested_model=model, project=title)
+        state.steps = _codex_steps(calls)[0]
+        collector._step_states = [state]
+        collector.state.sessions["s1"] = SessionTrack(seq=1)
+        collector._emit_steps()
+        return {event["id"]: event["payload"] for event in _steps(http)}
+
+    before = emit(["call-a", "call-b"], "model-a", "before", tmp_path / "before.json")
+    after = emit(["call-b", "call-c"], "model-b", "after", tmp_path / "after.json")
+    assert before["step:s1:call-b"] == after["step:s1:call-b"]
+    assert before["step:s1:call-b"]["attempt"] is None
+    assert "response_model" not in after["step:s1:call-b"]
 
 
 def _steps(http):
@@ -1071,7 +1116,7 @@ def test_cycle_multiple_sessions_isolated(tmp_path):
 @pytest.mark.skipif(shutil.which("zstd") is None, reason="zstd binary required")
 def test_zstd_edges_size_cap_returns_partial(tmp_path, monkeypatch):
     """압축 해제 총량이 상한을 넘으면 프로세스를 kill하고 부분 head/tail 반환."""
-    monkeypatch.setattr("connector.codex_collector._ZSTD_MAX_DECOMPRESSED_BYTES", 4096)
+    monkeypatch.setattr("connector.scanners.codex._ZSTD_MAX_DECOMPRESSED_BYTES", 4096)
     src = tmp_path / "big.jsonl"
     # ~40KB 비압축 — 상한(4KB)을 확실히 초과
     src.write_bytes(b'{"type":"x","pad":"' + b"y" * 900 + b'"}\n' * 40)
@@ -1091,7 +1136,7 @@ def test_zstd_edges_size_cap_returns_partial(tmp_path, monkeypatch):
 @pytest.mark.skipif(shutil.which("zstd") is None, reason="zstd binary required")
 def test_zst_rollout_scanned_with_cap(tmp_path, monkeypatch):
     """상한 초과 zst도 세션을 놓치지 않고 스캔된다 (부분 head/tail)."""
-    monkeypatch.setattr("connector.codex_collector._ZSTD_MAX_DECOMPRESSED_BYTES", 4096)
+    monkeypatch.setattr("connector.scanners.codex._ZSTD_MAX_DECOMPRESSED_BYTES", 4096)
     root = tmp_path / "sessions"
     src = tmp_path / "roll.jsonl"
     lines = [_meta(), _msg("user", "zst task")]
@@ -1131,7 +1176,7 @@ def _make_catalog_db(tmp_path: Path, rows: list[tuple]) -> None:
 
 def test_scan_does_not_open_jsonl_older_than_stale_cutoff(tmp_path, monkeypatch):
     """24h보다 오래된 .jsonl은 파일을 열지 않는다 — 매 폴링 전수 재읽기 방지(CV-05)."""
-    import connector.codex_collector as cc
+    import connector.scanners.codex as cc
 
     root = tmp_path / "sessions"
     _write_rollout(
@@ -1167,7 +1212,7 @@ def test_scan_still_reads_desktop_rollout_with_65_minute_mtime_lag(tmp_path):
 
 def test_catalog_join_reads_rollout_older_than_stale_cutoff(tmp_path):
     """상한은 본 스캔에만 적용 — catalog 조인(check_alive=False)은 오래된 rollout도 읽는다."""
-    import connector.codex_collector as cc
+    import connector.scanners.codex as cc
 
     root = tmp_path / "sessions"
     _write_rollout(

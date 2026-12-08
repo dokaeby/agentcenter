@@ -56,13 +56,15 @@ export function modelOf(run: RunView, fallback = "–"): string {
   return run.response_model || run.requested_model || fallback;
 }
 
-/** run 상태 → 기존 pill 톤. terminal은 end(보라), 실패만 planning으로 구분한다. */
+/** run 상태 → 통일된 pill 톤.
+ *  작업 중=초록(running), 승인 대기=노랑(waiting), 실패=빨강(planning),
+ *  완료·취소·미확인=회색(end), 대기(queued/idle/waiting_input)=청록(start). */
 export function runPillClass(status: string): string {
   if (status === "running") return "running";
-  if (status === "waiting_input" || status === "waiting_approval") return "waiting";
-  if (status === "completed" || status === "cancelled") return "end";
+  if (status === "waiting_approval") return "waiting";
+  if (status === "completed" || status === "cancelled" || status === "unknown") return "end";
   if (status === "failed") return "planning";
-  return "start"; // queued / idle / unknown
+  return "start"; // queued / idle / waiting_input
 }
 
 export const RUN_STATUSES = [
