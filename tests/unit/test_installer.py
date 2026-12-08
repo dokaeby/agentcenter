@@ -56,6 +56,7 @@ def test_windows_and_linux_scripts() -> None:
     assert "acik_" not in win_body
     assert "348f4e9c873439f0606287cef565f731166d869a87c0ed7f6f66ca5c39721c2d" in win_body
     assert "SecurityProtocol" in win_body
+    assert "chcp 65001" in win_body
     assert '"%SYS%\\curl.exe"' in win_body
     assert '"%SYS%\\certutil.exe" -hashfile' in win_body
     assert "set \"PART=%EXE%.part\"" in win_body and "move /Y" in win_body

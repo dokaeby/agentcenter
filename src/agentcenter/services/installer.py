@@ -138,6 +138,7 @@ def _windows_script(base: str, asset: str, sha256: str) -> str:
         'if defined HASH set "HASH=%HASH: =%"\n'
     )
     body = f"""@echo off
+chcp 65001 >nul
 setlocal
 rem AgentCenter collector - double-click to enroll and register startup.
 set "BASE={base}"
