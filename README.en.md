@@ -33,7 +33,7 @@ The current design and verification status live in [`docs/v1.0.4/`](docs/v1.0.4/
 | Usage | Token and cost totals per LLM model, usage share, 30-day summary, provider account state |
 | Audit and operations | Access, auth, and admin audit logs; backup and restore; release and recovery epochs |
 | Multi-tenancy | Organization isolation, roles ordered `viewer < approver < operator`, idempotency-key based writes |
-| Collector install | One-click installer in the web UI, device-code approval, SHA-256 verification, launchd/systemd/Task Scheduler registration |
+| Collector install | One-click installer in the web UI (operator-only, embedded org install key), SHA-256 verification, launchd/systemd/Task Scheduler registration. Manual enrollment uses device-code approval |
 
 ## Architecture
 
