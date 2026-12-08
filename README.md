@@ -81,12 +81,14 @@ uv run uvicorn agentcenter.api.app:app --host 0.0.0.0 --port 8000
 
 ## 수집기 설치
 
-웹 헤더의 설치 버튼을 누르거나 설치 API를 직접 호출한다. 스크립트에는 비밀값이 없고,
-실행 후 운영자가 `#device?code=XXXX-XXXX` 화면에서 승인하면 조직에 결합된다.
+웹 헤더의 설치 버튼을 누르거나 설치 API를 직접 호출한다(operator 권한 필요).
+스크립트에는 조직 install key(TTL 1년)가 1회 포함되며, 실행하면 조직에 바로
+결합된다 — 키는 스크립트 외부로 유출되지 않게 관리한다.
 
 ```bash
 curl -fsS -X POST http://localhost:8000/api/v1/collector/installer \
   -H 'content-type: application/json' \
+  -H "authorization: Bearer $AGENTCENTER_API_KEY" \
   -d '{"os":"macos"}' -o install-agentcenter-collector.command
 ```
 

@@ -255,8 +255,6 @@ def create_app(
                     # 디바이스 코드 등록 — 코드 자체가 인증 수단
                     "/api/v1/collector/device/start",
                     "/api/v1/collector/device/token",
-                    # 설치 스크립트 — 비밀값이 없고 등록은 디바이스 승인으로
-                    "/api/v1/collector/installer",
                 )
             )
         ):

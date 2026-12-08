@@ -79,12 +79,13 @@ uv run uvicorn agentcenter.api.app:app --host 0.0.0.0 --port 8000
 
 ## 安装采集器
 
-点击网页顶部的安装按钮，或直接调用安装 API。脚本不包含任何密钥。脚本执行后，运维人员在
-`#device?code=XXXX-XXXX` 页面审批，将机器绑定到组织。
+点击网页顶部的安装按钮，或直接调用安装 API（需要 operator 权限）。脚本内嵌组织
+install key（有效期 1 年），运行后机器会立即绑定到组织——请妥善保管该脚本。
 
 ```bash
 curl -fsS -X POST http://localhost:8000/api/v1/collector/installer \
   -H 'content-type: application/json' \
+  -H "authorization: Bearer $AGENTCENTER_API_KEY" \
   -d '{"os":"macos"}' -o install-agentcenter-collector.command
 ```
 

@@ -84,6 +84,7 @@ export const ko: Record<string, string> = {
   "header.account": "계정",
   "header.install": "설치",
   "header.installHint": "Mac·Windows·Linux 로컬 수집기 다운로드 — 플랫폼 자동 감지",
+  "header.installOperatorOnly": "설치 스크립트 발급은 operator 권한이 필요합니다",
   "header.installTitle": "로컬 수집기 설치",
   "header.installBody": "이 수집기는 관제센터를 위해 로컬 컴퓨터에서 실행 중인 AI 에이전트의 동작 상태·세션 정보·시스템 상태를 주기적으로 수집해 관제센터 서버로 전송합니다. 수집되는 정보와 전송 주기는 서버 설정에 따릅니다.",
   "header.installDetected": "감지된 플랫폼: {os}",

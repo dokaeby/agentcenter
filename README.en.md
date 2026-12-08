@@ -81,13 +81,14 @@ uv run uvicorn agentcenter.api.app:app --host 0.0.0.0 --port 8000
 
 ## Install the collector
 
-Use the install button in the web header or call the installer API directly. The script
-contains no secrets. After it runs, an operator approves the machine at
-`#device?code=XXXX-XXXX` to bind it to an organization.
+Use the install button in the web header or call the installer API directly (operator
+role required). The script embeds a dedicated org install key (1-year TTL); running it
+enrolls the machine into the organization immediately — keep the script private.
 
 ```bash
 curl -fsS -X POST http://localhost:8000/api/v1/collector/installer \
   -H 'content-type: application/json' \
+  -H "authorization: Bearer $AGENTCENTER_API_KEY" \
   -d '{"os":"macos"}' -o install-agentcenter-collector.command
 ```
 

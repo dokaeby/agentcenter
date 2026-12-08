@@ -126,7 +126,17 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
     }
   };
   const health = useApi<{ status: string }>("/api/v1/health", live ? 10000 : false);
-  const account = useApi<{ user: { display_name: string; email: string } }>("/api/v1/me", false);
+  const account = useApi<{
+    user: { display_name: string; email: string };
+    current_org_id: string;
+    organizations: { id: string; role: string }[];
+  }>("/api/v1/me", false);
+  // 설치 스크립트는 조직 install key를 내장하므로 로그인+operator만 발급 가능.
+  // /api/v1/me는 세션 전용 — 비로그인·API 키 컨텍스트에서는 버튼을 숨긴다.
+  const installRole = account.data?.organizations.find(
+    (o) => o.id === account.data?.current_org_id
+  )?.role;
+  const canInstall = installRole === "operator";
   const online = !health.error && health.data?.status === "ok";
   const healthLabel = online
     ? t("header.online")
@@ -136,14 +146,17 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
 
   return <header className="topbar">
     <a className="brand" href="#"><LogoMark /><span>AgentCenter</span></a>
-    <button
-      className="header-chip install-btn"
-      type="button"
-      title={t("header.installHint")}
-      onClick={() => setInstallOpen(true)}
-    >
-      <Icon name="download" size={15} />{t("header.install")}
-    </button>
+    {account.data && (
+      <button
+        className="header-chip install-btn"
+        type="button"
+        title={canInstall ? t("header.installHint") : t("header.installOperatorOnly")}
+        disabled={!canInstall}
+        onClick={() => setInstallOpen(true)}
+      >
+        <Icon name="download" size={15} />{t("header.install")}
+      </button>
+    )}
     <div className="office">{section}</div>
     <div className="topbar-right">
       {machines.length > 1 && onMachine && (

@@ -19,6 +19,7 @@ Idempotency-Key를 요구하지 않고, 응답 원문을 idempotency_records에
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -122,15 +123,19 @@ def register(app: FastAPI, ctx: Any) -> None:
         ttl_days, bad_field = _optional_int(payload.get("ttl_days"), "ttl_days")
         if bad_field is not None:
             return ctx.err(
-                422, "validation_failed",
-                f"{bad_field} must be an integer or null", request,
+                422,
+                "validation_failed",
+                f"{bad_field} must be an integer or null",
+                request,
                 details={"field": bad_field},
             )
         max_uses, bad_field = _optional_int(payload.get("max_uses"), "max_uses")
         if bad_field is not None:
             return ctx.err(
-                422, "validation_failed",
-                f"{bad_field} must be an integer or null", request,
+                422,
+                "validation_failed",
+                f"{bad_field} must be an integer or null",
+                request,
                 details={"field": bad_field},
             )
         try:
@@ -145,7 +150,10 @@ def register(app: FastAPI, ctx: Any) -> None:
         except ValueError as exc:
             field = "ttl_days" if "ttl_days" in str(exc) else "max_uses"
             return ctx.err(
-                422, "validation_failed", str(exc), request,
+                422,
+                "validation_failed",
+                str(exc),
+                request,
                 details={"field": field},
             )
         ctx._audit(
@@ -206,12 +214,22 @@ def register(app: FastAPI, ctx: Any) -> None:
 
     @app.post("/api/v1/collector/installer")
     async def collector_installer(request: Request) -> Any:
-        """원클릭 설치 스크립트 — 설치 키 없이 디바이스 코드 승인으로 등록.
+        """원클릭 설치 스크립트 — 조직 install key(TTL 1년)를 내장해 발급.
 
-        body: {os: "macos"|"windows"|"linux", arch?: "x64"|"arm"}.
-        인증이 필요 없다 — 스크립트에는 서버 URL·에셋만 있고 비밀값이 없으며,
-        실제 조직 결합은 사용자가 브라우저에서 디바이스 코드를 승인할 때
-        일어난다(/api/v1/collector/device/verify)."""
+        operator+(session/api_key) 전용. 매 다운로드마다 전용 install key를
+        새로 발급해 스크립트에 1회 포함한다 — 스크립트 유출 시 해당 키만
+        폐기하면 된다(조직의 다른 install key와 분리). body:
+        {os: "macos"|"windows"|"linux", arch?: "x64"|"arm"}."""
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="operator")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        # 다운로드마다 1년짜리 키가 생기므로 조직 단위로 발급 빈도를 제한한다.
+        if ctx._rate_hit("collector_installer", f"org:{scope.org_id}", 3600.0, 30):
+            return ctx.err(
+                429, "too_many_attempts", "installer download rate limit exceeded", request
+            )
         body = await request.body()
         payload, err = _parse_json_object(request, body, ctx)
         if err is not None:
@@ -221,24 +239,57 @@ def register(app: FastAPI, ctx: Any) -> None:
         arch = str(payload.get("arch") or "").strip().lower()
         if os_name not in {"macos", "windows", "linux"}:
             return ctx.err(
-                422, "validation_failed", "os must be macos, windows, or linux", request,
+                422,
+                "validation_failed",
+                "os must be macos, windows, or linux",
+                request,
                 details={"field": "os"},
             )
         if arch not in {"", "x64", "arm"}:
             return ctx.err(
-                422, "validation_failed", "arch must be x64 or arm", request,
+                422,
+                "validation_failed",
+                "arch must be x64 or arm",
+                request,
                 details={"field": "arch"},
             )
         settings = request.app.state.settings
-        base_url = (
-            str(getattr(settings, "public_base_url", "") or "")
-            or str(request.base_url).rstrip("/")
-        )
+        base_url = str(getattr(settings, "public_base_url", "") or "") or str(
+            request.base_url
+        ).rstrip("/")
         try:
             base_url = validate_base_url(base_url)
-            filename, media_type, script = build_installer(os_name, base_url, arch)
         except ValueError as exc:
             return ctx.err(422, "validation_failed", str(exc), request)
+        # 입력 검증이 끝난 뒤에만 키를 발급한다 — 스크립트 빌드가 실패하면
+        # 발급한 키를 즉시 폐기해 고아 키가 남지 않게 한다.
+        # label에 발급 시각·플랫폼을 넣어 유출 키를 특정할 수 있게 한다 —
+        # 목록 API의 label/created_at으로 어떤 스크립트의 키인지 식별 가능.
+        stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M")
+        install_key, key_row = issue_install_key(
+            store,
+            scope.org_id,
+            label=f"installer-{os_name}-{arch or 'any'}-{stamp}",
+            created_by=principal_id(scope),
+            ttl_days=365,
+        )
+        try:
+            filename, media_type, script = build_installer(os_name, base_url, arch, install_key)
+        except ValueError as exc:
+            revoke_install_key(store, scope.org_id, str(key_row.get("id")))
+            return ctx.err(422, "validation_failed", str(exc), request)
+        ctx._audit(
+            request,
+            "install_key_created",
+            organization_id=scope.org_id,
+            actor_type=scope.kind,
+            actor_id=principal_id(scope),
+            details={
+                "install_key_id": key_row.get("id"),
+                "source": "collector_installer",
+                "ttl_days": 365,
+            },
+        )
         return Response(
             content=script,
             media_type=media_type,
@@ -290,9 +341,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             # 정상 등록(NAT 뒤 대량 설치)은 카운트되지 않아야 한다.
             ip = request.client.host if request.client else "-"
             if ctx._rate_hit("connector_enroll", f"ip:{ip}", 60.0, 30):
-                return ctx.err(
-                    429, "too_many_attempts", "rate limit exceeded", request
-                )
+                return ctx.err(429, "too_many_attempts", "rate limit exceeded", request)
             return ctx.err(
                 401,
                 "invalid_enrollment",
