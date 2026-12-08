@@ -878,3 +878,73 @@ def test_backup_cli_verify_encrypted_reports_restore_error(tmp_path, monkeypatch
     report = json.loads(out)
     assert report["ok"] is False
     assert report["error"] == "manifest_invalid"
+
+
+def test_verify_backup_script_reports_non_utf8_manifest_as_json(tmp_path) -> None:
+    """비-UTF-8 manifest도 load_manifest가 RestoreError로 정규화해야 한다(F1) —
+    스크립트의 JSON 계약이 성립해야 한다."""
+    script = Path(__file__).resolve().parents[2] / "scripts" / "verify_backup.py"
+    bad = tmp_path / "badset-utf8"
+    bad.mkdir()
+    (bad / "manifest-x.json").write_bytes(b"\xff\xfe\x00not-utf8")
+    proc = subprocess.run(  # noqa: S603
+        [sys.executable, str(script), str(bad)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert proc.returncode == 2, proc.stderr
+    report = json.loads(proc.stdout)
+    assert report["ok"] is False
+    assert report["error"] == "manifest_invalid"
+
+
+def test_verify_backup_script_reports_secret_file_error_as_json(tmp_path) -> None:
+    """apply_contract_env()의 필수 *_FILE 읽기 실패는 JSON 오류 리포트 + exit 2
+    (F2a) — traceback 크래시가 아니어야 한다."""
+    script = Path(__file__).resolve().parents[2] / "scripts" / "verify_backup.py"
+    proc = subprocess.run(  # noqa: S603
+        [sys.executable, str(script), str(tmp_path / "unused-set")],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        # 상속 env에 논리 이름이 이미 설정되면 파일 참조가 건너뛰어질 수
+        # 있어 최소 env로 실패를 강제한다.
+        env={
+            "PATH": os.environ.get("PATH", ""),
+            "SESSION_SIGNING_KEY_FILE": str(tmp_path / "missing.key"),
+        },
+    )
+    assert proc.returncode == 2, proc.stderr
+    report = json.loads(proc.stdout)
+    assert report["ok"] is False
+    assert report["error"] == "secret_file_error"
+
+
+def test_verify_backup_script_reports_db_error_as_json(env) -> None:
+    """Store(dsn) 접속 실패는 JSON 오류 리포트 + exit 2(F2b) — traceback
+    크래시가 아니어야 한다."""
+    store, settings, tmp_path = env
+    org = store.create_organization("OrgDbErr")
+    _add_artifact(store, settings, str(org["id"]), b"dberr-blob")
+    dest = tmp_path / "backupDbErr"
+    bk.create_backup(store, settings, dest)
+    script = Path(__file__).resolve().parents[2] / "scripts" / "verify_backup.py"
+    # localhost port 1은 즉시 connection refused가 난다.
+    proc = subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            str(script),
+            str(dest),
+            "--dsn",
+            "postgresql://u:p@127.0.0.1:1/db",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={"PATH": os.environ.get("PATH", "")},
+    )
+    assert proc.returncode == 2, proc.stderr
+    report = json.loads(proc.stdout)
+    assert report["ok"] is False
+    assert report["error"] == "db_error"

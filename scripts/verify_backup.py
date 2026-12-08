@@ -30,7 +30,7 @@ from agentcenter.ops.restore import (
     verify_backup_set,
     verify_db_refs,
 )
-from agentcenter.ops.secrets import apply_contract_env
+from agentcenter.ops.secrets import SecretFileError, apply_contract_env
 
 
 def main() -> int:
@@ -39,7 +39,11 @@ def main() -> int:
     parser.add_argument("--dsn", default="", help="target (restored) DB DSN")
     args = parser.parse_args()
 
-    apply_contract_env()
+    try:
+        apply_contract_env()
+    except SecretFileError as e:
+        print(json.dumps({"ok": False, "error": "secret_file_error", "message": str(e)}))
+        return 2
     try:
         set_check = verify_backup_set(args.backup_dir)
         _, manifest = load_manifest(args.backup_dir)
@@ -54,9 +58,15 @@ def main() -> int:
         print(json.dumps({"backup_set": set_check, "db_refs": "skipped_no_dsn"}))
         return 0 if set_check["ok"] else 2
 
+    import psycopg
+
     from agentcenter.store.db import Store
 
-    store = Store(dsn)
+    try:
+        store = Store(dsn)
+    except (OSError, psycopg.Error) as e:
+        print(json.dumps({"ok": False, "error": "db_error", "message": str(e)}))
+        return 2
     try:
         refs = verify_db_refs(store, manifest)
     finally:

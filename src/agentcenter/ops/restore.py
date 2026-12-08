@@ -88,7 +88,7 @@ def load_manifest(backup_dir: str | os.PathLike[str]) -> tuple[Path, dict[str, A
         raise RestoreError("manifest_invalid", f"multiple manifests in {bdir}")
     try:
         doc = json.loads(manifests[0].read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
         raise RestoreError("manifest_invalid", f"manifest unreadable: {type(e).__name__}") from e
     if not isinstance(doc, dict) or doc.get("v") != 1:
         raise RestoreError("manifest_invalid", "manifest schema version unsupported")
