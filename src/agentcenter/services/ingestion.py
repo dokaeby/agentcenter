@@ -323,6 +323,36 @@ def _resolve_run(
         raise
 
 
+def _same_legacy_step(prior: dict[str, Any], item: dict[str, Any]) -> bool:
+    """고정 단계의 가변 부가정보만 달라진 재전송을 구형 기록과 호환한다.
+
+    단계의 상태·결과·시각·출처 및 알 수 없는 필드 차이는 계속 conflict다.
+    원래 행과 해시는 보존하며 다른 이벤트 유형에는 이 예외를 적용하지 않는다.
+    """
+    if prior.get("type") != "run_step" or item.get("type") != "run_step":
+        return False
+    if any(str(prior.get(k) or "") != str(item.get(k) or "")
+           for k in ("session_id", "run_id")):
+        return False
+    try:
+        old = prior.get("payload")
+        new = item.get("payload")
+        old = json.loads(old) if isinstance(old, str) else old
+        new = json.loads(new) if isinstance(new, str) else new
+    except (ValueError, TypeError):
+        return False
+    if not isinstance(old, dict) or not isinstance(new, dict):
+        return False
+    if str(item.get("id") or "") != (
+        f"step:{item.get('session_id')}:{new.get('step_key')}"[:256]
+    ):
+        return False
+    volatile = {"attempt", "title", "response_model", "requested_model", "model_label", "project"}
+    return {k: v for k, v in old.items() if k not in volatile} == {
+        k: v for k, v in new.items() if k not in volatile
+    }
+
+
 def _prior_event_result(
     store: Any,
     *,
@@ -331,11 +361,12 @@ def _prior_event_result(
     event_id: str,
     payload_hash: str,
     prior: dict[str, Any],
+    item: dict[str, Any],
 ) -> dict[str, Any]:
     """기존 (connector_id,event_id) 행 기준 duplicate/conflict 판정.
 
     사전 조회와 INSERT 경합으로 늦게 발견된 승자 행에도 동일하게 적용한다."""
-    if prior.get("payload_hash") == payload_hash:
+    if prior.get("payload_hash") == payload_hash or _same_legacy_step(prior, item):
         return {
             "event_id": event_id,
             "status": "duplicate",
@@ -396,6 +427,7 @@ def process_event(
             event_id=event_id,
             payload_hash=payload_hash,
             prior=prior,
+            item=item,
         )
 
     received_at = _now().isoformat()
@@ -446,10 +478,17 @@ def process_event(
         resolved_session_id = session_row["id"]
         # 세션이 먼저 생성돼 project_id가 비어 있으면 이후 이벤트의
         # 유효한 주장을 채운다 — 최초 바인딩만 유지(덮어쓰지 않음).
-        if project_id and not str(session_row.get("project_id") or ""):
+        # title은 사용자가 이름을 바꾸면 최신 유효 값으로 갱신한다.
+        raw_title = payload.get("title")
+        session_title = raw_title.strip() if isinstance(raw_title, str) else ""
+        need_project = bool(project_id and not str(session_row.get("project_id") or ""))
+        need_title = bool(session_title and session_title != str(session_row.get("title") or ""))
+        if need_project or need_title:
             session_row = (
                 store.touch_agent_session(
-                    session_row["id"], project_id=project_id
+                    session_row["id"],
+                    project_id=project_id if need_project else None,
+                    title=session_title if need_title else None,
                 )
                 or session_row
             )
@@ -514,6 +553,7 @@ def process_event(
             event_id=event_id,
             payload_hash=payload_hash,
             prior=winner,
+            item=item,
         )
 
     # 투영 — 해석된 run이 있을 때만. 미해석 이벤트는 이력으로만 남는다.

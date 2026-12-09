@@ -8,7 +8,7 @@
 .machine-filter select { background: transparent; border: 0; color: inherit; font: inherit; max-width: 140px; }
 .machine-filter select:focus { outline: 1px solid var(--cyan); border-radius: 4px; }
 .fleet-strip { display: flex; gap: 10px; overflow-x: auto; padding: 10px 14px; scrollbar-width: thin; }
-.fleet-card { flex: 0 0 180px; display: grid; gap: 6px; padding: 10px 12px; border: 1px solid #1d4256; border-radius: 10px; background: rgba(255,255,255,0.02); font-size: 12px; }
+.fleet-card { flex: 0 0 180px; display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--outline-variant); border-radius: 10px; background: var(--surface-container); font-size: 12px; }
 .fleet-card-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .fleet-card-head strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .fleet-card-meta { display: flex; align-items: center; gap: 8px; }

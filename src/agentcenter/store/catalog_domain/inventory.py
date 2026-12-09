@@ -6,9 +6,10 @@ inventory_snapshots / installed_assets / inventory 조회 보조 섹션."""
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
-from ..util import _iso, _now
+from ..util import _dt, _iso, _now
 from ._common import _json_list, _json_obj, _new_id
 
 
@@ -28,9 +29,27 @@ class CatalogInventoryStoreMixin:
         entries: Any = None,
     ) -> dict[str, Any]:
         """불변 스냅샷 생성 — received_at은 서버 수신 시각(UTC ISO)."""
-        now = _iso(_now())
         sid = _new_id()
-        with self.tx() as c:
+        with self.tx(immediate=True) as c:
+            # 존재하지 않는 machine ID도 허용하는 저장 계약이므로 부모 행
+            # 대신 조직/머신별 트랜잭션 잠금을 사용한다(PG).
+            if self._pg:
+                c.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))",
+                    (f"inventory:{organization_id}", machine_id),
+                )
+            previous = c.execute(
+                "SELECT received_at FROM inventory_snapshots"
+                " WHERE organization_id=? AND machine_id=?"
+                " ORDER BY received_at DESC, id DESC LIMIT 1",
+                (organization_id, machine_id),
+            ).fetchone()
+            now_dt = _now()
+            if previous is not None:
+                previous_dt = _dt(previous["received_at"])
+                if previous_dt is not None and now_dt <= previous_dt:
+                    now_dt = previous_dt + timedelta(microseconds=1)
+            now = _iso(now_dt)
             c.execute(
                 "INSERT INTO inventory_snapshots(id,organization_id,machine_id,"
                 "client_id,project_id,scope,configuration_hash,observed_at,"

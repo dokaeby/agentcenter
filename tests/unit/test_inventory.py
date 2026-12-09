@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -164,8 +165,14 @@ def test_snapshot_version_mapping_explicit_and_hash(store: Store) -> None:
     assert asset is not None
 
 
-def test_current_inventory_items_latest_snapshot_only(store: Store) -> None:
+def test_current_inventory_items_latest_snapshot_only(store: Store, monkeypatch) -> None:
+    from agentcenter.store.catalog_domain import inventory
+
     _asset, version = _mk_asset_version(store)
+    monkeypatch.setattr(inventory, "_now", lambda: datetime(2026, 12, 9, tzinfo=UTC))
+    # 각 스냅샷 뒤 설치 항목도 ID를 하나 소비한다.
+    ids = iter(["f" * 32, "e" * 32, "0" * 32, "1" * 32])
+    monkeypatch.setattr(inventory, "_new_id", lambda: next(ids))
     # 오래된 스냅샷 → 최신 스냅샷 순으로 2건. 최신만 노출돼야 한다.
     ingest_snapshot(
         store,

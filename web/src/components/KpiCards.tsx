@@ -1,6 +1,4 @@
-import type { ComponentProps } from "react";
 import { t } from "../i18n";
-import { Icon } from "./icons";
 import { useApi } from "../api/hooks";
 import type { SuccessStats } from "../api/metrics";
 import { usageApi, type UsageSummary } from "../features/usage/api";
@@ -15,13 +13,13 @@ interface Props {
   successCoverage?: SuccessStats | null;
 }
 
-const cards: { labelKey: string; icon: ComponentProps<typeof Icon>["name"]; tone: string }[] = [
-  { labelKey: "kpi.activeAgents", icon: "layers", tone: "cyan" },
-  { labelKey: "kpi.activeSessions", icon: "play", tone: "blue" },
-  { labelKey: "kpi.llmRequests1d", icon: "message", tone: "blue" },
-  { labelKey: "kpi.tokens1d", icon: "layers", tone: "cyan" },
-  { labelKey: "kpi.cost", icon: "dollar", tone: "purple" },
-  { labelKey: "kpi.successRate", icon: "shield", tone: "green" },
+const cards: { labelKey: string; tone: string }[] = [
+  { labelKey: "kpi.activeAgents", tone: "" },
+  { labelKey: "kpi.activeSessions", tone: "" },
+  { labelKey: "kpi.llmRequests1d", tone: "primary" },
+  { labelKey: "kpi.tokens1d", tone: "" },
+  { labelKey: "kpi.cost", tone: "" },
+  { labelKey: "kpi.successRate", tone: "green" },
 ];
 
 const USAGE_POLL = 60000;
@@ -38,28 +36,41 @@ export default function KpiCards({ agentCount, sessionCount, success, successCov
   const hudTokens = useApi<HudTokensResponse>(hudApi.tokens(30), USAGE_POLL * 2);
   const records = usage.data?.totals.records;
   const totalTokens = usage.data?.totals.total_tokens;
+  const hudCost = hudTokens.data?.summary.month30?.cost_usd;
+  const fallbackCost = usage.data?.totals.cost_by_currency?.USD;
+  const effectiveCost =
+    hudCost != null && Number(hudCost) > 0 ? hudCost : fallbackCost;
   const values = [
     agentCount,
     sessionCount,
     records == null ? null : records.toLocaleString(),
     fmtTokens(totalTokens),
-    fmtUsd(hudTokens.data?.summary.month30?.cost_usd),
+    fmtUsd(effectiveCost),
     success == null ? null : `${(success * 100).toFixed(1)}%`,
   ];
-  return <section className="kpi-grid" aria-label={t("kpi.aria")}>
-    {cards.map((card, index) => <article className={`kpi-card ${card.tone}`} key={card.labelKey}>
-      <Icon name={card.icon} size={33} />
-      <div><div className="kpi-label">{t(card.labelKey)}</div>
-        <div className="kpi-value">{values[index] ?? "–"}</div>
-        {index === 5 && successCoverage ? (
-          <small>
-            {t("kpi.successCoverage", { reported: successCoverage.reported, total: successCoverage.total })}
-            {successCoverage.cancelled > 0 ? ` · ${t("kpi.successCancelled", { n: successCoverage.cancelled })}` : ""}
-            {successCoverage.sessionEndedOpen > 0
-              ? ` · ${t("kpi.successSessionEnded", { n: successCoverage.sessionEndedOpen })}` : ""}
-          </small>
-        ) : null}
-      </div>
-    </article>)}
-  </section>;
+  return (
+    <section className="kpi-grid" aria-label={t("kpi.aria")}>
+      {cards.map((card, index) => {
+        const label = index === 5 && successCoverage
+          ? `${t(card.labelKey)} (${successCoverage.reported}/${successCoverage.total})`
+          : t(card.labelKey);
+        return (
+          <article className={`kpi-card${card.tone ? ` ${card.tone}` : ""}`} key={card.labelKey}>
+            <span className="kpi-label">{label}</span>
+            <div>
+              <div className="kpi-value">{values[index] ?? "–"}</div>
+              {index === 5 && successCoverage && (successCoverage.cancelled > 0 || successCoverage.sessionEndedOpen > 0) ? (
+                <small>
+                  {[
+                    successCoverage.cancelled > 0 ? t("kpi.successCancelled", { n: successCoverage.cancelled }) : "",
+                    successCoverage.sessionEndedOpen > 0 ? t("kpi.successSessionEnded", { n: successCoverage.sessionEndedOpen }) : "",
+                  ].filter(Boolean).join(" · ")}
+                </small>
+              ) : null}
+            </div>
+          </article>
+        );
+      })}
+    </section>
+  );
 }

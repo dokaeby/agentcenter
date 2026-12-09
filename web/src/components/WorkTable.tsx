@@ -1,21 +1,31 @@
 import { useState } from "react";
-import { active, terminal, type Run } from "../api/metrics";
+import { terminal, type Run } from "../api/metrics";
+import { runHref } from "../features/runs/model";
 import { labelMap, t } from "../i18n";
+import { RUN_STATUS_LABELS, runPillClass } from "./common";
 import { Icon } from "./icons";
 
-const columnKeys = ["work.col.id", "work.col.label", "work.col.agent", "work.col.stage", "work.col.status", "work.col.progress", "work.col.elapsed"] as const;
+const columnKeys = [
+  "work.col.id",
+  "work.col.label",
+  "work.col.agent",
+  "work.col.model",
+  "work.col.status",
+  "work.col.elapsed",
+] as const;
 
-const filterKeys = ["all", "start", "running", "end"] as const;
+const filterKeys = ["active", "all", "running", "start", "end"] as const;
 const filterLabels: Record<string, string> = labelMap(filterKeys, "work.filter");
-
-const statusKeys = ["queued", "running", "waiting_input", "waiting_approval", "completed", "failed", "cancelled", "idle", "unknown"] as const;
-const statuses: Record<string, string> = labelMap(statusKeys, "work.status");
 
 export interface WorkRow {
   id: string;
+  shortId: string;
   label: string;
   agent: string;
-  stage: string;
+  model: string;
+  rawStatus: string;
+  statusLabel: string;
+  pillClass: string;
   status: "start" | "running" | "end";
   progress: number | null;
   elapsed: string;
@@ -28,18 +38,34 @@ export function elapsed(from: string, to: string | number): string {
     .map((part) => String(part).padStart(2, "0")).join(":");
 }
 
+function formatClientName(clientName: string | null | undefined): string | null {
+  if (!clientName) return null;
+  if (clientName === "claude-conflict") return `Claude · ${t("agent.originConflict")}`;
+  if (clientName === "claude-unknown") return `Claude · ${t("agent.originUnknown")}`;
+  if (clientName === "codex-desktop") return `Codex · ${t("agent.desktop")}`;
+  if (clientName === "codex-unknown") return `Codex · ${t("agent.surfaceUnknown")}`;
+  if (clientName === "antigravity-desktop") return `Antigravity · ${t("agent.desktop")}`;
+  if (clientName === "claude-desktop") return `Claude · ${t("agent.desktop")}`;
+  return clientName;
+}
+
 export function toWorkRow(run: Run, machine?: string): WorkRow {
   const ended = terminal.has(run.status);
-  const client = run.client_name === "codex-desktop" ? `Codex · ${t("agent.desktop")}`
-    : run.client_name === "codex-unknown" ? `Codex · ${t("agent.surfaceUnknown")}`
-    : run.client_name;
+  const working = !ended && (run.status === "running" || run.status === "waiting_approval");
+  const client = formatClientName(run.client_name);
   const agent = [client, machine].filter(Boolean).join(" · ") || "–";
+  const model = run.response_model || run.requested_model || "–";
+  const statusLabel = RUN_STATUS_LABELS[run.status] ?? t("runStatus.unknown");
   return {
     id: run.id,
-    label: run.external_run_id || run.session_external_id || run.id,
+    shortId: run.id.length > 8 ? run.id.slice(0, 7) : run.id,
+    label: (run as { title?: string | null }).title?.trim() || run.external_run_id || run.session_external_id || run.id,
     agent,
-    stage: statuses[run.status] ?? run.status,
-    status: ended ? "end" : active.has(run.status) ? "running" : "start",
+    model,
+    rawStatus: run.status,
+    statusLabel,
+    pillClass: runPillClass(run.status),
+    status: ended ? "end" : working ? "running" : "start",
     progress: run.status === "completed" ? 100 : null,
     elapsed: elapsed(run.created_at, ended ? run.last_observed_at || run.updated_at : Date.now()),
   };
@@ -47,33 +73,72 @@ export function toWorkRow(run: Run, machine?: string): WorkRow {
 
 export default function WorkTable({ rows, hasMore }: { rows: WorkRow[]; hasMore: boolean }) {
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<(typeof filterKeys)[number]>("all");
-  const visible = rows.filter((row) => (filter === "all" || filter === row.status) &&
-    [row.id, row.label, row.agent, row.stage].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
+  const [filter, setFilter] = useState<(typeof filterKeys)[number]>("active");
+  const matchesFilter = (row: WorkRow) =>
+    filter === "all" ||
+    (filter === "active" ? row.status === "running" || row.status === "start" : filter === row.status);
+  const visible = rows.filter((row) => matchesFilter(row) &&
+    [row.id, row.label, row.agent, row.model, row.statusLabel].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
   const count = (status: WorkRow["status"]) => rows.filter((row) => row.status === status).length;
   const columns = columnKeys.map((key) => t(key));
-  const statusFilterLabels = filterKeys.map((key) => ({ key, label: filterLabels[key] }));
-  const rowStatusLabels: Record<string, string> = labelMap(["start", "running", "end"] as const, "work.filter");
+  const totalText = `${rows.length}${hasMore ? "+" : ""}`;
+  const activeCount = count("running") + count("start");
+  const statusFilterLabels = filterKeys.map((key) => ({
+    key,
+    label: `${filterLabels[key]} ${key === "all" ? totalText : key === "active" ? activeCount : count(key)}`,
+  }));
 
-  return <section className="panel work-panel">
-    <header className="panel-head"><h2>{t("work.title")}</h2><small>{t("work.summary", { total: `${rows.length}${hasMore ? "+" : ""}`, start: count("start"), run: count("running"), end: count("end") })}</small></header>
-    <div className="work-controls">
-      <label className="search"><Icon name="search" size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("work.search")} aria-label={t("work.search")} /></label>
-      {statusFilterLabels.map(({ key, label }) => <button key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>{label}</button>)}
-    </div>
-    <div className="work-scroll">
-      <table aria-label={t("work.tableAria")} role="table">
-        <thead><tr>{columns.map((heading) => <th key={heading} scope="col">{heading}</th>)}</tr></thead>
-        <tbody role="rowgroup">{visible.map((row) => <tr key={row.id} role="row">
-          {[row.id, row.label, row.agent, row.stage].map((value, index) =>
-            <td key={columns[index]} role="cell" title={value} data-label={columns[index]}>{value}</td>,
-          )}
-          <td role="cell" data-label={columns[4]}><span className={`pill ${row.status}`}>{rowStatusLabels[row.status]}</span></td>
-          <td role="cell" data-label={columns[5]}>{row.progress == null ? "–" : <>{row.progress}%<progress aria-label={t("work.progressAria", { label: row.label })} max={100} value={row.progress} /></>}</td>
-          <td role="cell" data-label={columns[6]}>{row.elapsed}</td>
-        </tr>)}</tbody>
-      </table>
-      {visible.length === 0 && <p className="empty">{t("work.empty")}</p>}
-    </div>
-  </section>;
+  return (
+    <section className="panel-section work-panel" aria-label={t("work.title")}>
+      <div className="panel-section-head">
+        <div className="panel-section-title">
+          <h2>{t("work.title")}</h2>
+          <span className="panel-section-meta">
+            {t("work.summary", { total: totalText, start: count("start"), run: count("running"), end: count("end") })}
+          </span>
+        </div>
+        <div className="work-controls" style={{ padding: 0 }}>
+          <label className="search">
+            <Icon name="search" size={15} />
+            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("work.search")} aria-label={t("work.search")} />
+          </label>
+          {statusFilterLabels.map(({ key, label }) => (
+            <button key={key} type="button" aria-pressed={filter === key} onClick={() => setFilter(key)}>
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="table-frame work-table-scroll" tabIndex={0}>
+        <table aria-label={t("work.tableAria")} role="table">
+          <thead>
+            <tr>
+              {columns.map((heading, idx) => (
+                <th key={heading} scope="col" className={idx === 5 ? "text-right" : undefined}>
+                  {heading}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody role="rowgroup">
+            {visible.map((row) => (
+              <tr key={row.id} role="row">
+                <td role="cell" title={row.id} data-label={columns[0]} className="td-id">
+                  <a href={runHref(row.id)} style={{ textDecoration: "none" }}>{row.shortId}</a>
+                </td>
+                <td role="cell" title={row.label} data-label={columns[1]} className="td-mono">{row.label}</td>
+                <td role="cell" title={row.agent} data-label={columns[2]}>{row.agent}</td>
+                <td role="cell" title={row.model} data-label={columns[3]} className="td-secondary">{row.model}</td>
+                <td role="cell" data-label={columns[4]}>
+                  <span className={`pill ${row.pillClass}`}>{row.statusLabel}</span>
+                </td>
+                <td role="cell" data-label={columns[5]} className="td-mono td-muted text-right">{row.elapsed}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {visible.length === 0 && <p className="empty">{t("work.empty")}</p>}
+      </div>
+    </section>
+  );
 }

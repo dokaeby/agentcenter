@@ -91,4 +91,6 @@ def record_usage_event(
         currency=str(usage.get("currency") or ""),
         pricing_version=str(usage.get("pricing_version") or ""),
         evidence="observed",  # 커넥터 실측 경로
+        response_model=(str(payload["response_model"]).strip() or "unknown"
+                        if isinstance(payload.get("response_model"), str) else None),
     )

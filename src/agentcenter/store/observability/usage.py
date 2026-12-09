@@ -26,6 +26,7 @@ class UsageMixin:
         currency: str = "",
         pricing_version: str = "",
         evidence: str = "unknown",
+        response_model: str | None = None,
     ) -> dict[str, Any] | None:
         """사용량 기록 — UNIQUE(run_id,event_id)로 재투영 중복을 차단.
 
@@ -36,8 +37,8 @@ class UsageMixin:
             cur = c.execute(
                 "INSERT OR IGNORE INTO usage_records(id,organization_id,run_id,"
                 "event_id,input_tokens,output_tokens,cached_tokens,"
-                "estimated_cost,currency,pricing_version,evidence,created_at)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                "estimated_cost,currency,pricing_version,evidence,created_at,response_model)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     uid,
                     organization_id,
@@ -51,6 +52,7 @@ class UsageMixin:
                     pricing_version,
                     evidence,
                     now,
+                    response_model,
                 ),
             )
             if int(getattr(cur, "rowcount", 0) or 0) == 0:
@@ -64,8 +66,10 @@ class UsageMixin:
         self, organization_id: str, run_id: str
     ) -> list[dict[str, Any]]:
         rows = self._conn.execute(
-            "SELECT * FROM usage_records WHERE organization_id=? AND run_id=?"
-            " ORDER BY created_at ASC, id ASC",
+            "SELECT u.* FROM usage_records u LEFT JOIN events e"
+            " ON e.id=u.event_id AND e.organization_id=u.organization_id"
+            " WHERE u.organization_id=? AND u.run_id=?"
+            " ORDER BY u.created_at ASC, e.receive_cursor ASC, u.id ASC",
             (organization_id, run_id),
         ).fetchall()
         return [dict(r) for r in rows]
@@ -89,7 +93,7 @@ class UsageMixin:
             "COALESCE(NULLIF(a.display_name,''),NULLIF(a.client_name,''),"
             "NULLIF(a.provider_family,''),'') AS provider_label,"
             "COALESCE(a.provider_family,'') AS provider_family,"
-            "COALESCE(NULLIF(r.response_model,''),NULLIF(r.requested_model,''),"
+            "COALESCE(u.response_model,NULLIF(r.response_model,''),NULLIF(r.requested_model,''),"
             "NULLIF(a.model_label,''),'') AS model_key"
             " FROM usage_records u"
             " LEFT JOIN runs r ON r.id=u.run_id"

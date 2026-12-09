@@ -9,6 +9,8 @@ import sqlite3
 import time
 from pathlib import Path
 
+import pytest
+from connector.collector_common import SessionSnapshot
 from connector.devin_collector import (
     CollectorState,
     DevinCollector,
@@ -263,7 +265,8 @@ def test_load_state_missing_or_corrupt(tmp_path):
     assert load_state(tmp_path / "nope.json").sessions == {}
     bad = tmp_path / "bad.json"
     bad.write_text("{not json", encoding="utf-8")
-    assert load_state(bad).sessions == {}
+    with pytest.raises(ValueError, match="invalid collector state"):
+        load_state(bad)
 
 
 def test_event_id_deterministic():
@@ -443,9 +446,11 @@ def test_cycle_usage_delta_only(tmp_path):
     assert u["output_tokens"] == 20
 
 
-def test_cycle_session_ended_once_and_reappear(tmp_path):
+@pytest.mark.parametrize("session_cls", [SessionSnapshot, DevinSessionState])
+def test_cycle_session_ended_once_and_reappear(tmp_path, session_cls):
     http = FakeHTTP()
     c, root, t = _collector(tmp_path, http)
+    c.session_cls = session_cls
     _write_transcript(root, "s1", [_user_step("hi")])
     _write_lock(root, "s1")
     c.cycle()

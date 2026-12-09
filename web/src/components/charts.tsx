@@ -5,30 +5,34 @@ export interface ChartSeries {
   color: string;
   /** null은 "미수집" — 선을 끊고(area 미적용) 0으로 위장하지 않는다. */
   values: (number | null)[];
+  /** 점 호버 툴팁용 값 포맷터 (미지정 시 기본 숫자 표기) */
+  formatPoint?: (v: number) => string;
 }
 
 interface LineChartProps {
   labels: string[];
   series: ChartSeries[];
   max: number;
+  width?: number;
   height?: number;
   /** y축 눈금 라벨 포맷 */
   formatY?: (v: number) => string;
 }
 
-const PAD_L = 34;
-const PAD_R = 10;
-const PAD_T = 10;
-const PAD_B = 22;
+const PAD_L = 52;
+const PAD_R = 24;
+const PAD_T = 14;
+const PAD_B = 30;
 
 export function LineChart({
   labels,
   series,
   max,
+  width = 520,
   height = 190,
   formatY = (v) => String(Math.round(v)),
 }: LineChartProps) {
-  const W = 560;
+  const W = width;
   const H = height;
   const iw = W - PAD_L - PAD_R;
   const ih = H - PAD_T - PAD_B;
@@ -57,15 +61,15 @@ export function LineChart({
   return (
     <svg className="chart-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-hidden="true">
       <defs>
-        {series.map((item) => <linearGradient key={item.name} id={`area-${item.name}`} x2="0%" y2="100%">
-          <stop stopColor={item.color} stopOpacity=".56" />
-          <stop offset="1" stopColor={item.color} stopOpacity=".05" />
+        {series.map((item, idx) => <linearGradient key={item.name} id={`line-area-${idx}`} x2="0%" y2="100%">
+          <stop stopColor={item.color} stopOpacity=".45" />
+          <stop offset="1" stopColor={item.color} stopOpacity=".04" />
         </linearGradient>)}
       </defs>
       {ticks.map((t) => (
         <g key={t}>
           <line className="chart-grid" x1={PAD_L} x2={W - PAD_R} y1={y(t)} y2={y(t)} />
-          <text className="chart-axis-label" x={PAD_L - 6} y={y(t) + 3} textAnchor="end">
+          <text className="chart-axis-label" x={PAD_L - 7} y={y(t) + 5} textAnchor="end">
             {formatY(t)}
           </text>
         </g>
@@ -73,21 +77,29 @@ export function LineChart({
       <path className="chart-axis" d={`M${PAD_L} ${PAD_T}V${y(0)}H${W - PAD_R}`} />
       {labels.map((l, i) =>
         l ? (
-          <text key={i} className="chart-axis-label" x={x(i)} y={H - 6} textAnchor="middle">
+          <text key={i} className="chart-axis-label" x={x(i)} y={H - 7} textAnchor="middle">
             {l}
           </text>
         ) : null,
       )}
-      {series.map((s) => {
+      {series.map((s, idx) => {
         const d = pathFor(s.values);
         const hasNull = s.values.some((v) => v == null);
         const areaD = hasNull
           ? ""
           : `${d} L ${x(s.values.length - 1)} ${y(0)} H ${x(0)} Z`;
+        const fmt = s.formatPoint ?? formatY;
         return (
           <g key={s.name}>
-            {areaD ? <path d={areaD} fill={`url(#area-${s.name})`} /> : null}
+            {areaD ? <path d={areaD} fill={`url(#line-area-${idx})`} /> : null}
             <path className="chart-line" d={d} stroke={s.color} />
+            {s.values.map((v, i) =>
+              v == null ? null : (
+                <circle key={i} cx={x(i)} cy={y(v)} r={3.2} fill={s.color}>
+                  <title>{`${labels[i] ? `${labels[i]} · ` : ""}${s.name}: ${fmt(v)}`}</title>
+                </circle>
+              ),
+            )}
           </g>
         );
       })}
@@ -131,7 +143,7 @@ export function StackedBars({
       {[0, 0.25, 0.5, 0.75, 1].map((t) => (
         <g key={t}>
           <line className="chart-grid" x1={PAD_L} x2={W - PAD_R} y1={y(t * max)} y2={y(t * max)} />
-          <text className="chart-axis-label" x={PAD_L - 6} y={y(t * max) + 3} textAnchor="end">
+          <text className="chart-axis-label" x={PAD_L - 7} y={y(t * max) + 5} textAnchor="end">
             {formatY(t * max)}
           </text>
         </g>
@@ -139,7 +151,7 @@ export function StackedBars({
       <path className="chart-axis" d={`M${PAD_L} ${PAD_T}V${y(0)}H${W - PAD_R}`} />
       {labels.map((l, i) =>
         l ? (
-          <text key={i} className="chart-axis-label" x={barX(i)} y={H - 6} textAnchor="middle">
+          <text key={i} className="chart-axis-label" x={barX(i)} y={H - 7} textAnchor="middle">
             {l}
           </text>
         ) : null,

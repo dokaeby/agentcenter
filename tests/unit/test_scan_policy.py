@@ -177,13 +177,15 @@ def test_scan_failed_status_blocks(store, tmp_path) -> None:
     assert store.get_job(job_id)["state"] == "running"  # type: ignore[index]
 
 
-def test_scan_timed_out_blocks(store, tmp_path) -> None:
+def test_scan_timed_out_blocks(store, tmp_path, monkeypatch) -> None:
     """시간 예산 0 → timed_out + unknown — 저위험 강등 없음(UT-032)."""
     settings = _settings(tmp_path, analysis_max_seconds=0.0)
     version = _make_version(
         store, settings, tmp_path, files={"a.txt": "hello\n", "b.sh": "#!/bin/sh\nls\n"}
     )
     job, job_id = _enqueue_and_claim(store, settings, version)
+    # 같은 시계 눈금 안에서도 예산 0이면 추가 작업을 허용하지 않는다.
+    monkeypatch.setattr("agentcenter.services.scanner.time.monotonic", lambda: 0.0)
     handle_job(store, settings, job)
     report = _report_for_job(store, version, job_id)
     assert report["status"] == "timed_out"

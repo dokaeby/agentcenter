@@ -191,6 +191,8 @@ class Store(
             self._migrate_asset_version_embedding,
         )
         self._run_migration(9, "runtime_observations", self._migrate_runtime_observations)
+        self._run_migration(10, "agent_session_title", self._migrate_agent_session_title)
+        self._run_migration(11, "usage_response_model", self._migrate_usage_response_model)
 
     @property
     def _conn(self) -> Any:

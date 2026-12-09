@@ -1,17 +1,12 @@
 import { useEffect, useState } from "react";
 import Header from "./components/Header";
 import KpiCards from "./components/KpiCards";
-import SwarmGraph from "./components/SwarmGraph";
-import AgentStatus from "./components/AgentStatus";
 import { ThroughputPanel, ModelPanel, CostPanel } from "./components/MetricPanels";
-import Pipeline from "./components/Pipeline";
 import EventStream, { toEventRow } from "./components/EventStream";
 import WorkTable, { toWorkRow } from "./components/WorkTable";
-import StalePanel from "./features/stale/StalePanel";
 import SkillManager from "./features/skills/SkillManager";
 import SkillRadar from "./features/radar/SkillRadar";
 import UsagePage from "./features/usage/UsagePage";
-import RunsPage from "./features/runs/RunsPage";
 import ApprovalsPage from "./features/approvals/ApprovalsPage";
 import DevicePage from "./features/device/DevicePage";
 import MonitorPage from "./features/monitor/MonitorPage";
@@ -21,25 +16,20 @@ import AuditPage from "./features/audit/AuditPage";
 import InfraPage from "./features/infra/InfraPage";
 import { MachineDirectoryProvider, useMachineDirectory } from "./features/infra/MachineDirectory";
 import { Icon } from "./components/icons";
-import { active, successStats, useDashboardMetrics, type Agent, type Page, type Run } from "./api/metrics";
-import { useApi, useCursorStack } from "./api/hooks";
-import { Pager } from "./components/Pager";
+import { active, successStats, useDashboardMetrics, type Run } from "./api/metrics";
 import { Modal } from "./components/common";
 import { getLang, setLang, t, type Lang } from "./i18n";
-import type { ObservabilityEvent } from "./hooks/useEventStream";
-import type { EventRow } from "./components/EventStream";
 
-type View = "dashboard" | "runs" | "approvals" | "device" | "monitor" | "sessions" | "ops" | "audit" | "infra" | "skills" | "radar" | "usage";
+type View = "dashboard" | "approvals" | "device" | "monitor" | "sessions" | "ops" | "audit" | "infra" | "skills" | "radar" | "usage";
 
 const viewFromHash = (): View =>
   location.hash === "#radar" ? "radar"
     : location.hash === "#skills" ? "skills"
     : location.hash === "#usage" ? "usage"
-    : (location.hash === "#runs" || location.hash.startsWith("#runs?run=")) ? "runs"
+    : (location.hash === "#sessions" || location.hash === "#runs" || location.hash.startsWith("#runs?")) ? "sessions"
     : location.hash === "#approvals" ? "approvals"
     : (location.hash === "#device" || location.hash.startsWith("#device?")) ? "device"
     : location.hash === "#monitor" ? "monitor"
-    : location.hash === "#sessions" ? "sessions"
     : location.hash === "#ops" ? "ops"
     : location.hash === "#audit" ? "audit"
     : location.hash === "#infra" ? "infra"
@@ -62,8 +52,9 @@ function AppShell() {
   const [view, setView] = useState<View>(viewFromHash);
   const [live, setLive] = useState(true);
   const [hours, setHours] = useState(24);
+  const [metricDays, setMetricDays] = useState<7 | 30>(7);
   const [machineId, setMachineId] = useState("");
-  const [dialog, setDialog] = useState<"agents" | "events" | "alerts" | null>(null);
+  const [alertsOpen, setAlertsOpen] = useState(false);
   const [lang, setLangState] = useState<Lang>(getLang);
   const { byId: machinesById, ready: machinesReady } = useMachineDirectory();
 
@@ -75,7 +66,7 @@ function AppShell() {
   }, [machinesReady, machineId, machinesById]);
 
   // 대시보드/다이얼로그가 보일 때만 지표 폴링·이벤트 스트림을 켠다.
-  const data = useDashboardMetrics(live, hours, view === "dashboard" || dialog !== null, machineId);
+  const data = useDashboardMetrics(live, hours, view === "dashboard" || alertsOpen, machineId);
   const accessError = [data.agents.status, data.runs.status, data.history.status].includes(401);
   const agents = data.agents.data?.items ?? [];
   const runs = data.recentRuns;
@@ -86,14 +77,34 @@ function AppShell() {
   const completeRuns = Boolean(data.runs.data) && !data.runs.data?.next_cursor;
   const runStats = successStats(runs, completeRuns);
   const success = runStats.success;
-  const current = runs.find(isLiveRun) ?? runs[0];
   const events = data.events.map(toEventRow);
   const alerts = events.filter((event) => event.level === "WARN" || event.level === "ERROR");
   const dataError = data.agents.error || data.runs.error || data.history.error;
-  const work = runs.map((run) =>
-    toWorkRow(run, run.machine_id ? machinesById.get(run.machine_id)?.name : undefined),
-  );
-  const title = dialog === "agents" ? t("dash.modalAgents") : dialog === "alerts" ? t("dash.modalAlerts") : t("dash.modalEvents");
+  const work = runs
+    .filter((run) => run.client_name !== "local-agent" && !run.session_external_id?.startsWith("host:"))
+    .map((run) =>
+      toWorkRow(run, run.machine_id ? machinesById.get(run.machine_id)?.name : undefined),
+    );
+  const hostAgents = (data.agents.data?.items ?? []).filter((a) => a.client_name === "local-agent");
+  const hostOnlineCount = hostAgents.filter((a) => a.connection_state === "online").length;
+  const hostNames = hostAgents.map((a) => {
+    const name = (a.machine_id ? machinesById.get(a.machine_id)?.name : undefined) || a.display_name || "PC";
+    return `${name}: ${a.connection_state === "online" ? "온라인" : "오프라인"}`;
+  });
+  const hostStatus =
+    hostAgents.length === 0
+      ? null
+      : hostAgents.length === 1
+        ? {
+            name: (hostAgents[0].machine_id ? machinesById.get(hostAgents[0].machine_id)?.name : undefined) || hostAgents[0].display_name || "PC",
+            online: hostAgents[0].connection_state === "online",
+            title: hostNames[0],
+          }
+        : {
+            name: `호스트 ${hostOnlineCount}/${hostAgents.length}`,
+            online: hostOnlineCount > 0,
+            title: hostNames.join(" | "),
+          };
 
   useEffect(() => {
     const update = () => setView(viewFromHash());
@@ -117,14 +128,16 @@ function AppShell() {
       <Header {...{ live, hours, lang }}
         section={t(`section.${view === "radar" ? "radar" : view}`)}
         setLive={setLive} setHours={setHours}
-        alertCount={alerts.length} onAlerts={() => setDialog("alerts")}
+        alertCount={alerts.length} onAlerts={() => setAlertsOpen(true)}
         onLang={(next) => { setLang(next); setLangState(next); }}
-        machineId={machineId} onMachine={setMachineId} />
+        machineId={view === "dashboard" ? machineId : ""}
+        onMachine={view === "dashboard" ? setMachineId : undefined}
+        showHours={view === "dashboard"}
+        hostStatus={hostStatus} />
       <aside className="sidebar">
         <nav aria-label={t("nav.aria")}>
-          <a href="#" className={view === "dashboard" ? "selected" : ""} aria-current={view === "dashboard" ? "page" : undefined}><Icon name="layers" />{t("nav.dashboard")}</a>
+          <a href="#" className={view === "dashboard" ? "selected" : ""} aria-current={view === "dashboard" ? "page" : undefined}><Icon name="layers" size={18} />{t("nav.dashboard")}</a>
           <p className="nav-group">{t("nav.groupObserve")}</p>
-          <a href="#runs" className={`nav-sub${view === "runs" ? " selected" : ""}`} aria-current={view === "runs" ? "page" : undefined}><Icon name="play" size={18} />{t("nav.runs")}</a>
           <a href="#sessions" className={`nav-sub${view === "sessions" ? " selected" : ""}`} aria-current={view === "sessions" ? "page" : undefined}><Icon name="message" size={18} />{t("nav.sessions")}</a>
           <a href="#monitor" className={`nav-sub${view === "monitor" ? " selected" : ""}`} aria-current={view === "monitor" ? "page" : undefined}><Icon name="latency" size={18} />{t("nav.monitor")}</a>
           <p className="nav-group">{t("nav.groupOps")}</p>
@@ -140,78 +153,41 @@ function AppShell() {
         </nav>
       </aside>
       <main className="page">
-        {view === "skills" ? <SkillManager /> : view === "radar" ? <SkillRadar /> : view === "usage" ? <UsagePage /> : view === "runs" ? <RunsPage /> : view === "approvals" ? <ApprovalsPage /> : view === "device" ? <DevicePage /> : view === "monitor" ? <MonitorPage /> : view === "sessions" ? <SessionsPage /> : view === "ops" ? <OperationsPage /> : view === "audit" ? <AuditPage /> : view === "infra" ? <InfraPage /> : <>
+        {view === "skills" ? <SkillManager /> : view === "radar" ? <SkillRadar /> : view === "usage" ? <UsagePage /> : view === "approvals" ? <ApprovalsPage /> : view === "device" ? <DevicePage /> : view === "monitor" ? <MonitorPage /> : view === "sessions" ? <SessionsPage /> : view === "ops" ? <OperationsPage /> : view === "audit" ? <AuditPage /> : view === "infra" ? <InfraPage /> : <>
           <div className="page-head">
-            <h1>{t("dash.titlePre")}<em>{t("dash.titleM1")}</em>{t("dash.titleMid")}<em>{t("dash.titleM2")}</em>{t("dash.titlePost")}</h1>
-            <p>{t("dash.subtitle")}</p>
+            <div className="page-head-main">
+              <h1>{t("section.dashboard")}</h1>
+              <p>{t("dash.subtitle")}</p>
+            </div>
           </div>
           {accessError && <div className="notice" role="status">{t("dash.loginPre")}<a href="/api/v1/auth/oidc/login">{t("common.login")}</a>{t("dash.loginPost")}</div>}
           {dataError && !accessError && <p className="notice" role="status">{t("dash.loadFail")}</p>}
           <KpiCards success={success} successCoverage={completeRuns ? runStats : null}
             agentCount={agentCount == null ? null : `${agentCount}${data.agents.data?.next_cursor ? "+" : ""}`}
             sessionCount={sessionCount == null ? null : `${sessionCount}${data.runs.data?.next_cursor ? "+" : ""}`} />
-          <div className="main-grid">
-            <section className="panel agent-panel">
-              <header className="panel-head"><h2>{t("dash.agentsTitle")} ({data.agents.data ? `${agents.length}${data.agents.data.next_cursor ? "+" : ""}` : "–"})</h2></header>
-              <div className="panel-body">
-                <AgentStatus agents={agents.slice(0, 5)} />
-                <button className="agent-more" onClick={() => setDialog("agents")}>{t("dash.agentsMore")} <Icon name="arrow" size={16} /></button>
+          <WorkTable rows={work} hasMore={Boolean(data.runs.data?.next_cursor)} />
+          <section className="panel-section" aria-label={t("mp.sectionTitle")}>
+            <div className="panel-section-head">
+              <div className="panel-section-title">
+                <h2>{t("mp.sectionTitle")}</h2>
               </div>
-            </section>
-            <section className="panel swarm-panel">
-              <header className="panel-head"><h2>{t("dash.swarmTitle")} (Agent Swarm) <small>{t("dash.swarmSub")}</small></h2></header>
-              <SwarmGraph agents={agents} run={current} />
-            </section>
-            <WorkTable rows={work} hasMore={Boolean(data.runs.data?.next_cursor)} />
-          </div>
-          <div className="metrics-grid">
-            <ThroughputPanel />
-            <ModelPanel />
-            <CostPanel />
-          </div>
-          <div className="bottom-grid">
-            <Pipeline run={current} />
-            <section className="panel">
-              <header className="panel-head"><h2>{t("dash.eventsTitle")} <small>{t("dash.eventsSub")}</small></h2>
-                <button className="panel-link" onClick={() => setDialog("events")}>{t("dash.eventsAll")} <Icon name="arrow" size={15} /></button>
-              </header>
-              <div className="panel-body"><EventStream events={events.slice(0, 6)} /></div>
-            </section>
-          </div>
-          <StalePanel />
+              <div className="view-switch" role="group" aria-label={t("mp.sectionTitle")}>
+                <button type="button" aria-pressed={metricDays === 7} onClick={() => setMetricDays(7)}>1주일</button>
+                <button type="button" aria-pressed={metricDays === 30} onClick={() => setMetricDays(30)}>1달</button>
+              </div>
+            </div>
+            <div className="metrics-grid">
+              <ThroughputPanel days={metricDays} />
+              <ModelPanel days={metricDays} />
+              <CostPanel days={metricDays} />
+            </div>
+          </section>
         </>}
       </main>
-      {dialog && <Modal title={title} close={() => setDialog(null)}>
-        {dialog === "alerts" ? <EventStream events={alerts} />
-          : <DashboardDetails kind={dialog} {...{ agents, events, hours, machineId }}
-              firstCursor={dialog === "agents" ? data.agents.data?.next_cursor : data.history.data?.next_cursor} />}
+      {alertsOpen && <Modal title={t("dash.modalAlerts")} close={() => setAlertsOpen(false)}>
+        <EventStream events={alerts} />
       </Modal>}
     </>
   );
-}
-
-function DashboardDetails({ kind, agents, events, hours, machineId, firstCursor }: {
-  kind: "agents" | "events"; agents: Agent[]; events: EventRow[]; hours: number; machineId: string; firstCursor?: string | null;
-}) {
-  const { cursor, canPrev, push, pop } = useCursorStack();
-  const mid = machineId ? `&machine_id=${encodeURIComponent(machineId)}` : "";
-  const { data, loading, error } = useApi<Page<Agent | ObservabilityEvent>>(
-    cursor ? `/api/v1/${kind}?limit=200${mid}&cursor=${encodeURIComponent(cursor)}` : null, false,
-  );
-  const next = cursor ? data?.next_cursor : firstCursor;
-  const cutoff = Date.now() - hours * 3600000;
-  const page = data?.items ?? [];
-  const oldEvents = page.filter((item): item is ObservabilityEvent =>
-    "occurred_at" in item && Date.parse(item.occurred_at || item.received_at) >= cutoff,
-  );
-  return <>
-    {loading ? <p className="empty" role="status">{t("common.loading")}</p>
-      : error ? <p className="empty" role="status">{t("common.pageLoadFail")}</p>
-      : kind === "agents" ? <AgentStatus agents={cursor ? page.filter((item): item is Agent => "connection_state" in item) : agents} />
-      : <EventStream events={cursor ? oldEvents.map(toEventRow) : events} />}
-    {(canPrev || next) && <div className="work-controls">
-      <Pager canPrev={canPrev} canNext={Boolean(next)} loading={loading} onPrev={pop} onNext={() => push(next)} />
-    </div>}
-  </>;
 }
 

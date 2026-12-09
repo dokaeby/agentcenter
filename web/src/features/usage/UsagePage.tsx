@@ -11,6 +11,7 @@ import { fmtUsd } from "./hud/model";
 import {
   dailyChart,
   donutSegments,
+  freshInputTokens,
   fmtCost,
   providerColorMap,
   stackSeries,
@@ -22,6 +23,7 @@ const DAY_OPTIONS = [7, 30, 90] as const;
 export default function UsagePage() {
   const [tab, setTab] = useState<"aggregate" | "hud">("aggregate");
   const [days, setDays] = useState<number>(30);
+  const [groupMode, setGroupMode] = useState<"tool" | "model_provider">("tool");
   const { data, loading, error, status } = useApi<UsageSummary>(
     tab === "aggregate" ? usageApi.summary(days) : null,
     USAGE_POLL_MS,
@@ -79,6 +81,8 @@ export default function UsagePage() {
   const donutSegs = totals ? donutSegments(totals) : [];
 
   const byProvider = data?.by_provider ?? [];
+  const byModelProvider = data?.by_model_provider ?? [];
+  const activeProviders = groupMode === "model_provider" && byModelProvider.length > 0 ? byModelProvider : byProvider;
   const byModel = data?.by_model ?? [];
   const providerDaily = data?.providers_daily ?? [];
   const trend = data?.trend;
@@ -222,7 +226,7 @@ export default function UsagePage() {
                   centerBottom={t("usage.donutCenter")}
                 />
                 <ul className="usage-legend">
-                  <li><i className="usage-swatch" style={{ background: "#099fff" }} />{t("usage.legendIn")} {fmtTokens(totals.input_tokens)}</li>
+                  <li><i className="usage-swatch" style={{ background: "#099fff" }} />{t("usage.legendFreshIn")} {fmtTokens(freshInputTokens(totals))}</li>
                   <li><i className="usage-swatch" style={{ background: "#ce7ff3" }} />{t("usage.legendOut")} {fmtTokens(totals.output_tokens)}</li>
                   <li><i className="usage-swatch" style={{ background: "#00dd9c" }} />{t("usage.legendCache")} {fmtTokens(totals.cached_tokens)}</li>
                 </ul>
@@ -230,10 +234,28 @@ export default function UsagePage() {
             </section>
           </div>
 
-          {byProvider.length > 0 && (
+          {(byProvider.length > 0 || byModelProvider.length > 0) && (
             <section className="panel">
               <header className="panel-head">
-                <h2>{t("usage.providerTitle")} <small>{t("usage.providerSub", { n: byProvider.length })}</small></h2>
+                <h2>{t("usage.providerTitle")} <small>{t("usage.providerSub", { n: activeProviders.length })}</small></h2>
+                {byModelProvider.length > 0 && (
+                  <div className="view-switch" role="group" aria-label={t("usage.providerTitle")}>
+                    <button
+                      type="button"
+                      aria-pressed={groupMode === "tool"}
+                      onClick={() => setGroupMode("tool")}
+                    >
+                      {t("usage.groupByTool")}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={groupMode === "model_provider"}
+                      onClick={() => setGroupMode("model_provider")}
+                    >
+                      {t("usage.groupByModelProvider")}
+                    </button>
+                  </div>
+                )}
               </header>
               <div className="panel-body">
                 <table className="usage-table">
@@ -249,7 +271,7 @@ export default function UsagePage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {byProvider.map((p) => (
+                    {activeProviders.map((p) => (
                       <tr key={p.key}>
                         <td>
                           <span className="usage-provider">

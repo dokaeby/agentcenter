@@ -6,9 +6,10 @@ asset_versions는 INSERT 전용 불변 행(UPDATE 메서드 없음)."""
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
-from ..util import _iso, _now
+from ..util import _dt, _iso, _now
 from ._common import _LIKE_SQL, _json_list, _json_obj, _like_escape, _new_id
 
 
@@ -179,9 +180,24 @@ class CatalogAssetsStoreMixin:
         """불변 버전 행 생성 — (asset_id,source_ref,content_hash) 충돌 시
         store._integrity_errors 예외가 그대로 전파된다(호출부가 기존 버전
         조회로 분기)."""
-        now = _iso(_now())
         vid = _new_id()
-        with self.tx() as c:
+        with self.tx(immediate=True) as c:
+            # 같은 자산의 버전 생성을 직렬화한다. PG는 이 UPDATE의 행 잠금,
+            # SQLite는 쓰기 잠금으로 SELECT~INSERT 사이의 경쟁을 막는다.
+            c.execute("UPDATE assets SET updated_at=updated_at WHERE id=?", (asset_id,))
+            previous = c.execute(
+                "SELECT created_at FROM asset_versions WHERE asset_id=?"
+                " ORDER BY created_at DESC, id DESC LIMIT 1",
+                (asset_id,),
+            ).fetchone()
+            now_dt = _now()
+            if previous is not None:
+                previous_dt = _dt(previous["created_at"])
+                if previous_dt is not None and now_dt <= previous_dt:
+                    now_dt = previous_dt + timedelta(microseconds=1)
+            # 시계 해상도 동률/역행에도 새 버전이 항상 뒤에 온다.
+            # 기존 행·created_at,id 커서 규약은 유지한다.
+            now = _iso(now_dt)
             c.execute(
                 "INSERT INTO asset_versions(id,asset_id,source_ref,content_hash,"
                 "manifest,permissions,dependencies,artifact_ref_id,created_at)"

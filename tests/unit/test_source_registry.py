@@ -6,21 +6,156 @@
 from __future__ import annotations
 
 import importlib
+import logging
 import time
 
 import pytest
 from connector import source_registry as reg
 from connector.collector_common import SessionSnapshot, TurnSnapshot
 
-# 서버가 (org, machine, client_name)으로 agent를 해석하므로 값이 바뀌면 안 된다.
+
+def test_rotating_log_handler_bounds_retention_and_appends_after_restart(tmp_path, monkeypatch):
+    path = tmp_path / "nested" / "collector.log"
+    handler = reg.rotating_log_handler(path)
+    assert handler.maxBytes == 5 * 1024 * 1024
+    assert handler.backupCount == 3
+    assert handler.encoding == "utf-8"
+    handler.close()
+    # 작은 상한으로 실제 파일 교체·최신 내용 보존·보관 개수를 검증한다.
+    monkeypatch.setattr(reg, "COLLECTOR_LOG_MAX_BYTES", 180)
+    logger = logging.getLogger("test.collector.rotation")
+    logger.propagate = False
+    logger.setLevel(logging.INFO)
+    handler = reg.rotating_log_handler(path)
+    logger.addHandler(handler)
+    try:
+        for index in range(30):
+            logger.info("entry %02d %s", index, "x" * 50)
+    finally:
+        logger.removeHandler(handler)
+        handler.close()
+    assert sorted(p.name for p in path.parent.iterdir()) == [
+        "collector.log", "collector.log.1", "collector.log.2", "collector.log.3",
+    ]
+    assert "entry 29" in path.read_text(encoding="utf-8")
+    prior = path.read_text(encoding="utf-8")
+    handler = reg.rotating_log_handler(path)
+    logger.addHandler(handler)
+    try:
+        logger.info("재시작 뒤 기록")
+    finally:
+        logger.removeHandler(handler)
+        handler.close()
+    assert path.read_text(encoding="utf-8").startswith(prior)
+    assert "재시작 뒤 기록" in path.read_text(encoding="utf-8")
+
+
+def test_windows_codex_uses_fixed_rotating_log(tmp_path, monkeypatch):
+    if reg.os.name != "nt":
+        pytest.skip("Windows demo defaults")
+    monkeypatch.setattr(reg, "REPO_ROOT", tmp_path)
+    defaults = reg._codex_main_defaults()
+    try:
+        assert len(defaults.log_handlers) == 1
+        handler = defaults.log_handlers[0]
+        assert handler.baseFilename.endswith("windows_codex_collector.log")
+        assert handler.maxBytes == reg.COLLECTOR_LOG_MAX_BYTES
+        assert handler.backupCount == 3
+    finally:
+        for handler in defaults.log_handlers:
+            handler.close()
+
+
+def test_runtime_uses_one_snapshot_and_fails_to_unknown(monkeypatch):
+    import connector.process_snapshot as snap
+
+    monkeypatch.setattr(reg.sys, "platform", "win32")
+    calls = []
+
+    def snapshot():
+        calls.append(True)
+        return [snap.ProcessInfo(1, 0, "claude.exe",
+                                 "C:/WindowsApps/Claude_1/app/claude.exe")]
+
+    monkeypatch.setattr(snap, "read_windows_processes", snapshot)
+    states = reg.observe_runtime()
+    assert len(calls) == 1
+    assert states["claude-desktop"] == "running"
+    assert states["claude-code"] == "stopped"
+
+    def denied():
+        raise OSError("denied")
+
+    monkeypatch.setattr(snap, "read_windows_processes", denied)
+    assert set(reg.observe_runtime().values()) == {"unknown"}
+    monkeypatch.setattr(reg.sys, "platform", "darwin")
+    assert set(reg.observe_runtime().values()) == {"unknown"}
+
+
+def test_linux_runtime_reads_once_and_does_not_claim_windows_desktops(monkeypatch):
+    import connector.process_snapshot as snap
+
+    monkeypatch.setattr(reg.sys, "platform", "linux")
+    calls = []
+
+    def snapshot():
+        calls.append(True)
+        return [
+            snap.ProcessInfo(1, 0, "codex",
+                             "/home/u/.codex/packages/standalone/releases/v/bin/codex"),
+            snap.ProcessInfo(2, 0, "claude", "/home/u/.local/share/claude/versions/v"),
+            snap.ProcessInfo(3, 0, "agy", "/home/u/.local/bin/agy"),
+        ], True
+
+    monkeypatch.setattr(snap, "read_linux_processes", snapshot)
+    states = reg.observe_runtime()
+    assert len(calls) == 1
+    assert all(states[k] == "running" for k in ("codex", "claude-code", "antigravity"))
+    assert all(states[k] == "unknown" for k in (
+        "codex-desktop", "claude-desktop", "antigravity-desktop",
+    ))
+    monkeypatch.setattr(snap, "read_linux_processes", lambda: ([], False))
+    assert set(reg.observe_runtime().values()) == {"unknown"}
+
+    def denied():
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(snap, "read_linux_processes", denied)
+    assert set(reg.observe_runtime().values()) == {"unknown"}
+
+
+def test_linux_snapshot_reads_only_status_and_exe_and_marks_incomplete(tmp_path, monkeypatch):
+    import connector.process_snapshot as snap
+
+    for pid in (1, 2, 3, 4):
+        (tmp_path / str(pid)).mkdir()
+    (tmp_path / "1" / "status").write_text("Name:\tcodex\nPPid:\t0\n")
+    (tmp_path / "2" / "status").write_text("Name:\tbroken\nPPid:\tnot-a-number\n")
+    original = type(tmp_path).read_text
+
+    def read_text(path, *args, **kwargs):
+        assert path.name == "status"
+        if path.parent.name == "3":
+            raise PermissionError("denied")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(tmp_path), "read_text", read_text)
+    monkeypatch.setattr(snap.os, "readlink", lambda path: "/home/u/codex (deleted)")
+    rows, complete = snap.read_linux_processes(tmp_path)
+    assert complete is False
+    assert rows == [snap.ProcessInfo(1, 0, "codex", "/home/u/codex")]
+    with pytest.raises(FileNotFoundError):
+        snap.read_linux_processes(tmp_path / "missing")
+
+# 서버가 보는 기본값 계약. T04: 출처 없는 Claude는 CLI로 추정하지 않는다.
 GOLDEN = {
-    "claude": ("claude-code", "anthropic", "claude-code", "claude-code", "ClaudeCodeCollector"),
+    "claude": ("claude-unknown", "anthropic", "unknown", "claude-local", "ClaudeCodeCollector"),
     "codex": ("codex", "openai", "codex-cli", "codex-cli", "CodexCollector"),
     "gemini": ("antigravity", "google", "antigravity-cli", "antigravity-cli", "GeminiCollector"),
     "devin": ("devin", "cognition", "devin-cli", "devin-cli", "DevinCollector"),
 }
 ALLOWED = {
-    "claude": {"claude-code", "claude-desktop", "claude-unknown"},
+    "claude": {"claude-code", "claude-desktop", "claude-unknown", "claude-conflict"},
     "codex": {"codex", "codex-desktop", "codex-unknown"},
     "gemini": {"antigravity", "antigravity-desktop"},
     "devin": set(),
@@ -137,3 +272,13 @@ def test_local_agent_table_uses_the_registry():
         assert (spec.client_name, spec.provider_family, spec.surface, spec.evidence) == (
             mine.client_name, mine.provider_family, mine.surface, mine.evidence)
         assert spec.env_dir == mine.env_dir
+
+
+def test_infer_model_provider():
+    assert reg.infer_model_provider("claude-sonnet-5-5") == "anthropic"
+    assert reg.infer_model_provider("gpt-6.2-sol") == "openai"
+    assert reg.infer_model_provider("o3-mini") == "openai"
+    assert reg.infer_model_provider("gemini-4-hydrogen") == "google"
+    assert reg.infer_model_provider("devin-2") == "cognition"
+    assert reg.infer_model_provider("unknown-model") is None
+    assert reg.infer_model_provider(None) is None

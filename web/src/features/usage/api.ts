@@ -62,6 +62,7 @@ export interface UsageSummary {
   totals: UsageBucket;
   daily: UsageDay[];
   by_provider: ProviderGroup[];
+  by_model_provider?: ProviderGroup[];
   by_model: ModelGroup[];
   providers_daily: ProviderDay[];
   trend: UsageTrend;

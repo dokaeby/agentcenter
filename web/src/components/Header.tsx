@@ -87,9 +87,11 @@ interface HeaderProps {
   onLang: (lang: "ko" | "en") => void;
   machineId?: string;
   onMachine?: (id: string) => void;
+  showHours?: boolean;
+  hostStatus?: { name: string; online: boolean; title?: string } | null;
 }
 
-export default function Header({ live, hours, section, alertCount, lang, setLive, setHours, onAlerts, onLang, machineId = "", onMachine }: HeaderProps) {
+export default function Header({ live, hours, section, alertCount, lang, setLive, setHours, onAlerts, onLang, machineId = "", onMachine, showHours = true, hostStatus }: HeaderProps) {
   const { items: machines } = useMachineDirectory();
   const [installOpen, setInstallOpen] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -167,24 +169,28 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
           </select>
         </label>
       )}
-      <span className={`online-badge ${online ? "" : "offline"}`} role="status"><i />{healthLabel}</span>
-      <span className="header-chip"><Icon name="latency" size={15} />{t("header.latency")} {health.error || health.latency == null ? "–" : `${health.latency}ms`}</span>
+      <span className={`online-badge ${online ? "" : "offline"}`} role="status">
+        <i />{online ? `시스템 정상 · ${health.latency ?? "–"}ms` : healthLabel}
+      </span>
+      {hostStatus && (
+        <span className={`online-badge ${hostStatus.online ? "" : "offline"}`} title={hostStatus.title || hostStatus.name}>
+          <i />{hostStatus.name} {hostStatus.online ? "온라인" : "오프라인"}
+        </span>
+      )}
       <button className="header-chip" type="button" role="switch" aria-label={t("header.live")} aria-checked={live} onClick={() => setLive(!live)}>
         <Icon name="refresh" size={16} />{t("header.live")} <strong>{live ? "ON" : "OFF"}</strong><i className="switch-track" />
       </button>
-      <label className="header-chip period"><Icon name="calendar" size={15} />
-        <select aria-label={t("header.period")} value={hours} onChange={(event) => setHours(Number(event.target.value))}>
-          <option value={1}>{t("header.period1h")}</option><option value={24}>{t("header.period24h")}</option><option value={168}>{t("header.period7d")}</option>
-        </select>
-      </label>
-      <button
-        className="header-chip"
-        type="button"
-        aria-label={t("header.langToggle")}
-        onClick={() => onLang(lang === "ko" ? "en" : "ko")}
-      >
-        {lang === "ko" ? "EN" : "KO"}
-      </button>
+      {showHours && (
+        <label className="header-chip period"><Icon name="calendar" size={15} />
+          <select aria-label={t("header.period")} value={hours} onChange={(event) => setHours(Number(event.target.value))}>
+            <option value={1}>{t("header.period1h")}</option><option value={24}>{t("header.period24h")}</option><option value={168}>{t("header.period7d")}</option>
+          </select>
+        </label>
+      )}
+      <div className="view-switch" role="group" aria-label={t("header.langToggle")} style={{ transform: "scale(0.88)", transformOrigin: "right center" }}>
+        <button type="button" aria-pressed={lang === "ko"} onClick={() => onLang("ko")}>KO</button>
+        <button type="button" aria-pressed={lang === "en"} onClick={() => onLang("en")}>EN</button>
+      </div>
       <button className="icon-btn" aria-label={t("header.alerts", { n: alertCount })} onClick={onAlerts}><Icon name="bell" />{alertCount > 0 && <sup>{alertCount}</sup>}</button>
       <details className="profile">
         <summary className="icon-btn" aria-label={t("header.account")}><Icon name="user" /></summary>

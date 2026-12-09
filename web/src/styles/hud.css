@@ -6,16 +6,16 @@
 .hud-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 14px; }
 .hud-monthly {
   grid-column: 1 / -1; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
-  padding: 10px 14px; border: 1px solid #1d4256; border-radius: 9px;
-  background: linear-gradient(150deg, #0a2434, #051521 80%); font-size: 13px;
+  padding: 10px 14px; border: 1px solid var(--outline-variant); border-radius: 10px;
+  background: var(--surface-container); font-size: 13px;
 }
 .hud-monthly strong { color: var(--cyan); font-variant-numeric: tabular-nums; }
 .hud-monthly small { color: var(--muted); }
 .hud-group { grid-column: 1 / -1; display: grid; gap: 12px; }
 .hud-group-head {
   display: flex; align-items: center; gap: 8px; width: 100%;
-  padding: 9px 14px; border: 1px solid #1d4256; border-radius: 9px;
-  background: linear-gradient(150deg, #0a2434, #051521 80%);
+  padding: 9px 14px; border: 1px solid var(--outline-variant); border-radius: 10px;
+  background: var(--surface-container);
   font-size: 13px; text-align: left;
 }
 .hud-group-head small { margin-left: auto; }
@@ -27,8 +27,8 @@
 }
 .hud-card {
   display: flex; flex-direction: column; gap: 10px; min-width: 0;
-  padding: 12px 14px; border: 1px solid #1d4256; border-radius: 10px;
-  background: linear-gradient(150deg, #0a2434, #051521 80%);
+  padding: 12px 14px; border: 1px solid var(--outline-variant); border-radius: 10px;
+  background: var(--surface-container);
 }
 .hud-card-off { opacity: .55; }
 .hud-card-head { display: flex; align-items: center; gap: 9px; min-width: 0; }

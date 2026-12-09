@@ -613,6 +613,14 @@ class MigrationStoreMixin:
             "connectors", {"runtime_observations": "TEXT", "runtime_observed_at": "TEXT"}
         )
 
+    def _migrate_agent_session_title(self) -> bool:
+        return self._ensure_columns(
+            "agent_sessions", {"title": "TEXT NOT NULL DEFAULT ''"}
+        )
+
+    def _migrate_usage_response_model(self) -> bool:
+        return self._ensure_columns("usage_records", {"response_model": "TEXT"})
+
     # ---- schema_migrations 버전 bookkeeping ----
     # 실제 업그레이드 메커니즘은 여전히 각 _migrate_*의 멱등 ALTER이다.
     # schema_migrations 테이블은 "어느 스텝이 적용됐는지"를 ops 가시성

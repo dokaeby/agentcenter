@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 import connector.local_agent_collector as lac
+import pytest
 from connector.collector_common import SessionSnapshot
 from connector.local_agent_collector import (
     AgentProcessInfo,
@@ -199,6 +200,71 @@ def test_usage_sources_from_env(monkeypatch):
     assert m._usage_source_names() == frozenset({"claude"})
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_gemini_accounting_runs_preserve_models_and_opt_in(tmp_path, enabled):
+    from connector.collector_common import TurnSnapshot
+
+    def scan(root, now, *, max_sessions=50):
+        return [_snap(
+            "mixed", model="claude-sonnet-5-5-medium", client_name="antigravity-desktop",
+            surface="desktop-app", tokens_in=240, tokens_out=30, tokens_cached=90,
+            turns=[
+                TurnSnapshot("gemini-bucket", status="completed", model="gemini-4-hydrogen",
+                             is_accounting=True,
+                             tokens_in=160, tokens_out=20, tokens_cached=60),
+                TurnSnapshot("claude-bucket", status="completed", model="claude-sonnet-5-5-medium",
+                             is_accounting=True,
+                             tokens_in=80, tokens_out=10, tokens_cached=30),
+            ],
+        )]
+
+    http = _FakeHTTP()
+    collector, _ = _collector(tmp_path, http, sources=[_src("gemini", scan)],
+                              usage_sources=["gemini"] if enabled else [])
+    collector.cycle()
+    collector.cycle()
+    usage = [e for e in _all_events(http) if e["type"] == "usage_reported"]
+    assert len(usage) == (2 if enabled else 0)
+    if not enabled:
+        assert not any(e["run_id"] in {"gemini-bucket", "claude-bucket"}
+                       for e in _all_events(http))
+    if enabled:
+        assert {e["payload"]["response_model"] for e in usage} == {
+            "gemini-4-hydrogen", "claude-sonnet-5-5-medium",
+        }
+        assert all(e["session_id"] == "mixed" for e in usage)
+        assert all(e["payload"]["client_name"] == "antigravity-desktop" for e in usage)
+        assert all(e["payload"]["surface"] == "desktop-app" for e in usage)
+        assert sum(e["payload"]["usage"]["input_tokens"] for e in usage) == 240
+
+
+def test_prepare_gemini_baseline_uses_all_sources_without_enabling_usage(tmp_path, monkeypatch):
+    from connector.collector_common import TurnSnapshot
+    from connector.scanners import gemini
+
+    def all_sessions(root, now, *, max_sessions, include_inactive):
+        assert max_sessions == 0 and include_inactive
+        return [_snap("old", surface="desktop-app", turns=[TurnSnapshot(
+            "model-bucket", is_accounting=True, model="gemini-4-hydrogen",
+            tokens_in=160, tokens_out=20, tokens_cached=60,
+        )])]
+
+    monkeypatch.setattr(gemini, "scan_gemini_all", all_sessions)
+    collector, _ = _collector(tmp_path, _FakeHTTP(), sources=[_src("gemini")], usage_sources=[])
+    assert collector.prepare_gemini_baseline() == 1
+    assert collector.prepare_gemini_baseline() == 0  # No reset of existing marks.
+    assert list(collector.state.accounting_usage.values()) == [[160, 20, 60]]
+    assert collector._usage_sources == frozenset()
+
+    def unreadable(*args, **kwargs):
+        raise ValueError("incomplete source")
+
+    monkeypatch.setattr(gemini, "scan_gemini_all", unreadable)
+    with pytest.raises(ValueError, match="incomplete"):
+        collector.prepare_gemini_baseline()
+    assert list(collector.state.accounting_usage.values()) == [[160, 20, 60]]
+
+
 def test_cycle_usage_reported_only_for_usage_source(tmp_path):
     """claude만 허용하면 claude는 usage_reported를 내고 codex는 내지 않는다."""
 
@@ -215,7 +281,7 @@ def test_cycle_usage_reported_only_for_usage_source(tmp_path):
     c.cycle()
     usage = [e for e in _all_events(http) if e["type"] == "usage_reported"]
     assert usage, "claude usage_reported must be emitted"
-    assert {e["payload"]["client_name"] for e in usage} == {"claude-code"}
+    assert {e["payload"]["client_name"] for e in usage} == {"claude-unknown"}
 
 
 def test_cycle_suppresses_turn_usage_and_cached_tokens_for_unlisted_source(tmp_path):
@@ -250,7 +316,7 @@ def test_cycle_suppresses_turn_usage_and_cached_tokens_for_unlisted_source(tmp_p
     events = _all_events(http)
     usage = [e for e in events if e["type"] == "usage_reported"]
     assert len(usage) == 1
-    assert usage[0]["payload"]["client_name"] == "claude-code"
+    assert usage[0]["payload"]["client_name"] == "claude-unknown"
     assert not any(e["run_id"] == "turn-1" and e["type"] == "usage_reported" for e in events)
     # 턴 토큰은 억제하되 턴 상태(run_state_changed)는 정상 emit되어야 한다.
     assert any(
@@ -268,6 +334,8 @@ def test_cycle_keeps_scanner_classification_for_desktop_session(tmp_path):
         return [
             _snap("d1", client_name="claude-desktop", surface="desktop-app",
                   evidence="claude-desktop"),
+                _snap("conflict", client_name="claude-conflict", surface="conflict",
+                      evidence="claude-origin-conflict"),
             _snap("c1"),
         ]
 
@@ -277,8 +345,10 @@ def test_cycle_keeps_scanner_classification_for_desktop_session(tmp_path):
     by_sid = {e["session_id"]: e for e in _all_events(http) if e["type"] == "session_started"}
     assert by_sid["d1"]["payload"]["client_name"] == "claude-desktop"
     assert by_sid["d1"]["payload"]["surface"] == "desktop-app"
+    assert by_sid["conflict"]["payload"]["client_name"] == "claude-conflict"
+    assert by_sid["conflict"]["payload"]["surface"] == "conflict"
     # 분류가 없는 세션은 소스 기본 identity를 쓴다
-    assert by_sid["c1"]["payload"]["client_name"] == "claude-code"
+    assert by_sid["c1"]["payload"]["client_name"] == "claude-unknown"
 
 
 def test_gemini_desktop_session_keeps_desktop_identity(tmp_path):
@@ -676,9 +746,9 @@ def test_cycle_first_emit_identity(tmp_path):
     sess = next(
         e for e in events if e["session_id"] == "uuid-1" and e["type"] == "run_state_changed"
     )
-    assert sess["payload"]["client_name"] == "claude-code"
+    assert sess["payload"]["client_name"] == "claude-unknown"
     assert sess["payload"]["provider_family"] == "anthropic"
-    assert sess["payload"]["surface"] == "claude-code"
+    assert sess["payload"]["surface"] == "unknown"
     assert sess["payload"]["status"] == "running"
     # 이벤트 id는 local- 접두사 — 전용 커넥터 이벤트와 dedupe 키가 다르다
     assert sess["id"].startswith("local-")
@@ -703,7 +773,7 @@ def test_cycle_per_tool_identities(tmp_path):
     c.cycle()
     events = _all_events(http)
     by_sid = {e["session_id"]: e for e in events if e["type"] == "session_started"}
-    assert by_sid["a"]["payload"]["client_name"] == "claude-code"
+    assert by_sid["a"]["payload"]["client_name"] == "claude-unknown"
     assert by_sid["b"]["payload"]["client_name"] == "devin"
     assert by_sid["b"]["payload"]["provider_family"] == "cognition"
 
@@ -762,7 +832,7 @@ def test_cycle_session_ended(tmp_path):
     ended = [e for e in _all_events(http) if e["type"] == "session_ended"]
     assert ended and ended[0]["session_id"] == "s1"
     # ended 이벤트도 원래 도구 identity를 유지한다
-    assert ended[0]["payload"]["client_name"] == "claude-code"
+    assert ended[0]["payload"]["client_name"] == "claude-unknown"
 
 
 def test_cycle_no_usage_reported(tmp_path):

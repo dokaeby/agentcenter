@@ -234,7 +234,7 @@ export function hudChartSeries(
   colorOf?: (source: string) => string | undefined,
 ): { labels: string[]; series: { id: string; name: string; color: string; values: number[] }[] } {
   const totals = hudDailyTotals(daily);
-  const labels = totals.map((d) => d.day.slice(5));
+  const labels = totals.map((d) => d.day.slice(5).replace("-", "/"));
   const sources = [...new Set(daily.map((d) => d.source || "unknown"))].sort();
   const dayIndex = new Map(totals.map((d, i) => [d.day, i]));
   const series = sources.map((src) => ({

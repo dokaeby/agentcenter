@@ -7,16 +7,38 @@ usage_records를 Python에서 집계한다 — estimated_cost가 TEXT
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from decimal import MAX_PREC, Decimal, InvalidOperation, Overflow, localcontext
 from typing import Any
 
 from fastapi import FastAPI, Request
 
+from ....services.usage_hud.models import TokenUsage
+from ....services.usage_hud.pricing import load_price_table
 from ...deps import require_org
 from ...pagination import (
     query_param as _q,
 )
+
+_MODEL_PROVIDER_LABELS: dict[str, str] = {
+    "anthropic": "Anthropic",
+    "openai": "OpenAI",
+    "google": "Google",
+    "cognition": "Cognition",
+}
+
+
+def _infer_model_provider(model_key: str, fallback_family: str) -> str:
+    raw = model_key.strip().lower()
+    if raw.startswith(("claude", "anthropic/")):
+        return "anthropic"
+    if raw.startswith(("gpt-", "o1", "o3", "o4", "codex", "openai/")):
+        return "openai"
+    if raw.startswith(("gemini", "google/")):
+        return "google"
+    if raw.startswith("devin"):
+        return "cognition"
+    return fallback_family.strip().lower() or ""
 
 
 def _token_total(
@@ -32,6 +54,21 @@ def _token_total(
     if parts:
         return sum(parts)
     return cached_tokens
+
+
+def _server_local_day(created_at: Any, tz: tzinfo | None = None) -> str:
+    """저장된 UTC 시각을 서버 현지 시간대 날짜(YYYY-MM-DD)로 바꾼다.
+
+    저장은 UTC 그대로 두고 일별 경계만 서버 시간대를 따른다(대시보드 표시·계산 기준).
+    시간대 정보가 없는 값은 UTC로 해석하고, 해석할 수 없는 값은 앞 10자를 그대로 쓴다."""
+    text = str(created_at or "")
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text[:10]
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(tz).strftime("%Y-%m-%d")  # tz=None이면 서버 시간대
 
 
 def register(app: FastAPI, ctx: Any) -> None:
@@ -98,6 +135,7 @@ def register(app: FastAPI, ctx: Any) -> None:
 
         daily: dict[str, dict[str, Any]] = {}
         prov_groups: dict[str, dict[str, Any]] = {}
+        model_prov_groups: dict[str, dict[str, Any]] = {}
         model_groups: dict[str, dict[str, Any]] = {}
         day_prov: dict[tuple[str, str], int] = {}
         totals: dict[str, Any] = {"records": 0, **{k: None for k in token_keys}}
@@ -108,6 +146,7 @@ def register(app: FastAPI, ctx: Any) -> None:
         missing_model = 0
         missing_provider = 0
         missing_cost = 0
+        price_table = load_price_table(store)
         last_collected_at: str | None = None
         for r in rows:
             created = str(r.get("created_at") or "")
@@ -119,7 +158,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 missing_provider += 1
             if r.get("estimated_cost") in (None, ""):
                 missing_cost += 1
-            day = str(r.get("created_at") or "")[:10]
+            day = _server_local_day(r.get("created_at"))
             # 미해석(LEFT JOIN 실패)은 빈 키 — 실제 "unknown" 이름의
             # provider/model과 충돌하지 않도록 구분한다.
             pkey = str(r.get("provider_key") or "")
@@ -136,7 +175,17 @@ def register(app: FastAPI, ctx: Any) -> None:
                 },
             )
             mg = model_groups.setdefault(mkey, {**_bucket(), "key": mkey})
-            for b in (d, pg, mg):
+            mp_key = _infer_model_provider(mkey, str(r.get("provider_family") or ""))
+            mpg = model_prov_groups.setdefault(
+                mp_key,
+                {
+                    **_bucket(),
+                    "key": mp_key,
+                    "label": _MODEL_PROVIDER_LABELS.get(mp_key, mp_key or "미확인"),
+                    "family": mp_key,
+                },
+            )
+            for b in (d, pg, mg, mpg):
                 _acc(b, r)
             totals["records"] += 1
             for key in token_keys:
@@ -154,12 +203,28 @@ def register(app: FastAPI, ctx: Any) -> None:
                 day_prov[(day, pkey)] = day_prov.get((day, pkey), 0) + sum(measured)
 
             cost = _cost(r.get("estimated_cost"))
+            cur = str(r.get("currency") or "")
+            if cost is None and price_table is not None and mkey:
+                inp_v = int(r.get("input_tokens") or 0)
+                cached_v = int(r.get("cached_tokens") or 0)
+                out_v = int(r.get("output_tokens") or 0)
+                est = price_table.cost(
+                    TokenUsage(
+                        input=max(0, inp_v - cached_v),
+                        output=out_v,
+                        cache_read=cached_v,
+                    ),
+                    mkey,
+                )
+                if est is not None:
+                    cost = Decimal(str(est))
+                    cur = "USD"
             if cost is not None:
-                cur = str(r.get("currency") or "")
                 for costs in (
                     d["cost_by_currency"],
                     pg["cost_by_currency"],
                     mg["cost_by_currency"],
+                    mpg["cost_by_currency"],
                     cost_by_currency,
                 ):
                     _add_cost(costs, cur, cost)
@@ -189,6 +254,10 @@ def register(app: FastAPI, ctx: Any) -> None:
 
         by_provider = sorted(
             (_group_out(g) for g in prov_groups.values()),
+            key=lambda x: (x["total_tokens"] is None, -(x["total_tokens"] or 0)),
+        )
+        by_model_provider = sorted(
+            (_group_out(g) for g in model_prov_groups.values()),
             key=lambda x: (x["total_tokens"] is None, -(x["total_tokens"] or 0)),
         )
         by_model = sorted(
@@ -261,6 +330,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             },
             "daily": [_day_out(d) for d in daily.values()],
             "by_provider": by_provider,
+            "by_model_provider": by_model_provider,
             "by_model": by_model,
             "providers_daily": [providers_daily[x] for x in sorted(providers_daily)],
             "trend": trend,

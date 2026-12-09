@@ -168,7 +168,7 @@ describe("hudDailyTotals / hudChartSeries / hudModelBreakdown", () => {
 
   it("builds stacked series per source in tokens and cost modes", () => {
     const tok = hudChartSeries(daily, "tokens");
-    expect(tok.labels).toEqual(["01-01", "01-02"]);
+    expect(tok.labels).toEqual(["01/01", "01/02"]);
     const claude = tok.series.find((s) => s.id === "claude");
     expect(claude?.values).toEqual([100, 200]);
     const cost = hudChartSeries(daily, "cost");

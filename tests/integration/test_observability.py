@@ -95,6 +95,94 @@ def _batch(events: list[dict[str, Any]]) -> dict[str, Any]:
 # ---------------- US1: heartbeat + events/batch ----------------
 
 
+def test_linux_cli_observations_do_not_replace_windows_desktops(env):
+    store, app, _ = env
+    org, user = _org_user(store, org_name="OS runtime", role="viewer", sub="os-runtime")
+    oid = str(org["id"])
+    windows = store.create_machine(oid, "Windows", os="windows")
+    linux = store.create_machine(oid, "WSL", os="linux")
+    _connector(store, oid, str(windows["id"]))
+    _connector(store, oid, str(linux["id"]), credential="linux-runtime")
+    token = _session_token(store, str(user["id"]), oid)
+    with TestClient(app) as client:
+        for prefix, credential, names in [
+            ("windows", CONNECTOR_CREDENTIAL,
+             ("codex-desktop", "claude-desktop", "antigravity-desktop")),
+            ("linux", "linux-runtime", ("codex", "claude-code", "antigravity")),
+        ]:
+            events = [_event(f"{prefix}-{i}", session_id=f"{prefix}-s-{i}",
+                             run_id=f"{prefix}-r-{i}", payload={"client_name": name})
+                      for i, name in enumerate(names)]
+            response = client.post("/api/v1/events/batch", json=_batch(events),
+                                   headers={**_auth(credential), "Idempotency-Key": prefix})
+            assert response.status_code == 200
+            assert response.json()["summary"]["accepted"] == 3
+            report = dict.fromkeys(names, "running")
+            if prefix == "linux":
+                report.update(dict.fromkeys(
+                    ("codex-desktop", "claude-desktop", "antigravity-desktop"), "unknown",
+                ))
+            assert client.post("/api/v1/heartbeats", json={"runtime_observations": report},
+                               headers=_auth(credential)).status_code == 200
+        agents = client.get("/api/v1/agents", headers={
+            "Cookie": f"{SESSION_COOKIE}={token}",
+        }).json()["items"]
+        assert len(agents) == 6
+        assert all(a["runtime_state"] == "running" for a in agents)
+
+
+def test_legacy_step_replay_ignores_only_volatile_metadata(env):
+    """구형 단계와 새 단계가 공존해도 원본 보존·진짜 충돌 거부를 유지한다."""
+    store, app, _ = env
+    org, _ = _org_user(store, org_name="Step replay", role="viewer", sub="step-replay")
+    machine = _machine(store, str(org["id"]))
+    connector = _connector(store, str(org["id"]), str(machine["id"]))
+    eid = "step:sess-ext-1:call-1"
+    payload = {
+        "client_name": "codex-desktop", "surface": "desktop-app",
+        "step_key": "call-1", "name": "test_tool", "status": "completed",
+        "kind": "tool", "started_at": "2026-12-08T00:00:00Z",
+        "ended_at": "2026-12-08T00:00:01Z", "duration_ms": 1000,
+        "error": None, "result_summary": "synthetic OK", "attempt": 8,
+        "title": "old title", "response_model": "old-model", "project": "old",
+    }
+    with TestClient(app) as client:
+        def post(item, key):
+            response = client.post(
+                "/api/v1/events/batch", json=_batch([item]),
+                headers={**_auth(), "Idempotency-Key": key},
+            )
+            assert response.status_code == 200
+            return response.json()["results"][0]["status"]
+
+        first = _event(eid, "run_step", payload=payload)
+        assert post(first, "step-first") == "accepted"
+        prior = store.get_event_by_connector_event(str(connector["id"]), eid)
+        stable = {k: v for k, v in payload.items()
+                  if k not in {"title", "response_model", "project"}}
+        stable["attempt"] = None
+        replay = _event(eid, "run_step", payload=stable, source_epoch="after-restart")
+        assert post(replay, "step-replay") == "duplicate"
+        # 구형 수집기가 그대로 남아 순번·모델을 바꿔 보내도 같은 핵심 단계다.
+        assert post(_event(eid, "run_step", payload={
+            **payload, "attempt": 3, "response_model": "new-model",
+        }), "step-old-client") == "duplicate"
+        for index, change in enumerate([
+            {"status": "failed"}, {"result_summary": "changed result"},
+            {"ended_at": "2026-12-08T00:00:02Z"}, {"duration_ms": 2000},
+            {"name": "other_tool"}, {"client_name": "claude-code"},
+            {"surface": "cli"}, {"step_key": "different"},
+            {"extra_unrecognized": True}, {"error": "changed error"},
+        ]):
+            assert post(_event(eid, "run_step", payload={**stable, **change}),
+                        f"step-conflict-{index}") == "conflict"
+        assert post({**replay, "session_id": "other-session"}, "step-session") == "conflict"
+        assert post({**replay, "run_id": "other-run"}, "step-run") == "conflict"
+        assert post(_event(eid, "run_state_changed", payload={"status": "idle"}),
+                    "step-other-type") == "conflict"
+        assert store.get_event_by_connector_event(str(connector["id"]), eid) == prior
+
+
 def test_runtime_observations_are_per_tool_and_expire_independently(env):
     store, app, _ = env
     org, user = _org_user(store, org_name="Runtime", role="viewer", sub="runtime")
@@ -102,7 +190,9 @@ def test_runtime_observations_are_per_tool_and_expire_independently(env):
     machine = _machine(store, oid)
     conn = _connector(store, oid, str(machine["id"]))
     with TestClient(app) as client:
-        for index, name in enumerate(("codex", "codex-desktop", "claude-desktop")):
+        for index, name in enumerate((
+            "codex", "codex-desktop", "claude-desktop", "antigravity", "antigravity-desktop",
+        )):
             response = client.post(
                 "/api/v1/events/batch",
                 json=_batch([_event(
@@ -126,9 +216,23 @@ def test_runtime_observations_are_per_tool_and_expire_independently(env):
         assert client.post("/api/v1/heartbeats", json=report, headers=_auth()).status_code == 200
         agents = {a["client_name"]: a for a in read_agents()}
         assert agents["codex"]["runtime_state"] == "running"
+        report["runtime_observations"].update({
+            "antigravity": "stopped", "antigravity-desktop": "running",
+        })
+        assert client.post("/api/v1/heartbeats", json=report, headers=_auth()).status_code == 200
+        agents = {a["client_name"]: a for a in read_agents()}
+        assert agents["antigravity"]["runtime_state"] == "stopped"
+        assert agents["antigravity-desktop"]["runtime_state"] == "running"
         assert agents["codex-desktop"]["runtime_state"] == "stopped"
         assert agents["claude-desktop"]["runtime_state"] == "unknown"
         assert agents["claude-desktop"]["runtime_observed_at"] is None
+        report["runtime_observations"].update({
+            "claude-code": "stopped", "claude-desktop": "running",
+        })
+        assert client.post("/api/v1/heartbeats", json=report, headers=_auth()).status_code == 200
+        agents = {a["client_name"]: a for a in read_agents()}
+        assert agents["claude-desktop"]["runtime_state"] == "running"
+        assert agents["codex"]["runtime_state"] == "running"
         assert {a["connection_state"] for a in agents.values()} == {"online"}
         # 구형 수집기의 빈 하트비트는 도구 관측의 시각을 갱신하지 않는다.
         store.update_runtime_observations(str(conn["id"]), report["runtime_observations"],
@@ -404,6 +508,207 @@ def test_usage_summary_does_not_double_count_cached_tokens(env) -> None:
     assert [g["total_tokens"] for g in body["by_model"]] == [63260]
     chart_total = sum(sum(d["tokens"].values()) + d["other"] for d in body["providers_daily"])
     assert chart_total == 63260
+
+
+@pytest.mark.parametrize("surface,client_name", [
+    ("antigravity", "antigravity-desktop"), ("antigravity-cli", "antigravity"),
+])
+def test_antigravity_mixed_model_accounting_reaches_usage_api(env, tmp_path, surface, client_name):
+    """Synthetic source DB -> scanner -> engine -> real temporary API/DB.
+
+    Changing the session's most recent model must not relabel older usage.
+    No production credentials, database, collector state or model calls.
+    """
+    import sqlite3
+    import time
+
+    from connector.gemini_collector import GeminiCollector
+
+    def varint(value):
+        result = bytearray()
+        while value >= 128:
+            result.append((value & 127) | 128)
+            value >>= 7
+        result.append(value)
+        return bytes(result)
+
+    def text(number, value):
+        return varint(number * 8 + 2) + varint(len(value)) + value
+
+    def row(model, rid, ti, cached, out):
+        usage = b"".join(varint(n * 8) + varint(v) for n, v in (
+            (2, ti), (3, out), (5, cached), (9, 2), (10, out - 2),
+        )) + text(11, rid.encode())
+        return text(1, text(4, usage) + text(19, model.encode()))
+
+    root = tmp_path / ".gemini" / surface / "conversations"
+    root.mkdir(parents=True)
+    db = root / "mixed.db"
+    with sqlite3.connect(db) as con:
+        con.execute("CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB)")
+        con.execute("INSERT INTO gen_metadata VALUES(0,?)", (
+            row("gemini-4-hydrogen", "g1", 100, 60, 20),
+        ))
+    store, app, _ = env
+    org, user = _org_user(store, org_name="Antigravity mixed", role="viewer", sub="agy-mixed")
+    # 합성 가격표: 캐시 포함 입력을 일반 입력과 캐시로 한 번만 나눠 계산한다.
+    store.upsert_price_table({
+        model: {"input": 0.01, "output": 0.02, "cache_read": 0.003}
+        for model in ("gemini-4-hydrogen", "claude-sonnet-5-5-medium")
+    })
+    oid = str(org["id"])
+    machine = _machine(store, oid)
+    _connector(store, oid, str(machine["id"]))
+    token = _session_token(store, str(user["id"]), oid)
+
+    with TestClient(app) as client:
+        class HTTP:
+            def __init__(self):
+                self.calls = 0
+                self.first = None
+
+            def post_batch(self, events):
+                self.calls += 1
+                self.first = self.first or events
+                response = client.post("/api/v1/events/batch", json=_batch(events), headers={
+                    **_auth(), "Idempotency-Key": f"agy-models-{self.calls}",
+                })
+                assert response.status_code == 200, response.text
+                assert response.json()["summary"].get("rejected", 0) == 0
+                return response.json()
+
+        http = HTTP()
+        collector = GeminiCollector(
+            base_url="http://unused.test", token="test", data_dir=root,
+            state_path=tmp_path / "collector-state.json", http=http, clock=time.time,
+        )
+        collector.cycle()
+        with sqlite3.connect(db) as con:
+            con.execute("INSERT INTO gen_metadata VALUES(1,?)", (
+                row("claude-sonnet-5-5-medium", "c1", 10, 30, 7),
+            ))
+        collector.cycle()
+        # Recreate the collector from persisted state; usage must not repeat.
+        GeminiCollector(
+            base_url="http://unused.test", token="test", data_dir=root,
+            state_path=tmp_path / "collector-state.json", http=http, clock=time.time,
+        ).cycle()
+        # Server dedupe also protects an accepted batch replay.
+        http.post_batch(http.first)
+        response = client.get("/api/v1/usage/summary?days=1",
+                              headers={"Cookie": f"{SESSION_COOKIE}={token}"})
+        assert response.status_code == 200, response.text
+        result = response.json()
+        models = {g["key"]: g for g in result["by_model"]}
+        assert models["gemini-4-hydrogen"]["total_tokens"] == 180
+        assert models["claude-sonnet-5-5-medium"]["total_tokens"] == 47
+        assert result["totals"]["total_tokens"] == 227
+        assert result["totals"]["cached_tokens"] == 90
+        assert result["totals"]["records"] == 2
+        for model, expected_cost in (("gemini-4-hydrogen", 1.58),
+                                     ("claude-sonnet-5-5-medium", 0.33)):
+            assert float(models[model]["cost_by_currency"]["USD"]) == pytest.approx(expected_cost)
+        assert {g["key"] for g in result["by_provider"]} == {client_name}
+        # The existing 'provider' dimension is the tool; no T19 provider policy change.
+        assert all(g["family"] == "google" for g in result["by_provider"])
+        runs = client.get("/api/v1/runs?limit=200", headers={
+            "Cookie": f"{SESSION_COOKIE}={token}",
+        }).json()["items"]
+        assert len(runs) == 1  # Only the actual session Run, no accounting tasks.
+        assert runs[0]["response_model"] == "claude-sonnet-5-5-medium"
+        saved = store._conn.execute(
+            "SELECT response_model FROM usage_records ORDER BY response_model"
+        ).fetchall()
+        assert [r[0] for r in saved] == ["claude-sonnet-5-5-medium", "gemini-4-hydrogen"]
+
+
+def test_accounting_baseline_does_not_change_work_counts_or_success(env, tmp_path):
+    from connector.collector_common import SessionSnapshot, TurnSnapshot
+    from connector.gemini_collector import GeminiCollector
+
+    store, app, _ = env
+    org, user = _org_user(store, org_name="Work counts", role="viewer", sub="work-counts")
+    oid = str(org["id"])
+    machine = _machine(store, oid)
+    _connector(store, oid, str(machine["id"]))
+    token = _session_token(store, str(user["id"]), oid)
+    now = datetime.now(UTC).isoformat()
+    groups = [
+        TurnSnapshot("g-bucket", status="completed", model="gemini-4-hydrogen",
+                     is_accounting=True, tokens_in=160, tokens_out=20, tokens_cached=60),
+        TurnSnapshot("c-bucket", status="completed", model="claude-sonnet-5-5",
+                     is_accounting=True, tokens_in=40, tokens_out=7, tokens_cached=30),
+    ]
+    state = SessionSnapshot(
+        session_key="mixed", status="working", model="claude-sonnet-5-5",
+        client_name="antigravity-desktop", surface="desktop-app", event_at=now,
+        turns=groups, tokens_in=200, tokens_out=27, tokens_cached=90,
+    )
+    with TestClient(app) as client:
+        class HTTP:
+            n = 0
+
+            def post_batch(self, events):
+                self.n += 1
+                response = client.post("/api/v1/events/batch", json=_batch(events), headers={
+                    **_auth(), "Idempotency-Key": f"count-check-{self.n}",
+                })
+                assert response.status_code == 200, response.text
+                assert response.json()["summary"].get("rejected", 0) == 0
+                return response.json()
+
+        http = HTTP()
+        http.post_batch([_event(f"real-{i}", session_id=sid, run_id=sid, occurred_at=now,
+                               payload={"client_name": "antigravity-desktop", "status": status})
+                         for i, (sid, status) in enumerate([
+                             ("success", "completed"), ("failure", "failed"), ("mixed", "running"),
+                         ])])
+        headers = {"Cookie": f"{SESSION_COOKIE}={token}"}
+
+        def check_counts():
+            runs = client.get("/api/v1/runs?limit=200", headers=headers).json()["items"]
+            assert len(runs) == 3
+            assert sum(r["status"] == "completed" for r in runs) == 1
+            assert sum(r["status"] == "failed" for r in runs) == 1
+            sessions = client.get("/api/v1/sessions", headers=headers).json()["items"]
+            assert len(sessions) == 3
+            assert all(s["run_count"] == 1 for s in sessions)
+
+        collector = GeminiCollector(base_url="http://unused.test", token="test", data_dir=tmp_path,
+                                    state_path=tmp_path / "copy.json", http=http)
+        collector._scan_sessions = lambda _: [state]
+        collector.seed_accounting_baseline([state])
+        check_counts()
+        collector.cycle()
+        check_counts()
+        assert store._conn.execute("SELECT COUNT(*) FROM usage_records").fetchone()[0] == 0
+        groups[0].tokens_in += 11
+        groups[0].tokens_out += 6
+        groups[0].tokens_cached += 2
+        collector.cycle()
+        check_counts()
+        result = client.get("/api/v1/usage/summary?days=1", headers=headers).json()
+        assert result["totals"]["records"] == 1
+        assert result["totals"]["total_tokens"] == 17
+        assert result["by_model"][0]["key"] == "gemini-4-hydrogen"
+
+
+def test_usage_model_column_migration_preserves_legacy_rows(tmp_path):
+    path = tmp_path / "old-schema.db"
+    store = Store(path)
+    row = store.insert_usage_record(organization_id="old", run_id="run", event_id="event",
+                                    input_tokens=123, output_tokens=4, cached_tokens=50)
+    # Simulate a real v10 database, not an already-recorded v11 migration.
+    with store.tx() as con:
+        con.execute("ALTER TABLE usage_records DROP COLUMN response_model")
+        con.execute("DELETE FROM schema_migrations WHERE name='usage_response_model'")
+    store.close()
+    restored = Store(path)
+    saved = restored._conn.execute("SELECT * FROM usage_records").fetchone()
+    assert saved["id"] == row["id"]
+    assert saved["input_tokens"] == 123 and saved["response_model"] is None
+    assert sum(m["name"] == "usage_response_model" for m in restored.schema_migrations()) == 1
+    restored.close()
 
 
 def test_codex_live_turn_evidence_reaches_run_view(env) -> None:
@@ -707,6 +1012,37 @@ def test_manual_and_connector_agents_coexist(env) -> None:
         # manual 확인 기록 보존 — evidence/confirmed_at 그대로.
         assert manual["evidence"] == "manual"
         assert manual["confirmed_by"]
+
+
+@pytest.mark.parametrize(("client_name", "surface"), [
+    ("claude-unknown", "unknown"), ("claude-conflict", "conflict"),
+])
+def test_claude_uncertain_origin_survives_db_and_api(env, client_name, surface):
+    store, app, _ = env
+    org, user = _org_user(store, org_name="Origin", role="viewer", sub="origin")
+    oid = str(org["id"])
+    machine = _machine(store, oid)
+    _connector(store, oid, str(machine["id"]))
+    legacy = store.create_agent(oid, machine_id=str(machine["id"]),
+                                client_name="claude-code", surface="claude-code",
+                                provider_family="anthropic", registration_mode="connector")
+    before = dict(legacy)
+    token = _session_token(store, str(user["id"]), oid)
+    with TestClient(app) as c:
+        ev = _event("origin", payload={
+            "status": "running", "client_name": client_name, "surface": surface,
+            "evidence": "claude-origin-conflict" if surface == "conflict" else "claude-local",
+        })
+        r = c.post("/api/v1/events/batch", json=_batch([ev]),
+                   headers={**_auth(), "Idempotency-Key": "origin"})
+        assert r.status_code == 200 and r.json()["summary"]["accepted"] == 1
+        c.cookies.set("agentcenter_session", token)
+        r = c.get("/api/v1/agents")
+        assert r.status_code == 200
+        item = next(a for a in r.json()["items"] if a["client_name"] == client_name)
+        assert item["surface"] == surface
+        assert item["runtime_state"] == "unknown"  # 출처 conflict를 실행 상태로 쓰지 않는다.
+        assert store.get_agent(str(legacy["id"])) == before
 
 
 def test_existing_connector_agent_surface_tracks_explicit_source(env) -> None:

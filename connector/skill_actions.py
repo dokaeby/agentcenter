@@ -116,7 +116,7 @@ def resolve_skills_dir(action: dict[str, Any]) -> Path:
     문자열 단계에서 차단하고, 반환값은 resolve()된 정규 경로다."""
     del action  # skills_dir 등 액션 필드는 경로 결정에 사용하지 않는다
     base = default_skills_dir()
-    if ".." in str(base).split("/"):
+    if ".." in base.parts:
         raise SkillActionError("skills_dir must not contain '..'")
     resolved = base.resolve()
     if not resolved.is_absolute():
