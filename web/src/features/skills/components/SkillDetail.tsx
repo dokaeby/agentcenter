@@ -11,6 +11,10 @@ import {
 import { fmtMtime, fmtSize, skillEnabled, skillTopic, topicLabel } from "../model";
 import { EnabledSwitch } from "./EnabledSwitch";
 
+type Tab = "overview" | "inspection" | "history" | "usage";
+
+const TABS: Tab[] = ["overview", "inspection", "history", "usage"];
+
 /** op 폴링 — done/failed 또는 90초 타임아웃까지 ~3초 간격 조회. */
 async function pollSkillOp(opId: number | string): Promise<SkillOpRecord> {
   const deadline = Date.now() + 90_000;
@@ -21,6 +25,12 @@ async function pollSkillOp(opId: number | string): Promise<SkillOpRecord> {
   }
 }
 
+interface OpHistoryEntry {
+  op: string;
+  status: string;
+  at: string;
+}
+
 export function SkillDetail({ item, onOp, onNotice, onDeleted, onClose }: {
   item: SkillItem;
   /** op 큐잉 래퍼 — 목록 갱신+폴링 틱을 공통 처리한다. */
@@ -29,12 +39,14 @@ export function SkillDetail({ item, onOp, onNotice, onDeleted, onClose }: {
   onDeleted: () => void;
   onClose: () => void;
 }) {
+  const [tab, setTab] = useState<Tab>("overview");
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [readState, setReadState] = useState<"idle" | "loading" | "failed">("idle");
   const [loadedContent, setLoadedContent] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [history, setHistory] = useState<OpHistoryEntry[]>([]);
 
   const content = editing ? draft : loadedContent;
   const hasContent = typeof content === "string" && content.length > 0;
@@ -45,12 +57,19 @@ export function SkillDetail({ item, onOp, onNotice, onDeleted, onClose }: {
     onNotice(e instanceof ApiError ? `HTTP ${e.status}` : String(e));
   };
 
+  const record = (op: string, rec: SkillOpRecord | null) => {
+    if (rec) {
+      setHistory((h) => [{ op, status: rec.status ?? "queued", at: new Date().toISOString() }, ...h].slice(0, 50));
+    }
+  };
+
   const loadContent = async () => {
     if (busy) return;
     setBusy("read");
     setReadState("loading");
     try {
       const op = await onOp("read_file", { ...opBase, path: "SKILL.md" });
+      record("read_file", op);
       if (op?.id != null) {
         const done = await pollSkillOp(op.id);
         if (done.status === "done" && done.result?.content != null) {
@@ -74,6 +93,7 @@ export function SkillDetail({ item, onOp, onNotice, onDeleted, onClose }: {
     setBusy("toggle");
     try {
       const rec = await onOp("set_enabled", { ...opBase, enabled: !skillEnabled(item) });
+      record("set_enabled", rec);
       if (rec) onNotice(t("skills.op.pending"));
     } catch (e) {
       reportErr(e);
@@ -92,6 +112,7 @@ export function SkillDetail({ item, onOp, onNotice, onDeleted, onClose }: {
     setBusy("save");
     try {
       const rec = await onOp("write_file", { ...opBase, path: "SKILL.md", content: draft });
+      record("write_file", rec);
       if (!rec) return;
       setEditing(false);
       onNotice(t("skills.op.pending"));
@@ -107,6 +128,7 @@ export function SkillDetail({ item, onOp, onNotice, onDeleted, onClose }: {
     setBusy("delete");
     try {
       const rec = await onOp("uninstall", opBase);
+      record("uninstall", rec);
       if (!rec) return;
       onNotice(t("skills.delete.done"));
       onDeleted();
@@ -155,44 +177,104 @@ export function SkillDetail({ item, onOp, onNotice, onDeleted, onClose }: {
         )}
         {item.description && <p className="skill-detail-desc">{item.description}</p>}
 
-        <div className="skill-detail-content-head">
-          <span className="skill-detail-label">{t("skills.detail.content")}</span>
-          {!editing && hasContent && (
-            <button className="panel-link" disabled={busy != null} onClick={startEdit}>
-              {t("skills.detail.edit")}
+        <div className="work-controls" role="tablist">
+          {TABS.map((key) => (
+            <button
+              key={key}
+              role="tab"
+              aria-selected={tab === key}
+              aria-pressed={tab === key}
+              onClick={() => setTab(key)}
+            >
+              {t(`skills.detail.tab.${key}`)}
             </button>
-          )}
+          ))}
         </div>
 
-        {editing ? (
+        {tab === "overview" && (
           <div>
-            <textarea
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              rows={16}
-              className="skill-editor"
-            />
-            <div className="work-controls" style={{ justifyContent: "flex-end" }}>
-              <button disabled={busy != null} onClick={() => setEditing(false)}>
-                {t("skills.detail.cancel")}
-              </button>
-              <button disabled={busy != null} onClick={() => void save()}>
-                {busy === "save" ? t("skills.detail.saving") : t("skills.detail.save")}
-              </button>
+            <div className="skill-detail-content-head">
+              <span className="skill-detail-label">{t("skills.detail.content")}</span>
+              {!editing && hasContent && (
+                <button className="panel-link" disabled={busy != null} onClick={startEdit}>
+                  {t("skills.detail.edit")}
+                </button>
+              )}
             </div>
-          </div>
-        ) : hasContent ? (
-          <pre className="skill-md-view">{content}</pre>
-        ) : (
-          <div className="skill-detail-empty">
-            <span className="empty">{t("skills.detail.noContent")}</span>
-            {readState === "idle" && item.has_skill_md !== false && (
-              <button disabled={busy != null} onClick={() => void loadContent()}>
-                {t("skills.detail.loadContent")}
-              </button>
+
+            {editing ? (
+              <div>
+                <textarea
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  rows={16}
+                  className="skill-editor"
+                />
+                <div className="work-controls" style={{ justifyContent: "flex-end" }}>
+                  <button disabled={busy != null} onClick={() => setEditing(false)}>
+                    {t("skills.detail.cancel")}
+                  </button>
+                  <button disabled={busy != null} onClick={() => void save()}>
+                    {busy === "save" ? t("skills.detail.saving") : t("skills.detail.save")}
+                  </button>
+                </div>
+              </div>
+            ) : hasContent ? (
+              <pre className="skill-md-view">{content}</pre>
+            ) : (
+              <div className="skill-detail-empty">
+                <span className="empty">{t("skills.detail.noContent")}</span>
+                {readState === "idle" && item.has_skill_md !== false && (
+                  <button disabled={busy != null} onClick={() => void loadContent()}>
+                    {t("skills.detail.loadContent")}
+                  </button>
+                )}
+                {readState === "loading" && <span className="empty">{t("skills.detail.loadingContent")}</span>}
+                {readState === "failed" && <span className="notice">{t("skills.detail.contentFail")}</span>}
+              </div>
             )}
-            {readState === "loading" && <span className="empty">{t("skills.detail.loadingContent")}</span>}
-            {readState === "failed" && <span className="notice">{t("skills.detail.contentFail")}</span>}
+
+            <h3 className="radar-h">{t("skills.detail.sourceTitle")}</h3>
+            <div className="skill-detail-meta">
+              <span className="pill">{t("skills.detail.source")}: {item.source_id}</span>
+              {item.machine_name && <span className="pill">{t("skills.detail.machine")}: {item.machine_name}</span>}
+            </div>
+            <p className="panel-sub">
+              {t("skills.detail.hash")}: {t("skills.detail.unverified")}
+            </p>
+            <h3 className="radar-h">{t("skills.detail.permissions")}</h3>
+            <p className="panel-sub">{t("skills.detail.permissionsMissing")}</p>
+          </div>
+        )}
+
+        {tab === "inspection" && (
+          <div>
+            <p className="panel-sub">{t("skills.detail.inspectionMissing")}</p>
+            <p className="panel-sub">{t("skills.detail.inspectionNote")}</p>
+          </div>
+        )}
+
+        {tab === "history" && (
+          <div>
+            {history.length === 0 ? (
+              <p className="panel-sub">{t("skills.detail.historyEmpty")}</p>
+            ) : (
+              <ul>
+                {history.map((h, i) => (
+                  <li key={i}>
+                    <code>{h.op}</code> → {h.status} · {fmtMtime(h.at)}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="panel-sub">{t("skills.detail.historyNote")}</p>
+          </div>
+        )}
+
+        {tab === "usage" && (
+          <div>
+            <p className="panel-sub">{t("skills.detail.usageMissing")}</p>
+            <p className="panel-sub">{t("skills.detail.usageNote")}</p>
           </div>
         )}
 
@@ -212,6 +294,7 @@ export function SkillDetail({ item, onOp, onNotice, onDeleted, onClose }: {
           <p className="skill-delete-body">
             {t("skills.delete.body", { name: item.name })}
           </p>
+          <p className="panel-sub">{t("skills.delete.pendingNote")}</p>
           <div className="work-controls" style={{ justifyContent: "flex-end" }}>
             <button disabled={busy != null} onClick={() => setConfirmDelete(false)}>
               {t("skills.delete.cancel")}
