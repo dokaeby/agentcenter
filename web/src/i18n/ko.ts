@@ -247,6 +247,8 @@ export const ko: Record<string, string> = {
 
   // 메트릭 패널
   "mp.sectionTitle": "LLM 모델 및 비용 분석",
+  "mp.days7": "7일",
+  "mp.days30": "30일",
   "mp.empty": "집계 데이터 없음",
   "mp.costEmptySub": "유료 과금 모델 호출 시 일별 추이가 표시됩니다.",
   "mp.throughput": "사용량 수집 & 토큰 처리량",

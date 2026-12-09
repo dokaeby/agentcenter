@@ -49,6 +49,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import sqlite3
 from collections.abc import Iterable
@@ -152,11 +153,27 @@ def _gemini_db_mtime(path: Path) -> float:
     ENDED로 수렴시킨다. -shm은 wal-index(공유 메모리 인덱스)라
     읽기 트랜잭션의 read-mark 갱신으로도 최신화된다 — 이 수집기
     자신을 포함한 reader가 mtime을 계속 갱신해 유휴 세션이 영구
-    '활성'으로 남는 자기영속 루프가 되므로 활동 근거에서 제외한다."""
+    '활성'으로 남는 자기영속 루프가 되므로 활동 근거에서 제외한다.
+
+    읽기 전용 연결도 빈 -wal을 만들 수 있다. SQLite WAL 헤더(32바이트)와
+    적어도 한 프레임(24바이트 + 페이지)이 있는 경우만 WAL 시각을 사용한다.
+    이는 활동 후보 판별이며, 커밋 여부나 체크섬을 검증하는 무결성 검사는 아니다.
+    """
     latest = _mtime(path)
-    wal = _mtime(path.with_name(path.name + "-wal"))
-    if wal > latest:
-        latest = wal
+    try:
+        with path.with_name(path.name + "-wal").open("rb") as wal:
+            stat = os.fstat(wal.fileno())
+            if stat.st_mtime <= latest or stat.st_size < 32:
+                return latest
+            header = wal.read(32)
+        if len(header) != 32 or header[:4] not in (b"\x37\x7f\x06\x82", b"\x37\x7f\x06\x83"):
+            return latest
+        page_size = int.from_bytes(header[8:12], "big")
+        if (512 <= page_size <= 65536 and page_size & (page_size - 1) == 0
+                and stat.st_size >= 32 + 24 + page_size):
+            latest = stat.st_mtime
+    except OSError:
+        pass  # WAL 부재·삭제·읽기 실패 시 본체의 활동 시각을 보존한다.
     return latest
 
 

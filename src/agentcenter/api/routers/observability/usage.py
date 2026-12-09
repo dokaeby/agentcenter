@@ -7,6 +7,7 @@ usage_records를 Python에서 집계한다 — estimated_cost가 TEXT
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime, timedelta, tzinfo
 from decimal import MAX_PREC, Decimal, InvalidOperation, Overflow, localcontext
 from typing import Any
@@ -26,6 +27,20 @@ _MODEL_PROVIDER_LABELS: dict[str, str] = {
     "google": "Google",
     "cognition": "Cognition",
 }
+
+
+_PRICE_TABLE_CACHE: tuple[float, Any] | None = None
+_PRICE_TABLE_TTL_SECONDS = 600.0
+
+
+def _cached_price_table(store: Any) -> Any:
+    global _PRICE_TABLE_CACHE
+    now = time.monotonic()
+    if _PRICE_TABLE_CACHE is not None and (now - _PRICE_TABLE_CACHE[0]) < _PRICE_TABLE_TTL_SECONDS:
+        return _PRICE_TABLE_CACHE[1]
+    pt = load_price_table(store)
+    _PRICE_TABLE_CACHE = (now, pt)
+    return pt
 
 
 def _infer_model_provider(model_key: str, fallback_family: str) -> str:
@@ -146,7 +161,8 @@ def register(app: FastAPI, ctx: Any) -> None:
         missing_model = 0
         missing_provider = 0
         missing_cost = 0
-        price_table = load_price_table(store)
+        price_table = _cached_price_table(store)
+        model_price_cache: dict[str, Any] = {}
         last_collected_at: str | None = None
         for r in rows:
             created = str(r.get("created_at") or "")
@@ -205,20 +221,23 @@ def register(app: FastAPI, ctx: Any) -> None:
             cost = _cost(r.get("estimated_cost"))
             cur = str(r.get("currency") or "")
             if cost is None and price_table is not None and mkey:
-                inp_v = int(r.get("input_tokens") or 0)
-                cached_v = int(r.get("cached_tokens") or 0)
-                out_v = int(r.get("output_tokens") or 0)
-                est = price_table.cost(
-                    TokenUsage(
-                        input=max(0, inp_v - cached_v),
-                        output=out_v,
-                        cache_read=cached_v,
-                    ),
-                    mkey,
-                )
-                if est is not None:
-                    cost = Decimal(str(est))
-                    cur = "USD"
+                if mkey not in model_price_cache:
+                    model_price_cache[mkey] = price_table.price(mkey)
+                if model_price_cache[mkey] is not None:
+                    inp_v = int(r.get("input_tokens") or 0)
+                    cached_v = int(r.get("cached_tokens") or 0)
+                    out_v = int(r.get("output_tokens") or 0)
+                    est = price_table.cost(
+                        TokenUsage(
+                            input=max(0, inp_v - cached_v),
+                            output=out_v,
+                            cache_read=cached_v,
+                        ),
+                        mkey,
+                    )
+                    if est is not None:
+                        cost = Decimal(str(est))
+                        cur = "USD"
             if cost is not None:
                 for costs in (
                     d["cost_by_currency"],

@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import json
 import threading
 import time
@@ -679,3 +681,257 @@ def test_v2_collector_running_failopen_when_ps_not_found(monkeypatch):
 
     monkeypatch.setattr(pc_col.subprocess, "run", _must_not_run)
     assert pc_col._v2_collector_running() is False
+
+
+def _migration_state(*, pending=False):
+    from connector.collector_common import CollectorEngine, SessionSnapshot, TurnSnapshot
+
+    model = "gemini-4-hydrogen"
+    turn = "antigravity-usage:s:" + hashlib.sha256(model.encode()).hexdigest()[:16]
+    bucket = TurnSnapshot(turn, model=model, is_accounting=True,
+                          tokens_in=100, tokens_out=20, tokens_cached=30)
+    snapshot = SessionSnapshot(session_key="s", surface="antigravity-cli", model=model,
+                               status="working", turns=[bucket], tokens_in=100,
+                               tokens_out=20, tokens_cached=30)
+    old = copy.deepcopy(snapshot)
+    old.session_key = "gemini:s"
+    old_key = CollectorEngine.accounting_key(old, bucket)
+    new_key = CollectorEngine.accounting_key(snapshot, bucket)
+    doc = {"version": 1, "sessions": {"gemini:s": {
+        "seq": 5, "last_push": time.time(), "surface": snapshot.surface, "model": model,
+    }}, "accounting_usage": {old_key: [100, 20, 30]}, "accounting_outbox": {},
+        "accounting_baseline_prepared": True}
+    if pending:
+        event = {"id": "accounting:original-stable-id", "type": "usage_reported",
+                 "session_id": "s", "run_id": "s", "source_sequence": 8,
+                 "source_epoch": "original-process", "occurred_at": "2026-12-09T01:00:00Z",
+                 "payload": {"surface": snapshot.surface, "response_model": model,
+                             "usage": {"input_tokens": 11, "output_tokens": 6,
+                                       "cached_tokens": 2}}}
+        doc["accounting_outbox"][old_key] = {
+            "event": event, "totals": [111, 26, 32], "source": "gemini",
+        }
+    return doc, old_key, new_key, snapshot
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_migration_rekeys_accounting_without_changing_retry_envelope(pending):
+    from scripts.migrate_collector_state import split_local_agent
+
+    original, old_key, new_key, _ = _migration_state(pending=pending)
+    before = copy.deepcopy(original)
+    parts, _ = split_local_agent(original)
+    assert original == before
+    assert parts["gemini"]["accounting_usage"] == {new_key: [100, 20, 30]}
+    assert parts["gemini"]["accounting_baseline_prepared"] is True
+    assert old_key != new_key
+    for source in ("claude", "local_agent"):
+        assert parts[source]["accounting_usage"] == {}
+        assert parts[source]["accounting_outbox"] == {}
+        assert parts[source]["accounting_baseline_prepared"] is False
+    if pending:
+        assert parts["gemini"]["accounting_outbox"][new_key] == before["accounting_outbox"][old_key]
+        parts["gemini"]["accounting_outbox"][new_key]["totals"][0] += 1
+        assert original == before  # Nested values must not alias the source document.
+
+
+def test_migration_retains_pending_envelope_after_observation_session_pruned():
+    from scripts.migrate_collector_state import split_local_agent
+
+    original, old_key, new_key, _ = _migration_state(pending=True)
+    original["sessions"] = {}
+    parts, _ = split_local_agent(original)
+    assert parts["gemini"]["accounting_usage"][new_key] == [100, 20, 30]
+    assert parts["gemini"]["accounting_outbox"][new_key] == original["accounting_outbox"][old_key]
+
+
+def test_migration_unknown_old_model_requires_verified_scope():
+    from scripts.migrate_collector_state import split_local_agent
+
+    original, _, new_key, snapshot = _migration_state()
+    original["sessions"]["gemini:s"]["model"] = "claude-sonnet-5-5"
+    with pytest.raises(ValueError, match="accounting-scopes"):
+        split_local_agent(original)
+    scope = {"session_key": "gemini:s", "surface": snapshot.surface,
+             "turn_id": snapshot.turns[0].turn_id}
+    parts, _ = split_local_agent(original, [scope])
+    assert parts["gemini"]["accounting_usage"][new_key] == [100, 20, 30]
+
+
+@pytest.mark.parametrize("fault", [
+    "bad-ledger", "bad-outbox", "wrong-source", "unknown-key", "wrong-envelope-session",
+])
+def test_migration_invalid_accounting_refused_before_writing(tmp_path, fault):
+    from scripts.migrate_collector_state import main
+
+    data, old_key, _, _ = _migration_state(pending=True)
+    if fault == "bad-ledger":
+        data["accounting_usage"][old_key] = [True, 20, 30]
+    elif fault == "bad-outbox":
+        data["accounting_outbox"][old_key]["totals"] = [1, -1, 2]
+    elif fault == "wrong-source":
+        data["accounting_outbox"][old_key]["source"] = "claude"
+    elif fault == "unknown-key":
+        data["accounting_usage"]["unrecoverable-hash"] = [1, 2, 0]
+    else:
+        data["accounting_outbox"][old_key]["event"]["session_id"] = "other-session"
+    source = tmp_path / "original.json"
+    source.write_text(json.dumps(data), encoding="utf-8")
+    before = source.read_bytes()
+    dest = tmp_path / "out"
+    assert main(["--local-agent", str(source), "--dest", str(dest), "--apply"]) == 2
+    assert not dest.exists()
+    assert source.read_bytes() == before
+
+
+def test_migration_cli_preview_apply_backup_and_original_preservation(tmp_path):
+    from scripts.migrate_collector_state import main
+
+    data, _, new_key, _ = _migration_state(pending=True)
+    data["sessions"].update({"codex:ignore": {}, "devin:ignore": {}, "local:host": {"seq": 7}})
+    source, codex = tmp_path / "original.json", tmp_path / "codex-original.json"
+    source.write_text(json.dumps(data), encoding="utf-8")
+    codex_doc = {"version": 1, "sessions": {"codex-s": {"seq": 2}}}
+    codex.write_text(json.dumps(codex_doc), encoding="utf-8")
+    side = tmp_path / "original_local.json"
+    side.write_text('{"live_runs":{}}', encoding="utf-8")
+    originals = {p: p.read_bytes() for p in (source, codex, side)}
+    dest = tmp_path / "pc"
+    args = ["--local-agent", str(source), "--codex", str(codex), "--dest", str(dest)]
+    assert main(args) == 0
+    assert not dest.exists()
+    assert main([*args, "--apply"]) == 0
+    old_output = (dest / "gemini.json").read_bytes()
+    assert json.loads(old_output)["accounting_usage"] == {new_key: [100, 20, 30]}
+    assert json.loads((dest / "codex.json").read_text()) == codex_doc
+    assert (dest / "local_agent_local.json").read_bytes() == originals[side]
+    assert main([*args, "--apply"]) == 2
+    assert main([*args, "--apply", "--force"]) == 0
+    backups = list(dest.glob("gemini.json.bak-*"))
+    assert len(backups) == 1 and backups[0].read_bytes() == old_output
+    assert main([*args, "--apply", "--force"]) == 0
+    backups = list(dest.glob("gemini.json.bak-*"))
+    assert len(backups) == 2 and all(p.read_bytes() == old_output for p in backups)
+    assert all(p.read_bytes() == content for p, content in originals.items())
+
+
+def test_migration_cannot_overwrite_original_even_with_force(tmp_path):
+    from scripts.migrate_collector_state import main
+
+    data, _, _, _ = _migration_state()
+    source = tmp_path / "gemini.json"
+    source.write_text(json.dumps(data), encoding="utf-8")
+    before = source.read_bytes()
+    assert main(["--local-agent", str(source), "--dest", str(tmp_path),
+                 "--apply", "--force"]) == 2
+    assert source.read_bytes() == before
+
+
+@pytest.mark.parametrize("session_pruned", [False, True])
+def test_migration_cli_explicit_scope_preserves_unrecoverable_old_model(tmp_path, session_pruned):
+    from scripts.migrate_collector_state import main
+
+    data, _, new_key, snapshot = _migration_state()
+    if session_pruned:
+        data["sessions"] = {}
+    else:
+        data["sessions"]["gemini:s"]["model"] = "new-model"
+    source, scopes, dest = tmp_path / "old.json", tmp_path / "scopes.json", tmp_path / "pc"
+    source.write_text(json.dumps(data), encoding="utf-8")
+    scopes.write_text(json.dumps([{
+        "session_key": "gemini:s", "surface": snapshot.surface,
+        "turn_id": snapshot.turns[0].turn_id,
+    }]), encoding="utf-8")
+    before = source.read_bytes()
+    args = ["--local-agent", str(source), "--dest", str(dest), "--apply"]
+    assert main(args) == 2
+    assert not dest.exists()
+    assert main([*args, "--accounting-scopes", str(scopes)]) == 0
+    assert json.loads((dest / "gemini.json").read_text())["accounting_usage"] == {
+        new_key: [100, 20, 30],
+    }
+    assert source.read_bytes() == before
+
+
+def test_migrated_baseline_prevents_history_and_emits_only_new_delta(tmp_path):
+    from connector.gemini_collector import GeminiCollector
+    from scripts.migrate_collector_state import split_local_agent
+
+    data, _, new_key, snapshot = _migration_state()
+    parts, _ = split_local_agent(data)
+    path = tmp_path / "gemini.json"
+    path.write_text(json.dumps(parts["gemini"]), encoding="utf-8")
+    calls = []
+
+    class HTTP:
+        def post_batch(self, events):
+            calls.extend(copy.deepcopy(events))
+            return {"results": [{"event_id": e["id"], "status": "accepted"} for e in events]}
+
+    def collector():
+        c = GeminiCollector(base_url="http://unused.test", token="test", data_dir=tmp_path,
+                            state_path=path, http=HTTP())
+        c._scan_sessions = lambda now: [copy.deepcopy(snapshot)]
+        return c
+
+    c = collector()
+    c.cycle()
+    assert not [e for e in calls if e["type"] == "usage_reported"]
+    snapshot.turns[0].tokens_in += 11
+    snapshot.turns[0].tokens_out += 6
+    snapshot.turns[0].tokens_cached += 2
+    c.cycle()
+    usage = [e for e in calls if e["type"] == "usage_reported"]
+    assert len(usage) == 1
+    assert usage[0]["payload"]["usage"] == {
+        "input_tokens": 11, "output_tokens": 6, "cached_tokens": 2,
+    }
+    c = collector()
+    c.cycle()
+    assert len([e for e in calls if e["type"] == "usage_reported"]) == 1
+    assert c.state.accounting_usage[new_key] == [111, 26, 32]
+
+
+def test_migrated_pending_retries_exact_old_envelope_before_later_growth(tmp_path):
+    from connector.gemini_collector import GeminiCollector
+    from scripts.migrate_collector_state import split_local_agent
+
+    data, old_key, new_key, snapshot = _migration_state(pending=True)
+    envelope = copy.deepcopy(data["accounting_outbox"][old_key]["event"])
+    parts, _ = split_local_agent(data)
+    path = tmp_path / "gemini.json"
+    path.write_text(json.dumps(parts["gemini"]), encoding="utf-8")
+    bucket = snapshot.turns[0]
+    bucket.tokens_in, bucket.tokens_out, bucket.tokens_cached = 116, 28, 33
+    calls = []
+
+    class HTTP:
+        def post_batch(self, events):
+            calls.extend(copy.deepcopy(events))
+            return {"results": [{"event_id": e["id"], "status": (
+                "duplicate" if e["id"] == envelope["id"] else "accepted"
+            )} for e in events]}
+
+    def collector():
+        c = GeminiCollector(base_url="http://unused.test", token="test", data_dir=tmp_path,
+                            state_path=path, http=HTTP())
+        c._scan_sessions = lambda now: [copy.deepcopy(snapshot)]
+        return c
+
+    c = collector()
+    c.cycle()
+    usage = [e for e in calls if e["type"] == "usage_reported"]
+    assert usage == [envelope]
+    assert c.state.accounting_usage[new_key] == [111, 26, 32]
+    c = collector()
+    c.cycle()
+    usage = [e for e in calls if e["type"] == "usage_reported"]
+    assert len(usage) == 2
+    assert usage[1]["payload"]["usage"] == {
+        "input_tokens": 5, "output_tokens": 2, "cached_tokens": 1,
+    }
+    c = collector()
+    c.cycle()
+    assert len([e for e in calls if e["type"] == "usage_reported"]) == 2
+    assert c.state.accounting_usage[new_key] == [116, 28, 33]
+    assert c.state.accounting_outbox == {}

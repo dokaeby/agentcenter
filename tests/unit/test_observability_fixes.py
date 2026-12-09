@@ -16,6 +16,8 @@ import sqlite3
 import threading
 from typing import Any
 
+import pytest
+
 from agentcenter.services import ingestion
 from agentcenter.services import run_projection as rp
 from agentcenter.services import usage as usage_svc
@@ -57,6 +59,84 @@ def _item(**over: Any) -> dict[str, Any]:
     }
     ev.update(over)
     return ev
+
+
+def _ingest_rows(store):
+    tables = ("agents", "agent_sessions", "runs", "events", "usage_records", "domain_counters")
+    return {table: sorted((dict(row) for row in store._conn.execute(
+        f"SELECT * FROM {table}",  # noqa: S608 — fixed test table names
+    ).fetchall()), key=lambda row: json.dumps(row, sort_keys=True)) for table in tables}
+
+
+@pytest.mark.parametrize("stage", ["before", "after"])
+def test_usage_failure_rolls_back_whole_event_then_retry(tmp_path, monkeypatch, stage):
+    store = _store(tmp_path)
+    item = _item(type="usage_reported", session_id="atomic-session", run_id="atomic-run",
+                 payload={"client_name": "atomic-client", "title": "must roll back",
+                          "usage": {"input_tokens": 11, "output_tokens": 6,
+                                    "cached_tokens": 2}})
+    original = store.insert_usage_record
+
+    def fail(**kwargs):
+        if stage == "after":
+            original(**kwargs)  # inner tx/savepoint must not commit the outer event
+        raise sqlite3.OperationalError("synthetic usage write failure")
+
+    try:
+        before = _ingest_rows(store)
+        monkeypatch.setattr(store, "insert_usage_record", fail)
+        result = ingestion.process_batch(store, organization_id="o1", machine_id="m1",
+                                         connector_id="c1", events=[item], max_payload_bytes=4096)
+        assert result["results"][0]["reason"] == "internal_error"
+        assert _ingest_rows(store) == before
+        monkeypatch.setattr(store, "insert_usage_record", original)
+        assert ingestion.process_event(store, organization_id="o1", machine_id="m1",
+                                       connector_id="c1", item=item,
+                                       max_payload_bytes=4096)["status"] == "accepted"
+        saved = _ingest_rows(store)
+        assert len(saved["events"]) == len(saved["usage_records"]) == 1
+        assert saved["usage_records"][0]["input_tokens"] == 11
+        assert ingestion.process_event(store, organization_id="o1", machine_id="m1",
+                                       connector_id="c1", item=item,
+                                       max_payload_bytes=4096)["status"] == "duplicate"
+        assert _ingest_rows(store) == saved
+    finally:
+        store.close()
+
+
+def test_concurrent_usage_on_independent_stores_is_once(tmp_path):
+    stores = [Store(tmp_path / "shared-copy.db") for _ in range(4)]
+    barrier = threading.Barrier(4)
+    results, errors = [], []
+    item = _item(type="usage_reported", session_id="s", run_id="r", payload={
+        "client_name": "atomic-client", "usage": {"input_tokens": 11, "output_tokens": 6},
+    })
+
+    def worker(store):
+        try:
+            barrier.wait(timeout=10)
+            results.append(ingestion.process_event(
+                store, organization_id="o1", machine_id="m1", connector_id="c1",
+                item=item, max_payload_bytes=4096,
+            )["status"])
+        except Exception as exc:  # noqa: BLE001 — capture worker failures
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(store,)) for store in stores]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        assert not any(thread.is_alive() for thread in threads)
+        assert not errors, errors
+        assert sorted(results) == ["accepted", "duplicate", "duplicate", "duplicate"]
+        rows = _ingest_rows(stores[0])
+        assert len(rows["events"]) == len(rows["usage_records"]) == 1
+        assert len(rows["agents"]) == len(rows["agent_sessions"]) == len(rows["runs"]) == 1
+    finally:
+        for store in stores:
+            store.close()
 
 
 # ---------------- validate_event_item ----------------
@@ -540,48 +620,61 @@ def test_process_batch_item_isolation_on_store_error(tmp_path):
 def test_receive_cursor_committed_as_contiguous_prefix(tmp_path) -> None:
     """커서 할당과 INSERT가 분리되면 폴러가 이벤트를 영구 유실한다.
 
-    A가 커서를 선점한 뒤 INSERT 전에 멈춰 있는 동안 B가 완료되면, 폴러는
-    커밋된 최댓값(B의 커서)까지 전진한다. 이후 A가 더 낮은 커서로
-    커밋돼도 폴러는 A를 다시 보지 못한다(SSE Last-Event-ID 계약 위반).
-    할당과 INSERT가 같은 트랜잭션이면 커밋된 max가 항상 연속 프리픽스라
-    이 유실이 불가능하다."""
+    항목 전체가 쓰기 트랜잭션이므로 B는 A가 끝날 때까지 기다린다.
+    별도 읽기 연결에서 미커밋 항목이 보이지 않고, A 뒤의 커서로
+    전진한 폴러가 B 커밋 이후 B를 놓치지 않는지 확인한다."""
     store = _store(tmp_path)
+    reader = _store(tmp_path)
     org = "o1"
-    paused = threading.Event()
-    release = threading.Event()
+    paused = {tag: threading.Event() for tag in ("a", "b")}
+    release = {tag: threading.Event() for tag in ("a", "b")}
     orig = store.insert_event
     out: dict[str, dict[str, Any]] = {}
+    errors: list[Exception] = []
 
     def gated(**kw: Any) -> dict[str, Any]:
-        if kw.get("event_id") == "a":
-            paused.set()
-            assert release.wait(timeout=10)
+        tag = kw["event_id"]
+        paused[tag].set()
+        assert release[tag].wait(timeout=10)
         return orig(**kw)
 
     def _ingest(tag: str) -> None:
-        out[tag] = ingestion.process_event(
-            store, organization_id=org, machine_id="m1", connector_id="c1",
-            item=_item(id=tag), max_payload_bytes=1024,
-        )
+        try:
+            out[tag] = ingestion.process_event(
+                store, organization_id=org, machine_id="m1", connector_id="c1",
+                item=_item(id=tag), max_payload_bytes=1024,
+            )
+        except Exception as exc:  # noqa: BLE001 — capture worker failures
+            errors.append(exc)
 
     store.insert_event = gated  # type: ignore[method-assign]
     ta = threading.Thread(target=_ingest, args=("a",))
+    tb = threading.Thread(target=_ingest, args=("b",))
     try:
         ta.start()
-        assert paused.wait(timeout=10)
-        _ingest("b")
-        # 폴러가 지금 전진한다 — 커밋된 최댓값이 곧 커서다.
-        observed = store.max_receive_cursor(org)
-        assert observed is not None
-        release.set()
+        assert paused["a"].wait(timeout=10)
+        tb.start()
+        assert reader.max_receive_cursor(org) is None
+        release["a"].set()
+        assert paused["b"].wait(timeout=10)
+        observed = reader.max_receive_cursor(org)
+        assert observed == 1
+        assert [row["event_id"] for row in reader.list_events(org)] == ["a"]
+        release["b"].set()
         ta.join(timeout=10)
-        assert not ta.is_alive()
-        # 전진한 커서 뒤로 늦게 커밋된 이벤트가 남아 있으면 영구 유실.
-        late = store.list_events(org, after_cursor=observed, limit=100)
-        assert [e["event_id"] for e in late] == ["a"]
-        rows = store.list_events(org, after_cursor=0, limit=100)
+        tb.join(timeout=10)
+        assert not ta.is_alive() and not tb.is_alive()
+        assert not errors, errors
+        late = reader.list_events(org, after_cursor=observed, limit=100)
+        assert [e["event_id"] for e in late] == ["b"]
+        rows = reader.list_events(org, after_cursor=0, limit=100)
         assert [int(r["receive_cursor"]) for r in rows] == [1, 2]
     finally:
-        release.set()
+        for event in release.values():
+            event.set()
+        for thread in (ta, tb):
+            if thread.ident is not None:
+                thread.join(timeout=10)
         store.insert_event = orig  # type: ignore[method-assign]
         store.close()
+        reader.close()

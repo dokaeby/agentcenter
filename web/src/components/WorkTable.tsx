@@ -50,7 +50,7 @@ function formatClientName(clientName: string | null | undefined): string | null 
 }
 
 export function toWorkRow(run: Run, machine?: string): WorkRow {
-  const ended = terminal.has(run.status);
+  const ended = terminal.has(run.status) || Boolean(run.session_ended_at);
   const working = !ended && (run.status === "running" || run.status === "waiting_approval");
   const client = formatClientName(run.client_name);
   const agent = [client, machine].filter(Boolean).join(" · ") || "–";

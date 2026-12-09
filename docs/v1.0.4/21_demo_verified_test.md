@@ -79,8 +79,8 @@
 
 | ID | 상태 | 대상 문서 | 불일치 내용 | 왜 필요한가 |
 |---|---|---|---|---|
-| DOC-01 | 미수정 | `docs/v1.0.4/19_플랫폼_연동_가이드_v1.0.4.md` (L85-L89, L232) | Claude 서버·화면 실측 "미완료" 표기 잔존, `source_registry.py` 도구 표 구조 미반영 | 다른 작업자가 19번 문서만 읽고 이미 완료된 실측을 재수행하거나 옛 어댑터 구조로 수정하는 실수 방지 |
-| DOC-02 | 미수정 | `docs/v1.0.4/08_단위_test_cases_v1.0.4.md` (L209) | `test_source_registry.py` 및 최신 수집기 테스트 건수 미반영 | 단위 테스트 커버리지 기준표의 신뢰성 유지 |
+| DOC-01 | 수정완료 (2026-12-09, 미커밋) | `docs/v1.0.4/19_플랫폼_연동_가이드_v1.0.4.md` (§3.1, §4 표) | Claude 서버·화면 실측 "미완료" 표기 잔존, `source_registry.py` 도구 표 구조 미반영 | 다른 작업자가 19번 문서만 읽고 이미 완료된 실측을 재수행하거나 옛 어댑터 구조로 수정하는 실수 방지 |
+| DOC-02 | 수정완료 (2026-12-09) | `docs/v1.0.4/08_단위_test_cases_v1.0.4.md` (§1, §3 표, §4 실행 기록) | `test_source_registry.py` 및 최신 수집기 테스트 건수 미반영 → 누락 5개 파일 행 추가, 커넥터 5종 `def test_` 건수 갱신(37/54/22/59/78), 실행 근거·기준일 기재 | 단위 테스트 커버리지 기준표의 신뢰성 유지 |
 | DOC-03 | 미수정 | `docs/v1.0.4/20_로컬수집기_demo_기능구현.md` (L429, L444) | L444에 이후 정정된 구 표현("Codex 이식 필요") 잔존, L429의 기본 `surface` 표기 불일치 | 인수인계 문서 내부 모순 제거 |
 | DOC-04 | 미수정 | `docs/v1.0.4/18_화면설계서_v1.0.4.md` (§1, §1.2, §3, §3.4~3.5, §3.8~3.9) | 커맨드 센터 테마·관제센터 3영역 심플화(`WorkTable` 모델 열·5행 스크롤)·사이드바 `세션 내역` 통합·작업 상태 7종 통일·차트 단위/날짜(`MM/DD`) 미반영 | T17·T27 UI 개편 결과를 T24에서 화면설계서 계약과 일치시켜야 함 |
 
@@ -154,6 +154,8 @@ uv run --python 3.12 --extra dev python -X utf8 -m pytest -p no:cacheprovider --
 | 2026-12-08 | 1단계 수정 (CV-01 · PT-01) | `local_agent_collector.py` 비허용 소스의 `tokens_cached` 및 `turns` 토큰 초기화, `test_cycle_suppresses_turn_usage_and_cached_tokens_for_unlisted_source` 추가 | pytest 6개 파일 **216 passed, 2 skipped**, `ruff check` 통과 |
 | 2026-12-08 | 2단계 수정 (CV-02 · CV-03 · PT-02) | `_step_session_id`로 `run_step` `event_id`를 외부 세션 id 기준으로 통일, `_validate_batch_results` 공용화로 `_emit_steps` 개별 거부 롤백 추가, 비교 스크립트 `run_step` id 비교 보강, `test_run_step_rejected_in_200_rolls_back_and_retries` 추가 | pytest 8개 파일 **230 passed, 2 skipped**, `ruff check` 통과 |
 | 2026-12-08 | 3단계 수정 (CV-05 · CV-06 · CV-07 · PT-03 · PT-04) | `codex_collector.py`: 일반 `.jsonl`에 24h mtime 상한(`_CODEX_JSONL_MAX_STALE_SECONDS`) 추가(catalog 조인은 제외), `_scan_rollout_ex`로 probe를 구분해 probe에 대응하는 catalog 행 스킵. `pc_collector.py`: `shutil.which("ps")` + `# noqa: S603`(S607 해소, ps 없으면 fail-open). PT-03 근본 원인은 `UsageHudCollector._detected()`가 호스트의 프로바이더 API 키 환경변수·키체인을 `detected`에 합치는 것 — `test_phosphor_collector.py`에 autouse 격리 픽스처 + 검증 테스트 2건, `test_codex_collector.py`에 PT-04 테스트 4건, `test_pc_collector.py`에 ps 부재 테스트 1건 + which 목 보강 | pytest 10개 파일 **291 passed, 2 skipped**, `ruff check` 통과. 실제 키 환경변수(`OPENAI_API_KEY`·`GEMINI_API_KEY`)를 설정한 상태에서 `test_ops_secrets`·`test_ops_backup_restore`·`test_phosphor_collector` 순서 실행 46 passed, 1 skipped. **미확인:** `tests/unit` 전체 일괄 실행은 약 2분간 진행이 멈춰 취소했다(원인 미조사, 이번 변경과 무관한 수집기 외 테스트 여부도 미확인). 또한 다른 작업자가 `connector/codex_collector.py`(Codex 프로세스 분류)와 `src/`·`web/`을 동시에 수정 중이어서 커밋 범위를 확인해야 한다 |
+| 2026-12-09 | Devin | DOC-01: `19_플랫폼_연동_가이드_v1.0.4.md` §3.1에 `source_registry.py` `TOOL_SPECS` 도구 표 구조(생성되는 어댑터·수집기·`main()`, 호환 껍질, `scanners/`·`process_snapshot.py`·`local_session_sources.py`·`pc_collector`·`phosphor` 위치) 문단 추가, 어댑터 문단을 생성 구조로 갱신하고 Claude 서버→DB→usage API·`#usage` 화면 실측 완료(2026-12-07)·T04 출처 분류 정책(unknown/conflict) 반영, §4 Claude 행의 "서버→화면 실측 미수행" 정정. 문서만 수정, 코드·테스트·서비스 변경 없음 | `git diff --check` 통과. 실행 검사 없음(문서 정합성 항목). 기준일 2026-12-09로 갱신 |
+| 2026-12-09 | DeepSeek V4.1 Flash Free | DOC-02: `08_단위_test_cases_v1.0.4.md` §1 범위 문단, §3 표에 도구 표·공통 기반(`test_source_registry`·`test_collector_foundation`)·PC/HUD(`test_pc_collector`·`test_phosphor_collector`)·기타 로컬 소스(`test_local_session_sources`) 행 추가, 커넥터 5종 `def test_` 건수 갱신, §4에 실행 근거·한계·기준일 기재. 코드·테스트·서비스 변경 없음 | 관련 11개 파일 `--collect-only` **446건**, 실행 **444 passed·2 skipped(23.68초)**, `git diff --check` 통과. 같은 날 11:52 1차(415 passed·417건) 뒤 다른 담당의 테스트 추가로 증가. 전체 스위트 재실행 아님(상단 1616 passed는 fix3-full-final 인용) |
 
 ## T02 추가 결함·회귀 검사 — 고정 단계 이벤트 재전송 (2026-12-08)
 
@@ -566,3 +568,261 @@ TestClient를 context 밖에서 사용해 app.state.store가 없던 실패를 �
 ### 2·3·7. 적용/복구/우선순위와 미검증
 
 반영/백업·복구 순서는 [20번](20_로컬수집기_demo_기능구현.md), 우선순위는 [22번](22_demo_TODO_list.md)에 추가했다. 통합본 검사·실제 상태 이전/기준선 전환·108오류 재전송 대조·복구 연습·원본~화면 실기·실제 CLI Claude·장시간/장애·PG 실기는 미검증이다. 새 검사 실행과 서비스 반영은 이번 문서 승인 범위에 포함하지 않는다.
+
+## DOC-02 — 08번 단위 테스트 표 현행화 (2026-12-09)
+
+- **상태:** 수정완료. `docs/v1.0.4/08_단위_test_cases_v1.0.4.md`만 변경했고 코드·테스트·서비스·DB·설정은 무변경.
+- **원인:** §3 표의 커넥터 건수가 v1.0.3 값(23/21/22/22/27)에 멈춰 있었고, 이후 추가된 `test_source_registry.py`·`test_pc_collector.py`·`test_phosphor_collector.py`·`test_local_session_sources.py`·`test_collector_foundation.py`가 표에 없었다. 표만 읽으면 실제 테스트 범위를 좁게 판단하게 된다.
+- **수정:** §1에 v1.0.4 추가 영역 문단, §3에 3개 영역 행 추가 및 커넥터 5종 건수 갱신(37/54/22/59/78, `test_devin_adapter(10)` 명시), §4에 기준일·실행 근거·한계 기재. 함수 기준(`def test_`) 표기 방식은 유지하고 파라미터화 파일은 `def 수/수집 수`로 병기했다.
+- **검증:** 관련 11개 파일 `--collect-only -q` **446건**, 실행 **444 passed, 2 skipped / 23.68초**(2026-12-09 14:03 KST). Windows Python 3.12, `TEMP`/`TMP=data/test-runs`, `-B -X utf8`, `-p no:cacheprovider`, 별도 basetemp. `git diff --check` 통과. 같은 날 11:52 1차(415 passed·417건) 뒤 다른 담당이 테스트를 추가해 증가했으며 실패가 아니다. 근거: `data/test-runs/doc02-1209.log`·`.xml`.
+- **한계:** 전체 스위트는 재실행하지 않았다. 08번 상단의 1616 passed·6 skipped는 이 문서의 `fix3-full-final` 기록 인용이다. Windows symlink 3건은 이번에 통과했으나 개발자 모드/권한이 없는 환경에서는 §4.3대로 실패할 수 있다.
+- **다음:** T24 잔여는 DOC-01(19번)·DOC-03(20번)·DOC-04(18번)이며 관련 담당 변경 종료·코드 동결 후 진행한다. DOC-01은 19번 단독 수정으로 착수 가능하다.
+
+## 1209 상태 이식 보완 — 기준선·전송 대기 보존 검증
+
+확인일: 2026-12-09 KST. 상태: 코드 수정/회귀/격리 시험 완료. 실제 DB/서비스/원본 상태 적용 미수행. 이전 실패와 DOC-02 당시 결과는 이력으로 보존한다.
+
+| 확인 항목 | 결과·근거 |
+|---|---|
+| 수정 전 실패 재현 | 동일 복사본에서 새68 대신 과거 포함7,422,548 전송 시도. 실제 HTTP 없음. [기존 실패 JSON](C:/TeamProject_2/agentcenter/data/test-runs/migration-accounting-90684aea/verification.json) |
+| 새 회귀 검사 | 15개. 해시 재계산·출처 분리·준비 표시·입력 불변·세션 정리 뒤 대기 자료·과거 모델 명시 범위·손상/출처/봉투 불일치 거부·미리보기/적용/재실행 거부/반복 force 백업·원본 덮어쓰기 거부·증가분/대기 재시도 |
+| 관련 단위 검사 | **123 passed/0 failed/0 skipped**: test_pc_collector.py41 + test_gemini_collector.py82. [로그](C:/TeamProject_2/agentcenter/data/test-runs/migration-fix-related.log), [JUnit](C:/TeamProject_2/agentcenter/data/test-runs/migration-fix-related.xml) |
+| Windows 복사본 CLI | 미리보기 파일 생성0, 적용 성공, 원장4개가 새 엔진 키와 일치, 다른 출처 원장0. 입력 파일 해시 불변 |
+| 새 분량·재시작 | 모의 입력11/출력6/캐시2씩4건, 총68. 과거분 전송 없음·재시작 추가0 |
+| 대기/응답 유실 | 원래 봉투 ID·본문·시각·순번 보존, 디스크 저장 뒤 ACK 유실, 재로드해 같은 봉투2회 시도, 서버 수용/중복 확인 뒤 나머지만 전송. 고유5건이지만 총68 유지·대기함0 |
+| WSL Python3.14.4 | 배포 엔진 + 수정 도구를 복사본에만 연결. 정상/대기2가지 모두 총68, 재시작 추가0, 입력 불변·서비스 PID 동일·실제 HTTP0 |
+| 정적 점검 | scripts/migrate_collector_state.py·tests/unit/test_pc_collector.py Ruff 통과, 대상 diff 공백 검사 통과 |
+
+Windows 근거: [verification.json](C:/TeamProject_2/agentcenter/data/test-runs/migration-fixed-e7ebcb0d/verification.json), [범위 목록 예시](C:/TeamProject_2/agentcenter/data/test-runs/migration-fixed-e7ebcb0d/accounting-scopes.json). WSL 근거: [verification.json](C:/TeamProject_2/agentcenter/data/test-runs/migration-wsl-fixed-abdfcae2/verification.json). 모두 합성된 미확정 봉투/증가분과 기존 복사 자료를 이용한 시험이다. 실제 사용자가 새 모델을 호출한 결과로 표시하지 않는다.
+
+### 실행 방법과 건수 기준
+
+프로젝트 루트 Windows PowerShell에서 TEMP/TMP=data/test-runs, PYTHONUTF8=1로 두고 `.venv/Scripts/python.exe -B -X utf8 -m pytest tests/unit/test_pc_collector.py tests/unit/test_gemini_collector.py -q --tb=short --basetemp=<새 시험 폴더> -p no:cacheprovider --junitxml=<시험 결과 XML>`을 실행했다. 종료0과123 passed, 실패0을 확인했다. 전체 스위트/웹 빌드 재실행은 아니다.
+
+PC 검사 파일은 **기존26함수/26수집 → 현재35함수/41수집**이다. 신규9함수가 파라미터화로15사례를 추가했다. DOC-02의26/26·관련11파일417수집은 당시 기록으로 보존한다. **08번은 다른 담당 영역이므로 수정하지 않았다.** 해당 담당이 최종 코드 기준으로 건수를 재수집해야 한다.
+
+이식 도구는 기본 미리보기다. 원본 복사 자료를 입력으로 `--local-agent <시험 상태> --dest <시험 출력>`을 먼저 확인하고, 필요한 경우 `--accounting-scopes <원래 범위 JSON>`을 제공한다. 출력 적용은 시험 폴더에만 `--apply`로 확인했다. 명시 범위는 session_key/surface/turn_id이며 기존 해시와 일치하지 않으면 거부한다. 실제 경로에 이 명령을 실행하는 것은 이번 검증 승인에 포함하지 않는다.
+
+### 한계·이전 조사와의 연결
+
+- 해시만 남은 과거 모델/삭제 세션은 원래 범위 정보 없이는 자동 이식할 수 없다. 실패 시 쓰기 전에 중단하며 자료를 버리지 않는다.
+- 숫자 없는 과거 생성2행은 unknown 유지. 뒤늦은 수치 채움·운영 기준선 적용·재부팅/장기 실운전·실제 CLI Claude·PG 실기는 미검증이다.
+- 앞선 원본 mode=ro 조회가 빈 WAL을 만들어 과거3건을 운영 집계하게 한 영향은 [별도 기록](C:/TeamProject_2/agentcenter/data/test-runs/wsl-baseline-20261209T023725Z-35adca/operational-impact.json)에 있다. 이번 수정 후 시험은 운영 DB/원본 대화 DB를 열지 않았다. SQLite read-only 표시만으로 보조 파일/관측 영향이 없다고 단정하지 않는다.
+- 12작업의49,478,720토큰 차액은 [별도 시험 API](C:/TeamProject_2/agentcenter/data/test-runs/usage-repair-api-20261209T025445Z-17ffaf/verification.json)에서 첫 accepted12·재기동 뒤 duplicate12/추가0·변경된 값 conflict·업무/세션 불변을 확인했다. 인프로세스 TestClient 시험이며 실제 포트/배포/브라우저 시험은 아니다. API 실패 주입 원자성은 검사하지 않았고 기존 부분 저장/중복 경로의 재발 방지는 별도 보완 대상이다.
+
+
+## 1209 빈 WAL 오인 방지 — 코드 보완·복사본 검증
+
+수정·검증일: 2026-12-09 KST. 대상: C:/TeamProject_2/agentcenter의 미반영 코드. 상태: 코드 보완과 격리 시험 완료, 실제 서비스 미반영. 이전 절의 ‘빈 WAL 보완 예정’은 당시 이력이며 현재 진행 상태는 이 절을 따른다.
+
+| 항목 | 이번에 확인한 결과 |
+|---|---|
+| 원인 재현 | WSL 시험 DB 복사본의 mode=ro SELECT가 0바이트 WAL 생성. 기존 시각 계산이면 활성 오인 |
+| 빈 파일·형식 검사 | 0바이트·짧은 헤더·헤더뿐인 WAL·불완전한 첫 프레임·잘못된 식별값/페이지 크기는 활동 제외. 읽기 실패는 본체 시각으로 복귀 |
+| 오래된 세션 | 본체 100초 전은 rest 유지, 700초 전은 활성 목록에서 제외. 최신 빈 WAL 때문에 working으로 바뀌지 않음 |
+| 실제 쓰기 유지 | 실제 SQLite 쓰기 WAL은 활성 인식. 본체에 아직 합쳐지지 않은 사용량도 읽을 수 있음 |
+| 과거분 제외·재시작 | WSL 시험 기준선 1개 유지, 새 입력 11/출력 6/캐시 2만 전송. 총 17토큰·고유 사용량 이벤트 1건, 재시작 추가 0 |
+| 격리 | 합성 DB의 바이트 복사본과 시험 상태만 사용. 원본 합성 DB 해시 불변, 가짜 HTTP만 사용, 실제 DB·서비스·상태 접근/변경 없음 |
+| Windows 회귀 | **216 passed / 0 failed / 0 skipped / 9.60초**: Gemini 96 + PC 41 + local_agent 79 |
+| 정적 검사 | 변경한 스캐너·Gemini 검사 파일 Ruff 통과, git diff 공백 오류 없음 |
+
+근거: [Windows 로그](C:/TeamProject_2/agentcenter/data/test-runs/wal-activity-9ac4fff6/windows.log) · [JUnit 결과](C:/TeamProject_2/agentcenter/data/test-runs/wal-activity-9ac4fff6/windows.xml) · [WSL 복사본 결과](C:/TeamProject_2/agentcenter/data/test-runs/wal-activity-9ac4fff6/wsl/verification.json). WSL 환경은 Python 3.14.4 / SQLite 3.46.1이며 시험용 실제 쓰기 WAL은 4,152바이트였다. 사용자 호출을 새로 수행한 운영 표본이 아니라 합성된 과거/새 증가분 시험이다.
+
+### 실행·건수 인계
+
+프로젝트 루트의 Windows PowerShell에서 TEMP/TMP를 새 `data/test-runs/<시험 폴더>`로, PYTHONUTF8=1로 설정했다. 목적은 복사본/임시 상태만 사용하는 관련 회귀 검사이며 성공 기준은 종료 코드 0과 실패 0이다.
+
+```text
+.venv/Scripts/python.exe -B -m pytest tests/unit/test_gemini_collector.py tests/unit/test_pc_collector.py tests/unit/test_local_agent_collector.py -q -p no:cacheprovider --basetemp <새 시험 폴더>/pytest --junitxml <새 시험 폴더>/windows.xml
+.venv/Scripts/python.exe -B -m ruff check connector/scanners/gemini.py tests/unit/test_gemini_collector.py
+git -c safe.directory=C:/TeamProject_2/agentcenter diff --check
+```
+
+첫 검사 시도는 기본 TEMP의 접근 권한 때문에 테스트 준비에서 실패했다. 코드 검사가 실행된 실패가 아니며, TEMP/TMP와 basetemp를 승인된 프로젝트 시험 폴더로 지정한 뒤 위 216건이 통과했다. 기존 증거 폴더는 재사용/삭제하지 않는다.
+
+Gemini 검사 파일은 기존 56함수/82수집에서 **59함수/96수집**으로 증가했다. 신규 3함수는 입력 조합을 펼치면 14사례다. PC 35함수/41수집은 유지했다. 08번 담당에게 전달할 최신 수치이며 **08번 자체는 수정하지 않았다**. 이전 123건·DOC-02 417건·전체 1616 passed/6 skipped는 각각 당시 범위이므로 이번 216건과 합산하지 않는다.
+
+### 검증하지 않은 것
+
+WAL 판정은 기본 헤더/길이 검사이며 커밋·체크섬·전체 기록의 무결성 검사가 아니다. 전체 스위트·웹·실제 서비스 반영/상태 적용·장시간/재부팅·원본~화면 대조·실제 CLI Claude·PostgreSQL 실기는 재검증하지 않았다. 서버 저장 중 실패 주입과 중복 요청의 누락 사용량 복원은 다음 별도 과제다. 이번 기록 단계에서 기능 검사를 다시 실행한 것은 아니며 기존 로그/XML/복사본 보고서를 대조했다.
+
+
+## 1209 세션 전체 요약 — 1~3단계 구현 계획
+
+작성·코드 확인일: 2026-12-09 KST. 사용자 승인 범위는 1~3단계의 문서 반영이다. 현재 상태: 설계 문서화 완료, 기능 구현·실제 내용 수집·모델 호출·자동 검사·DB 적용은 미착수. 코드 확인 결과와 앞으로의 제안을 구분한다.
+
+이 절은 **향후 검증 계획**이다. 기존 78건·216건 등 다른 기능의 검사 결과를 이 기능의 통과 근거로 사용하지 않는다. 완료 수치와 요약 품질은 아직 없다.
+
+| 검사 ID | 단계 | 검사할 내용 | 통과 기준 | 현재 상태 |
+|---|---|---|---|---|
+| SS-CV01 | 1 | 도구/앱·CLI·OS별 복사 표본과 코드 대조 | 지원/부분/미지원 및 표본 범위 명시. 원본 DB 열지 않음 | 미실행 |
+| SS-PT01 | 1 | 짧은/긴 세션 전체 읽기 | 원문 표본의 메시지 수·순서·중간 구간 보존, 누락은 표시 | 미실행 |
+| SS-PT02 | 1 | 중복·재시작·파일 교체/축소 | 메시지 ID·내용 비교값으로 중복 방지, 이전 처리 지점 잘못 적용 안 함 | 미실행 |
+| SS-PT03 | 1 | 분기/부모/하위 작업 | 관계 보존, 임의 병합·누락 숨김 없음 | 미실행 |
+| SS-PT04 | 1 | 비밀값·대형 결과·숨겨진 추론 | 승인된 표시 내용만 입력, 제외/절단 표시, 테스트 비밀값 노출 없음 | 미실행 |
+| SS-CV02 | 1 | Antigravity 본문 확보 | 읽은 본문과 암호화/미확보 범위 분리. 제목/토큰만으로 전체 지원 선언 안 함 | 미실행 |
+| SS-PT05 | 2 | 가짜 모델 응답·출력 형식·오류 | 필수 항목·근거 범위·부분/실패 상태 검사. 실제 품질 통과로 확대 안 함 | 미실행 |
+| SS-QA01 | 2 | 소량 실제 요약의 원문 대조 | 핵심 목표·결정·이유·결과·미해결 보존, 없는 사실/완료 주장 생성 없음. 모델/표본/검토 결과 기록 | 모델·입력 범위 결정 후 |
+| SS-QA02 | 2 | 긴/부분 세션 요약 | 중간 중요 내용과 근거 보존, 입력 부족은 부분 요약으로 표시 | 미실행 |
+| SS-PT06 | 3 | 저장·다시 조회·재시작 | 요약 본문·근거·입력 버전·모델/지시문 버전 복원 | 미실행 |
+| SS-PT07 | 3 | 변경 없음·제목만 변경·새 메시지 | 내용 동일 시 재호출/중복 저장 0, 새/영향 구간만 갱신 | 미실행 |
+| SS-PT08 | 3 | 과거 메시지 수정·늦게 끝난 옛 작업 | 변경 구간 반영, 옛 버전이 최신 요약 덮어쓰기 불가 | 미실행 |
+| SS-PT09 | 3 | 저장 전/후 실패·동시 처리·재시도 | 결과와 처리 지점 함께 저장/취소, 성공 요약 보존, 고유 결과 중복 없음 | 미실행 |
+| SS-PT10 | 3 | 조직·프로젝트·세션 접근 | 다른 범위의 원문·요약·작업 연결/조회 차단 | 미실행 |
+| SS-PT11 | 3 | 원문/요약 보존·삭제 | 정의한 범위의 연결 자료 삭제, 남은 참조/노출 여부 확인 | 정책 확정 후 |
+| SS-PT12 | 공통 | 기존 수집/집계 회귀 | 상태·토큰 원장·전송 대기·업무 Run/완료 수 불변, 요약 실패로 관제 중단 없음 | 미실행 |
+
+자동 검사 자료는 합성/승인된 복사본과 가짜 모델부터 사용한다. 실제 모델 호출은 모델·입력 전송 범위를 확정한 승인 단계에서만 수행한다. API 검사는 시험 DB를 명시 주입한 TestClient로 하고 기본 앱 초기화도 시험 DB 경로에 고정한다. 외부 포트·실제 서비스·운영 상태는 사용하지 않는다.
+
+### 단계별 증거·완료 판정
+
+- 1단계: 표본 식별(민감정보 제외), 지원 환경, 추출/원문 수량과 순서, 중간·분기·중복·마스킹 대조 결과. 확보된 원본 범위 밖은 미검증으로 둔다.
+- 2단계: 구간/전체 요약, 출처 연결, 출력 검사, 모델/지시문 버전, 호출량, 원문과 사람의 품질 검토표. 가짜 응답 테스트만으로 실요약 정확성을 선언하지 않는다.
+- 3단계: 시험 DB 전후 비교, 실패/재시작/동시 작업 기록, 중복 호출/저장 건수, 권한/삭제 검사, 기존 관제 집계 불변 결과.
+- 범위: 벡터 DB·임베딩 호출·검색 유사도·RAG 답변·Skill Manager 검사는 이 단계의 완료 조건에 넣지 않는다.
+- 이번 문서 변경에서 한 검증은 코드 근거 확인과 문서 링크·기존 본문 보존 점검뿐이다. 기능 자동 검사·실제 모델·실제 DB 적용은 수행하지 않았다.
+
+설계는 [20번](20_로컬수집기_demo_기능구현.md), 실행 순서는 [22번](22_demo_TODO_list.md)의 1209-SS01~03을 따른다.
+
+
+## 1209 Antigravity 기준선 정식 스크립트 — Codex 추가 검증
+
+검증일: 2026-12-09 KST. 다른 담당이 작성한 `scripts/prepare_gemini_baseline.py`의 검사 오류를 정리하고, Codex가 만든 합성 SQLite/상태 **복사본**에서 재검증했다. 20번의 다른 담당 8개 시나리오 및 실제 Windows 전환 결과와 구분한다.
+
+| 검사 | 직접 확인한 결과 |
+|---|---|
+| 정적 검사 | Ruff 오류 10건(줄 길이 9건, 네트워크 차단용 가짜 토큰 1건) → 0건. Ruff 형식 검사·Python 문법 검사 통과 |
+| 빈 원장 복사본 | 모델별 기준선 1키에 입력 160/출력 20/캐시 60 기록. 적용 전 상태와 백업의 SHA-256 일치 |
+| 기존 자료 복사본 | 미리보기에서 상태 불변. 적용 후 기존 세션 1개, 원장 1키(`keep-other` 7/2/1), 전송 대기 1건 보존. 재실행 시 상태 해시 불변, 백업 추가 0 |
+| 실패 경로 | 손상된 대화 DB 스캔 시 종료 코드 2, 상태 파일 쓰기 전 중단. 원본 합성 DB 해시 불변 |
+| WSL 배포본 대조 | 저장소와 WSL `connector/` 6파일의 SHA-256 비교: `scanners/gemini.py`만 다름. 저장소의 빈 WAL 활동 오인 방지 수정이 WSL 배포본에는 없음 |
+
+검사 명령: 프로젝트 루트에서 `.venv/Scripts/ruff.exe check scripts/prepare_gemini_baseline.py`, `ruff format --check`, `.venv/Scripts/python.exe -m py_compile scripts/prepare_gemini_baseline.py`. 성공 기준은 각 종료 코드 0이었다. 복사본 실행은 `--state-dir`을 별도 `data/test-runs/baseline-script-rerun-*` 폴더로 지정했다. [앞선 복사본 결과](C:/TeamProject_2/agentcenter/data/test-runs/baseline-script-review-20261209/pending-case/verification.json)를 대조했다.
+
+제한: 이번에는 다른 담당의 실제 Windows 상태 적용이나 서비스 수신을 재실행하지 않았다. WSL 서버 배포본은 비교하지 않았고, WSL 재배포·재시작도 하지 않았다. 코드 변경 종료/동결과 재배포는 [22번 인계](22_demo_TODO_list.md)의 남은 작업이다.
+
+## 1209-SS01 수집 가능성 판정 보고서 (2026-12-09)
+
+**범위:** 사용자 요청·AI 답변(진행 안내문 구분)을 순서와 함께 추출할 수 있는지. 도구 결과는 입력에서 제외한다(17번 §6.1). 근거는 사용자 제공 화면 대조(스크린샷), 건수 간접 대조, 앱 자체 색인·로그와의 교차다. 표본은 복사본이며 `data/ss01-samples/`(git 제외)에 보관한다. 추출기는 `C:/AI4/AgentCenter/session_summary/extract_sessions.py`.
+
+| 도구·환경 | 판정 | 근거 | 한계 |
+|---|---|---|---|
+| Claude 데스크톱 | **지원** (확인한 표본 범위) | 화면 1쌍 일치(e39b0575), 사용자 텍스트 수 = 턴+중단+메타/압축(3개 세션, 최대 9.5MB 전체 순차 읽기) | 독립 색인 없음. 분기·편집 표본 없음(부모 하나에 사용자 텍스트 자식 2개 이상 0건) |
+| Claude CLI(WSL) | **부분** | "OK" 1턴 추출 | 표본 1턴. Windows CLI는 5KB 2요청뿐으로 미대조 |
+| Codex 데스크톱 | **지원** | 화면 대조 2세션(01a2582b 1턴, 01a25410 1턴), 비보조 5개+긴 세션 2개 모두 최종 답변이 `task_complete.last_agent_message`와 일치, 중단 3턴이 `turn_aborted` 3건과 일치, 최대 16MB 전체 읽기 | `commentary` 화면 표시 방식 미대조. 하위 작업 연결(`thread_spawn_edges`) 미확인 |
+| Codex CLI(WSL, codex-tui) | **부분** | "OK" 1턴 추출 | 표본 1턴 |
+| Antigravity 앱 | **지원** (확인한 표본 범위) | 화면 대조 4쌍(6fb6f62b 2, 1bc6f371 2)+분기 1쌍(b9c3896f), brain/transcript.jsonl과 protobuf 해석·앱 검색 색인이 단계 번호·건수 일치, 분기 부모(6fb6f62b·분기 지점 193) 식별 | 7aef8642의 최종 답변 없는 5턴(턴 5·9·16·17·20) 원인: 턴 9는 AI 답변 단계가 `CANCELED`(DB 상태 6)인 **중단**(확인, 추출기를 고쳐 `aborted`로 표시), 턴 17은 서버 재시작 알림만 있고 AI 응답이 없는 턴(확인), 턴 16·20은 마지막이 도구 단계이고 각각 서버 재시작 알림·23초 뒤 다음 요청과 시각이 겹쳐 끊긴 것으로 **추정**(화면 대조 없음), 턴 5는 마지막이 도구 단계이고 2분 46초 뒤 다음 요청이 올 뿐 **원인 불명**. 재시도 표본 없음, `transcript.jsonl`은 앱 내부 파일이라 형식 변경 위험 |
+| Antigravity CLI(WSL) | **부분** | "OK" 1턴, 앱과 같은 transcript 구조 | 표본 1턴 |
+| 분기·재시도 | Antigravity 분기 **지원**, 재시도·Claude/Codex 분기는 **표본 없음** | 위 | 편집·재전송 사례가 별도로 필요 |
+| 중단·미완료 | Claude·Codex **지원**, Antigravity **부분** | Claude `[Request interrupted…]`, Codex `turn_aborted`가 화면 설명과 일치. Antigravity는 `CANCELED`(중단)만 해당. **정정(2026-12-09):** `RUNNING`은 백그라운드 작업 시작 알림이라 그것만으로 미완료로 보면 안 된다(뒤에 AI 답변이 이어지면 완료로 분류하도록 규칙 수정, [20번](20_로컬수집기_demo_기능구현.md) 정정 참고) | 중단 턴의 화면 모양 미대조. Antigravity 백그라운드 작업의 실제 종료 여부는 로그에 기록이 없어 알 수 없음 |
+| 하위 작업(subagent)·보조 세션 | **부분** | Codex guardian 보조 세션 19/55개를 `helper_session`으로 구분해 요약 제외 | 부모와의 연결 미구현 |
+| 미지원·미확인 | Windows CLI 3종, macOS, 로컬에 남지 않은 과거 기록, 첨부·이미지 | — | complete는 대조한 표본 범위의 완전성이며 로컬에 없는 기록의 확보를 뜻하지 않음 |
+
+**수치:** 정규화 16개 중 보조 1개 제외 15개, 턴 합 378(Claude 166·Codex 107·Antigravity 105). 사용자 요청+최종 답변 입력 합계 약 38만 자(보조 제외, 구간 12,000자 기준 Claude 25·Codex 16·Antigravity 12구간). 한 번 만든 앞선 합성 400턴 실험은 판정 근거에서 뺐다.
+
+**정규화 규칙(확정):** 턴 = 사용자 요청 한 건~다음 요청 전. 최종 답변 = Codex는 `phase=final_answer`, Claude·Antigravity는 마지막 본문 있는 답변(앞은 진행 안내문). 도구 결과·추론·시스템 주입·압축 요약 메시지 제외. Codex `<send_user_message_question_reply>`는 AI 질문과 사용자 선택을 사용자 텍스트로 보존(결정 근거). 줄 끝 `\` 제거. 비밀값·홈 경로 마스킹은 환경변수 형태와 사용자 홈에 한정하며 완전한 제거를 보장하지 않는다.
+
+**판정:** Claude 데스크톱·Codex 데스크톱·Antigravity 앱의 확인한 표본 범위는 SS02로 넘긴다. CLI·분기 외 사례는 부분/미확인으로 SS02 입력에서 표시한다.
+
+## 1209-SS02-A 구현·검사 (2026-12-09)
+
+**범위:** 구간 분할, 요약 형식과 검증, 가짜 제공자 파이프라인. **실제 모델 호출 없음** — 요약 품질은 검증되지 않았다(SS02-B 대상). 코드: `C:/AI4/AgentCenter/session_summary/summarize.py`, 검사: `tests/test_summarize.py`. 저장소 코드·DB·서비스는 변경하지 않았다.
+
+| 항목 | 결과 |
+|---|---|
+| 자동 검사 | **20 passed / 0.04초**(합성 입력 로직 검사). 구간 경계·순서·중복·누락 없음, 큰 턴 생략 표시, 진행 안내문 기본 제외, 답변 없는 턴 표시, 입력 해시 안정성, 형식 오류 6종 거부, 미완료 턴 표시 요구, 가짜 실패·형식 오류 재시도 1회·전체 실패·빈 입력, 보조 세션 건너뜀, 질문 응답 보존, 마스킹 오탐 방지 |
+| 실제 표본 가짜 실행 | 정규화 16개 전부 완료(보조 1개는 `skipped_helper`). 구간 요약+합치기 호출이 구간 수+1회. 표본 상 생략 글자는 보조 세션 외 0 |
+| 출력 형식 | `goal, background, actions[], decisions[{decision,reason}], reported_results[], open_issues[], evidence[턴 번호], partial_turns[]` + 구간별 상태·입력 해시·모델/지시문 버전(`ss-prompt-v1`)·호출·토큰 |
+| 형식 변경 | 계획의 "도구 결과로 확인된 사실"은 도구 결과를 입력에서 뺐으므로 만들 수 없다. 결과는 모두 `reported_results`(AI 보고)로 표기하고 완료로 단정하지 않는다 |
+
+**미실행·한계:** 실제 요약 정확성, 원문과의 사람 대조, 호출량·비용 측정, 긴 대화 중간 결정 보존 평가는 실제 모델 호출 승인 후다. 구간 한도(12,000자)와 지시문은 초안이다. 저장소 통합과 SS03 저장은 시작하지 않았다.
+
+## 1209-SS02-B 소량 실호출 기록과 방향 변경 (2026-12-09)
+
+**실행 범위:** 정규화 세션 3개(Claude `e39b0575` 13턴, Codex `01a2582b` 7턴, Antigravity `6fb6f62b` 7턴)를 `claude-haiku-5-5`와 `gpt-4.1-mini`로 요약했다. 입력은 사용자 요청·AI 최종 답변만, 비밀값·홈 경로 마스킹 후. 지시문 버전 `ss-prompt-v2`. `gemini-3.5-flash-lite`는 503(일시 과부하)으로 실행하지 못했다(미평가). 키는 `connector/.env`에서 읽었고 값은 출력·기록하지 않았다. 호출 코드(`providers.py`)는 방향 변경으로 **폐기**했다.
+
+| 항목 | 결과 |
+|---|---|
+| 비용(추정) | gpt-4.1-mini 3세션 약 $0.025(단가는 미확인 값 사용), Haiku 3세션 약 $0.014 + Codex 재실행 약 $0.006. 합계 몇 센트 |
+| 상태 | 최종적으로 두 모델 모두 3세션 `complete` |
+| 원문 대조(식별자) | 요약에 나온 파일명·번호·영문 이름이 원문에 없는 것 0건(상태 표시어·합성 표기 제외). 핵심 주장 5건(rebase 회피, `runs` 뷰 삭제·`device` 유지, PM 권한, `03_main.py` 빈 파일→저장 코드, "과장이었다" 정정)은 원문과 일치 |
+| 사람 대조 | **미완료.** 결정 항목 성격, 누락, 길이·모양은 사용자 확인 대기 중 방향이 바뀌어 중단 |
+
+**실행 중 발견한 문제와 처리**
+1. **Antigravity `RUNNING`을 미완료로 본 오판:** 턴 3·4·5가 "도구 미완료"로 표시돼 답변과 모순되자 모델이 미완료 목록에서 빼고 검증기가 구간 1을 버려 `partial`이 됐다. 추출기 규칙을 고쳐 해결(20번 정정 참고). 처음 시도한 "코드가 미완료 표시를 채워 넣는" 방식은 오판을 요약에 새기는 증상 처치라 되돌렸다.
+2. **출력 한도 초과:** Haiku의 합치기 호출이 `max_tokens`(4096)에서 잘려 "필드 없음"으로 보였다. 한도를 8192로 올려 해결. 잘림을 별도 오류로 표시하는 처리는 하지 않았다.
+3. **AI 답변 단계 `CANCELED`:** 7aef8642 턴 9가 `no_final`로 나오던 것을 `aborted`로 표시하도록 추출기를 고쳤다.
+4. **"결정" 항목:** 두 모델 모두 AI의 설명·권고가 결정으로 섞인다. 지시문 개선은 하지 않았다(서버 Agent 구현 시 재검토).
+
+**한계:** 세션 3개·1회씩이며 재현성 미확인. 정규화 텍스트는 화면 대조를 거친 것이지만 요약과 화면을 직접 대조하지는 않았다. 마스킹 점검은 패턴 기반이라 문장으로 쓴 비밀번호·실명은 잡지 못한다(정규화 JSON 16개에서 API 키형·이메일·`password=` 형태·홈 경로 잔존 0건).
+
+**방향 변경(2026-12-09):** 로컬 수집기는 요청·답변 저장까지만 하고, RAG 포함 LangGraph Agent는 서버에서 구현한다. 질의는 관리자만 전체, 외부 API 전송은 개인정보 마스킹 후 허용. 이에 따라 SS02는 중단하고 SS03은 턴 원문 저장(1209-SV02)으로 대체했다. 작업 목록은 [22번](22_demo_TODO_list.md) "1209 방향 변경" 절.
+
+
+## 1209 통합 재검증 — 60초 세션 기준 포함
+
+검증일: 2026-12-09 KST. 대상은 당시 공유 작업 트리의 Python·웹 코드다. 이 절은 앞선 개별 검사와 별도의 **전체 재검증**이며, 다른 담당이 진행한 세션 요약 SS01/SS02 검사를 포함한다고 주장하지 않는다.
+
+| 검사 | 결과·근거 |
+|---|---|
+| Python 전체 | **1750 passed / 7 skipped / 0 failed**, 264.57초. [최종 로그](C:/TeamProject_2/agentcenter/data/test-runs/integration-check-20261209T1710/pytest.log) · [JUnit](C:/TeamProject_2/agentcenter/data/test-runs/integration-check-20261209T1710/pytest.xml) |
+| 웹 전체·타입 | Vitest **346 passed / 0 failed**(23파일), `tsc --noEmit` 통과. [웹 로그](C:/TeamProject_2/agentcenter/data/test-runs/integration-check-20261209T1710/web-test.log) · [타입 로그](C:/TeamProject_2/agentcenter/data/test-runs/integration-check-20261209T1710/web-typecheck.log) |
+| 정적·공백 | 관련 Python 15파일 Ruff 통과, 작업 트리 `git diff --check` 통과 |
+| 60초 정책 | 사용자 요청으로 `connector/collector_common.py`의 세션 생존 기준이 600→60초로 바뀐 상태를 검증. 기존 검사의 100초 유휴 표본은 50초 유휴 표본으로 조정해 `rest`를 확인했고 700초 표본은 제외 확인. Claude 세션 메타데이터의 최신화와 Gemini 빈 WAL·SHM 무시 관련 14사례 통과 |
+
+중간 실패와 해결: 첫 전체 실행은 1745 passed/7 skipped/5 failed였다. 백업 검사 4건은 최소 자식 프로세스 환경에서 Windows `SystemRoot`까지 제거해 `_overlapped` 초기화가 실패한 문제였다. `tests/unit/test_ops_backup_restore.py`의 시험용 환경에 `SystemRoot`만 보존하자 4건이 통과했다. 성능 검사 1건은 5초 상한을 전체 실행에서 5.8초 초과한 사례였고 단독 실행은 4.93초였다. 이전의 약 50초 회귀를 계속 잡는 10초 상한으로 조정했다. UTF-8을 명시하지 않은 계층 검사 1건과 기존 600초 기준을 가정한 3건도 후속 전체 실행에서 확인해 각각 문자 인코딩 지정·60초 정책에 맞는 입력으로 수정했다. **최종 전체 결과는 위 1750/7/0이며 중간 실패를 최종 실패와 합산하지 않는다.**
+
+변경 파일은 시험 5개(`tests/architecture/test_layering.py`, `tests/unit/test_ops_backup_restore.py`, `tests/unit/test_scanner_limits.py`, `tests/unit/test_claude_code_collector.py`, `tests/unit/test_gemini_collector.py`)다. `collector_common.py`의 60초 정책 자체는 이번 담당이 변경하지 않았다. 모든 검사는 `data/test-runs`의 새 임시 폴더에서 실행했다. 실제 DB·서비스·수집 상태·배포·재시작은 이 검사에서 변경하지 않았다.
+
+배포 판정의 한계: 저장소와 WSL `connector/` 6파일 해시 재대조 결과 `collector_common.py`(WSL은 600초)와 `scanners/gemini.py`(빈 WAL 보완 없음)가 다르다. Windows PC 수집기 프로세스도 60초 파일 변경 전부터 실행 중이다. 테스트 통과만으로 두 실행 환경에 새 코드가 반영됐다고 판단하지 않는다. [22번 후속 인계](22_demo_TODO_list.md)를 따른다.
+
+## 1209 후속 — 실제 상태 복사본 재시작 리허설과 서버 읽기 전용 대조
+
+**적용 환경·근거:** 2026-12-09 KST, Windows 및 WSL의 Gemini 수집 상태를 각기 시험 폴더에 복사했다. 원본과 복사본의 SHA-256 해시가 같고, 복사 전후 원본 해시도 같았다. `CollectorState.from_dict`로 읽고 별도 경로에 `save_state`한 뒤 재로드해 핵심 자료의 동등성을 비교했다. [검증 JSON](C:/TeamProject_2/agentcenter/data/test-runs/restart-rehearsal-20261209/verification.json) · [pytest 로그](C:/TeamProject_2/agentcenter/data/test-runs/restart-rehearsal-20261209/pytest.log) · [JUnit](C:/TeamProject_2/agentcenter/data/test-runs/restart-rehearsal-20261209/pytest.xml).
+
+| 복사 상태 | 모델별 계량 장부 키 | 전송 대기(outbox) | 세션 수 | 재로드 결과 |
+|---|---:|---:|---:|---|
+| Windows | 27 → 27 | 0 → 0 | 12 → 12 | 기준선 준비 표식 유지, 장부·대기열 값 동일 |
+| WSL | 5 → 5 | 0 → 0 | 6 → 6 | 기준선 준비 표식 유지, 장부·대기열 값 동일 |
+
+가짜 HTTP 응답을 쓰는 관련 pytest **20건 통과(2.89초)**. 이 검사는 이식한 기준선의 과거분 차단과 새 증가분, 응답 유실 후 대기 전송의 동일 재시도, 빈·미완성 WAL 및 SHM 단독 파일 무시, 모델 전환·재시작 뒤 차액, 정리 뒤 기준선 지속, 60초 세션 최신화를 다룬다. 실제 두 상태의 대기열은 0건이므로 대기 전송 보존 사례는 합성 상태로만 확인했다.
+
+서버는 **읽기 전용 대조**만 했다. `ingestion.py`와 `observability_ingest.py`의 수정 시각은 12:28이며 Windows의 `uvicorn` API 두 실행 묶음은 14:49에 시작했고 `--reload`가 없다. 편집 가능 설치 경로는 이 저장소 `src`를 가리키며 `127.0.0.1:8000`과 `172.21.32.1:8001`의 `/api/v1/health`가 모두 HTTP 200이었다. 따라서 기존 관측 수신 코드가 시작 때 로드됐을 가능성은 높지만, 실제 부분 저장·재시도 결과나 로드된 모듈 버전은 직접 확인하지 않았다. 새 턴 본문 저장 API(SV02)와 RAG도 이 결과에 포함되지 않는다. 실제 DB·서비스·상태 파일은 변경하지 않았다.
+
+## 1209-SV03 WSL 소량 전송 시험 (2026-12-09)
+
+- 배포: 라이브 데모 DB를 백업(`agentcenter_demo.db.bak-20261209-pre-conversations`)하고 서버 두 인스턴스를 재시작해 마이그레이션 12·13을 적용했다. WSL 수집기에는 `pc_collector.py`·`conversation_extract.py`·`conversation_sync.py`를 복사하고 서비스를 재시작했다(기존 파일은 `.bak-20261209-pre-conv`로 보관). Windows 수집기는 옛 코드 그대로다.
+- 범위: WSL `collector.env`(백업 `.bak-20261209-pre-conv`)에 `AGENTCENTER_CONV_UPLOAD=1`, `_EXCLUDE_TOOLS=codex,antigravity`, `_EXCLUDE_PATHS`(Claude 세션 8개), `_SECONDS=30`을 추가해 **Claude 세션 1개(1턴)만** 허용했다.
+- 결과: 첫 전송은 10초 시간 초과(`network error: timed out`)로 실패했고, 다음 주기에 재시도되어 성공했다(`inserted: 1`). 서버 `conversation_turns` 1행(상태 complete, 요청 32자·안내문 0·최종답변 2자), 만료 시각은 약 30일 뒤, 감사 기록 `conversation_turns_batch` 1건. 기존 agent `claude-code`를 재사용해 agents는 13개 그대로다.
+- 미확인: 첫 시간 초과의 원인(서버 지연인지 수집기 시작 직후 부하인지), 여러 턴·여러 세션 규모의 전송, Codex·Antigravity 실전송, 서버가 먼저 받은 요청이 시간 초과 중에 저장됐는지(저장됐다면 두 번째 응답은 `unchanged`여야 하나 `sent: 1`이었으므로 첫 요청은 저장되지 않은 것으로 보임).
+- 이 시험 설정은 되돌리지 않았다(허용 세션 1개). 범위를 넓히거나 되돌릴 때 위 두 백업 파일을 쓴다.
+
+## 1209-SV03 WSL 범위 확대와 Windows 배포 (2026-12-09)
+
+- WSL: 같은 날 Claude 전체(8턴) → Codex 추가(9턴, 안내문 3턴, 4턴 세션) → Antigravity 추가(19턴, 중단·미완료 3턴)로 `collector.env`의 제외 설정을 단계적으로 풀었다. 각 단계 직전 env를 `.bak-20261209-conv-stage2/3/4`로 백업했다. 첫 전송의 시간 초과는 같은 시각(20:59) 하트비트·이벤트 전송도 함께 실패한 서버 전체 약 10초 정지였고 다음 주기에 성공했다. 정지 원인은 미확인.
+- Windows: 수집기는 저장소 코드를 직접 실행하므로 재시작과 함께 저장소의 미커밋 변경(`collector_common.py` `ENDED_SECONDS` 600→60은 사용자 요청 변경, `scanners/gemini.py` 빈 WAL 판정)도 적용됐다(사용자 승인). `windows_pc.env`(백업 `.bak-20261209-pre-conv`)에 `AGENTCENTER_CONV_UPLOAD=1`, `_SECONDS=30` 추가, 상태 폴더는 `state.bak-20261209-pre-conv`로 백업(잠금 파일 1개 제외). 21:22 재시작.
+- 첫 주기: 세션 53개(Codex 보조 세션 33개 제외), 932턴 전송, 거부·실패 0, 마지막 진행 중 턴 1개 보류. 서버 전체 968턴·70세션, 중복 0, agent 13개 그대로(신규 agent 0), 한 세션 최대 108턴(50턴 초과 8세션을 분할 전송), 안내문 있는 턴 350개, 분기 세션 1개, 상태 aborted 52·no_final 10·incomplete_tool 1. 저장 본문을 서버 마스킹 규칙으로 다시 검사했을 때 비밀 패턴이 남은 필드는 0.
+- 미확인: Windows 수집기 변경(ENDED_SECONDS 60초)이 관제 집계에 준 영향, 서버 부하(전송 중 지연), 진행 중이던 이 대화의 마지막 턴이 이후 정상 전송되는지.
+
+### 1209-SV03 완료 기준 검증 (2026-12-09)
+
+- **추출기 전 구간 대조:** 옛 추출기(SS01)와 새 추출기를 Windows 전체 세션(Claude 8·Codex 26·Antigravity 20, 939턴)과 WSL 전체(26세션)에서 비교. 턴 수·상태·요청·최종 답변이 일치하지 않는 턴은 5개(Claude 1, Codex 4)이며 전부 최종 답변의 마스킹 차이다. 새 규칙이 `key=lambda`, `password=` 뒤 값, `"inputTokens":숫자`처럼 비밀이 아닌 값도 `***`로 가린다(과잉 마스킹, 안전한 방향). 이 규칙은 기존 수집기 `_redact_secrets`이며 서버 규칙과 동일하다. Codex 보조 세션 33개는 양쪽 모두 제외로 판정이 같다.
+- **마스킹 실전 근거:** 마스킹을 끄고 추출하면 비밀 패턴이 잡히는 필드가 5개(조각 1종) 있고, 그 조각이 서버 저장본에 있는 경우는 0. 가려진 조각이 적어 근거는 약하다.
+- **분기:** 분기 세션 1개(분기 시점 7번 턴, 부모 세션이 서버에 있고 부모 턴 7개 저장)로 일관. Claude·Codex의 분기 표본은 없다.
+- **진행 중 턴:** 이 작업 세션 81턴 중 서버 80턴(마지막 턴은 정지 5분 후 전송).
+- **서버 부하:** Windows 재시작 후 대화 전송 67건 p50 35ms, 최대 476ms, 오류 0. 20:59의 10초 정지는 재현되지 않았고 원인은 미확인.
+- **종료 기준 변경(600→60초):** 대화 전송은 이 값을 쓰지 않고 파일 상태로 판단하므로 영향 없음. 관제 화면 집계 영향은 이 작업 범위 밖이라 미확인.
+- **LLM 키:** Windows·WSL 수집기 프로세스 환경에 LLM 키 없음(WSL은 프로세스 환경 확인, Windows는 사용자·시스템 환경 미설정과 env 파일 키 이름 확인). `connector/.env`를 읽는 코드는 없으며 파일은 `.gitignore`로 제외된다. 사용자 결정: 내일 RAG(SV05)에서 외부 API 키가 필요할 수 있어 파일은 삭제하지 않고 유지한다.
+
+## 2026-12-09 마감 검증 범위 — 다음 날 재검사 기준
+
+- **화면 후속 검사(18:16 KST, Codex 직접 실행):** 지난 전체 검사 뒤 `web/src/components/WorkTable.tsx`의 종료 분류 변경을 확인하고 `web`에서 `npm.cmd test -- --run`을 실행해 Vitest **23파일·346건 통과**, `npm.cmd run typecheck`로 `tsc --noEmit` 통과를 확인했다. 관련 화면 5파일과 수집기 2파일의 SHA-256은 이 검사 전후 동일했고, 화면 대상 `git diff --check`도 통과했다. 이 검사는 당시 작업 트리의 화면 코드만 검증한다.
+- **시점 구분:** 앞 절의 Python 전체 **1750 passed / 7 skipped**는 17:10 무렵 스냅샷의 결과다. 이후 SV02 서버 및 SV03 수집기 코드·운영 반영이 진행됐으므로 이를 오늘 최종 코드의 전체 회귀 통과로 재사용하지 않는다. SV02 새 검사 19건 및 SV03 단위 10건·수집기→서버 3건, 실전 전송 결과는 해당 담당의 앞선 절에 기록돼 있다. 전체 Python 재검사는 코드 변경 종료 뒤 `1208-T15`에서 수행한다.
+- **운영 관찰의 범위:** 앞 절의 「서버 읽기 전용 대조」와 「WSL·Windows 반영 대기」는 그 시각의 결과다. 이후 다른 담당이 사용자 승인으로 SV02 서버와 SV03 대화 전송을 실제 환경에 반영했다고 이 문서에 기록했다. Windows의 60초 기준은 재시작으로 반영됐고, **관제 집계에 미친 영향은 아직 확인되지 않았다.** WSL의 기존 사용량 수집기 두 파일은 당시 차이가 있었으며 SV03 배포 목록에는 포함되지 않아 다음 시작 때 재대조가 필요하다. 이번 마감 문서화에서 운영 데이터·서비스를 다시 건드리거나 실시간 수치를 재조회하지 않았다.
+
+### 1209-SV02·SV03 시험 수 확정 (2026-12-09 22시대)
+
+- **전체 시험:** `pytest -q`(백업 시험 2건 제외) **1782 passed, 5 skipped, 2 deselected**(292초). SV02·SV03 코드와 현재 저장소 변경을 모두 포함한 값이다. 앞서 17:10 스냅샷의 1750/7은 이 값으로 대체한다.
+- **신규 32건:** 수신 API 통합 8(`test_conversation_ingest.py`), 마스킹 11(`test_conversation_redaction.py`), 수집기 단위 10(`test_conversation_sync.py`), 수집기→서버 종단 3(`test_conversation_sync_e2e.py`). 따로 실행해 32 passed(13초). SV02는 19건(8+11), SV03는 13건(10+3)이다.
+- **제외한 2건:** `test_ops_backup_restore.py::test_backup_encryption_roundtrip`, `::test_backup_cli_verify_encrypted_reports_restore_error`. **원인 확정:** Git Bash의 GNU tar가 `C:` 경로를 원격 호스트로 해석해 `Cannot connect to C: resolve failed`로 실패한다. Windows 기본 `tar.exe`가 먼저 잡히는 PowerShell에서는 2건 모두 통과(2 passed). 제품 코드·SV02/SV03 변경과 무관한 실행 환경 차이이며, 이 시험 파일은 다른 담당의 미커밋 수정이 있다. 시험을 Git Bash에서 돌릴 때는 `tar` 경로가 Windows 쪽을 가리켜야 한다.
+- **커밋 정리 메모:** 저장소에 SV02·SV03와 무관한 미커밋 변경(web 화면, 사용량·수집기 변경, 위 백업 시험 수정, `scripts/` 3개)이 섞여 있다. 커밋은 파일을 골라 올리고, `collector_common.py`·`scanners/gemini.py`는 Windows에서 이미 실행 중인 코드이므로 그 담당 변경과 함께 올릴지 먼저 정한다.

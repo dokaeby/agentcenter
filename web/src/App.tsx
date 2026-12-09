@@ -7,6 +7,8 @@ import WorkTable, { toWorkRow } from "./components/WorkTable";
 import SkillManager from "./features/skills/SkillManager";
 import SkillRadar from "./features/radar/SkillRadar";
 import UsagePage from "./features/usage/UsagePage";
+import { usageApi, type UsageSummary } from "./features/usage/api";
+import { useApi } from "./api/hooks";
 import ApprovalsPage from "./features/approvals/ApprovalsPage";
 import DevicePage from "./features/device/DevicePage";
 import MonitorPage from "./features/monitor/MonitorPage";
@@ -53,6 +55,7 @@ function AppShell() {
   const [live, setLive] = useState(true);
   const [hours, setHours] = useState(24);
   const [metricDays, setMetricDays] = useState<7 | 30>(7);
+  const metricUsage = useApi<UsageSummary>(view === "dashboard" ? usageApi.summary(metricDays) : null, 60000);
   const [machineId, setMachineId] = useState("");
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [lang, setLangState] = useState<Lang>(getLang);
@@ -81,7 +84,13 @@ function AppShell() {
   const alerts = events.filter((event) => event.level === "WARN" || event.level === "ERROR");
   const dataError = data.agents.error || data.runs.error || data.history.error;
   const work = runs
-    .filter((run) => run.client_name !== "local-agent" && !run.session_external_id?.startsWith("host:"))
+    .filter(
+      (run) =>
+        run.client_name !== "local-agent" &&
+        !run.session_external_id?.startsWith("host:") &&
+        run.response_model !== "codex-auto-review" &&
+        run.requested_model !== "codex-auto-review",
+    )
     .map((run) =>
       toWorkRow(run, run.machine_id ? machinesById.get(run.machine_id)?.name : undefined),
     );
@@ -123,6 +132,13 @@ function AppShell() {
     return () => mo.disconnect();
   }, []);
 
+  const rawRuns = data.runs.data?.items ?? [];
+  const lastRun = rawRuns[rawRuns.length - 1];
+  const lastRunMs = lastRun ? Date.parse(lastRun.last_observed_at || lastRun.updated_at || lastRun.created_at) : NaN;
+  const hasMoreInWindow =
+    Boolean(data.runs.data?.next_cursor) &&
+    Number.isFinite(lastRunMs) &&
+    lastRunMs >= Date.now() - hours * 3600_000;
   return (
     <>
       <Header {...{ live, hours, lang }}
@@ -164,22 +180,22 @@ function AppShell() {
           {dataError && !accessError && <p className="notice" role="status">{t("dash.loadFail")}</p>}
           <KpiCards success={success} successCoverage={completeRuns ? runStats : null}
             agentCount={agentCount == null ? null : `${agentCount}${data.agents.data?.next_cursor ? "+" : ""}`}
-            sessionCount={sessionCount == null ? null : `${sessionCount}${data.runs.data?.next_cursor ? "+" : ""}`} />
-          <WorkTable rows={work} hasMore={Boolean(data.runs.data?.next_cursor)} />
+            sessionCount={sessionCount == null ? null : String(sessionCount)} />
+          <WorkTable rows={work} hasMore={hasMoreInWindow} />
           <section className="panel-section" aria-label={t("mp.sectionTitle")}>
             <div className="panel-section-head">
               <div className="panel-section-title">
                 <h2>{t("mp.sectionTitle")}</h2>
               </div>
               <div className="view-switch" role="group" aria-label={t("mp.sectionTitle")}>
-                <button type="button" aria-pressed={metricDays === 7} onClick={() => setMetricDays(7)}>1주일</button>
-                <button type="button" aria-pressed={metricDays === 30} onClick={() => setMetricDays(30)}>1달</button>
+                <button type="button" aria-pressed={metricDays === 7} onClick={() => setMetricDays(7)}>{t("mp.days7")}</button>
+                <button type="button" aria-pressed={metricDays === 30} onClick={() => setMetricDays(30)}>{t("mp.days30")}</button>
               </div>
             </div>
             <div className="metrics-grid">
-              <ThroughputPanel days={metricDays} />
-              <ModelPanel days={metricDays} />
-              <CostPanel days={metricDays} />
+              <ThroughputPanel days={metricDays} usageData={metricUsage.data} />
+              <ModelPanel days={metricDays} usageData={metricUsage.data} />
+              <CostPanel days={metricDays} usageData={metricUsage.data} />
             </div>
           </section>
         </>}

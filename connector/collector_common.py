@@ -101,7 +101,7 @@ def classify_native_tool_processes(
 # ---------------------------------------------------------------------------
 
 IDLE_SECONDS = 45.0
-ENDED_SECONDS = 600.0
+ENDED_SECONDS = 60.0
 SUBAGENT_BUSY_SECONDS = 180.0
 HTTP_TIMEOUT = 10.0
 

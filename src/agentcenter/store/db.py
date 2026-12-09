@@ -26,6 +26,7 @@ from .catalog_domain import CatalogDomainStoreMixin
 from .collector_config import CollectorConfigStoreMixin
 from .conflict_domain import ConflictDomainStoreMixin
 from .connector_status import ConnectorStatusStoreMixin
+from .conversations import ConversationsMixin
 from .identity import IdentityStoreMixin
 from .migrations import MigrationStoreMixin
 from .observability import ObservabilityStoreMixin
@@ -64,6 +65,7 @@ class Store(
     ConnectorStatusStoreMixin,
     SkillInventoryStoreMixin,
     UsageHudStoreMixin,
+    ConversationsMixin,
 ):
     """동기 store. path가 postgres(ql):// DSN이면 PostgreSQL, 아니면 SQLite 파일."""
 
@@ -193,6 +195,8 @@ class Store(
         self._run_migration(9, "runtime_observations", self._migrate_runtime_observations)
         self._run_migration(10, "agent_session_title", self._migrate_agent_session_title)
         self._run_migration(11, "usage_response_model", self._migrate_usage_response_model)
+        self._run_migration(12, "conversation_turns", self._migrate_conversation_turns)
+        self._run_migration(13, "conversation_vectors", self._migrate_conversation_vectors)
 
     @property
     def _conn(self) -> Any:

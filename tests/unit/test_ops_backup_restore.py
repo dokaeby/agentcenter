@@ -32,6 +32,14 @@ def env(tmp_path):
     store.close()
 
 
+def _script_env(**extra: str) -> dict[str, str]:
+    """Keep the minimal test environment while retaining Windows system DLL lookup."""
+    result = {"PATH": os.environ.get("PATH", "")}
+    if os.name == "nt":
+        result["SystemRoot"] = os.environ["SystemRoot"]
+    return result | extra
+
+
 def _add_artifact(store: Store, settings: Settings, org_id: str, data: bytes = b"blob"):
     astore = LocalArtifactStore(settings.artifact_root)
     put = astore.put(org_id, data, media_type="application/octet-stream")
@@ -910,10 +918,7 @@ def test_verify_backup_script_reports_secret_file_error_as_json(tmp_path) -> Non
         timeout=120,
         # 상속 env에 논리 이름이 이미 설정되면 파일 참조가 건너뛰어질 수
         # 있어 최소 env로 실패를 강제한다.
-        env={
-            "PATH": os.environ.get("PATH", ""),
-            "SESSION_SIGNING_KEY_FILE": str(tmp_path / "missing.key"),
-        },
+        env=_script_env(SESSION_SIGNING_KEY_FILE=str(tmp_path / "missing.key")),
     )
     assert proc.returncode == 2, proc.stderr
     report = json.loads(proc.stdout)
@@ -932,10 +937,7 @@ def test_verify_backup_script_reports_non_utf8_secret_file_as_json(tmp_path) -> 
         capture_output=True,
         text=True,
         timeout=120,
-        env={
-            "PATH": os.environ.get("PATH", ""),
-            "SESSION_SIGNING_KEY_FILE": str(binary),
-        },
+        env=_script_env(SESSION_SIGNING_KEY_FILE=str(binary)),
     )
     assert proc.returncode == 2, proc.stderr
     report = json.loads(proc.stdout)
@@ -966,7 +968,7 @@ def test_verify_backup_script_reports_db_error_as_json(env) -> None:
         capture_output=True,
         text=True,
         timeout=120,
-        env={"PATH": os.environ.get("PATH", "")},
+        env=_script_env(),
     )
     assert proc.returncode == 2, proc.stderr
     report = json.loads(proc.stdout)
@@ -996,7 +998,7 @@ def test_verify_backup_script_db_error_message_hides_dsn_fragments(env) -> None:
         capture_output=True,
         text=True,
         timeout=120,
-        env={"PATH": os.environ.get("PATH", "")},
+        env=_script_env(),
     )
     assert proc.returncode == 2, proc.stderr
     # 리포트(stdout)에 자격증명 파편이 나타나면 안 된다.

@@ -378,8 +378,8 @@ def test_sessions_json_boosts_recency(tmp_path):
     root = tmp_path / "projects"
     sdir = tmp_path / "sessions"
     sdir.mkdir()
-    # transcript는 100초 전 → rest. sessions/*.json이 5초 전 → working으로 끌어올림
-    _write_jsonl(root, "-repo-proj", "sessr", [_user("hi")], mtime=NOW - 100)
+    # transcript는 50초 전 → rest(60초 생존 범위 안). sessions/*.json이 5초 전 → working.
+    _write_jsonl(root, "-repo-proj", "sessr", [_user("hi")], mtime=NOW - 50)
     sf = sdir / "sessr.json"
     sf.write_text(json.dumps({"sessionId": "sessr"}), encoding="utf-8")
     os.utime(sf, (NOW - 5, NOW - 5))

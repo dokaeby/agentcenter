@@ -272,7 +272,15 @@ def register(app: FastAPI, ctx: Any) -> None:
                 **outcome["summary"],
             },
         )
-        guard.store_response(status=200, payload=resp)
+        if any(
+            result.get("status") == "rejected" and result.get("reason") == "internal_error"
+            for result in outcome["results"]
+        ):
+            # 일시적 저장 실패를 완료 응답으로 캐시하면 동일 키의 재시도가
+            # 실패 결과만 재생한다. 정상 항목은 이벤트 ID로 중복 방지한다.
+            guard.release()
+        else:
+            guard.store_response(status=200, payload=resp)
         return resp
 
 
