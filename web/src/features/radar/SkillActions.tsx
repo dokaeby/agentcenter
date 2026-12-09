@@ -46,21 +46,41 @@ function Findings({ result }: { result?: Record<string, unknown> }) {
   const findings = Array.isArray(result?.findings) ? (result.findings as SkillFinding[]) : [];
   const scanned = typeof result?.files_scanned === "number" ? result.files_scanned : null;
   if (!findings.length && scanned == null) return null;
+  const high = findings.filter((f) => f.severity === "high").length;
+  const med = findings.filter((f) => f.severity === "medium").length;
+  const low = findings.filter((f) => f.severity === "low" || !f.severity).length;
   return (
     <div className="skill-findings">
-      {scanned != null && <span className="panel-sub">{t("radar.filesScanned", { n: scanned })}</span>}
+      <div className="insp-stats">
+        <div className="insp-stat">
+          <div className="num" style={{ color: high ? "var(--status-risk, #c0392b)" : undefined }}>{high}건</div>
+          <div className="lbl">{t("radar.sevHigh")}</div>
+        </div>
+        <div className="insp-stat">
+          <div className="num">{scanned ?? "–"}</div>
+          <div className="lbl">{t("radar.filesScannedLabel")}</div>
+        </div>
+        <div className="insp-stat">
+          <div className="num">{findings.length}</div>
+          <div className="lbl">{t("radar.findingsLabel")}</div>
+        </div>
+        <div className="insp-stat">
+          <div className="num">{med}/{low}</div>
+          <div className="lbl">{t("radar.sevMedLow")}</div>
+        </div>
+      </div>
       {findings.length > 0 && (
-        <span className="panel-sub">{t("radar.findings", { n: findings.length })}</span>
+        <ul className="radar-summary">
+          {findings.slice(0, 20).map((f, i) => (
+            <li key={i}>
+              <span className={sevClass(f.severity)}>{sevLabel(f.severity)}</span>{" "}
+              {f.rule} — {f.file}:{f.line_hint ?? "?"}
+            </li>
+          ))}
+          {findings.length > 20 && <li>… +{findings.length - 20}</li>}
+        </ul>
       )}
-      <ul className="radar-summary">
-        {findings.slice(0, 20).map((f, i) => (
-          <li key={i}>
-            <span className={sevClass(f.severity)}>{sevLabel(f.severity)}</span>{" "}
-            {f.rule} — {f.file}:{f.line_hint ?? "?"}
-          </li>
-        ))}
-        {findings.length > 20 && <li>… +{findings.length - 20}</li>}
-      </ul>
+      <p className="panel-sub">{t("radar.scanSafetyNote")}</p>
     </div>
   );
 }

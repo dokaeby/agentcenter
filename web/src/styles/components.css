@@ -150,6 +150,9 @@
 .pill.planning, .pill.danger { color: var(--on-error-container); background: var(--error-container); }
 
 .skill-findings { margin-top: 6px; }
+.insp-stats { display: flex; flex-wrap: wrap; gap: 12px; margin: 6px 0; }
+.insp-stat .num { font-size: 15px; font-weight: 600; }
+.insp-stat .lbl { font-size: 11px; color: var(--text-muted, #888); }
 .skill-action-status { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 4px; }
 progress { display: block; width: 100%; height: 6px; margin-top: 4px; appearance: none; border: 0; border-radius: 9px; background: var(--surface-highest); overflow: hidden; }
 progress::-webkit-progress-bar { background: var(--surface-highest); border-radius: 9px; }
