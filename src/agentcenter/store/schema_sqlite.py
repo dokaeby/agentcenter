@@ -1179,6 +1179,64 @@ CREATE INDEX IF NOT EXISTS idx_corpus_chunks_doc
 CREATE INDEX IF NOT EXISTS idx_corpus_chunks_org
   ON corpus_chunks(organization_id);
 
+-- runtime_checkpoints — LangGraph 체크포인트 영속(migration 11)
+-- checkpoint_data는 serializer(dumps_typed)의 (type, bytes) 중 본문 바이트.
+-- channel_values도 본문에 함께 직렬화한다(별도 blob 테이블 없음 — 중복
+-- 색인을 포기하고 단순성을 택했다). metadata/channel_versions는 JSON TEXT.
+CREATE TABLE IF NOT EXISTS runtime_checkpoints (
+  thread_id TEXT NOT NULL,
+  checkpoint_ns TEXT NOT NULL DEFAULT '',
+  checkpoint_id TEXT NOT NULL,
+  parent_checkpoint_id TEXT NOT NULL DEFAULT '',
+  organization_id TEXT NOT NULL DEFAULT '',
+  run_id TEXT NOT NULL DEFAULT '',
+  step INTEGER NOT NULL DEFAULT 0,
+  metadata TEXT NOT NULL DEFAULT '{}',
+  checkpoint_type TEXT NOT NULL DEFAULT '',
+  checkpoint_data BLOB NOT NULL,
+  channel_versions TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id)
+);
+CREATE INDEX IF NOT EXISTS idx_runtime_checkpoints_run_step
+  ON runtime_checkpoints(run_id, step);
+
+-- runtime_checkpoint_writes — 체크포인트 본문에 아직 반영되지 않은
+-- pending writes(task 단위). (task_id, idx)가 자연키.
+CREATE TABLE IF NOT EXISTS runtime_checkpoint_writes (
+  thread_id TEXT NOT NULL,
+  checkpoint_ns TEXT NOT NULL DEFAULT '',
+  checkpoint_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  idx INTEGER NOT NULL,
+  channel TEXT NOT NULL,
+  value_type TEXT NOT NULL DEFAULT '',
+  value_data BLOB NOT NULL,
+  task_path TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id, task_id, idx)
+);
+
+-- runtime_feedback — 메시지 단위 thumbs(사용자 피드백, migration 12).
+-- (organization_id, run_id, message_id)가 자연키 — 동일 메시지 재평가 시
+-- upsert로 갱신하고 created_at은 보존한다.
+CREATE TABLE IF NOT EXISTS runtime_feedback (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  run_id TEXT NOT NULL DEFAULT '',
+  session_id TEXT NOT NULL DEFAULT '',
+  message_id TEXT NOT NULL DEFAULT '',
+  rating INTEGER NOT NULL DEFAULT 0,
+  reason TEXT NOT NULL DEFAULT '',
+  comment TEXT NOT NULL DEFAULT '',
+  latency_ms INTEGER NOT NULL DEFAULT 0,
+  actor TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(organization_id, run_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_runtime_feedback_org_created
+  ON runtime_feedback(organization_id, created_at);
+
 -- 마이그레이션 bookkeeping — jobMate와 동일 패턴
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,

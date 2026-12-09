@@ -1089,6 +1089,58 @@ CREATE INDEX IF NOT EXISTS idx_corpus_chunks_doc
 CREATE INDEX IF NOT EXISTS idx_corpus_chunks_org
   ON corpus_chunks(organization_id);
 
+-- runtime_checkpoints — LangGraph 체크포인트 영속(migration 11)
+-- sqlite 스키마와 문자 단위 동일, BLOB만 BYTEA로 치환.
+CREATE TABLE IF NOT EXISTS runtime_checkpoints (
+  thread_id TEXT NOT NULL,
+  checkpoint_ns TEXT NOT NULL DEFAULT '',
+  checkpoint_id TEXT NOT NULL,
+  parent_checkpoint_id TEXT NOT NULL DEFAULT '',
+  organization_id TEXT NOT NULL DEFAULT '',
+  run_id TEXT NOT NULL DEFAULT '',
+  step INTEGER NOT NULL DEFAULT 0,
+  metadata TEXT NOT NULL DEFAULT '{}',
+  checkpoint_type TEXT NOT NULL DEFAULT '',
+  checkpoint_data BYTEA NOT NULL,
+  channel_versions TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id)
+);
+CREATE INDEX IF NOT EXISTS idx_runtime_checkpoints_run_step
+  ON runtime_checkpoints(run_id, step);
+
+CREATE TABLE IF NOT EXISTS runtime_checkpoint_writes (
+  thread_id TEXT NOT NULL,
+  checkpoint_ns TEXT NOT NULL DEFAULT '',
+  checkpoint_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  idx INTEGER NOT NULL,
+  channel TEXT NOT NULL,
+  value_type TEXT NOT NULL DEFAULT '',
+  value_data BYTEA NOT NULL,
+  task_path TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id, task_id, idx)
+);
+
+-- runtime_feedback — 메시지 단위 thumbs(사용자 피드백, migration 12)
+CREATE TABLE IF NOT EXISTS runtime_feedback (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  run_id TEXT NOT NULL DEFAULT '',
+  session_id TEXT NOT NULL DEFAULT '',
+  message_id TEXT NOT NULL DEFAULT '',
+  rating INTEGER NOT NULL DEFAULT 0,
+  reason TEXT NOT NULL DEFAULT '',
+  comment TEXT NOT NULL DEFAULT '',
+  latency_ms INTEGER NOT NULL DEFAULT 0,
+  actor TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(organization_id, run_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_runtime_feedback_org_created
+  ON runtime_feedback(organization_id, created_at);
+
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,
   name TEXT NOT NULL,

@@ -604,9 +604,7 @@ class MigrationStoreMixin:
             return True
         # ALTER 실패 시 False — '적용됨'으로 기록해 영구 스킵되는 것을 막고
         # 다음 기동에 재시도한다(컬럼 없으면 임베딩 캐시가 매번 재생성됨).
-        return self._ensure_columns(
-            "asset_versions", {"embedding": "TEXT NOT NULL DEFAULT ''"}
-        )
+        return self._ensure_columns("asset_versions", {"embedding": "TEXT NOT NULL DEFAULT ''"})
 
     # spec 012 — Agent Runtime 6종 테이블 DDL + runs.origin 컬럼.
     # SCHEMA/SCHEMA_PG의 CREATE TABLE IF NOT EXISTS와 동일 정의를 방언
@@ -696,9 +694,89 @@ class MigrationStoreMixin:
 )""",
         "CREATE INDEX IF NOT EXISTS idx_corpus_chunks_doc"
         " ON corpus_chunks(document_id, chunk_index)",
-        "CREATE INDEX IF NOT EXISTS idx_corpus_chunks_org"
-        " ON corpus_chunks(organization_id)",
+        "CREATE INDEX IF NOT EXISTS idx_corpus_chunks_org ON corpus_chunks(organization_id)",
     )
+
+    # migration 11 — LangGraph 체크포인트 영속. sqlite/pg 문자 단위 동일
+    # DDL에서 바이트 타입 토큰만 치환한다(BLOB↔BYTEA).
+    _RUNTIME_CHECKPOINT_DDL: tuple[str, ...] = (
+        """CREATE TABLE IF NOT EXISTS runtime_checkpoints (
+  thread_id TEXT NOT NULL,
+  checkpoint_ns TEXT NOT NULL DEFAULT '',
+  checkpoint_id TEXT NOT NULL,
+  parent_checkpoint_id TEXT NOT NULL DEFAULT '',
+  organization_id TEXT NOT NULL DEFAULT '',
+  run_id TEXT NOT NULL DEFAULT '',
+  step INTEGER NOT NULL DEFAULT 0,
+  metadata TEXT NOT NULL DEFAULT '{}',
+  checkpoint_type TEXT NOT NULL DEFAULT '',
+  checkpoint_data __BLOB__ NOT NULL,
+  channel_versions TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id)
+)""",
+        "CREATE INDEX IF NOT EXISTS idx_runtime_checkpoints_run_step"
+        " ON runtime_checkpoints(run_id, step)",
+        """CREATE TABLE IF NOT EXISTS runtime_checkpoint_writes (
+  thread_id TEXT NOT NULL,
+  checkpoint_ns TEXT NOT NULL DEFAULT '',
+  checkpoint_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  idx INTEGER NOT NULL,
+  channel TEXT NOT NULL,
+  value_type TEXT NOT NULL DEFAULT '',
+  value_data __BLOB__ NOT NULL,
+  task_path TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id, task_id, idx)
+)""",
+    )
+
+    def _migrate_runtime_checkpoints(self) -> bool:
+        """migration 11 — LangGraph 체크포인트 2종 테이블 보장.
+
+        SCHEMA/SCHEMA_PG가 CREATE IF NOT EXISTS로 만들지만, 마이그레이션
+        이전에 부팅된 기존 DB를 위해 동일 DDL을 멱등 실행한다. 한계:
+        checkpoint 컬럼 DDL은 _ensure_columns로 보강하지 않는다(테이블이
+        없으면 통째로 생성, 있으면 그대로 — 컬럼 추가 계약은 없음)."""
+        blob = "BYTEA" if self._pg else "BLOB"
+        try:
+            for stmt in self._RUNTIME_CHECKPOINT_DDL:
+                self._conn.execute(stmt.replace("__BLOB__", blob))
+        except Exception as e:
+            logger.warning("runtime checkpoint tables ensure failed: %s", e)
+            return False
+        return True
+
+    # migration 12 — 사용자 피드백 로그(runtime_feedback). sqlite/pg DDL 동일.
+    _RUNTIME_FEEDBACK_DDL: tuple[str, ...] = (
+        """CREATE TABLE IF NOT EXISTS runtime_feedback (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  run_id TEXT NOT NULL DEFAULT '',
+  session_id TEXT NOT NULL DEFAULT '',
+  message_id TEXT NOT NULL DEFAULT '',
+  rating INTEGER NOT NULL DEFAULT 0,
+  reason TEXT NOT NULL DEFAULT '',
+  comment TEXT NOT NULL DEFAULT '',
+  latency_ms INTEGER NOT NULL DEFAULT 0,
+  actor TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(organization_id, run_id, message_id)
+)""",
+        "CREATE INDEX IF NOT EXISTS idx_runtime_feedback_org_created"
+        " ON runtime_feedback(organization_id, created_at)",
+    )
+
+    def _migrate_runtime_feedback(self) -> bool:
+        """migration 12 — 런타임 사용자 피드백 테이블 보장(멱등)."""
+        try:
+            for stmt in self._RUNTIME_FEEDBACK_DDL:
+                self._conn.execute(stmt)
+        except Exception as e:
+            logger.warning("runtime feedback table ensure failed: %s", e)
+            return False
+        return True
 
     def _migrate_agent_runtime(self) -> bool:
         """spec 012 — agent runtime 6종 테이블 보장 + runs.origin 보강.
@@ -719,9 +797,7 @@ class MigrationStoreMixin:
             # _ensure_columns 실패(컬럼 부재)를 '적용됨'으로 기록하면
             # create_runtime_run의 origin UPDATE가 영구 실패하므로
             # False를 전파해 다음 기동에 재시도한다.
-            if not self._ensure_columns(
-                "runs", {"origin": "TEXT NOT NULL DEFAULT ''"}
-            ):
+            if not self._ensure_columns("runs", {"origin": "TEXT NOT NULL DEFAULT ''"}):
                 return False
         return True
 

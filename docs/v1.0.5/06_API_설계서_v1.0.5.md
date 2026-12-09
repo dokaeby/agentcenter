@@ -12,7 +12,7 @@ v1.0.1 문서는 spec 006까지의 API 기준이었다. 이 문서는 현재 코
 spec 009 이후 §8에 로컬 PC 수집기 채널(`GET /connectors/self/config`, `GET`·`PUT /collector-config`, `POST /connectors/self/status`, self-enroll)이 추가됐다.
 v1.0.3에서 조직 설치 키(`/install-keys`, enroll 폴백)가 §2에 추가됐다.
 v1.0.4는 수집기 **원클릭 설치 스크립트** `/collector/installer`(operator+, 조직 install key 내장)와 **디바이스 코드 등록**(`/collector/device/start·verify·token`)을 추가했다(§2).
-v1.0.5는 **Agent Runtime**(spec 012) API를 §10에 추가했다 — 에이전트 정의·도구·세션 메모리·런(run)·RAG 코퍼스·faithfulness 평가까지 20개 엔드포인트(`routers/runtime.py`). 기존 §1~§9는 v1.0.4와 동일하다.
+v1.0.5는 **Agent Runtime**(spec 012) API를 §10에 추가했다 — 에이전트 정의·도구·세션 메모리·런(run)·RAG 코퍼스·faithfulness 평가·사용자 피드백까지 22개 엔드포인트(`routers/runtime.py`). 기존 §1~§9는 v1.0.4와 동일하다.
 
 `app.py`의 `security_middleware`가 `/api/*` 전체에 인증을 강제하고(예외: `/api/v1/health`, `/api/v1/auth/*`, `/api/v1/connectors/enroll`, `/api/v1/collector/device/start`, `/api/v1/collector/device/token`), 세션 인증 상태변경 요청에는 Origin/Referer CSRF 검증을 적용한다. 전역 요청 본문 상한은 1MiB, 초과 시 413 `payload_too_large`다.
 
@@ -287,7 +287,7 @@ JSON(선택 — 없으면 선형 tool-loop). 있으면 llm/tool/condition/approv
 | GET | `/runtime/runs/{run_id}/events` | viewer+ | run의 step 이벤트 — 관측 `events` 테이블과 동일 스키마, `receive_cursor` DESC keyset(`?cursor=<receive_cursor 정수>`). 항목은 `_event_view` 직렬화 |
 | POST | `/runtime/runs/{run_id}/cancel` | operator+ + Idempotency-Key | → 200 run 행(상태 충돌은 service 예외 매핑). 감사 `runtime_run_cancelled` |
 | POST | `/runtime/runs/{run_id}/resume` | operator+ + Idempotency-Key | 대기가 풀린 run 재개 → 200. 감사 `runtime_run_resumed` |
-| POST | `/runtime/runs/{run_id}/evaluate` | operator+ + Idempotency-Key | faithfulness 채점. run 이벤트 payload·tool 메시지에서 answer/context를 best-effort 수집해 `judge.faithfulness_score`(claims=[answer], context) 호출 → 200 `{run_id, score, supported_lines, unsupported_lines, reason}`. 최종 답변 없으면 422, judge 모델 미설정 503 `llm_not_configured`, judge 실패·무점수 502 `judge_failed`(신뢰도 낮음을 reason이 아니라 score=None 경로로 보고). 감사 `runtime_run_evaluated` |
+| POST | `/runtime/runs/{run_id}/evaluate` | operator+ + Idempotency-Key | faithfulness 채점. run 이벤트 payload·tool 메시지에서 answer/context를 best-effort 수집해 `judge.faithfulness_score`(claims=[answer], context) 호출 → 200 `{run_id, score, supported_lines, unsupported_lines, reason}`. 최종 답변 없으면 422, judge 모델 미설정 503 `llm_not_configured`, judge 실패·무점수 502 `judge_failed`(신뢰도 낮음을 reason이 아니라 score=None 경로로 보고). 응답에 `rubric`(멀티루브릭: `criteria{correctness,completeness,clarity,format_compliance}`, `weighted_score`, `passed`, `weakest`, `feedback`, `critical_fail`)을 함께 반환 — 가중치(0.4/0.25/0.2/0.15)와 과락(correctness<7)은 서버 코드에서 결정적으로 계산하며, rubric 실패는 `rubric:{error}`로만 보고한다. 감사 `runtime_run_evaluated` |
 
 런 상태: queued/running/completed/failed/cancelled/waiting_approval.
 이벤트 payload 규약: `runtime.llm_call` `{step, model, tokens_in, tokens_out,
@@ -308,10 +308,18 @@ latency_ms}`, `runtime.error` `{step, code, message}`, 최종 답변은
 런타임 RAG 검색은 도구 실행 경로(`runtime.tool_call`/`runtime.tool_result`
 이벤트)를 거치며, 코퍼스 문서는 조직 스코프로 격리된다.
 
-### 10.6 감사 이벤트
+### 10.6 사용자 피드백
+
+| Method | 경로 | 권한·멱등 | 계약 |
+|---|---|---|---|
+| POST | `/runtime/runs/{run_id}/feedback` | viewer+ | `{rating(1\|-1), message_id?, reason?, comment?, latency_ms?}` → 200 `runtime_feedback` 행. 동일 `(org, run_id, message_id)` 재전송은 upsert(중복 클릭 안전 — Idempotency-Key 불필요). rating이 1/-1 아니면 422, run 미존재·타 조직 404. 감사 `runtime_feedback_recorded` |
+| GET | `/runtime/feedback` | operator+ | `?run_id&rating&limit` → `{items, next_cursor: null}`. 커서 페이지네이션은 v2 |
+
+### 10.7 감사 이벤트
 
 변경 경로는 전부 `audit_logs`에 남는다 — `runtime_agent_created/updated/
 deleted`, `runtime_tool_created/updated`, `runtime_session_created`,
 `runtime_run_started/cancelled/resumed/evaluated`,
+`runtime_feedback_recorded`,
 `runtime_corpus_document_created/deleted`. details에는 비밀이 들어가지
 않는다(필드명·id 수준).

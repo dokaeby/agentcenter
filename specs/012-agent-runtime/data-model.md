@@ -96,6 +96,48 @@ UNIQUE `(organization_id, source_ref)` when source_ref != ''
 
 인덱스: `(document_id, chunk_index)`, `(organization_id)`
 
+## 신규 테이블 (migration 11 — LangGraph 체크포인터)
+
+### runtime_checkpoints
+
+| 컬럼 | 타입 | 설명 |
+|---|---|---|
+| thread_id | TEXT NOT NULL | `{run_id}:{seq0}` — 재개 시도별 분리(재개는 START→정지노드 재컴파일이라 동일 thread면 messages add 리듀서가 중복) |
+| checkpoint_ns | TEXT NOT NULL DEFAULT '' | LangGraph 네임스페이스 |
+| checkpoint_id | TEXT NOT NULL | LangGraph 체크포인트 id |
+| parent_checkpoint_id | TEXT NOT NULL DEFAULT '' | 체크포인트 체인 |
+| organization_id / run_id | TEXT NOT NULL DEFAULT '' | 감사·조회용 (테넌트 격리) |
+| step | INTEGER NOT NULL DEFAULT 0 | Super-step |
+| metadata | TEXT NOT NULL DEFAULT '{}' | CheckpointMetadata JSON |
+| checkpoint_type / checkpoint_data | TEXT / BLOB(BYTEA) | serde(JsonPlusSerializer) typed blob |
+| channel_versions | TEXT NOT NULL DEFAULT '{}' | 채널 버전 JSON |
+| created_at | TEXT NOT NULL | — |
+
+`PRIMARY KEY(thread_id, checkpoint_ns, checkpoint_id)`, `INDEX(run_id, step)`.
+
+### runtime_checkpoint_writes
+
+`(thread_id, checkpoint_ns, checkpoint_id, task_id, idx)` PK, `channel`, `value_type`, `value_data`, `task_path`. `(task_id, idx)` 재호출은 upsert.
+
+런타임 의존 객체(`store/settings/provider/registry/model_cfg/run_ctx`)는 직렬화에서 제외한다 — 재개 상태는 여전히 `runtime_messages`로 복원하므로 영향 없음.
+
+## 신규 테이블 (migration 12 — 사용자 피드백)
+
+### runtime_feedback
+
+| 컬럼 | 타입 | 설명 |
+|---|---|---|
+| id | TEXT PRIMARY KEY | — |
+| organization_id | TEXT NOT NULL | 테넌트 |
+| run_id / session_id / message_id | TEXT NOT NULL DEFAULT '' | 메시지 단위 피드백 키 |
+| rating | INTEGER NOT NULL DEFAULT 0 | `1` 좋아요 / `-1` 싫어요 |
+| reason / comment | TEXT NOT NULL DEFAULT '' | 사유 카테고리·상세 |
+| latency_ms | INTEGER NOT NULL DEFAULT 0 | 응답 지연 |
+| actor | TEXT NOT NULL DEFAULT '' | 기록자 |
+| created_at / updated_at | TEXT NOT NULL | upsert 시 created_at 보존 |
+
+`UNIQUE(organization_id, run_id, message_id)` — 동일 실행/메시지 재평가는 갱신. `INDEX(organization_id, created_at)`.
+
 ## 기존 테이블 변경
 
 ### runs — 컬럼 추가

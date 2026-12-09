@@ -88,6 +88,12 @@
 - [x] T036 전체 검증: `pytest tests/unit/runtime/ tests/unit/ -x` + `ruff check src/agentcenter/runtime src/agentcenter/api/routers/runtime.py` + 마이그레이션이 sqlite/pg 양쪽에서 적용되는지 확인
 - [x] T037 graphify update 실행 (프로젝트 규칙) + 커밋 전 적대적 리뷰(cloudflare-security-audit + claude-bughunter 로드, codex-mcp ask_codex 기본)
 
+## Phase 9 — 수업 커리큘럼 반영 (2026-12-09)
+
+- [x] T038 LangGraph 체크포인터 영속 (U2-15) — `runtime_checkpoints`/`runtime_checkpoint_writes` (migration 11) + `StoreCheckpointSaver` + graph `thread_id=f"{run_id}:{seq0}"` 연결
+- [x] T039 멀티루브릭 LLM 심판 (U2-16) — `eval/judge.py rubric_score`(가중 평균·correctness<7 과락·weakest 결정적 계산) + `POST /runtime/runs/{id}/evaluate` 응답 `rubric` 확장
+- [x] T040 사용자 피드백 로그 (U2-17) — `runtime_feedback` (migration 12) + `POST /runtime/runs/{id}/feedback`, `GET /runtime/feedback`
+
 ---
 
 ## Dependencies

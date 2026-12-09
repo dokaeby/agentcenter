@@ -113,7 +113,22 @@ run의 step events (llm_call/tool_call/tool_result/approval_request/state_transi
 
 ### POST /runtime/runs/{id}/evaluate
 
-해당 run의 답변과 retrieval context로 `eval/judge.py` faithfulness_score 실행. 응답 `{score, supported_lines, unsupported_lines, reason}`. operator+.
+해당 run의 답변과 retrieval context로 `eval/judge.py`를 실행한다. operator+.
+
+- `faithfulness_score` — 응답 `{score, supported_lines, unsupported_lines, reason}`
+- `rubric_score`(멀티루브릭) — 응답에 `rubric` 추가:
+  `{criteria: {correctness, completeness, clarity, format_compliance}, weighted_score, passed, weakest, feedback, critical_fail}`
+  가중치(correctness 0.4 / completeness 0.25 / clarity 0.2 / format_compliance 0.15)와 과락(correctness < 7)은 **서버 코드에서 결정적으로 계산**한다. rubric 실패는 요청 실패가 아니라 `rubric: {error}`로 보고한다.
+
+## 사용자 피드백
+
+### POST /runtime/runs/{id}/feedback — viewer+
+
+본문 `{rating: 1|-1, message_id?, reason?, comment?, latency_ms?}`. `rating`이 1/-1이 아니면 `422 validation_failed`. 동일 `(organization_id, run_id, message_id)` 재전송은 **upsert**(중복 클릭 안전, `Idempotency-Key` 불필요). 응답 200 `runtime_feedback` 행.
+
+### GET /runtime/feedback — operator+
+
+쿼리 `run_id?`, `rating?`, `limit?`(기본 50). 응답 `{items: [...], next_cursor: null}` — 커서 페이지네이션은 v2(현재 `next_cursor` 항상 null).
 
 ## Event payload 규약 (runs/events)
 

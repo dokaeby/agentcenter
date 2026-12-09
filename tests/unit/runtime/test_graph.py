@@ -119,8 +119,9 @@ _BRANCH_GRAPH = {
 
 def test_conditional_branch_loops_until_ok(store: Store, settings, monkeypatch) -> None:
     agent = _agent(store, [], _BRANCH_GRAPH)
-    provider = FakeAgentProvider([{"content": "FAIL", "tool_calls": []},
-                                  {"content": "ok", "tool_calls": []}])
+    provider = FakeAgentProvider(
+        [{"content": "FAIL", "tool_calls": []}, {"content": "ok", "tool_calls": []}]
+    )
     monkeypatch.setattr(
         "agentcenter.llm.provider.OpenAICompatAgentProvider",
         lambda *a, **k: provider,
@@ -191,13 +192,12 @@ def _start_gate_run(store: Store, settings, monkeypatch, responses) -> str:
     return out["run_id"]
 
 
-def test_approval_gate_pauses_then_resume_completes(
-    store: Store, settings, monkeypatch
-) -> None:
+def test_approval_gate_pauses_then_resume_completes(store: Store, settings, monkeypatch) -> None:
     run_id = _start_gate_run(
-        store, settings, monkeypatch,
-        [{"content": "thinking", "tool_calls": []},
-         {"content": "final answer", "tool_calls": []}],
+        store,
+        settings,
+        monkeypatch,
+        [{"content": "thinking", "tool_calls": []}, {"content": "final answer", "tool_calls": []}],
     )
     run = svc.get_run(store, ORG, run_id)
     assert run is not None and run["status"] == "waiting_approval"
@@ -213,8 +213,11 @@ def test_approval_gate_pauses_then_resume_completes(
     # 승인 요청/일시정지 이벤트
     req = _event_payloads(store, run_id, "runtime.approval_request")
     assert req and req[0].get("node") == "gate"
-    paused = [p for p in _event_payloads(store, run_id, "runtime.graph_node")
-              if p.get("status") == "paused"]
+    paused = [
+        p
+        for p in _event_payloads(store, run_id, "runtime.graph_node")
+        if p.get("status") == "paused"
+    ]
     assert paused and paused[0].get("node") == "gate"
 
     store.update_approval_decision(approvals[0]["id"], decision="approved", decided_by="t")
@@ -224,11 +227,16 @@ def test_approval_gate_pauses_then_resume_completes(
     run = svc.get_run(store, ORG, run_id)
     assert run is not None and run["status"] == "completed"
     # 재개 전이 이벤트 waiting_approval → running
-    transitions = [p for p in _event_payloads(store, run_id, "runtime.state_transition")
-                   if p.get("from") == "waiting_approval"]
+    transitions = [
+        p
+        for p in _event_payloads(store, run_id, "runtime.state_transition")
+        if p.get("from") == "waiting_approval"
+    ]
     assert any(p.get("to") == "running" for p in transitions)
-    assert any(p.get("to") == "completed" for p in
-               _event_payloads(store, run_id, "runtime.state_transition"))
+    assert any(
+        p.get("to") == "completed"
+        for p in _event_payloads(store, run_id, "runtime.state_transition")
+    )
 
 
 def test_rejected_approval_cancels_run(store: Store, settings, monkeypatch) -> None:
@@ -277,14 +285,13 @@ _TWO_GATE_GRAPH = {
 }
 
 
-def test_second_approval_gate_requires_fresh_approval(
-    store: Store, settings, monkeypatch
-) -> None:
+def test_second_approval_gate_requires_fresh_approval(store: Store, settings, monkeypatch) -> None:
     # A-F6: gateA의 승인 결정이 gateB로 새면 안 된다 — gateB는 새 승인을
     # 요구하고 일시정지해야 한다(자동 통과 시 run이 completed로 감).
     agent = _agent(store, [], _TWO_GATE_GRAPH)
-    provider = FakeAgentProvider([{"content": "thinking", "tool_calls": []},
-                                  {"content": "final", "tool_calls": []}])
+    provider = FakeAgentProvider(
+        [{"content": "thinking", "tool_calls": []}, {"content": "final", "tool_calls": []}]
+    )
     monkeypatch.setattr(
         "agentcenter.llm.provider.OpenAICompatAgentProvider",
         lambda *a, **k: provider,
@@ -305,8 +312,11 @@ def test_second_approval_gate_requires_fresh_approval(
     # gateB 도달 — 새 승인 대기 정지, completed 아님
     run = svc.get_run(store, ORG, run_id)
     assert run is not None and run["status"] == "waiting_approval"
-    gateB = [a for a in store.list_approvals(ORG, operation_id=run_id)
-             if _scope_of(a).get("node") == "gateB"]
+    gateB = [
+        a
+        for a in store.list_approvals(ORG, operation_id=run_id)
+        if _scope_of(a).get("node") == "gateB"
+    ]
     assert gateB and gateB[0]["decision"] == "pending"
 
 
@@ -359,6 +369,7 @@ def test_write_tool_node_pauses_then_executes_on_approval(
 
 # ---- 스펙 검증 실패 ----
 
+
 def test_invalid_node_type_fails_run(store: Store, settings) -> None:
     graph = {
         "entry": "x",
@@ -374,3 +385,41 @@ def test_invalid_node_type_fails_run(store: Store, settings) -> None:
     assert run is not None and run["status"] == "failed"
     errors = _event_payloads(store, run_id, "runtime.error")
     assert any("invalid_graph" in str(p.get("message", "")) for p in errors)
+
+
+# ---- 체크포인터: Super-step 스냅샷이 Store에 영속된다 ----
+
+
+def _checkpoint_rows(store: Store, run_id: str) -> list[dict]:
+    # thread_id는 재개 시도별 f"{run_id}:{seq0}" — seq0는 이벤트 슬롯 기반
+    # (신규 run은 보통 0/1)이라 후보를 훑어 찾는다.
+    for attempt in range(4):
+        rows = store.list_runtime_checkpoints(thread_id=f"{run_id}:{attempt}", limit=50)
+        if rows:
+            return rows
+    return []
+
+
+def test_run_persists_langgraph_checkpoints(store: Store, settings, monkeypatch) -> None:
+    agent = _agent(store, [], _BRANCH_GRAPH)
+    provider = FakeAgentProvider([{"content": "ok", "tool_calls": []}])
+    monkeypatch.setattr(
+        "agentcenter.llm.provider.OpenAICompatAgentProvider",
+        lambda *a, **k: provider,
+    )
+    out = svc.start_run(store, settings, org_id=ORG, agent_id=agent["id"], task="cp")
+    run_id = out["run_id"]
+    _run_job(store, run_id)
+
+    rows = _checkpoint_rows(store, run_id)
+    assert rows, "graph 실행이 체크포인트를 남기지 않았다"
+    assert all(r["run_id"] == run_id for r in rows)
+
+    from agentcenter.runtime.checkpoint import StoreCheckpointSaver
+
+    saver = StoreCheckpointSaver(store)
+    tup = saver.get_tuple({"configurable": {"thread_id": rows[0]["thread_id"]}})
+    assert tup is not None
+    values = tup.checkpoint["channel_values"]
+    assert values.get("answer")
+    assert "store" not in values  # 런타임 의존 객체는 직렬화에서 제외

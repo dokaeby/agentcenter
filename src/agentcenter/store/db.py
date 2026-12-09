@@ -196,6 +196,8 @@ class Store(
         self._run_migration(10, "agent_session_title", self._migrate_agent_session_title)
         self._run_migration(11, "usage_response_model", self._migrate_usage_response_model)
         self._run_migration(12, "agent_runtime", self._migrate_agent_runtime)
+        self._run_migration(13, "runtime_checkpoints", self._migrate_runtime_checkpoints)
+        self._run_migration(14, "runtime_feedback", self._migrate_runtime_feedback)
 
     @property
     def _conn(self) -> Any:
