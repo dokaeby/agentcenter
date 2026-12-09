@@ -265,7 +265,8 @@ def test_load_state_missing_or_corrupt(tmp_path):
     assert load_state(tmp_path / "nope.json").sessions == {}
     bad = tmp_path / "bad.json"
     bad.write_text("{not json", encoding="utf-8")
-    assert load_state(bad).sessions == {}
+    with pytest.raises(ValueError, match="invalid collector state"):
+        load_state(bad)
 
 
 def test_event_id_deterministic():

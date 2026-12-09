@@ -13,6 +13,13 @@ describe("i18n dictionaries", () => {
       expect(value, key).not.toBe("");
     }
   });
+
+  it("labels sampled usage rows without claiming actual LLM calls", () => {
+    expect(ko["kpi.llmRequests1d"]).toBe("사용량 수집 (24h)");
+    expect(en["kpi.llmRequests1d"]).toBe("Usage records (24h)");
+    expect(ko["mp.modelShareSub"]).toBe("(수집 기록 기준)");
+    expect(en["mp.legendReqDay"]).toBe("Usage records (unit: count)");
+  });
 });
 
 describe("t()", () => {

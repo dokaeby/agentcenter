@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 import connector.local_agent_collector as lac
+import pytest
 from connector.collector_common import SessionSnapshot
 from connector.local_agent_collector import (
     AgentProcessInfo,
@@ -197,6 +198,71 @@ def test_usage_sources_from_env(monkeypatch):
     assert m._usage_source_names() == frozenset()
     monkeypatch.setenv("AGENTCENTER_LOCAL_USAGE_SOURCES", " Claude , nope ")
     assert m._usage_source_names() == frozenset({"claude"})
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_gemini_accounting_runs_preserve_models_and_opt_in(tmp_path, enabled):
+    from connector.collector_common import TurnSnapshot
+
+    def scan(root, now, *, max_sessions=50):
+        return [_snap(
+            "mixed", model="claude-sonnet-5-5-medium", client_name="antigravity-desktop",
+            surface="desktop-app", tokens_in=240, tokens_out=30, tokens_cached=90,
+            turns=[
+                TurnSnapshot("gemini-bucket", status="completed", model="gemini-4-hydrogen",
+                             is_accounting=True,
+                             tokens_in=160, tokens_out=20, tokens_cached=60),
+                TurnSnapshot("claude-bucket", status="completed", model="claude-sonnet-5-5-medium",
+                             is_accounting=True,
+                             tokens_in=80, tokens_out=10, tokens_cached=30),
+            ],
+        )]
+
+    http = _FakeHTTP()
+    collector, _ = _collector(tmp_path, http, sources=[_src("gemini", scan)],
+                              usage_sources=["gemini"] if enabled else [])
+    collector.cycle()
+    collector.cycle()
+    usage = [e for e in _all_events(http) if e["type"] == "usage_reported"]
+    assert len(usage) == (2 if enabled else 0)
+    if not enabled:
+        assert not any(e["run_id"] in {"gemini-bucket", "claude-bucket"}
+                       for e in _all_events(http))
+    if enabled:
+        assert {e["payload"]["response_model"] for e in usage} == {
+            "gemini-4-hydrogen", "claude-sonnet-5-5-medium",
+        }
+        assert all(e["session_id"] == "mixed" for e in usage)
+        assert all(e["payload"]["client_name"] == "antigravity-desktop" for e in usage)
+        assert all(e["payload"]["surface"] == "desktop-app" for e in usage)
+        assert sum(e["payload"]["usage"]["input_tokens"] for e in usage) == 240
+
+
+def test_prepare_gemini_baseline_uses_all_sources_without_enabling_usage(tmp_path, monkeypatch):
+    from connector.collector_common import TurnSnapshot
+    from connector.scanners import gemini
+
+    def all_sessions(root, now, *, max_sessions, include_inactive):
+        assert max_sessions == 0 and include_inactive
+        return [_snap("old", surface="desktop-app", turns=[TurnSnapshot(
+            "model-bucket", is_accounting=True, model="gemini-4-hydrogen",
+            tokens_in=160, tokens_out=20, tokens_cached=60,
+        )])]
+
+    monkeypatch.setattr(gemini, "scan_gemini_all", all_sessions)
+    collector, _ = _collector(tmp_path, _FakeHTTP(), sources=[_src("gemini")], usage_sources=[])
+    assert collector.prepare_gemini_baseline() == 1
+    assert collector.prepare_gemini_baseline() == 0  # No reset of existing marks.
+    assert list(collector.state.accounting_usage.values()) == [[160, 20, 60]]
+    assert collector._usage_sources == frozenset()
+
+    def unreadable(*args, **kwargs):
+        raise ValueError("incomplete source")
+
+    monkeypatch.setattr(gemini, "scan_gemini_all", unreadable)
+    with pytest.raises(ValueError, match="incomplete"):
+        collector.prepare_gemini_baseline()
+    assert list(collector.state.accounting_usage.values()) == [[160, 20, 60]]
 
 
 def test_cycle_usage_reported_only_for_usage_source(tmp_path):

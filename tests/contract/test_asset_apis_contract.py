@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest  # noqa: E402
@@ -351,11 +352,15 @@ def test_assets_list_and_detail_contract(env) -> None:
         )
 
 
-def test_asset_detail_versions_newest_first(env) -> None:
+def test_asset_detail_versions_newest_first(env, monkeypatch) -> None:
     """C4 — 상세 versions는 최신 우선(DESC) — versions[0]==latest_version."""
     store, app, _settings = env
+    from agentcenter.store.catalog_domain import assets
+
+    monkeypatch.setattr(assets, "_now", lambda: datetime(2026, 12, 9, tzinfo=UTC))
     w = _make_world(store)
     v_old = w["version_id"]
+    monkeypatch.setattr(assets, "_new_id", lambda: "0" * 32)
     v_new = store.create_asset_version(
         asset_id=w["asset_id"],
         source_ref="v2.0.0",

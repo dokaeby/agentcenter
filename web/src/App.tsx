@@ -50,6 +50,7 @@ function AppShell() {
   const [view, setView] = useState<View>(viewFromHash);
   const [live, setLive] = useState(true);
   const [hours, setHours] = useState(24);
+  const [metricDays, setMetricDays] = useState<7 | 30>(7);
   const [machineId, setMachineId] = useState("");
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [lang, setLangState] = useState<Lang>(getLang);
@@ -77,9 +78,31 @@ function AppShell() {
   const events = data.events.map(toEventRow);
   const alerts = events.filter((event) => event.level === "WARN" || event.level === "ERROR");
   const dataError = data.agents.error || data.runs.error || data.history.error;
-  const work = runs.map((run) =>
-    toWorkRow(run, run.machine_id ? machinesById.get(run.machine_id)?.name : undefined),
-  );
+  const work = runs
+    .filter((run) => run.client_name !== "local-agent" && !run.session_external_id?.startsWith("host:"))
+    .map((run) =>
+      toWorkRow(run, run.machine_id ? machinesById.get(run.machine_id)?.name : undefined),
+    );
+  const hostAgents = (data.agents.data?.items ?? []).filter((a) => a.client_name === "local-agent");
+  const hostOnlineCount = hostAgents.filter((a) => a.connection_state === "online").length;
+  const hostNames = hostAgents.map((a) => {
+    const name = (a.machine_id ? machinesById.get(a.machine_id)?.name : undefined) || a.display_name || "PC";
+    return `${name}: ${a.connection_state === "online" ? "온라인" : "오프라인"}`;
+  });
+  const hostStatus =
+    hostAgents.length === 0
+      ? null
+      : hostAgents.length === 1
+        ? {
+            name: (hostAgents[0].machine_id ? machinesById.get(hostAgents[0].machine_id)?.name : undefined) || hostAgents[0].display_name || "PC",
+            online: hostAgents[0].connection_state === "online",
+            title: hostNames[0],
+          }
+        : {
+            name: `호스트 ${hostOnlineCount}/${hostAgents.length}`,
+            online: hostOnlineCount > 0,
+            title: hostNames.join(" | "),
+          };
 
   useEffect(() => {
     const update = () => setView(viewFromHash());
@@ -105,7 +128,10 @@ function AppShell() {
         setLive={setLive} setHours={setHours}
         alertCount={alerts.length} onAlerts={() => setAlertsOpen(true)}
         onLang={(next) => { setLang(next); setLangState(next); }}
-        machineId={machineId} onMachine={setMachineId} />
+        machineId={view === "dashboard" ? machineId : ""}
+        onMachine={view === "dashboard" ? setMachineId : undefined}
+        showHours={view === "dashboard"}
+        hostStatus={hostStatus} />
       <aside className="sidebar">
         <nav aria-label={t("nav.aria")}>
           <a href="#" className={view === "dashboard" ? "selected" : ""} aria-current={view === "dashboard" ? "page" : undefined}><Icon name="layers" size={18} />{t("nav.dashboard")}</a>
@@ -142,11 +168,15 @@ function AppShell() {
               <div className="panel-section-title">
                 <h2>{t("mp.sectionTitle")}</h2>
               </div>
+              <div className="view-switch" role="group" aria-label={t("mp.sectionTitle")}>
+                <button type="button" aria-pressed={metricDays === 7} onClick={() => setMetricDays(7)}>1주일</button>
+                <button type="button" aria-pressed={metricDays === 30} onClick={() => setMetricDays(30)}>1달</button>
+              </div>
             </div>
             <div className="metrics-grid">
-              <ThroughputPanel />
-              <ModelPanel />
-              <CostPanel />
+              <ThroughputPanel days={metricDays} />
+              <ModelPanel days={metricDays} />
+              <CostPanel days={metricDays} />
             </div>
           </section>
         </>}

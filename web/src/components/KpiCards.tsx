@@ -36,12 +36,16 @@ export default function KpiCards({ agentCount, sessionCount, success, successCov
   const hudTokens = useApi<HudTokensResponse>(hudApi.tokens(30), USAGE_POLL * 2);
   const records = usage.data?.totals.records;
   const totalTokens = usage.data?.totals.total_tokens;
+  const hudCost = hudTokens.data?.summary.month30?.cost_usd;
+  const fallbackCost = usage.data?.totals.cost_by_currency?.USD;
+  const effectiveCost =
+    hudCost != null && Number(hudCost) > 0 ? hudCost : fallbackCost;
   const values = [
     agentCount,
     sessionCount,
     records == null ? null : records.toLocaleString(),
     fmtTokens(totalTokens),
-    fmtUsd(hudTokens.data?.summary.month30?.cost_usd),
+    fmtUsd(effectiveCost),
     success == null ? null : `${(success * 100).toFixed(1)}%`,
   ];
   return (

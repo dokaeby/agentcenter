@@ -130,7 +130,9 @@ export default function SessionsPage() {
     );
   }
 
-  const items = list.data?.items ?? [];
+  const items = (list.data?.items ?? []).filter(
+    (s) => s.client_name !== "local-agent" && !s.external_session_id?.startsWith("host:"),
+  );
   const next = list.data?.next_cursor ?? null;
   const runItems = runs.data?.items ?? [];
   const current = currentSession(items, selected);

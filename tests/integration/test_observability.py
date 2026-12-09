@@ -510,6 +510,207 @@ def test_usage_summary_does_not_double_count_cached_tokens(env) -> None:
     assert chart_total == 63260
 
 
+@pytest.mark.parametrize("surface,client_name", [
+    ("antigravity", "antigravity-desktop"), ("antigravity-cli", "antigravity"),
+])
+def test_antigravity_mixed_model_accounting_reaches_usage_api(env, tmp_path, surface, client_name):
+    """Synthetic source DB -> scanner -> engine -> real temporary API/DB.
+
+    Changing the session's most recent model must not relabel older usage.
+    No production credentials, database, collector state or model calls.
+    """
+    import sqlite3
+    import time
+
+    from connector.gemini_collector import GeminiCollector
+
+    def varint(value):
+        result = bytearray()
+        while value >= 128:
+            result.append((value & 127) | 128)
+            value >>= 7
+        result.append(value)
+        return bytes(result)
+
+    def text(number, value):
+        return varint(number * 8 + 2) + varint(len(value)) + value
+
+    def row(model, rid, ti, cached, out):
+        usage = b"".join(varint(n * 8) + varint(v) for n, v in (
+            (2, ti), (3, out), (5, cached), (9, 2), (10, out - 2),
+        )) + text(11, rid.encode())
+        return text(1, text(4, usage) + text(19, model.encode()))
+
+    root = tmp_path / ".gemini" / surface / "conversations"
+    root.mkdir(parents=True)
+    db = root / "mixed.db"
+    with sqlite3.connect(db) as con:
+        con.execute("CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB)")
+        con.execute("INSERT INTO gen_metadata VALUES(0,?)", (
+            row("gemini-4-hydrogen", "g1", 100, 60, 20),
+        ))
+    store, app, _ = env
+    org, user = _org_user(store, org_name="Antigravity mixed", role="viewer", sub="agy-mixed")
+    # 합성 가격표: 캐시 포함 입력을 일반 입력과 캐시로 한 번만 나눠 계산한다.
+    store.upsert_price_table({
+        model: {"input": 0.01, "output": 0.02, "cache_read": 0.003}
+        for model in ("gemini-4-hydrogen", "claude-sonnet-5-5-medium")
+    })
+    oid = str(org["id"])
+    machine = _machine(store, oid)
+    _connector(store, oid, str(machine["id"]))
+    token = _session_token(store, str(user["id"]), oid)
+
+    with TestClient(app) as client:
+        class HTTP:
+            def __init__(self):
+                self.calls = 0
+                self.first = None
+
+            def post_batch(self, events):
+                self.calls += 1
+                self.first = self.first or events
+                response = client.post("/api/v1/events/batch", json=_batch(events), headers={
+                    **_auth(), "Idempotency-Key": f"agy-models-{self.calls}",
+                })
+                assert response.status_code == 200, response.text
+                assert response.json()["summary"].get("rejected", 0) == 0
+                return response.json()
+
+        http = HTTP()
+        collector = GeminiCollector(
+            base_url="http://unused.test", token="test", data_dir=root,
+            state_path=tmp_path / "collector-state.json", http=http, clock=time.time,
+        )
+        collector.cycle()
+        with sqlite3.connect(db) as con:
+            con.execute("INSERT INTO gen_metadata VALUES(1,?)", (
+                row("claude-sonnet-5-5-medium", "c1", 10, 30, 7),
+            ))
+        collector.cycle()
+        # Recreate the collector from persisted state; usage must not repeat.
+        GeminiCollector(
+            base_url="http://unused.test", token="test", data_dir=root,
+            state_path=tmp_path / "collector-state.json", http=http, clock=time.time,
+        ).cycle()
+        # Server dedupe also protects an accepted batch replay.
+        http.post_batch(http.first)
+        response = client.get("/api/v1/usage/summary?days=1",
+                              headers={"Cookie": f"{SESSION_COOKIE}={token}"})
+        assert response.status_code == 200, response.text
+        result = response.json()
+        models = {g["key"]: g for g in result["by_model"]}
+        assert models["gemini-4-hydrogen"]["total_tokens"] == 180
+        assert models["claude-sonnet-5-5-medium"]["total_tokens"] == 47
+        assert result["totals"]["total_tokens"] == 227
+        assert result["totals"]["cached_tokens"] == 90
+        assert result["totals"]["records"] == 2
+        for model, expected_cost in (("gemini-4-hydrogen", 1.58),
+                                     ("claude-sonnet-5-5-medium", 0.33)):
+            assert float(models[model]["cost_by_currency"]["USD"]) == pytest.approx(expected_cost)
+        assert {g["key"] for g in result["by_provider"]} == {client_name}
+        # The existing 'provider' dimension is the tool; no T19 provider policy change.
+        assert all(g["family"] == "google" for g in result["by_provider"])
+        runs = client.get("/api/v1/runs?limit=200", headers={
+            "Cookie": f"{SESSION_COOKIE}={token}",
+        }).json()["items"]
+        assert len(runs) == 1  # Only the actual session Run, no accounting tasks.
+        assert runs[0]["response_model"] == "claude-sonnet-5-5-medium"
+        saved = store._conn.execute(
+            "SELECT response_model FROM usage_records ORDER BY response_model"
+        ).fetchall()
+        assert [r[0] for r in saved] == ["claude-sonnet-5-5-medium", "gemini-4-hydrogen"]
+
+
+def test_accounting_baseline_does_not_change_work_counts_or_success(env, tmp_path):
+    from connector.collector_common import SessionSnapshot, TurnSnapshot
+    from connector.gemini_collector import GeminiCollector
+
+    store, app, _ = env
+    org, user = _org_user(store, org_name="Work counts", role="viewer", sub="work-counts")
+    oid = str(org["id"])
+    machine = _machine(store, oid)
+    _connector(store, oid, str(machine["id"]))
+    token = _session_token(store, str(user["id"]), oid)
+    now = datetime.now(UTC).isoformat()
+    groups = [
+        TurnSnapshot("g-bucket", status="completed", model="gemini-4-hydrogen",
+                     is_accounting=True, tokens_in=160, tokens_out=20, tokens_cached=60),
+        TurnSnapshot("c-bucket", status="completed", model="claude-sonnet-5-5",
+                     is_accounting=True, tokens_in=40, tokens_out=7, tokens_cached=30),
+    ]
+    state = SessionSnapshot(
+        session_key="mixed", status="working", model="claude-sonnet-5-5",
+        client_name="antigravity-desktop", surface="desktop-app", event_at=now,
+        turns=groups, tokens_in=200, tokens_out=27, tokens_cached=90,
+    )
+    with TestClient(app) as client:
+        class HTTP:
+            n = 0
+
+            def post_batch(self, events):
+                self.n += 1
+                response = client.post("/api/v1/events/batch", json=_batch(events), headers={
+                    **_auth(), "Idempotency-Key": f"count-check-{self.n}",
+                })
+                assert response.status_code == 200, response.text
+                assert response.json()["summary"].get("rejected", 0) == 0
+                return response.json()
+
+        http = HTTP()
+        http.post_batch([_event(f"real-{i}", session_id=sid, run_id=sid, occurred_at=now,
+                               payload={"client_name": "antigravity-desktop", "status": status})
+                         for i, (sid, status) in enumerate([
+                             ("success", "completed"), ("failure", "failed"), ("mixed", "running"),
+                         ])])
+        headers = {"Cookie": f"{SESSION_COOKIE}={token}"}
+
+        def check_counts():
+            runs = client.get("/api/v1/runs?limit=200", headers=headers).json()["items"]
+            assert len(runs) == 3
+            assert sum(r["status"] == "completed" for r in runs) == 1
+            assert sum(r["status"] == "failed" for r in runs) == 1
+            sessions = client.get("/api/v1/sessions", headers=headers).json()["items"]
+            assert len(sessions) == 3
+            assert all(s["run_count"] == 1 for s in sessions)
+
+        collector = GeminiCollector(base_url="http://unused.test", token="test", data_dir=tmp_path,
+                                    state_path=tmp_path / "copy.json", http=http)
+        collector._scan_sessions = lambda _: [state]
+        collector.seed_accounting_baseline([state])
+        check_counts()
+        collector.cycle()
+        check_counts()
+        assert store._conn.execute("SELECT COUNT(*) FROM usage_records").fetchone()[0] == 0
+        groups[0].tokens_in += 11
+        groups[0].tokens_out += 6
+        groups[0].tokens_cached += 2
+        collector.cycle()
+        check_counts()
+        result = client.get("/api/v1/usage/summary?days=1", headers=headers).json()
+        assert result["totals"]["records"] == 1
+        assert result["totals"]["total_tokens"] == 17
+        assert result["by_model"][0]["key"] == "gemini-4-hydrogen"
+
+
+def test_usage_model_column_migration_preserves_legacy_rows(tmp_path):
+    path = tmp_path / "old-schema.db"
+    store = Store(path)
+    row = store.insert_usage_record(organization_id="old", run_id="run", event_id="event",
+                                    input_tokens=123, output_tokens=4, cached_tokens=50)
+    # Simulate a real v10 database, not an already-recorded v11 migration.
+    with store.tx() as con:
+        con.execute("ALTER TABLE usage_records DROP COLUMN response_model")
+        con.execute("DELETE FROM schema_migrations WHERE name='usage_response_model'")
+    store.close()
+    restored = Store(path)
+    saved = restored._conn.execute("SELECT * FROM usage_records").fetchone()
+    assert saved["id"] == row["id"]
+    assert saved["input_tokens"] == 123 and saved["response_model"] is None
+    assert sum(m["name"] == "usage_response_model" for m in restored.schema_migrations()) == 1
+    restored.close()
+
+
 def test_codex_live_turn_evidence_reaches_run_view(env) -> None:
     """실제 App Server 턴 증거 파일을 API에 전송해 모델·토큰을 대조한다."""
     evidence_path = os.environ.get("AGENTCENTER_CODEX_EVIDENCE_PATH")

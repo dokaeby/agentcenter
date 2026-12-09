@@ -581,7 +581,7 @@ def test_catalog_join_fills_fields_from_stale_rollout(tmp_path):
     assert s.tokens_in == 500
     assert s.tokens_out == 60
     assert s.tokens_cached == 400
-    assert s.title == "joined task"
+    assert s.title == "catalog title"
     assert s.project == "proj"
     assert s.doing == "working on it"
     # catalog recency(NOW-5)가 rollout mtime(NOW-700)보다 최신 → working
@@ -1240,3 +1240,34 @@ def test_catalog_row_with_agentcenter_probe_rollout_is_not_emitted(tmp_path):
     )
     _make_catalog_db(tmp_path, [(UUID, "probe", "/repo/proj", "vscode", NOW - 5)])
     assert scan_codex(root, NOW) == []
+
+
+def test_scan_codex_filters_system_preamble_and_falls_back_to_catalog_title(tmp_path):
+    """시스템 주입 블록(# AGENTS.md 등)을 건너뛰고 정상 제목·카탈로그를 사용한다(CV-14)."""
+    root = tmp_path / "sessions"
+    _write_rollout(
+        root,
+        [
+            _meta(),
+            _msg("user", "# AGENTS.md instructions for repo\n<INSTRUCTIONS>do x</INSTRUCTIONS>"),
+            _msg("user", "<environment_context><cwd>/repo</cwd></environment_context>"),
+            _msg("user", "Fix session title bug"),
+        ],
+    )
+    states = scan_codex(root, NOW)
+    assert len(states) == 1
+    assert states[0].title == "Fix session title bug"
+
+    # rollout에 유효한 user 메시지가 없으면 catalog display_title로 폴백한다
+    root2 = tmp_path / "sessions2"
+    _write_rollout(
+        root2,
+        [
+            _meta(),
+            _msg("user", "# AGENTS.md instructions only"),
+        ],
+    )
+    _make_catalog_db(tmp_path, [(UUID, "Catalog fallback title", "/repo/proj", "vscode", NOW - 5)])
+    states2 = scan_codex(root2, NOW)
+    assert len(states2) == 1
+    assert states2[0].title == "Catalog fallback title"

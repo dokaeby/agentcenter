@@ -32,6 +32,7 @@ import urllib.error
 import urllib.request
 import uuid
 from collections.abc import Callable, Iterable
+from copy import copy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -323,6 +324,10 @@ class TurnSnapshot:
     tokens_in: int | None = None
     tokens_out: int | None = None
     tokens_cached: int | None = None
+    # None inherits the session model (existing collectors). Accounting runs
+    # may pin a model so a later session model switch cannot reattribute usage.
+    model: str | None = None
+    is_accounting: bool = False  # Model counter bucket, not a user conversation turn.
 
 
 @dataclass
@@ -491,16 +496,45 @@ class SessionTrack:
 @dataclass
 class CollectorState:
     sessions: dict[str, SessionTrack] = field(default_factory=dict)
+    # Accounting high-water marks and exact retry envelopes are not subject to
+    # the 30-day observation-session cleanup. Scope is this collector state file.
+    accounting_usage: dict[str, list[int]] = field(default_factory=dict)
+    accounting_outbox: dict[str, dict[str, Any]] = field(default_factory=dict)
+    accounting_baseline_prepared: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "version": _STATE_VERSION,
             "sessions": {k: v.to_dict() for k, v in self.sessions.items()},
+            "accounting_usage": self.accounting_usage,
+            "accounting_outbox": self.accounting_outbox,
+            "accounting_baseline_prepared": self.accounting_baseline_prepared,
         }
 
     @staticmethod
     def from_dict(d: dict[str, Any]) -> CollectorState:
         st = CollectorState()
+        st.accounting_baseline_prepared = d.get("accounting_baseline_prepared") is True
+        ledger = d.get("accounting_usage", {})
+        outbox = d.get("accounting_outbox", {})
+        if not isinstance(ledger, dict) or not isinstance(outbox, dict):
+            raise ValueError("invalid accounting state; restore a verified state copy")
+        for key, values in ledger.items():
+            if (isinstance(key, str) and isinstance(values, list) and len(values) == 3
+                    and all(isinstance(v, int) and not isinstance(v, bool) and v >= 0
+                            for v in values)):
+                st.accounting_usage[key] = values
+            else:
+                raise ValueError("invalid accounting high-water mark")
+        for key, item in outbox.items():
+            if (isinstance(key, str) and isinstance(item, dict)
+                    and isinstance(item.get("event"), dict)
+                    and isinstance(item.get("totals"), list) and len(item["totals"]) == 3
+                    and all(isinstance(v, int) and not isinstance(v, bool) and v >= 0
+                            for v in item["totals"])):
+                st.accounting_outbox[key] = item
+            else:
+                raise ValueError("invalid accounting outbox")
         raw = d.get("sessions") if isinstance(d, dict) else None
         if isinstance(raw, dict):
             for k, v in raw.items():
@@ -512,9 +546,15 @@ class CollectorState:
 def load_state(path: Path) -> CollectorState:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except FileNotFoundError:
         return CollectorState()
-    return CollectorState.from_dict(data if isinstance(data, dict) else {})
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            "invalid collector state; restore a verified copy before collecting"
+        ) from exc
+    if not isinstance(data, dict):
+        raise ValueError("collector state must be an object; restore a verified copy")
+    return CollectorState.from_dict(data)
 
 
 def save_state(path: Path, state: CollectorState, *, now: float) -> None:
@@ -963,6 +1003,10 @@ class CollectorEngine:
             tag = "u:" + json.dumps(usage, sort_keys=True, separators=(",", ":"))
         else:
             tag = _signature(state)
+        model_name = state.model or state.requested_model or None
+        from connector.source_registry import infer_model_provider
+
+        model_provider = infer_model_provider(model_name)
         record: dict[str, Any] = {
             "id": _event_id(key, kind, status, seq, tag, prefix=self.event_prefix),
             "kind": kind,
@@ -980,6 +1024,8 @@ class CollectorEngine:
             "evidence": getattr(state, "evidence", "") or self.evidence,
             "client_name": getattr(state, "client_name", "") or self.client_name,
         }
+        if model_provider:
+            record["model_provider"] = model_provider
         if status:
             record["status"] = status
         if usage is not None:
@@ -995,9 +1041,135 @@ class CollectorEngine:
         그런 스냅샷이 하나도 없으면 반환 dict에 ``steps`` 키를 넣지 않는다."""
         self._step_states = []
         counts = self._cycle_states()
+        accounting_accepted = self._emit_accounting()
+        counts["usage"] += accounting_accepted
+        counts["accepted"] += accounting_accepted
+        counts["rejected"] += self._accounting_rejected
         if any(hasattr(st, "steps") for st in self._step_states):
             counts["steps"] = self._emit_steps()
         return counts
+
+    @staticmethod
+    def accounting_key(state: Any, bucket: Any) -> str:
+        """Source/session/surface/model scope; no dependence on observation seq."""
+        scope = [state.session_key, getattr(state, "surface", ""), bucket.turn_id]
+        return hashlib.sha256(json.dumps(scope, ensure_ascii=False).encode()).hexdigest()
+
+    def seed_accounting_baseline(self, states: Iterable[Any]) -> int:
+        """Prepare an in-memory cutover snapshot; caller explicitly saves a COPY.
+
+        Existing acknowledged marks/outbox are preserved. Never clear old data
+        or seed a partial/failed source scan as zero. Production activation is
+        deliberately outside this helper.
+        """
+        if self.state.accounting_baseline_prepared:
+            return 0  # A repeated preparation must not swallow post-cutover new models.
+        pending = {}
+        for state in states:
+            for bucket in getattr(state, "turns", ()):
+                if not getattr(bucket, "is_accounting", False):
+                    continue
+                key = self.accounting_key(state, bucket)
+                if (key not in self.state.accounting_usage
+                        and key not in self.state.accounting_outbox):
+                    values = [
+                        bucket.tokens_in, bucket.tokens_out, bucket.tokens_cached,
+                    ]
+                    if not all(isinstance(v, int) and not isinstance(v, bool)
+                               and 0 <= v < (1 << 63) for v in values):
+                        raise ValueError("baseline requires complete validated model counters")
+                    pending[key] = values
+        self.state.accounting_usage.update(pending)
+        self.state.accounting_baseline_prepared = True
+        return len(pending)
+
+    def _emit_accounting(self) -> int:
+        """Usage-only events on the real session Run, with a durable outbox.
+
+        Persist before HTTP. Unknown outcomes replay the identical envelope,
+        even if source counters grow in the meantime; partial ACKs advance only
+        their own model high-water marks. No completed accounting Run is made.
+        """
+        self._accounting_rejected = 0
+        snapshots = [s for s in self._step_states if any(
+            getattr(t, "is_accounting", False) for t in getattr(s, "turns", ())
+        )]
+        if not snapshots and not self.state.accounting_outbox:
+            return 0
+        before = CollectorState.from_dict(self.state.to_dict())
+        # Make an independent rollback copy (from_dict intentionally keeps JSON vectors).
+        before = CollectorState.from_dict(json.loads(json.dumps(before.to_dict())))
+        for state in snapshots:
+            tr = self.state.sessions.get(state.session_key)
+            if tr is None or tr.seq == 0:
+                continue  # Wait until the actual session exists on the server.
+            for bucket in state.turns:
+                if not getattr(bucket, "is_accounting", False):
+                    continue
+                key = self.accounting_key(state, bucket)
+                if key in self.state.accounting_outbox:
+                    continue
+                previous = self.state.accounting_usage.get(key, [0, 0, 0])
+                current = [max(previous[i], v) for i, v in enumerate(
+                    (bucket.tokens_in, bucket.tokens_out, bucket.tokens_cached)
+                )]
+                delta = [current[i] - previous[i] for i in range(3)]
+                if not any(delta):
+                    continue
+                rec = self._record(
+                    self._turn_state(state, bucket), kind="usage_reported",
+                    occurred_at=_now_iso(), usage=dict(zip(
+                        ("input_tokens", "output_tokens", "cached_tokens"), delta, strict=True,
+                    )),
+                )
+                digest = hashlib.sha256(json.dumps([previous, current]).encode()).hexdigest()[:24]
+                rec["id"] = f"accounting:{key}:{digest}"
+                for name in ("title", "doing", "project", "requested_model", "model_label"):
+                    rec.pop(name, None)  # A delayed retry must not restore old work metadata.
+                # No accounting-only run_id/status. The per-event model is
+                # persisted independently by the usage store, not by runs.
+                event = self.adapter.normalize(rec)
+                self.state.accounting_outbox[key] = {
+                    "event": event, "totals": current,
+                    "source": state.session_key.partition(":")[0]
+                    if self.tool == "local-agent" else self.tool,
+                }
+        if not self.state.accounting_outbox:
+            return 0
+        try:
+            save_state(self._state_path, self.state, now=self._clock())
+        except OSError:
+            self.state = before
+            self._log.warning("accounting outbox not durable; postponing transmission")
+            return 0
+        items = [(key, item) for key, item in self.state.accounting_outbox.items()
+                 if self._accounting_allowed(item)][:100]
+        if not items:
+            return 0
+        events = [item["event"] for _, item in items]
+        response = self.http.post_batch(events)
+        results = response.get("results") if isinstance(response, dict) else None
+        if (not isinstance(results, list) or len(results) != len(events)
+                or not all(isinstance(r, dict) for r in results)):
+            return 0
+        ids = [r.get("event_id") for r in results if isinstance(r, dict)]
+        if (not all(isinstance(eid, str) for eid in ids)
+                or len(ids) != len(events) or len(set(ids)) != len(ids)
+                or set(ids) != {e["id"] for e in events}):
+            return 0
+        accepted = {r["event_id"] for r in results if r.get("status") in {"accepted", "duplicate"}}
+        self._accounting_rejected = len(events) - len(accepted)
+        for key, item in items:
+            if item["event"]["id"] in accepted:
+                self.state.accounting_usage[key] = item["totals"]
+                del self.state.accounting_outbox[key]
+        self._maybe_save()  # Failure leaves the old durable outbox safe to replay.
+        self._log.info("accounting: accepted=%d pending=%d",
+                       len(accepted), len(self.state.accounting_outbox))
+        return len(accepted)
+
+    def _accounting_allowed(self, item: dict[str, Any]) -> bool:
+        return True
 
     def _step_session_id(self, state: Any) -> str:
         """run_step event_id에 쓰는 외부 세션 id — 서브클래스가 접두어를 복원할 수 있다."""
@@ -1201,7 +1373,9 @@ class CollectorEngine:
             else:
                 counts["skipped"] += 1
 
-            turns = list(getattr(st, "turns", None) or [])
+            all_turns = list(getattr(st, "turns", None) or [])
+            accounting = any(getattr(t, "is_accounting", False) for t in all_turns)
+            turns = [t for t in all_turns if not getattr(t, "is_accounting", False)]
             resid_vals: list[int] | None = None
             resid_committed: list[int] | None = None
 
@@ -1209,7 +1383,7 @@ class CollectorEngine:
             # 턴 누적 합)만 보낸다. 턴 토큰이 없는 세션은 잔여=총량이라
             # 기존 동작과 동일하다. 스캔 창 밖 턴·집계 오차는 잔여가 흡수해
             # 턴 run과의 이중 집계 없이 총량을 유지한다.
-            if st.tokens_in is not None and st.tokens_out is not None:
+            if st.tokens_in is not None and st.tokens_out is not None and not accounting:
                 turn_in = sum(getattr(t, "tokens_in", None) or 0 for t in turns)
                 turn_out = sum(getattr(t, "tokens_out", None) or 0 for t in turns)
                 turn_cached = sum(
@@ -1290,6 +1464,7 @@ class CollectorEngine:
             for t in turns:
                 tid = getattr(t, "turn_id", "")
                 status = getattr(t, "status", "") or "unknown"
+                turn_state = self._turn_state(st, t)
                 previous_status = status_prev.get(tid)
                 if (not tid or previous_status == status or
                     (previous_status in {"completed", "failed", "cancelled"}
@@ -1302,7 +1477,7 @@ class CollectorEngine:
                 records.append(
                     (
                         self._record(
-                            st,
+                            turn_state,
                             kind="run_state_changed",
                             occurred_at=(
                                 getattr(t, "event_at", "")
@@ -1368,10 +1543,17 @@ class CollectorEngine:
                 tu_new[tid] = emitted
                 if not usage:
                     continue
+                if getattr(t, "is_accounting", False):
+                    # A recognized proto3 zero is known, not missing. Keep
+                    # these zeros in the first/nonzero accounting delta.
+                    for name, value in (("input_tokens", ti), ("output_tokens", to),
+                                        ("cached_tokens", tc)):
+                        if value == 0:
+                            usage[name] = 0
                 records.append(
                     (
                         self._record(
-                            st,
+                            self._turn_state(st, t),
                             kind="usage_reported",
                             occurred_at=(
                                 getattr(t, "event_at", "")
@@ -1492,6 +1674,17 @@ class CollectorEngine:
         self._ended_keys = set()
         self._maybe_save()
         return counts
+
+    @staticmethod
+    def _turn_state(state: Any, turn: Any) -> Any:
+        """Pin an explicitly supplied accounting model without mutating the session."""
+        model = getattr(turn, "model", None)
+        if model is None:
+            return state
+        result = copy(state)
+        result.model = model
+        result.requested_model = ""
+        return result
 
     def _rollback(self) -> None:
         """POST 실패 — 사이클 중 seq/ended 변경을 백업으로 되돌린다."""

@@ -16,8 +16,8 @@ steps.step_payload는 protobuf blob) + ``../conversation_summaries.db``
 - 응답 모델 — conversations/*.db의 gen_metadata(생성 호출당 1행)에서 모델 id를
   읽어 response_model로 싣는다(없으면 비워 둔다). 요청 모델은 별도 필드를
   확인하지 못해 보내지 않는다.
-- usage_reported — antigravity-cli 대화 db에는 누적 토큰 필드를
-  확인하지 못했으므로 현재 emit하지 않는다(스키마 안정화 후 추가).
+- usage_reported — 앱·CLI gen_metadata의 생성별 토큰을 모델별로 합산한다.
+  통합 수집기는 gemini 소스의 계량을 명시적으로 허용한 경우에만 전송한다.
 - run_step — steps.step_type=132(도구 실행) 행의 metadata protobuf에서
   call_id/도구명을 읽어 완료(3)/실패(7) 단계를 emit한다. 결과 본문은
   암호문이라 result_summary는 비운다(에러는 error_details에서 읽는다).

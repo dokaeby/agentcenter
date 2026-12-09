@@ -45,12 +45,17 @@ export interface DonutSegment {
   color: string;
 }
 
+/** 도넛·범례 공용 신규 입력 = 전체 입력 - 캐시 읽기 (미수집 시 null). */
+export function freshInputTokens(totals: UsageBucket): number | null {
+  if (totals.input_tokens == null) return null;
+  return Math.max(0, totals.input_tokens - (totals.cached_tokens ?? 0));
+}
+
 export function donutSegments(totals: UsageBucket): DonutSegment[] {
   const total = tokenTotal(totals);
   const cached = totals.cached_tokens ?? 0;
   // 캐시는 입력의 일부 — 겹치지 않도록 입력 조각은 캐시를 뺀 신규 입력만 쓴다.
-  const freshInput =
-    totals.input_tokens == null ? 0 : Math.max(0, totals.input_tokens - cached);
+  const freshInput = freshInputTokens(totals) ?? 0;
   return [
     { name: "input", pct: total ? (freshInput / total) * 100 : 0, color: "#099fff" },
     { name: "output", pct: total ? ((totals.output_tokens ?? 0) / total) * 100 : 0, color: "#ce7ff3" },

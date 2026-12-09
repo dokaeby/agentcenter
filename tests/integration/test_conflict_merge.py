@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -344,9 +345,13 @@ def test_conflict_check_validation_and_isolation(env) -> None:
         assert r.status_code == 404, r.text
 
 
-def test_conflict_check_stale_snapshot_limitation(env) -> None:
+def test_conflict_check_stale_snapshot_limitation(env, monkeypatch) -> None:
+    from agentcenter.store.catalog_domain import inventory
+
     store, app, settings = env
+    monkeypatch.setattr(inventory, "_now", lambda: datetime(2026, 12, 9, tzinfo=UTC))
     w = _make_check_world(store)
+    monkeypatch.setattr(inventory, "_new_id", lambda: "0" * 32)
     # 동일 machine의 더 최신 스냅샷 — stale_snapshot 한계 기대.
     store.create_inventory_snapshot(
         organization_id=w["org_id"],

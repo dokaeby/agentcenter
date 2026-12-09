@@ -230,6 +230,41 @@ def _codex_text(payload: dict) -> str:
     return ""
 
 
+_NOISE_TITLE_PREFIXES = (
+    "# AGENTS.md",
+    "AGENTS.md",
+    "<INSTRUCTIONS>",
+    "<environment_context>",
+    "<user_instructions>",
+    "<SYSTEM_MESSAGE>",
+    "The following is the ",
+    "AgentCenter demo health check.",
+)
+
+
+_NOISE_TITLE_CONTAINS = (
+    "AGENTS.md",
+    "<INSTRUCTIONS>",
+    "<environment_context>",
+    "<user_instructions>",
+    "<SYSTEM_MESSAGE>",
+)
+
+
+def _clean_codex_title(text: str) -> str:
+    """시스템 주입 프리앰블·점검 프롬프트를 제외한 유효 세션 타이틀만 반환한다."""
+    cleaned = " ".join((text or "").split()).strip()
+    if not cleaned or cleaned.startswith("<"):
+        return ""
+    for prefix in _NOISE_TITLE_PREFIXES:
+        if cleaned.startswith(prefix):
+            return ""
+    head = cleaned[:64]
+    if any(token in head for token in _NOISE_TITLE_CONTAINS):
+        return ""
+    return cleaned
+
+
 def _codex_title_entry(entry: dict) -> str:
     if entry.get("type") != "response_item":
         return ""
@@ -339,8 +374,8 @@ def _scan_rollout_ex(
             mv = container.get("model") if isinstance(container, dict) else None
             if isinstance(mv, str) and mv:
                 model = mv
-        candidate_title = _codex_title_entry(e)
-        if not title:
+        candidate_title = _clean_codex_title(_codex_title_entry(e))
+        if not title and candidate_title:
             title = candidate_title
     if is_agentcenter_probe:
         # App Server 전용 점검 수집기가 같은 턴의 사용량을 보고한다.
@@ -456,7 +491,7 @@ def _scan_rollout_ex(
                 doing = text
                 last_signal = "assistant"
             elif role == "user" and not title:
-                title = _clip(text, 60)
+                title = _clean_codex_title(_clip(text, 60))
         elif ptype in ("function_call", "custom_tool_call", "local_shell_call"):
             pending_calls.append((str(p.get("name") or "tool"), str(p.get("call_id") or "")))
             call = {
@@ -739,9 +774,12 @@ def _codex_catalog_sessions(
             recency_f = float(recency or 0)
         except (TypeError, ValueError):
             continue
+        display_title = _clean_codex_title(_clip(str(title or ""), 60))
         existing = by_key.get(thread_id)
         if existing is not None:
             # rollout 세션 — catalog recency가 더 최신이면 상태만 끌어올린다
+            if display_title:
+                existing.title = display_title
             if recency_f > key_mtimes.get(thread_id, 0.0):
                 key_mtimes[thread_id] = recency_f
                 if existing.status != "decision":
@@ -765,7 +803,9 @@ def _codex_catalog_sessions(
                 if snap.status != "decision":
                     snap.status = _base_status(eff, now)
                 snap.event_at = _iso(eff)
-                if not snap.title:
+                if display_title:
+                    snap.title = display_title
+                elif not snap.title:
                     snap.title = _clip(str(title or ""), 60)
                 if not snap.project:
                     snap.project = project

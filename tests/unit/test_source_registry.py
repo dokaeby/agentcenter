@@ -272,3 +272,13 @@ def test_local_agent_table_uses_the_registry():
         assert (spec.client_name, spec.provider_family, spec.surface, spec.evidence) == (
             mine.client_name, mine.provider_family, mine.surface, mine.evidence)
         assert spec.env_dir == mine.env_dir
+
+
+def test_infer_model_provider():
+    assert reg.infer_model_provider("claude-sonnet-5-5") == "anthropic"
+    assert reg.infer_model_provider("gpt-6.2-sol") == "openai"
+    assert reg.infer_model_provider("o3-mini") == "openai"
+    assert reg.infer_model_provider("gemini-4-hydrogen") == "google"
+    assert reg.infer_model_provider("devin-2") == "cognition"
+    assert reg.infer_model_provider("unknown-model") is None
+    assert reg.infer_model_provider(None) is None

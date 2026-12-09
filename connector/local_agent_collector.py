@@ -1575,6 +1575,31 @@ class LocalAgentCollector(CollectorEngine):
 
     # -- 스캔 -------------------------------------------------------------
 
+    def prepare_gemini_baseline(self) -> int:
+        """Prepare ALL known app/CLI DB marks in memory, without enabling usage.
+
+        Scan everything before changing the ledger; source failures abort the
+        preparation instead of seeding partial totals. Caller saves a copy and
+        verifies it before any separately approved production activation.
+        """
+        from connector.scanners.gemini import scan_gemini_all
+
+        if not any(source.name == "gemini" for source in self._sources):
+            raise ValueError("gemini source must be configured before baseline preparation")
+        states = []
+        for source in self._sources:
+            if source.name == "gemini":
+                found = scan_gemini_all(
+                    source.root, self._clock(), max_sessions=0, include_inactive=True,
+                )
+                for state in found:
+                    state.session_key = f"gemini:{state.session_key}"
+                states.extend(found)
+        return self.seed_accounting_baseline(states)
+
+    def _accounting_allowed(self, item: dict[str, Any]) -> bool:
+        return item.get("source") in self._usage_sources
+
     def _scan_sessions(self, now: float) -> list[SessionSnapshot]:
         states: list[SessionSnapshot] = []
         per_tool: dict[str, int] = {}
@@ -1611,6 +1636,9 @@ class LocalAgentCollector(CollectorEngine):
                         turn.tokens_in = None
                         turn.tokens_out = None
                         turn.tokens_cached = None
+                    # Accounting-only runs are useful only when this source
+                    # owns usage. Actual user turn observations remain intact.
+                    s.turns = [t for t in s.turns if not getattr(t, "is_accounting", False)]
                 if s.status == "decision":
                     any_decision = True
                 elif s.status == "working":

@@ -475,6 +475,392 @@ def _make_gen_db(path: Path, rows: list[bytes]) -> Path:
     return path
 
 
+def _usage_gen(model="gemini-4-hydrogen", rid="r1", *, ti=100, out=20,
+               cached=60, write=0, thinking=5):
+    """Synthetic installed ModelUsageStats; contains no conversation text."""
+    usage = b"".join(_pb_int(n, v) for n, v in (
+        (2, ti), (3, out), (4, write), (5, cached), (9, thinking), (10, out - thinking),
+    ))
+    if rid is not None:
+        usage += _pb_bytes(11, rid.encode())
+    chat = _pb_bytes(4, usage)
+    if model:
+        chat += _pb_bytes(19, model.encode())
+    return _pb_bytes(1, chat)
+
+
+def _append_usage(path, idx, row):
+    with sqlite3.connect(path) as con:
+        con.execute("INSERT INTO gen_metadata VALUES (?,?,?)", (idx, row, len(row)))
+    os.utime(path, (NOW - 1, NOW - 1))
+
+
+@pytest.mark.parametrize("surface", ["antigravity", "antigravity-cli"])
+def test_usage_keeps_gemini_and_claude_separate(surface, tmp_path):
+    root = tmp_path / ".gemini" / surface / "conversations"
+    first = _usage_gen()
+    _make_gen_db(root / "mixed.db", [first, first, _usage_gen(
+        "claude-sonnet-5-5-medium", "r2", ti=10, out=7, cached=30, write=4, thinking=2,
+    )])
+    state = scan_gemini(root, NOW)[0]
+    assert state.model == "claude-sonnet-5-5-medium"
+    assert (state.tokens_in, state.tokens_out, state.tokens_cached) == (204, 27, 90)
+    groups = {t.model: t for t in state.turns}
+    assert (groups["gemini-4-hydrogen"].tokens_in,
+            groups["gemini-4-hydrogen"].tokens_out) == (160, 20)
+    assert groups["claude-sonnet-5-5-medium"].tokens_in == 44
+    assert len({t.turn_id for t in state.turns}) == 2
+    assert all(t.status == "completed" for t in state.turns)
+
+
+def test_usage_missing_message_is_unknown_but_proto3_omitted_scalar_is_zero(tmp_path):
+    root = tmp_path / "conversations"
+    path = _make_gen_db(root / "missing.db", [_gen_row("gemini-4-hydrogen", None)])
+    state = scan_gemini(root, NOW)[0]
+    assert state.tokens_in is state.tokens_out is state.tokens_cached is None
+    # Known usage block with just uncached input: absent proto3 output/cache = 0.
+    row = _pb_bytes(1, _pb_bytes(4, _pb_int(2, 12)))
+    _append_usage(path, 1, row)
+    state = scan_gemini(root, NOW)[0]
+    assert (state.tokens_in, state.tokens_out, state.tokens_cached) == (12, 0, 0)
+    assert state.turns[0].model == "unknown"  # never inherit the latest session model
+
+
+@pytest.mark.parametrize("bad", [
+    b"\x0a\x10\x00",  # truncated outer wrapper
+    _pb_bytes(1, _pb_bytes(4, b"\x10\x80")),  # truncated integer
+    _pb_bytes(1, _pb_bytes(4, _pb_int(2, 2) + _pb_int(2, 3))),
+    _pb_bytes(1, _pb_bytes(4, _pb_bytes(2, b"not-a-number"))),
+    _usage_gen(out=4, thinking=2) + b"\x00",  # corrupt envelope suffix
+    _pb_bytes(1, _pb_bytes(4, _pb_int(3, 99) + _pb_int(9, 3) + _pb_int(10, 4))),
+    _pb_bytes(1, _pb_bytes(4, _pb_int(2, 1 << 63))),
+])
+def test_usage_rejects_bad_accounting_without_partial_totals(tmp_path, bad):
+    root = tmp_path / "conversations"
+    _make_gen_db(root / "bad.db", [_usage_gen(), bad])
+    state = scan_gemini(root, NOW)[0]
+    assert state.tokens_in is None and state.turns == []
+    assert state.model  # other observations survive accounting failure
+
+
+def test_usage_conflicting_response_id_is_not_summed(tmp_path):
+    root = tmp_path / "conversations"
+    _make_gen_db(root / "bad.db", [_usage_gen(), _usage_gen(ti=101)])
+    assert scan_gemini(root, NOW)[0].tokens_in is None
+
+
+def test_usage_without_response_id_and_scan_limit(tmp_path, monkeypatch):
+    from connector.scanners import gemini
+
+    root = tmp_path / "conversations"
+    _make_gen_db(root / "no-id.db", [_usage_gen(rid=None), _usage_gen(rid=None)])
+    assert scan_gemini(root, NOW)[0].tokens_in == 320
+    monkeypatch.setattr(gemini, "_USAGE_MAX_ROWS", 1)
+    assert scan_gemini(root, NOW)[0].tokens_in is None
+
+
+def test_many_generations_use_bounded_model_counters(tmp_path):
+    root = tmp_path / "conversations"
+    _make_gen_db(root / "long.db", [_usage_gen(rid=f"r{i}") for i in range(1005)])
+    state = scan_gemini(root, NOW)[0]
+    assert len(state.turns) == 1
+    assert state.tokens_in == 160 * 1005
+
+
+def test_known_zero_survives_accounting_event(tmp_path):
+    http = FakeHTTP()
+    collector, root, _ = _collector(tmp_path, http)
+    _make_gen_db(root / "zero.db", [_usage_gen(ti=10, out=0, thinking=0, cached=0)])
+    collector.cycle()
+    usage = [e for b in http.batches for e in b if e["type"] == "usage_reported"]
+    assert usage[0]["payload"]["usage"] == {
+        "input_tokens": 10, "output_tokens": 0, "cached_tokens": 0,
+    }
+
+
+@pytest.mark.parametrize("limit,value", [
+    ("_USAGE_MAX_BYTES", 1), ("_USAGE_MAX_ROW_BYTES", 1), ("_USAGE_MAX_MODELS", 0),
+])
+def test_usage_budget_failure_preserves_unknown(tmp_path, monkeypatch, limit, value):
+    from connector.scanners import gemini
+
+    root = tmp_path / "conversations"
+    _make_gen_db(root / "limited.db", [_usage_gen()])
+    monkeypatch.setattr(gemini, limit, value)
+    assert scan_gemini(root, NOW)[0].tokens_in is None
+
+
+def test_usage_reads_uncheckpointed_wal_and_releases_read_transaction(tmp_path):
+    from connector.scanners.gemini import _gemini_usage
+
+    path = _make_gen_db(tmp_path / "conversations" / "wal.db", [_usage_gen()])
+    with sqlite3.connect(path) as writer:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        writer.execute("INSERT INTO gen_metadata VALUES(1,?,?)", (
+            _usage_gen(rid="r2"), len(_usage_gen(rid="r2")),
+        ))
+        writer.commit()
+        with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as reader:
+            groups = _gemini_usage(reader, {"gen_metadata"}, "wal")
+            assert groups[0].tokens_in == 320
+            assert not reader.in_transaction
+
+
+def test_usage_transport_failure_and_source_counter_rewind(tmp_path):
+    http = FakeHTTP(fail=True)
+    collector, root, _ = _collector(tmp_path, http)
+    path = _make_gen_db(root / "rewind.db", [_usage_gen()])
+    collector.cycle()
+    assert collector.state.sessions["rewind"].turn_usage == {}
+    http.fail = False
+    collector.cycle()
+    with sqlite3.connect(path) as con:
+        row = _usage_gen(ti=90)
+        con.execute("UPDATE gen_metadata SET data=?,size=? WHERE idx=0", (row, len(row)))
+    collector.cycle()
+    with sqlite3.connect(path) as con:
+        row = _usage_gen(ti=105)
+        con.execute("UPDATE gen_metadata SET data=?,size=? WHERE idx=0", (row, len(row)))
+    collector.cycle()
+    usage = [e for b in http.batches for e in b if e["type"] == "usage_reported"]
+    assert len(usage) == 2
+    assert usage[-1]["payload"]["usage"] == {
+        "input_tokens": 5, "output_tokens": 0, "cached_tokens": 0,
+    }
+
+
+def test_model_usage_deltas_survive_restart_and_model_switch(tmp_path):
+    http = FakeHTTP()
+    collector, root, _ = _collector(tmp_path, http)
+    path = _make_gen_db(root / "mixed.db", [_usage_gen()])
+    collector.cycle()
+    collector.cycle()
+    usage = [e for b in http.batches for e in b if e["type"] == "usage_reported"]
+    assert len(usage) == 1
+    assert usage[0]["payload"]["response_model"] == "gemini-4-hydrogen"
+    assert usage[0]["payload"]["usage"] == {
+        "input_tokens": 160, "output_tokens": 20, "cached_tokens": 60,
+    }
+    _append_usage(path, 1, _usage_gen("claude-sonnet-5-5-medium", "r2", ti=10))
+    collector.cycle()
+    restarted, _, _ = _collector(tmp_path, http)
+    restarted.cycle()
+    usage = [e for b in http.batches for e in b if e["type"] == "usage_reported"]
+    assert len(usage) == 2
+    assert usage[-1]["payload"]["response_model"] == "claude-sonnet-5-5-medium"
+    assert usage[0]["run_id"] == usage[1]["run_id"] == "mixed"
+    assert not any(e["run_id"].startswith("antigravity-usage:")
+                   for b in http.batches for e in b)
+    _append_usage(path, 2, _usage_gen("gemini-4-hydrogen", "r3", ti=9, out=6, cached=2))
+    restarted.cycle()
+    usage = [e for b in http.batches for e in b if e["type"] == "usage_reported"]
+    assert usage[-1]["payload"]["response_model"] == "gemini-4-hydrogen"
+    assert usage[-1]["payload"]["usage"] == {
+        "input_tokens": 11, "output_tokens": 6, "cached_tokens": 2,
+    }
+    assert usage[0]["run_id"] == usage[-1]["run_id"]
+
+
+def test_usage_partial_rejection_retries_same_event(tmp_path):
+    class RejectOnce(FakeHTTP):
+        rejected = False
+
+        def post_batch(self, events):
+            result = super().post_batch(events)
+            if not self.rejected and any(e["type"] == "usage_reported" for e in events):
+                for event, answer in zip(events, result["results"], strict=True):
+                    if event["type"] == "usage_reported":
+                        answer["status"] = "rejected"
+                self.rejected = True
+            return result
+
+    http = RejectOnce()
+    collector, root, _ = _collector(tmp_path, http)
+    _make_gen_db(root / "retry.db", [_usage_gen()])
+    assert collector.cycle()["rejected"] == 1
+    assert collector.cycle()["rejected"] == 0
+    usage = [e for b in http.batches for e in b if e["type"] == "usage_reported"]
+    assert len(usage) == 2
+    assert usage[0] == usage[1]
+    collector.cycle()
+    assert len([e for b in http.batches for e in b if e["type"] == "usage_reported"]) == 2
+
+
+def test_persistent_baseline_survives_cleanup_and_cutover_activity(tmp_path):
+    from connector.collector_common import save_state
+
+    http = FakeHTTP()
+    collector, root, clock = _collector(tmp_path, http)
+    path = _make_gen_db(root / "mixed.db", [
+        _usage_gen(), _usage_gen("claude-sonnet-5-5-medium", "c1", ti=10),
+    ])
+    assert collector.seed_accounting_baseline(scan_gemini(root, NOW)) == 2
+    # New Gemini activity happens AFTER capture and BEFORE the very first cycle.
+    _append_usage(path, 2, _usage_gen(rid="g2", ti=9, out=6, cached=2))
+    collector.cycle()
+    usage = [e for b in http.batches for e in b if e["type"] == "usage_reported"]
+    assert len(usage) == 1
+    assert usage[0]["payload"]["response_model"] == "gemini-4-hydrogen"
+    assert usage[0]["payload"]["usage"] == {
+        "input_tokens": 11, "output_tokens": 6, "cached_tokens": 2,
+    }
+    assert not any(e["run_id"].startswith("antigravity-usage:")
+                   for b in http.batches for e in b)
+    collector.state.sessions["mixed"].ended = True
+    collector.state.sessions["mixed"].last_push = NOW - 31 * 86400
+    save_state(collector._state_path, collector.state, now=NOW)
+    assert "mixed" not in collector.state.sessions
+    assert len(collector.state.accounting_usage) == 2
+    restored, _, _ = _collector(tmp_path, http)
+    restored.cycle()
+    assert len([e for b in http.batches for e in b if e["type"] == "usage_reported"]) == 1
+    assert clock["now"] == NOW
+
+
+def test_no_completed_accounting_runs_even_with_zero_initial_usage(tmp_path):
+    http = FakeHTTP()
+    collector, root, _ = _collector(tmp_path, http)
+    _make_gen_db(root / "old.db", [_usage_gen(), _usage_gen("claude-sonnet-5-5", "c1")])
+    collector.seed_accounting_baseline(scan_gemini(root, NOW))
+    collector.cycle()
+    events = [e for b in http.batches for e in b]
+    assert not any(e["type"] == "usage_reported" for e in events)
+    assert not any(e["payload"].get("status") == "completed" for e in events)
+    assert {e["run_id"] for e in events} == {"old"}
+
+
+def test_outbox_replays_exact_event_after_lost_ack_restart_and_growth(tmp_path):
+    class LostAck(FakeHTTP):
+        lost = False
+
+        def post_batch(self, events):
+            response = super().post_batch(events)
+            if any(e["type"] == "usage_reported" for e in events) and not self.lost:
+                self.lost = True
+                return None  # Server might have accepted it; client cannot know.
+            return response
+
+    http = LostAck()
+    collector, root, _ = _collector(tmp_path, http)
+    path = _make_gen_db(root / "lost.db", [_usage_gen()])
+    collector.cycle()
+    assert len(collector.state.accounting_outbox) == 1
+    _append_usage(path, 1, _usage_gen(rid="new", ti=2, out=6, cached=1))
+    restored, _, _ = _collector(tmp_path, http)
+    restored.cycle()
+    restored.cycle()
+    usage = [e for b in http.batches for e in b if e["type"] == "usage_reported"]
+    assert len(usage) == 3
+    assert usage[0] == usage[1]
+    assert usage[2]["payload"]["usage"] == {
+        "input_tokens": 3, "output_tokens": 6, "cached_tokens": 1,
+    }
+    assert restored.state.accounting_outbox == {}
+
+
+def test_accounting_requires_durable_storage_before_http(tmp_path, monkeypatch):
+    from connector import collector_common
+
+    http = FakeHTTP()
+    collector, root, _ = _collector(tmp_path, http)
+    _make_gen_db(root / "no-disk.db", [_usage_gen()])
+
+    def denied(*args, **kwargs):
+        raise PermissionError("synthetic disk failure")
+
+    monkeypatch.setattr(collector_common, "save_state", denied)
+    collector.cycle()
+    assert not any(e["type"] == "usage_reported" for b in http.batches for e in b)
+    assert collector.state.accounting_usage == {}
+
+
+def test_inactive_baseline_scan_is_complete_and_failure_is_not_zero(tmp_path):
+    root = tmp_path / "conversations"
+    path = _make_gen_db(root / "inactive.db", [_usage_gen()])
+    os.utime(path, (NOW - 86400, NOW - 86400))
+    assert scan_gemini(root, NOW) == []
+    old = scan_gemini(root, NOW, max_sessions=0, include_inactive=True)
+    assert old[0].tokens_in == 160
+    with sqlite3.connect(path) as con:
+        con.execute("UPDATE gen_metadata SET data=?", (b"\x0a\x80",))
+    with pytest.raises(ValueError, match="incomplete"):
+        scan_gemini(root, NOW, max_sessions=0, include_inactive=True)
+
+
+def test_repeated_preparation_cannot_swallow_a_new_post_cutover_model(tmp_path):
+    http = FakeHTTP()
+    collector, root, _ = _collector(tmp_path, http)
+    path = _make_gen_db(root / "new-model.db", [_usage_gen()])
+    assert collector.seed_accounting_baseline(scan_gemini(root, NOW)) == 1
+    _append_usage(path, 1, _usage_gen("claude-sonnet-5-5", "c1", ti=2, out=6, cached=1))
+    assert collector.seed_accounting_baseline(scan_gemini(root, NOW)) == 0
+    collector.cycle()
+    usage = [e for b in http.batches for e in b if e["type"] == "usage_reported"]
+    assert len(usage) == 1
+    assert usage[0]["payload"]["response_model"] == "claude-sonnet-5-5"
+    assert usage[0]["payload"]["usage"]["input_tokens"] == 3
+
+
+def test_partial_model_ack_preserves_other_model_outbox(tmp_path):
+    class Partial(FakeHTTP):
+        rejected_id = None
+
+        def post_batch(self, events):
+            result = super().post_batch(events)
+            if self.rejected_id is None:
+                for event, answer in zip(events, result["results"], strict=True):
+                    if (event["type"] == "usage_reported"
+                            and event["payload"]["response_model"].startswith("claude-")):
+                        answer["status"] = "rejected"
+                        self.rejected_id = event["id"]
+            return result
+
+    http = Partial()
+    collector, root, _ = _collector(tmp_path, http)
+    path = _make_gen_db(root / "partial.db", [_usage_gen(), _usage_gen("claude-sonnet-5-5", "c1")])
+    assert collector.cycle()["rejected"] == 1
+    assert len(collector.state.accounting_usage) == 1
+    assert len(collector.state.accounting_outbox) == 1
+    pending = next(iter(collector.state.accounting_outbox.values()))["event"]
+    _append_usage(path, 2, _usage_gen(rid="g2", ti=2, out=6, cached=1))
+    collector.cycle()
+    usage = [e for b in http.batches for e in b if e["type"] == "usage_reported"]
+    assert len([e for e in usage if e["id"] == pending["id"]]) == 2
+    assert [e for e in usage if e["id"] == pending["id"]] == [pending, pending]
+    gemini = [e for e in usage if e["payload"]["response_model"].startswith("gemini-")]
+    assert len(gemini) == 2
+    assert sum(e["payload"]["usage"]["input_tokens"] for e in gemini) == 163
+    assert collector.state.accounting_outbox == {}
+
+
+@pytest.mark.parametrize("failure", ["missing", "extra", "bad-id", "unresolved"])
+def test_malformed_accounting_ack_keeps_durable_outbox(tmp_path, failure):
+    class BadAck(FakeHTTP):
+        def post_batch(self, events):
+            response = super().post_batch(events)
+            if any(e["type"] == "usage_reported" for e in events):
+                if failure == "missing":
+                    return {}
+                if failure == "extra":
+                    response["results"].append(None)
+                if failure == "bad-id":
+                    response["results"][0]["event_id"] = []
+                if failure == "unresolved":
+                    response["results"][0]["status"] = "unresolved"
+            return response
+
+    http = BadAck()
+    collector, root, _ = _collector(tmp_path, http)
+    _make_gen_db(root / "bad-ack.db", [_usage_gen()])
+    collector.cycle()
+    assert len(collector.state.accounting_outbox) == 1
+    assert collector.state.accounting_usage == {}
+    collector.cycle()
+    usage = [e for b in http.batches for e in b if e["type"] == "usage_reported"]
+    assert usage[0] == usage[1]
+    assert not {"title", "doing", "requested_model", "model_label"} & usage[0]["payload"].keys()
+
+
 def test_scan_reads_model_id_from_gen_metadata(tmp_path):
     root = tmp_path / "conversations"
     _make_gen_db(

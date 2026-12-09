@@ -34,8 +34,8 @@ function dayTotalTokens(d: { input_tokens?: number | null; output_tokens?: numbe
   return d.cached_tokens ?? null;
 }
 
-export function ThroughputPanel() {
-  const { data } = useApi<UsageSummary>(usageApi.summary(7), USAGE_POLL);
+export function ThroughputPanel({ days = 7 }: { days?: number }) {
+  const { data } = useApi<UsageSummary>(usageApi.summary(days), USAGE_POLL);
   const daily = data?.daily ?? [];
   const hasData = daily.some((d) => (d.records ?? 0) > 0 || dayTotalTokens(d) != null);
   const tokenM = daily.map((d) => {
@@ -71,9 +71,9 @@ export function ThroughputPanel() {
 
 const MODEL_TOP = 5;
 
-export function ModelPanel() {
-  const { data } = useApi<UsageSummary>(usageApi.summary(30), USAGE_POLL);
-  // 서버 share는 토큰 비중 — 패널 라벨 "(요청수)"에 맞춰 records 기준 비중을 직접 계산한다.
+export function ModelPanel({ days = 30 }: { days?: number }) {
+  const { data } = useApi<UsageSummary>(usageApi.summary(days), USAGE_POLL);
+  // 서버 share는 토큰 비중 — 이 패널은 실제 호출 수가 아닌 수집 기록 기준이다.
   const byModel = [...(data?.by_model ?? [])].sort((a, b) => b.records - a.records);
   const totalRecords = byModel.reduce((acc, m) => acc + m.records, 0);
   const hasData = totalRecords > 0;
@@ -100,8 +100,9 @@ export function ModelPanel() {
   </article>;
 }
 
-export function CostPanel() {
-  const { data } = useApi<HudTokensResponse>(hudApi.tokens(14), USAGE_POLL * 2);
+export function CostPanel({ days: windowDays = 14 }: { days?: number }) {
+  const { data } = useApi<HudTokensResponse>(hudApi.tokens(windowDays), USAGE_POLL * 2);
+  const { data: usageData } = useApi<UsageSummary>(usageApi.summary(windowDays), USAGE_POLL);
   const byDay = new Map<string, number>();
   let pricedDays = 0;
   for (const d of data?.daily ?? []) {
@@ -110,6 +111,16 @@ export function CostPanel() {
     if (!Number.isFinite(v)) continue;
     byDay.set(d.day, (byDay.get(d.day) ?? 0) + v);
     pricedDays += 1;
+  }
+  if (pricedDays === 0) {
+    for (const d of usageData?.daily ?? []) {
+      const raw = d.cost_by_currency?.USD;
+      if (raw == null) continue;
+      const v = Number(raw);
+      if (!Number.isFinite(v)) continue;
+      byDay.set(d.date, (byDay.get(d.date) ?? 0) + v);
+      pricedDays += 1;
+    }
   }
   const days = [...byDay.keys()].sort();
   const values = days.map((d) => byDay.get(d) ?? 0);

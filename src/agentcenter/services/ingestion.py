@@ -479,10 +479,17 @@ def process_event(
         resolved_session_id = session_row["id"]
         # 세션이 먼저 생성돼 project_id가 비어 있으면 이후 이벤트의
         # 유효한 주장을 채운다 — 최초 바인딩만 유지(덮어쓰지 않음).
-        if project_id and not str(session_row.get("project_id") or ""):
+        # title은 사용자가 이름을 바꾸면 최신 유효 값으로 갱신한다.
+        raw_title = payload.get("title")
+        session_title = raw_title.strip() if isinstance(raw_title, str) else ""
+        need_project = bool(project_id and not str(session_row.get("project_id") or ""))
+        need_title = bool(session_title and session_title != str(session_row.get("title") or ""))
+        if need_project or need_title:
             session_row = (
                 store.touch_agent_session(
-                    session_row["id"], project_id=project_id
+                    session_row["id"],
+                    project_id=project_id if need_project else None,
+                    title=session_title if need_title else None,
                 )
                 or session_row
             )

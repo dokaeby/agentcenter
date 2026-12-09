@@ -23,6 +23,9 @@ export function sessionLabel(session: SessionView): string {
 export function agentLabel(session: SessionView): string {
   if (session.client_name === "claude-conflict") return `Claude · ${t("agent.originConflict")}`;
   if (session.client_name === "claude-unknown") return `Claude · ${t("agent.originUnknown")}`;
+  if (session.client_name === "claude-code") return "claude-cli";
+  if (session.client_name === "codex") return "codex-cli";
+  if (session.client_name === "antigravity") return "antigravity-cli";
   return session.display_name || session.client_name || "–";
 }
 
@@ -102,7 +105,9 @@ export function sessionTitleParts(
   const rawId = sessionLabel(session);
   const cleanId = rawId.includes(":") ? rawId.split(":").pop() || rawId : rawId;
   const shortId = cleanId.length > 8 ? cleanId.slice(0, 8) : cleanId;
-  const validTitle = cleanSessionTitle(matchedTitle, hostName);
+  const validTitle =
+    cleanSessionTitle(session.title, hostName) ||
+    cleanSessionTitle(matchedTitle, hostName);
   const project = session.project_id?.trim() || "";
   return {
     title: validTitle || project || rawId,

@@ -29,6 +29,7 @@ class SessionsMixin:
         agent_id: str,
         external_session_id: str,
         project_id: str = "",
+        title: str = "",
         started_at: str | None = None,
     ) -> dict[str, Any]:
         sid = _new_id()
@@ -36,14 +37,15 @@ class SessionsMixin:
         with self.tx() as c:
             c.execute(
                 "INSERT INTO agent_sessions(id,organization_id,agent_id,project_id,"
-                "external_session_id,started_at,created_at,updated_at)"
-                " VALUES(?,?,?,?,?,?,?,?)",
+                "external_session_id,title,started_at,created_at,updated_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?)",
                 (
                     sid,
                     organization_id,
                     agent_id,
                     project_id,
                     external_session_id,
+                    title,
                     started_at or now,
                     now,
                     now,
@@ -62,6 +64,7 @@ class SessionsMixin:
         started_at: str | None = None,
         ended_at: str | None = _UNSET,
         project_id: str | None = None,
+        title: str | None = None,
     ) -> dict[str, Any] | None:
         """세션 수명주기 갱신 — session_started/ended 이벤트 투영용.
 
@@ -84,6 +87,9 @@ class SessionsMixin:
             # 방지 — 판정이 아니라 같은 UPDATE 식 안에서 원자적으로 결정.
             sets.append("project_id=COALESCE(NULLIF(project_id,''),?)")
             params.append(project_id)
+        if title:
+            sets.append("title=?")
+            params.append(title)
         params.append(session_id)
         with self.tx() as c:
             c.execute(

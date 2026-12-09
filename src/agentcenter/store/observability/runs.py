@@ -231,6 +231,7 @@ class RunsMixin:
         n = _clamp_limit(limit, default=50, maximum=1000)
         sql = (
             "SELECT r.*, s.external_session_id AS session_external_id,"
+            " s.title AS session_title,"
             " s.project_id AS session_project_id,"
             " s.ended_at AS session_ended_at,"
             " a.id AS agent_id, a.machine_id AS agent_machine_id,"

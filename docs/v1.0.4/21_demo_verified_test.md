@@ -34,7 +34,7 @@
 | CV-06 | P2 (사소) | 수정완료 (2026-12-08, 미커밋) | `connector/pc_collector.py` | `subprocess.run(["ps", ...])` 직접 호출로 Ruff `S607` 경고 잔존 |
 | CV-07 | P2 (사소) | 수정완료 (2026-12-08, 미커밋) | `connector/codex_collector.py` | probe rollout 스킵 시 `local_thread_catalog` 행이 `codex-unknown` 세션으로 fall-through 생성 가능 |
 | CV-08 | P2 (사소) | 확인 완료·유지(T05) | `connector/source_registry.py` | `devin`의 `session_cls`가 `DevinSessionState` 대신 `SessionSnapshot`으로 설정됨 |
-| CV-14 | P1 (중간) | 진행 중(Antigravity, 사용자 확인; 프런트 필터 적용) | `connector/scanners/codex.py`, `src/agentcenter/store/observability/sessions.py`, `src/agentcenter/api/routers/observability/_common.py` | Codex rollout 첫 사용자 메시지의 시스템 주입 블록(`# AGENTS.md instructions...`)이 `title`로 채택돼 `local_thread_catalog.display_title`이 무시되고, `/api/v1/sessions`가 세션 `title`을 반환하지 않음 |
+| CV-14 | P1 (중간) | 완료 (2026-12-09, 미커밋) | `connector/scanners/codex.py`, `src/agentcenter/store/{db,migrations,schema_sqlite,schema_pg}.py`, `src/agentcenter/store/observability/sessions.py`, `src/agentcenter/services/ingestion.py`, `src/agentcenter/api/routers/observability/_common.py`, `web/src/features/sessions/{api,model}.ts` | Codex rollout 첫 사용자 메시지의 시스템 주입 블록(`# AGENTS.md instructions...`) 제외·카탈로그 폴백, `agent_sessions.title` 저장/갱신 및 `/api/v1/sessions` 반환, `SessionsPage` 우선 연결 완료 |
 
 ### 상세 내용 및 수정이 필요한 이유
 
@@ -339,7 +339,230 @@ uv run --python 3.12 --extra dev python -X utf8 -m pytest -p no:cacheprovider --
 
 ### CV-14 진행 기록 — 세션 타이틀 1단계 Claude (2026-12-08 20:44)
 
-- 상태: CV-14는 계속 **진행 중**이다. Claude 부분(1단계)만 코드·단위 검사 완료, Codex·서버·화면은 미착수.
+- 상태: CV-14는 2026-12-09에 2~4단계까지 **완료**되었다. (아래 2026-12-09 완료 기록 참조)
 - 코드: `connector/scanners/claude.py`의 `_claude_custom_title()`이 custom-title.json과 로그의 마지막 `custom-title`을 첫 프롬프트보다 우선한다. 이름만 바뀐 옛 세션도 생존 판정에 포함된다.
 - 자동 검사(PT): `tests/unit/test_claude_code_collector.py` 신규 3건(마지막 이름 우선·json 우선과 폴백·이름만 바꾼 옛 세션) 포함 관련 3파일 156 passed, ruff 통과. 전체 unit·웹 검사는 이번에 실행하지 않았다.
 - 미검증: 실제 로컬 데이터 실측, 서비스 반영 후 `/api/v1/events` payload.title 및 화면 대조(재시작 승인 대기).
+
+
+## T06 Windows·WSL Codex 실행·종료 실측 — PT-10 (2026-12-08, Claude)
+
+| 항목 | 결과 |
+|---|---|
+| PT-10 | 앱 단독·WSL CLI 단독·동시·CLI 종료(WSL) 통과. **Windows npm CLI 실행·종료 통과(2026-12-09, `codex.cmd`, 각 약 16초 안에 반영, 20번 T06b)**. **앱 종료·재실행 통과(2026-12-09, 트레이 완전 종료 후 약 22초에 stopped, 재실행 후 약 11초에 running 복귀, 20번 T06c)**. 관측 만료·화면 확인은 미검증 |
+| 신규 발견 | `/api/v1/agents`에 `codex`가 수집기별로 2건(Windows stopped / WSL running). 병합 규칙 없음 — 20번 "T06" 참조 |
+
+증거: `data/test-runs/t06_watch.csv`(감시 로그, 주의: 첫 항목만 기록해 WSL 값이 빠진 구간 있음). 코드 변경 없음.
+
+## 1209-AGY-USAGE — Antigravity 모델별 토큰 수집 검증 (2026-12-09, Codex)
+
+**상태: 구현·관련 검사 통과, 전체 저장소 검사는 실패 3건을 포함함. 운영 서비스 미반영.** 환경은 Windows Python 3.12.10, khj / f34c191 + 공유 작업 트리다. 검사 도중 다른 담당의 Codex 제목·서버 세션·웹 변경이 존재하므로 완전 동결된 릴리스 검사로 해석하지 않는다.
+
+| 범위 | 결과·근거 |
+|---|---|
+| 관련 8파일 | **284 passed, 1 skipped / 25.12초**. Gemini·LocalAgent·Claude·SourceRegistry·Devin 단위 검사, 어댑터 계약, 관측 통합, 계층 검사. `data/test-runs/agy-1209-related.log` |
+| 전체 Python | **1573 passed, 3 failed, 6 skipped / 204.81초**. unit+integration+contract+architecture. `data/test-runs/agy-1209-full.log`, `agy-1209-full.xml` |
+| 정적 검사 | 이번 코드·검사 7파일 Ruff check 및 대상 git diff --check 통과. 웹 미수정이므로 웹 검사·빌드 재실행 없음 |
+| 실제 원본 읽기 | Windows 앱 2.38.0·CLI 1.5.23 및 WSL CLI 1.5.26. 새 모델 호출·운영 서버 전송 없이 토큰/모델 메타데이터만 대조. 앱 혼합 Gemini/Claude 세션 원본→가짜 전송 합계 일치, 두 번째 스캔 사용량 0 |
+
+서로 겹치는 검사 수는 합산하지 않는다. 첫 검사 수집 중 새 테스트의 pytest import 누락으로 NameError가 나서 수정했다. 이후 4개 수집기 검사에서는 268 passed/1 failed/2 skipped였고, 실패는 아래 Codex 제목 검사다. 초기 Ruff의 import 정렬·행 길이 4건은 수정해 최종 통과했다.
+
+### 신규 검증 내용
+
+- 실제 번호 구조를 본뜬 가상 Protobuf/SQLite로 앱·CLI 양쪽의 Gemini+Claude 혼합 모델, 캐시 포함 입력 변환, 캐시 쓰기, 추론 중복 없음, 모델 미상 분리, 메시지 없음과 proto3 기본 0을 검사했다.
+- 응답 ID 중복·충돌, ID 없는 행, 출력 합계 불일치, 잘린 바이트/정수/외부 메시지·중복 필드·잘못된 형식·범위 초과를 검사했다. 불완전 세션 합계를 마지막 모델에 넘기지 않는다.
+- 행·전체 바이트·개별 행·모델 수 상한, 1,005개 생성 기록의 모델별 상태 묶음, 미체크포인트 WAL 읽기·트랜잭션 종료를 검사했다.
+- 재스캔·디스크 상태 복원·Gemini→Claude→Gemini 변경, 네트워크 실패·HTTP 200 내부 부분 거부 재시도, 원본 누적값 감소 뒤 증가분, 통합 계량 허용/억제와 출처 보존을 검사했다.
+- 실제 임시 DB/API까지 앱·CLI 두 출처를 각각 연결해 Gemini 총 180·Claude 총 47·전체 227, 캐시 90, usage 2행을 확인했다. 재시작·수용 배치 재전송 뒤에도 합계가 같았다. by_model은 분리되지만 기존 도구 provider_family=google은 유지한다(T19 별도).
+
+### 전체 검사 실패와 관계 확인
+
+1. `tests/unit/test_codex_collector.py::test_catalog_join_fills_fields_from_stale_rollout`: 다른 담당의 제목 우선순위 변경은 catalog title을 반환하고 기존 검사는 joined task를 기대한다. **HEAD의 수정 전 collector_common을 메모리에서 로드해도 같은 실패**를 재현했다. `agy-1209-baseline.log`. 해당 소스·검사는 수정하지 않았다.
+2. `tests/unit/test_collector_status.py::test_machine_latest_connector_wins`: 전체 실행에서 최신 보고 대신 이전 보고를 반환했다. 수정 전 공통 엔진을 사용한 단독 검사에서는 통과해 **재현 조건·원인은 미확정**이다. 시간/정렬 경계 가설은 확정 사실이 아니다. 해당 라우터·저장소는 이번 작업에서 수정하지 않았다.
+3. `tests/contract/test_asset_apis_contract.py::test_asset_detail_versions_newest_first`: 버전 최신순 불일치. 수정 전 공통 엔진으로 단독 반복 시 통과와 실패를 모두 확인했다(`agy-1209-baseline-ties.log`, 3회 결과 [0,1,0], asset 실패 1회). 이번 변경이 없는 경로에서도 재현되며 시간/ID 정렬 문제의 상세 원인은 후속 조사다.
+
+`agy-1209-baseline-other.log`에는 두 최신순 검사의 단독 통과가 있다. 같은 프로세스에서 pytest.main을 반복한 보조 조사에는 이전 캡처 스트림이 닫혀 logging 오류가 동반됐다. 이는 전체 검사 결과가 아니며 보조 재현 로그의 한계로 남긴다. 전체 검사를 통과로 승격하거나 반복 실행 수를 합산하지 않는다.
+
+### 재실행 방법과 한계
+
+실행 폴더 `C:/TeamProject_2/agentcenter`에서 TEMP/TMP를 `data/test-runs`로 지정하고 `.venv/Scripts/python.exe -B -X utf8 -m pytest -p no:cacheprovider --basetemp <새 임시 경로> -q tests/unit tests/integration tests/contract tests/architecture`를 실행한다. 위 전체 결과에는 실패 3건이 있으며, 성공 확인은 종료 코드·실패 목록·JUnit을 함께 본다.
+
+검증 상태는 **수집 코드와 격리 경로 확인**이다. Windows/WSL 배포·실제 사용량 상태·env·서비스 재시작·운영 원본→DB/API/브라우저는 수행하지 않았다. CLI의 실제 Claude 표본, 장시간·재부팅·모델 미상 후 보정·과거 일별 복원은 미검증이다. 계량 Run은 완료 상태의 모델별 누적 묶음이므로 기존 실행 내역/완료 Run 집계에 포함될 수 있다. 요청 수·성공률을 실제 사용자 작업 수로 해석하지 않도록 서비스 반영 전에 표시 정책도 검토해야 한다. 상세 구현과 반영 조건은 [20번](20_로컬수집기_demo_기능구현.md)의 1209-AGY-USAGE를 따른다.
+
+## 1209-AGY-USAGE 사전 확인 — 모델별 기준선·집계 영향 (2026-12-09)
+
+**확인 결과: 서비스 반영 차단 사유 2종을 재현했다.** 수집 코드·운영 서비스·설정·실제 상태·운영 DB 쓰기 없음. 별도의 전체 pytest 재실행은 하지 않았으며 이전 실패 3건을 해결했다고 표시하지 않는다.
+
+- 모형 비교: 기준선 없음 → 과거 2건 전송. 모델별 turn_usage/turn_seen_usage와 세션 총량·resid=0 → 초기 사용량 0, 상태 직렬화 복원 뒤 Gemini의 새 [11,6,2]만 Gemini로 전송.
+- 전환 사이 활동: resid_*만 과거 총량으로 채우고 첫 스캔에 이미 Gemini 증가분이 있을 때 Claude로 잘못 귀속됨을 assertion으로 재현. 모델별 기준선은 같은 조건에서 Gemini 귀속.
+- 기존 상태 정리: ended=true·last_push=31일 전 기준선 복사본이 save_state에서 제거됨. 재활성화 모형에서 과거 사용량 2건 재전송. 기준선 영속 수명 설계 미완료.
+- 임시 Store/FastAPI TestClient: 실제 업무 Run 3개(성공1·실패1·진행1) → 올바른 기준선만 적용해도 전체5·완료3·성공률75%(이전50%)·해당 세션 run_count3(이전1). 사용량 행은 이 단계에서 0. 활성 세션1·전체 세션3 유지.
+- 실제 web/src/api/metrics.ts successStats 및 WorkTable.tsx toWorkRow 함수 본문을 Node 내장 TypeScript 타입 제거 후 위 임시 API 응답에 적용: 성공률50→75%, 종료 행2→4, 계량용 종료 행2 확인. 번역/스타일 함수는 대체했고 실제 브라우저 렌더링은 하지 않았다.
+- 코드 대조: is_accounting이 봉투/서버에 분류로 저장되지 않음. /runs·세션 run_count·WorkTable·successStats가 계량 Run을 제외하지 않음. KPI의 LLM 요청수는 usage totals.records이며 실제 생성 호출 수가 아님.
+- 실제 읽기: Windows 상태의 gemini 세션2·WSL4, 모델별 기준선 없음, 계량 허용 claude만. 운영 Antigravity 사용량·계량 Run 모두0건(조회 시점). 실제 원본/상태는 변경하지 않음.
+- 검사 도구 한계: 최초 임시 폴더 정리에서 Windows DB 잠금(WinError32)이 발생해 자동 삭제하지 않는 새 임시 경로로 재검증했다. 설치 TypeScript 라이브러리 경로가 없어 Node 내장 타입 제거로 전환했으며 실서비스 빌드/설치는 하지 않았다.
+
+새 근거: [결과 JSON](C:/TeamProject_2/agentcenter/data/test-runs/agy-preflight-1209.json), [임시 검사 로그](C:/TeamProject_2/agentcenter/data/test-runs/agy-preflight-1209.log). 상세 표·권고는 [20번 후속](20_로컬수집기_demo_기능구현.md)에 있다. 이 확인은 구현 검사의 통과를 취소하는 것이 아니라, 서비스 반영 전에 확인한 제품 집계·기준선 수명 결함을 추가한 것이다.
+
+## 1209-AGY-USAGE 후속 수정 검증 — 계량/업무 분리·지속 원장 (2026-12-09)
+
+**범위:** 사용자 일괄 승인에 따른 수집·사용량 저장·요청수 라벨·자동 검사·동일 문서/위키 기록. 서비스·실제 env·수집 상태·운영 DB·배포·재시작·커밋은 미반영. Windows Python3.12.10, khj/f34c191 + 다른 담당 변경이 공존하는 공유 작업 트리다.
+
+| 검사 | 직접 확인한 결과 |
+|---|---|
+| 최신 관련9파일 | **365 passed, 3 skipped / 28.65초**. Gemini·LocalAgent·Claude·Codex·SourceRegistry·Devin 단위, 어댑터 계약, 관측 통합, 계층 검사. agy-v2-final.log/xml |
+| 사용량 정렬 보완 | **49 passed, 1 skipped / 26.51초**. observability_fixes + 관측 통합. 같은 저장 시각/역방향 UUID에도 receive_cursor 순으로 비용/사용량이 조회됨 |
+| 웹 전체 | **335 passed, 21파일**, tsc --noEmit 통과. 사용량 수집 건수 라벨 한·영 검사 포함 |
+| 격리 웹 빌드 | npm run build -- --outDir ../data/test-runs/agy-v2-web-dist 통과. 운영 web/dist를 덮지 않음 |
+| 실제 원본 준비 | 앱·CLI 원본으로 Windows 모델별 기준선25개·WSL2개 메모리 준비. 실제 혼합 모델 + 모의 증가분 [11,6,2]을 가짜 전송기로 확인. 새 모델 요청·실제 HTTP·원본 상태 쓰기0 |
+| 정적 검사 | 이번 수집·서버·검사15파일 Ruff 및 대상 git diff --check 통과. 다른 담당 문서의 공백 오류 등은 별도 이력으로 구분 |
+
+관련/전체/정렬 검사는 겹치므로 수를 합산하지 않는다. 최신 관련 검사 뒤 사용량 조회의 동률 정렬만 보완했고, 해당49개와 최종 전체 검사에 포함했다. 별도의 Postgres 실기 검사는 하지 않았다.
+
+### 신규 핵심 검증
+
+- 기준선만 적용해도 사용자 업무 Run3·completed1·failed1·성공률50%·세션3·각 세션 run_count1 보존. 시작 사용량0, 다음 Gemini 증가분만 사용량1행/총17로 저장. 계량용 completed/별도 Run ID 없음.
+- 앱·CLI 가상 원본→스캐너→엔진→실제 임시 DB/API에서 Gemini180·Claude47을 한 세션 Run의 사용량 모델 스냅샷으로 분리. 업무의 마지막 모델은 Claude이며 과거 Gemini 집계는 유지됨. 수용 배치 재전송/재시작 후 중복0.
+- 기존 스키마의 nullable response_model 컬럼 추가·기존 행 ID/토큰 보존·마이그레이션11 멱등 확인. 기존 NULL 모델 행의 종전 폴백 유지, 임의 백필 없음.
+- 31일 종료 관측 정리 뒤 지속 모델별 원장 보존·재시작/재활성화에서 과거 사용량0. 비활성 원본 전체 읽기, 실패 시 준비 중단, 준비 재호출로 전환 뒤 새 모델 사용량을 제외하지 않음.
+- 시작 캡처와 첫 수집 사이 Gemini 증가분, 이후 최초 Claude 사용, 원본 누적 역행 뒤 재증가, 네트워크 실패·ACK 소실/재시작/원본 증가, 모델별 부분 ACK·고정 봉투 재전송, 디스크 선저장 실패 시 HTTP 차단, 비정상 ACK 보존.
+- 손상된 JSON/원장 형식을 빈 기준선으로 초기화하지 않고 오류로 중단. 기존 Devin의 corrupt state 기대도 이 동작으로 변경. 지연된 사용량 봉투가 title/doing/project/requested_model을 복원하지 않게 제외.
+- 계량 허용 안 된 소스는 계속 억제. 실제 원본 준비 함수는 계량 설정을 바꾸지 않고 메모리만 갱신한다.
+
+### 전체 실행과 발견한 실패
+
+첫 전체 unit+integration+contract+architecture는 **1585 passed, 4 failed, 6 skipped /258.69초**였다(agy-v2-full.log/xml). 실패는 다음과 같았다.
+
+1. test_usage_cost_rejects_non_numeric: 비용 검증 자체가 아니라 같은 created_at에 저장된2행을 UUID로 정렬해 마지막 비용 행이 뒤집혔다. 실패 DB에서 동일시각·receive_cursor2가1보다 먼저 나옴을 직접 확인. 사용량 조회에 이벤트 수신 순번 보조 정렬을 추가하고 회귀 검사 및49개 검사를 통과했다.
+2. test_conflict_check_stale_snapshot_limitation: 새 snapshot의 최신순 판단에서 stale_snapshot이 빠짐. 이번 수정 파일이 아닌 충돌 검사 경로이며 원인 상세는 후속 조사다.
+3. test_session_title_persisted_updated_and_returned_by_api: 다른 담당이 추가한 tests/integration/test_session_title.py에서 TestClient lifespan 미진입으로 app.state.store가 없음. 파일을 임의 수정하지 않았다.
+4. test_asset_detail_versions_newest_first: 자산 버전 최신순 기대 불일치. 앞선 작업에서도 수정 전 공통 엔진에서 통과/실패 혼재했던 별도 정렬 경로다. 이번에 수정하지 않았다.
+
+정렬 보완 뒤 최종 전체 실행은 agy-v2-full-final.log/xml에 남겼으며 아래 최종 판정을 따른다. 다른 담당 파일이 검사 중 추가·수정되는 공유 트리이므로 릴리스 코드 동결/최종 배포 검증을 뜻하지 않는다.
+
+### 서비스 경계와 재검증 조건
+
+운영 데모 DB를 읽기 전용으로 조회해 **usage_records.response_model 없음·마이그레이션11 기록0**을 확인했다. 실제 schema/collector 반영을 하지 않았다는 확인이다. 서버 스키마11/사용량 저장을 먼저 반영해야 새 수집기가 보내는 모델 스냅샷이 영속 저장된다. 원본 상태 백업과 대상 수집기 정지/상태 락, 별도 기준선 복사본 대조 뒤 승인된 운영 적용이 필요하다.
+
+실제 운영 원본→DB/API/브라우저·장기 실제 동작·PostgreSQL 실기·실제 CLI Claude 표본·미상 모델 사후 재귀속은 미검증이다. 실제 호출 수는 복원하지 않고 사용량 수집 건수로 표시했다. 실제 원본에 대한 기준선 읽기는 앱2.38.0/Windows CLI1.5.23/WSL CLI1.5.26 범위다. 최초 실측 보조 명령의 import 경로가 빠진 것은 sys.path/작업 경로를 지정한 뒤 수정했다. 서비스 호출은 발생하지 않았다.
+
+재실행은 프로젝트에서 TEMP/TMP를 data/test-runs로 지정하고 .venv/Scripts/python.exe -B -X utf8 -m pytest -p no:cacheprovider --basetemp <새경로> -q tests/unit tests/integration tests/contract tests/architecture. 성공 판정은 종료 코드·실패 목록·JUnit을 함께 확인한다. [실제 표본 요약](C:/TeamProject_2/agentcenter/data/test-runs/agy-v2-live-summary.json), [20번 구현](20_로컬수집기_demo_기능구현.md), [22번 상태](22_demo_TODO_list.md).
+
+### 후속 수정 최종 판정 (2026-12-09)
+
+- **최종 전체:1591 passed,3 failed,6 skipped /260.55초.** agy-v2-full-final.log/xml. 신규 ACK4개와 사용량 동률 정렬 회귀를 포함한1600개 수집 결과다. 전체 통과 아님.
+- 남은 실패: tests/unit/test_asset_version.py::test_latest_asset_versions_picks_newest, tests/contract/test_asset_apis_contract.py::test_asset_detail_versions_newest_first(자산 최신순2건), tests/integration/test_session_title.py::test_session_title_persisted_updated_and_returned_by_api(TestClient 초기화/lifespan1건). 이 파일/해당 제품 경로를 이번 작업에서 수정하지 않았다.
+- 첫 전체에서 실패한 사용량 비용 행 순서는 수정 후 관련49개와 최종 전체에서 통과했다. 충돌 검사 stale_snapshot은 최종에서 통과했으나 별도 원인을 해결했다고 선언하지 않는다. 다른 실행의 결과를 합산하지 않는다.
+- **이 요청의 구현·검증 수행은 완료, 서비스는 미반영.** 최신 관련365 passed/3 skipped, 웹335 passed, 타입 검사·격리 빌드·Ruff·대상코드 diff검사 통과. 운영 DB 신규 모델 컬럼/마이그레이션11 미적용을 읽기 전용 확인했다.
+- 실제 반영 전: 공유 코드 동결·남은 회귀 실패 인계/정리 → 서버 스키마11/모델 저장 먼저 → 상태 백업/쓰기 락·기준선 복사본 검증 → 별도 승인된 실제 적용/화면 대조. 사용자 요청 없이 커밋·서비스 반영은 하지 않았다.
+
+## 1209 잔여 실패 3건 — 재현·수정·검증
+
+### 자산 최신순 2건
+
+기존 검사는 연속 저장 시각이 다르면 통과해 간헐적으로 실패했다. 시각을 고정하고 새 UUID를 이전 UUID보다 작게 강제하자 단위 검사(동률/5초 역행)2개와 API 계약1개가 수정 전 모두 실패했다. 재현 로그: [fix3-repro.log](C:/TeamProject_2/agentcenter/data/test-runs/fix3-repro.log). 잠금 아래 자산별 단조 증가 생성 시각을 부여한 후 모두 통과했다. 기존 버전 행은 수정하지 않는다. 목록 커서 다음 페이지·동시 두 Store/4스레드8버전·연결 재개도 확인했다.
+
+### 세션 제목 검사 초기화
+
+TestClient를 context 밖에서 사용해 app.state.store가 없던 실패를 재현했다. context를 적용한 뒤에는 공통 사용자 쿠키 때문에 수집 POST가 사용자 권한으로 해석돼403이 났다. POST의 커넥터 인증과 GET의 사용자 인증을 분리하자 payload 밖 client_name으로 인해 unresolved인 계약 오류가 드러났다. 실제 계약대로 payload.client_name을 전달하고 무효 프로젝트 주장을 제거했다. 최초 제목·이름 변경 모두 accepted와 API 반환을 확인했다. 제품 인증·초기화 코드는 완화하지 않았다.
+
+### 관련 검사와 실행 환경
+
+- Windows/Python3.12, 현재 공유 저장소 C:/TeamProject_2/agentcenter. 관련 검사5파일 **31 passed/10.42초**. Ruff4파일·대상코드 diff 검사 통과.
+- 명령: `.venv/Scripts/python.exe -m pytest tests/unit/test_asset_version.py tests/contract/test_asset_apis_contract.py tests/integration/test_session_title.py tests/integration/test_asset_import.py tests/unit/test_asset_search.py -q --tb=short --basetemp=data/test-runs/fix3-related3-tmp -p no:cacheprovider --junitxml=data/test-runs/fix3-related.xml`.
+- 기본 Windows 임시 경로 접근이 거부돼 저장소의 별도 basetemp를 지정했다. 기존 증거 경로를 삭제하지 않고 새 경로로 실행했다. 증거: [관련 로그](C:/TeamProject_2/agentcenter/data/test-runs/fix3-related.log), [관련 JUnit](C:/TeamProject_2/agentcenter/data/test-runs/fix3-related.xml).
+- 전체 명령: `.venv/Scripts/python.exe -m pytest -q --tb=short --basetemp=data/test-runs/fix3-full-tmp -p no:cacheprovider --junitxml=data/test-runs/fix3-full.xml`. 최신 결과는 아래 최종 판정에 기록한다.
+- 서버/수집 서비스 배포·재시작·운영 DB/상태/설정 변경은 하지 않았다. 실제 운영 화면·장기 운영·실제 CLI Claude·PostgreSQL 실기와 과거 동률 버전 생성 순서 복원은 검증 범위 밖이다.
+
+### 첫 전체 결과와 추가 보완
+
+- 첫 전체 fix3-full.log/xml: **1610 passed/6 failed/6 skipped,246.12초**. 요청한 자산2·세션 제목1은 모두 통과했다. 공유 트리에 추가된 검사도 포함하므로 이전1600개와 총수가 다르다.
+- 나머지 실패: 기본 cp949로 한글 소스를 읽은 계층 검사1건(UTF-8 단독 실행 통과), 스냅샷 최신순/오래된 스냅샷 판정2건(동률 received_at에서 UUID 역순), 사용량 요약 비용 함수 호출3건(TypeError: unexpected keyword argument inp).
+- 스냅샷 생성 시 조직/머신별 직렬화·시각 보정, 비용 함수는 TokenUsage 객체와 모델을 전달하도록 수정했다. 합성 가격표로 캐시를 입력에서 빼고 캐시 요금에 한 번만 반영하는 계산도 확인했다. 다른 담당의 제공자/모델 집계 변경은 보존했다.
+- 중간 확장 검사에서 테스트용 고정 ID를 설치 항목도 소비해 StopIteration이 났다. ID 네 개(스냅샷2/설치항목2)를 준비한 뒤 재검사했다. 제품 버그로 기록하지 않는다.
+- 수정 뒤 추가3파일 **54 passed/1 skipped,14.23초**: tests/unit/test_inventory.py, tests/integration/test_conflict_merge.py, tests/integration/test_observability.py. [로그](C:/TeamProject_2/agentcenter/data/test-runs/fix3-extra-final.log), [JUnit](C:/TeamProject_2/agentcenter/data/test-runs/fix3-extra-final.xml). 원래 관련31개와 일부 겹치므로 합산하지 않는다.
+- 최종 전체는 TEMP/TMP=data/test-runs, Python `-B -X utf8`, `--basetemp=data/test-runs/fix3-full-final-tmp`로 실행했다. 근거는 fix3-full-final.log/xml이며 결과는 아래 최종 판정을 따른다. Ruff9파일·대상코드 diff 검사 통과.
+
+
+## 2026-12-09 CV-14 · T16 · T19 후속 · 비용 표시 보완 검증 기록
+
+- **CV-14 테스트 추가:**
+  - `tests/unit/test_codex_collector.py`: `test_scan_codex_filters_system_preamble_and_falls_back_to_catalog_title` 추가.
+  - `tests/integration/test_session_title.py` (신규): `agent_sessions.title` 저장·갱신, `GET /api/v1/sessions` 반환, 마이그레이션 v10 검증 추가.
+  - `web/src/features/sessions/model.test.ts`: `session.title` 우선 및 오염 문구 폴백 검증 추가.
+- **T19 후속 단위 테스트:**
+  - `tests/unit/test_source_registry.py`: `test_infer_model_provider` 추가 (`20 passed`).
+- **최종 실행 결과 (2026-12-09):**
+  - `ruff check` (수정/신규 Python 파일 전체): **All checks passed!**
+  - `web`: `tsc --noEmit` 오류 0, `vitest run` **21개 파일 335 passed**, `vite build` 통과.
+  - 전체 `pytest` 일괄 실행은 `1208-T15` 마감 통합 검증 단계에서 수행 예정.
+
+### 운영 상태 읽기 전용 재확인 — 이전 미적용 기록 보정
+
+2026-12-09 이번 후속 작업 중 운영 데모 DB를 sqlite mode=ro로 재조회하니 response_model 컬럼과 마이그레이션11이 이미 존재했다. 기록 시각은 **2026-12-09 10:14:30 KST**다. 앞선 미적용/컬럼 없음 확인은 당시 이력이며 현재 상태를 뜻하지 않는다. 이 작업에서는 운영 DB를 Store로 열거나 마이그레이션/서비스 재시작/설정·실제 상태 변경 명령을 실행하지 않았다. 변경 주체와 경위는 미확인이다. Windows uvicorn 프로세스의 --reload 옵션은 관찰되지 않았다.
+
+따라서 현재 보류 이유를 단순히 컬럼 미적용이라고 설명하면 안 된다. **실행 중인 서버·수집기의 실제 반영 범위와 상태 백업/모델별 기준선 적용 여부를 먼저 대조해야 한다.** 컬럼 존재만으로 올바른 기준선 전환이나 전체 기능 반영을 증명하지 않는다. 사용자 서비스 보류 지시는 유지하며 자동으로 추가 적용하지 않는다. [읽기 전용 확인 근거](C:/TeamProject_2/agentcenter/data/test-runs/fix3-operational-observation.json).
+
+### 잔여 실패 수정 최종 판정 (2026-12-09)
+
+- **최종 전체 Python: 1616 passed,0 failed,6 skipped /217.25초.** 총1622개, UTF-8·시험 전용 TEMP/TMP/basetemp 환경. [최종 로그](C:/TeamProject_2/agentcenter/data/test-runs/fix3-full-final.log), [JUnit](C:/TeamProject_2/agentcenter/data/test-runs/fix3-full-final.xml).
+- 요청한 자산 최신순2건·세션 제목 초기화1건과 전체 재검사에서 추가 발견한 스냅샷 최신순/오래된 스냅샷2건·비용 호출3건을 수정해 전체에서 통과했다. 계층 소스 읽기는 UTF-8 실행에서 통과했다. 이전 실패 결과와 중간 검사 로그는 이력으로 남긴다.
+- 관련31 passed와 추가54 passed/1 skipped는 서로 및 전체와 일부 겹쳐 합산하지 않는다. Ruff9파일·대상코드 diff 검사 통과. 웹은 이번 요청에서 수정/재빌드하지 않았다. 커밋하지 않았다.
+- 이 작업에서 서비스 배포·재시작·운영 설정/실제 수집 상태 수정·운영 DB 마이그레이션 명령은 수행하지 않았다. 다만 운영 DB에는10:14:30 KST의 마이그레이션11 기록이 현재 존재하며 변경 경위는 미확인이다. 이전의 컬럼 없음 기록을 현재 상태로 해석하지 않는다.
+- 서비스 추가 적용 보류: 실행 서버/수집기 코드의 반영 범위·상태 백업·모델별 시작 기준선 전환 여부를 먼저 대조한다. 기준선/전환을 잘못 적용하면 과거 사용량 재집계 또는 증가분 누락이 생길 수 있다. 전체 검사 통과는 운영 전환 완료를 뜻하지 않는다. 사용자 보류 지시는 유지한다.
+- 미검증: PostgreSQL 실서버 잠금/동시성, 실제 운영 원본~API~화면 연결, 실제 CLI Claude 표본, 장기 운전, 과거 동률 자산/스냅샷의 실제 생성 순서 복원. 기존 이해/헷갈리는 점과 기록은 보존했다.
+
+## 1209 통합 대기 중 조사·전환 계획 — 1~7단계
+
+확인일: 2026-12-09 KST. **상태: 기존 코드/검사 읽기와 운영 로그·DB 읽기 전용 조사 완료, 통합본/운영 검증 실행 전.** 아래는 통과 조건이며 새 검사 통과 결과가 아니다. 이전1616 passed/6 skipped는 당시 실행 이력으로 보존한다.
+
+### 1. 조사 근거
+
+- [기동 로그](C:/TeamProject_2/agentcenter/logs/local-demo/agentcenter_api_local_20261209T101427843.err.log:2): 10:14:30.011 컬럼 추가, 이후 서버 기동. DB 마이그레이션11 시각과 일치해 서버 기동 시 자동 갱신 경로 확인. 재기동 요청 주체는 미확인이다.
+- 직전 서버 로그에서09:47:17.065~10:14:11.239 컬럼 누락 오류108건. 재시도/후속 저장 대조 전이므로 사용량108건 손실이라고 해석하지 않는다.
+- 조사와 기록 작업은 서비스/설정/실제 상태 변경 없이 수행했다. 운영 DB를 Store로 열지 않고 sqlite mode=ro로 조회했다. 이번 기록에서는 운영 API 호출/검사를 실행하지 않았다.
+
+### 4. 모델별 기준선 검증표
+
+| 시나리오 | 통과 조건 |
+|---|---|
+| 기존 기록으로 처음 시작 | 과거 사용량 추가 집계0건 |
+| 준비 후 첫 수집 전 사용 | 그 사이 증가분만 원래 모델에 집계 |
+| Gemini/Claude 전환·새 모델 등장 | 과거 모델 덮어쓰기 없이 모델별 증가분 보존 |
+| Windows/WSL·앱/CLI·세션 경계 | 다른 출처의 같은 이름/ID가 기준선을 공유하지 않음 |
+| 비활성/장기 종료 세션 재사용 | 이전 기준선 보존, 과거분 재전송 없음 |
+| 응답 유실·부분 수용·재시작 | 같은 전송 봉투 재시도, 수용된 자료는 중복 없음 |
+| 원본 읽기 실패·상태 손상 | 실패를0으로 처리하거나 부분 기준선을 확정하지 않음 |
+| 통합 상태 이전·준비 재호출 | 기존 원장/전송 대기/식별 범위 보존, 새 증가분을 제외하지 않음 |
+| 토큰 수집만 발생 | 계량용 완료 업무 추가 없이 업무 집계 유지 |
+
+기존 검사의 출발점: [기준선 장기 보존/전환 사이 활동](C:/TeamProject_2/agentcenter/tests/unit/test_gemini_collector.py), [전체 출처 준비](C:/TeamProject_2/agentcenter/tests/unit/test_local_agent_collector.py), [모델별 API 귀속/업무 수 불변](C:/TeamProject_2/agentcenter/tests/integration/test_observability.py). 통합 후의 파일 위치와 같은 동작 유지 여부를 다시 확인해야 한다.
+
+### 5. 원본 → 서버 → 화면 검증 순서
+
+1. 머신·앱/CLI·세션·모델·시각 및 시작 전 원본 누적값/서버값을 기록한다.
+2. 대상에서 실제 새 사용량이 발생한 후 원본 증가분을 모델별로 계산한다. 원본 읽기와 새 모델 요청 실행은 구분하며 이 단계에서 모델을 호출하지 않았다.
+3. 대상 전송 기록/저장 행을 식별해 입력·출력·캐시·모델이 증가분과 일치하는지 대조한다. 조직 전체 API 값에는 다른 작업도 섞일 수 있어 단순 전체 차이만으로 판정하지 않는다.
+4. 같은 조직/기간의 API와 화면을 대조한다. 일별 구분은 서버 시간대 기준이며 축약 표시 대신 정확한 값을 확인한다. 조회 시간 경계 밖으로 빠진 행도 고려한다.
+5. 메인 모델 패널은 수집 건수 비중, 사용량 화면의 토큰 지표는 토큰 비중으로 각각 판정한다. 수집 건수를 실제 모델 호출 수로 해석하지 않는다.
+6. 추가 사용 없는 재수집/재시작에서는 토큰/수집 건수가 늘지 않는지 확인한다. 마지막으로 실제 업무 이벤트와 실행/완료/실패/성공률을 대조한다.
+
+설명용 예시: 기준선 이후 입력11·출력6·캐시2 증가면 총17이다. 캐시는 입력의 일부여서 다시 더하지 않는다. 이 예시는 실제 운영 증가분을 측정한 결과가 아니다.
+
+### 6. 업무 집계 검증 기준
+
+현재 메인 성공률은 완료/(완료+실패)다. 진행·취소·결과 미보고는 분모에서 제외한다. 보고 결과가 없거나 목록이 일부만 로드되면 비율을 계산하지 않는다. [계산식](C:/TeamProject_2/agentcenter/web/src/api/metrics.ts:65). 이 식을 다른 화면의 실패율/종료 수에 일괄 적용하지 않는다.
+
+| 변화 | 기대 결과 |
+|---|---|
+| 사용량만 새로 수집 | 실행/완료/실패/세션별 실행 수·성공률 불변 |
+| 같은 사용량 재전송 | 사용량 행 수와 토큰도 불변 |
+| 실제 업무 시작/완료/실패 | 해당 업무 이벤트에 따른 수치 변화 허용 |
+| 세션만 종료 | 자동 완료로 간주하지 않음 |
+| 기간/머신/필터·페이지 범위 변화 | 동일 조건/전체 업무 ID 목록을 확보한 뒤 비교 |
+
+설명용 예시: 완료1·실패1·진행1이면 실행3·성공률50%. 토큰만 추가되면 유지한다. 실제 진행 업무가 완료되면 완료2·실패1로 약66.7%가 정상이다. 기존 통합 검사의 가상 시나리오와 실제 운영 검증을 구분한다.
+
+### 2·3·7. 적용/복구/우선순위와 미검증
+
+반영/백업·복구 순서는 [20번](20_로컬수집기_demo_기능구현.md), 우선순위는 [22번](22_demo_TODO_list.md)에 추가했다. 통합본 검사·실제 상태 이전/기준선 전환·108오류 재전송 대조·복구 연습·원본~화면 실기·실제 CLI Claude·장시간/장애·PG 실기는 미검증이다. 새 검사 실행과 서비스 반영은 이번 문서 승인 범위에 포함하지 않는다.

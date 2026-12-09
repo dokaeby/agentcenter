@@ -257,6 +257,32 @@ def adapter_class(spec: ToolSpec) -> type:
     return cls
 
 
+_MODEL_PROVIDER_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("claude", "anthropic"),
+    ("anthropic/", "anthropic"),
+    ("gpt-", "openai"),
+    ("o1", "openai"),
+    ("o3", "openai"),
+    ("o4", "openai"),
+    ("codex", "openai"),
+    ("openai/", "openai"),
+    ("gemini", "google"),
+    ("google/", "google"),
+    ("devin", "cognition"),
+)
+
+
+def infer_model_provider(model: str | None) -> str | None:
+    """모델명 접두사로 실제 모델 제공자(anthropic/openai/google/cognition)를 판별한다."""
+    raw = (model or "").strip().lower()
+    if not raw:
+        return None
+    for prefix, provider in _MODEL_PROVIDER_PREFIXES:
+        if raw.startswith(prefix):
+            return provider
+    return None
+
+
 def collector_class(spec: ToolSpec) -> type[CollectorEngine]:
     """도구 하나를 스캔해 events/batch로 보내는 수집기 클래스를 만든다."""
     cached = _collector_cache.get(spec.name)

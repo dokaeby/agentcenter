@@ -4,6 +4,7 @@ export interface SessionView {
   id: string;
   agent_id: string | null;
   external_session_id: string | null;
+  title?: string | null;
   project_id: string | null;
   client_name: string | null;
   display_name: string | null;

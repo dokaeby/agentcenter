@@ -26,6 +26,28 @@ def _store(tmp_path) -> Store:
     return Store(tmp_path / "t.db")
 
 
+def test_usage_equal_timestamp_preserves_receive_order(tmp_path):
+    store = _store(tmp_path)
+    try:
+        for cursor, uid in ((1, "z-first"), (2, "a-second")):
+            event = store.insert_event(
+                organization_id="o1", connector_id="c1", event_id=f"u{cursor}",
+                type="usage_reported", occurred_at="2026-12-09T00:00:00Z",
+                received_at="2026-12-09T00:00:00Z", payload="{}", payload_hash="h",
+                receive_cursor=cursor,
+            )
+            store.insert_usage_record(organization_id="o1", run_id="run",
+                                      event_id=event["id"], input_tokens=cursor)
+            with store.tx() as con:
+                con.execute("UPDATE usage_records SET id=?,created_at=? WHERE event_id=?",
+                            (uid, "2026-12-09T00:00:00Z", event["id"]))
+        assert [r["id"] for r in store.list_usage_for_run("o1", "run")] == [
+            "z-first", "a-second",
+        ]
+    finally:
+        store.close()
+
+
 def _item(**over: Any) -> dict[str, Any]:
     ev: dict[str, Any] = {
         "id": "e1",

@@ -13,10 +13,32 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 
+from ....services.usage_hud.models import TokenUsage
+from ....services.usage_hud.pricing import load_price_table
 from ...deps import require_org
 from ...pagination import (
     query_param as _q,
 )
+
+_MODEL_PROVIDER_LABELS: dict[str, str] = {
+    "anthropic": "Anthropic",
+    "openai": "OpenAI",
+    "google": "Google",
+    "cognition": "Cognition",
+}
+
+
+def _infer_model_provider(model_key: str, fallback_family: str) -> str:
+    raw = model_key.strip().lower()
+    if raw.startswith(("claude", "anthropic/")):
+        return "anthropic"
+    if raw.startswith(("gpt-", "o1", "o3", "o4", "codex", "openai/")):
+        return "openai"
+    if raw.startswith(("gemini", "google/")):
+        return "google"
+    if raw.startswith("devin"):
+        return "cognition"
+    return fallback_family.strip().lower() or ""
 
 
 def _token_total(
@@ -113,6 +135,7 @@ def register(app: FastAPI, ctx: Any) -> None:
 
         daily: dict[str, dict[str, Any]] = {}
         prov_groups: dict[str, dict[str, Any]] = {}
+        model_prov_groups: dict[str, dict[str, Any]] = {}
         model_groups: dict[str, dict[str, Any]] = {}
         day_prov: dict[tuple[str, str], int] = {}
         totals: dict[str, Any] = {"records": 0, **{k: None for k in token_keys}}
@@ -123,6 +146,7 @@ def register(app: FastAPI, ctx: Any) -> None:
         missing_model = 0
         missing_provider = 0
         missing_cost = 0
+        price_table = load_price_table(store)
         last_collected_at: str | None = None
         for r in rows:
             created = str(r.get("created_at") or "")
@@ -151,7 +175,17 @@ def register(app: FastAPI, ctx: Any) -> None:
                 },
             )
             mg = model_groups.setdefault(mkey, {**_bucket(), "key": mkey})
-            for b in (d, pg, mg):
+            mp_key = _infer_model_provider(mkey, str(r.get("provider_family") or ""))
+            mpg = model_prov_groups.setdefault(
+                mp_key,
+                {
+                    **_bucket(),
+                    "key": mp_key,
+                    "label": _MODEL_PROVIDER_LABELS.get(mp_key, mp_key or "미확인"),
+                    "family": mp_key,
+                },
+            )
+            for b in (d, pg, mg, mpg):
                 _acc(b, r)
             totals["records"] += 1
             for key in token_keys:
@@ -169,12 +203,28 @@ def register(app: FastAPI, ctx: Any) -> None:
                 day_prov[(day, pkey)] = day_prov.get((day, pkey), 0) + sum(measured)
 
             cost = _cost(r.get("estimated_cost"))
+            cur = str(r.get("currency") or "")
+            if cost is None and price_table is not None and mkey:
+                inp_v = int(r.get("input_tokens") or 0)
+                cached_v = int(r.get("cached_tokens") or 0)
+                out_v = int(r.get("output_tokens") or 0)
+                est = price_table.cost(
+                    TokenUsage(
+                        input=max(0, inp_v - cached_v),
+                        output=out_v,
+                        cache_read=cached_v,
+                    ),
+                    mkey,
+                )
+                if est is not None:
+                    cost = Decimal(str(est))
+                    cur = "USD"
             if cost is not None:
-                cur = str(r.get("currency") or "")
                 for costs in (
                     d["cost_by_currency"],
                     pg["cost_by_currency"],
                     mg["cost_by_currency"],
+                    mpg["cost_by_currency"],
                     cost_by_currency,
                 ):
                     _add_cost(costs, cur, cost)
@@ -204,6 +254,10 @@ def register(app: FastAPI, ctx: Any) -> None:
 
         by_provider = sorted(
             (_group_out(g) for g in prov_groups.values()),
+            key=lambda x: (x["total_tokens"] is None, -(x["total_tokens"] or 0)),
+        )
+        by_model_provider = sorted(
+            (_group_out(g) for g in model_prov_groups.values()),
             key=lambda x: (x["total_tokens"] is None, -(x["total_tokens"] or 0)),
         )
         by_model = sorted(
@@ -276,6 +330,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             },
             "daily": [_day_out(d) for d in daily.values()],
             "by_provider": by_provider,
+            "by_model_provider": by_model_provider,
             "by_model": by_model,
             "providers_daily": [providers_daily[x] for x in sorted(providers_daily)],
             "trend": trend,

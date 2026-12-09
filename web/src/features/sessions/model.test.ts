@@ -77,14 +77,17 @@ describe("agentLabel", () => {
     expect(agentLabel(session({ client_name: "claude-conflict" }))).toContain("conflict");
     expect(agentLabel(session({ client_name: "claude-unknown" }))).toContain("unknown");
   });
-  it("prefers display_name over client_name", () => {
-    const s = session({ display_name: "Worker A", client_name: "claude-code" });
+  it("prefers display_name over client_name for non-cli clients", () => {
+    const s = session({ display_name: "Worker A", client_name: "claude-desktop" });
     expect(agentLabel(s)).toBe("Worker A");
   });
 
-  it("falls back to client_name when display_name is null or empty", () => {
-    expect(agentLabel(session({ display_name: null, client_name: "claude-code" }))).toBe("claude-code");
-    expect(agentLabel(session({ display_name: "", client_name: "claude-code" }))).toBe("claude-code");
+  it("maps cli clients to explicit *-cli labels and falls back to client_name", () => {
+    expect(agentLabel(session({ display_name: "Claude Code", client_name: "claude-code" }))).toBe("claude-cli");
+    expect(agentLabel(session({ display_name: "Codex", client_name: "codex" }))).toBe("codex-cli");
+    expect(agentLabel(session({ display_name: "Antigravity", client_name: "antigravity" }))).toBe("antigravity-cli");
+    expect(agentLabel(session({ display_name: null, client_name: "claude-desktop" }))).toBe("claude-desktop");
+    expect(agentLabel(session({ display_name: "", client_name: "claude-desktop" }))).toBe("claude-desktop");
   });
 
   it("returns dash when both names are null or empty", () => {
@@ -205,5 +208,30 @@ describe("sessionTitleParts & summarizeSessions & latestModelBySession", () => {
         titleMap.get("s-agy"),
       ),
     ).toEqual({ title: "Connector 코드 검증 및 기획 검토", shortId: "6fb6f62b · agentcenter" });
+
+    // API session.title이 있으면 이벤트 매칭보다 우선하고, 오염된 session.title은 폴백한다
+    expect(
+      sessionTitleParts(
+        session({
+          id: "s-api",
+          external_session_id: "api-12345678",
+          project_id: "agentcenter",
+          title: "API 정식 세션 제목",
+        }),
+        "이벤트 폴백 제목",
+      ),
+    ).toEqual({ title: "API 정식 세션 제목", shortId: "api-1234 · agentcenter" });
+
+    expect(
+      sessionTitleParts(
+        session({
+          id: "s-polluted",
+          external_session_id: "pol-12345678",
+          project_id: "agentcenter",
+          title: "# AGENTS.md instructions <INSTRUCTIONS>",
+        }),
+        "이벤트 폴백 제목",
+      ),
+    ).toEqual({ title: "이벤트 폴백 제목", shortId: "pol-1234 · agentcenter" });
   });
 });

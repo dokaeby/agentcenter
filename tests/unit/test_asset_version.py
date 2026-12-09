@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -137,11 +139,57 @@ def test_search_assets_filters_and_cursor(store: Store) -> None:
     assert {r["id"] for r in page2}.isdisjoint({r["id"] for r in page1})
 
 
-def test_latest_asset_versions_picks_newest(store: Store) -> None:
+@pytest.mark.parametrize("clock_offset", [0, -5])
+def test_latest_asset_versions_picks_newest(store: Store, monkeypatch, clock_offset) -> None:
+    from agentcenter.store.catalog_domain import assets
+
     a1 = _asset(store, name="a1")
     a2 = _asset(store, name="a2")
+    clock = datetime(2026, 12, 9, tzinfo=UTC)
+    monkeypatch.setattr(assets, "_now", lambda: clock)
+    ids = iter(["f" * 32, "0" * 32])
+    monkeypatch.setattr(assets, "_new_id", lambda: next(ids))
     store.create_asset_version(asset_id=str(a1["id"]), source_ref="r", content_hash="h1")
+    clock += timedelta(seconds=clock_offset)
     v2 = store.create_asset_version(asset_id=str(a1["id"]), source_ref="r", content_hash="h2")
     latest = store.latest_asset_versions([str(a1["id"]), str(a2["id"])])
     assert latest[str(a1["id"])]["id"] == v2["id"]
     assert str(a2["id"]) not in latest
+    versions = store.list_asset_versions(str(a1["id"]), limit=1)
+    next_page = store.list_asset_versions(
+        str(a1["id"]), cursor=(versions[0]["created_at"], versions[0]["id"])
+    )
+    assert [v["id"] for v in next_page] == [v2["id"]]
+
+
+def test_asset_version_order_survives_concurrent_store_writers(tmp_path, monkeypatch) -> None:
+    from agentcenter.store.catalog_domain import assets
+
+    path = tmp_path / "concurrent-assets.db"
+    first, second = Store(path), Store(path)
+    try:
+        asset = _asset(first)
+        monkeypatch.setattr(assets, "_now", lambda: datetime(2026, 12, 9, tzinfo=UTC))
+
+        def create(i):
+            writer = first if i % 2 else second
+            return writer.create_asset_version(
+                asset_id=asset["id"], source_ref="r", content_hash=f"h{i}"
+            )
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            created = list(pool.map(create, range(8)))
+        assert len({v["created_at"] for v in created}) == 8
+    finally:
+        first.close()
+        second.close()
+
+    reopened = Store(path)
+    try:
+        versions = reopened.list_asset_versions(asset["id"])
+        assert len(versions) == 8
+        latest = reopened.latest_asset_versions([asset["id"]])
+        assert latest[asset["id"]]["id"] == versions[-1]["id"]
+        assert {v["id"] for v in versions} == {v["id"] for v in created}
+    finally:
+        reopened.close()

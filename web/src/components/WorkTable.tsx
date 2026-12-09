@@ -14,7 +14,7 @@ const columnKeys = [
   "work.col.elapsed",
 ] as const;
 
-const filterKeys = ["all", "running", "start", "end"] as const;
+const filterKeys = ["active", "all", "running", "start", "end"] as const;
 const filterLabels: Record<string, string> = labelMap(filterKeys, "work.filter");
 
 export interface WorkRow {
@@ -59,7 +59,7 @@ export function toWorkRow(run: Run, machine?: string): WorkRow {
   return {
     id: run.id,
     shortId: run.id.length > 8 ? run.id.slice(0, 7) : run.id,
-    label: run.external_run_id || run.session_external_id || run.id,
+    label: (run as { title?: string | null }).title?.trim() || run.external_run_id || run.session_external_id || run.id,
     agent,
     model,
     rawStatus: run.status,
@@ -73,15 +73,19 @@ export function toWorkRow(run: Run, machine?: string): WorkRow {
 
 export default function WorkTable({ rows, hasMore }: { rows: WorkRow[]; hasMore: boolean }) {
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<(typeof filterKeys)[number]>("all");
-  const visible = rows.filter((row) => (filter === "all" || filter === row.status) &&
+  const [filter, setFilter] = useState<(typeof filterKeys)[number]>("active");
+  const matchesFilter = (row: WorkRow) =>
+    filter === "all" ||
+    (filter === "active" ? row.status === "running" || row.status === "start" : filter === row.status);
+  const visible = rows.filter((row) => matchesFilter(row) &&
     [row.id, row.label, row.agent, row.model, row.statusLabel].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
   const count = (status: WorkRow["status"]) => rows.filter((row) => row.status === status).length;
   const columns = columnKeys.map((key) => t(key));
   const totalText = `${rows.length}${hasMore ? "+" : ""}`;
+  const activeCount = count("running") + count("start");
   const statusFilterLabels = filterKeys.map((key) => ({
     key,
-    label: `${filterLabels[key]} ${key === "all" ? totalText : count(key)}`,
+    label: `${filterLabels[key]} ${key === "all" ? totalText : key === "active" ? activeCount : count(key)}`,
   }));
 
   return (

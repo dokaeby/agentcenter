@@ -16,8 +16,8 @@ steps.step_payload는 protobuf blob) + ``../conversation_summaries.db``
 - 응답 모델 — conversations/*.db의 gen_metadata(생성 호출당 1행)에서 모델 id를
   읽어 response_model로 싣는다(없으면 비워 둔다). 요청 모델은 별도 필드를
   확인하지 못해 보내지 않는다.
-- usage_reported — antigravity-cli 대화 db에는 누적 토큰 필드를
-  확인하지 못했으므로 현재 emit하지 않는다(스키마 안정화 후 추가).
+- usage_reported — 앱·CLI gen_metadata의 생성별 토큰을 모델별로 합산한다.
+  통합 수집기는 gemini 소스의 계량을 명시적으로 허용한 경우에만 전송한다.
 - run_step — steps.step_type=132(도구 실행) 행의 metadata protobuf에서
   call_id/도구명을 읽어 완료(3)/실패(7) 단계를 emit한다. 결과 본문은
   암호문이라 result_summary는 비운다(에러는 error_details에서 읽는다).
@@ -46,6 +46,7 @@ AGENTCENTER_GEMINI_CONNECTOR_ENV(env 파일 경로).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -57,6 +58,7 @@ from pathlib import Path
 
 from connector.collector_common import (
     SessionSnapshot,
+    TurnSnapshot,
     _alive,
     _base_status,
     _clip,
@@ -295,6 +297,150 @@ _GEN_METADATA_ROWS = 3
 _GEN_MODEL_ID_FIELD = 19
 _GEN_MODEL_LABEL_FIELD = 21
 
+# Read whole sessions or report no usage; silently truncating a cumulative
+# counter would lose tokens or attribute its residual to the latest model.
+_USAGE_MAX_ROWS = 10000
+_USAGE_MAX_BYTES = 64 * 1024 * 1024
+_USAGE_MAX_ROW_BYTES = 8 * 1024 * 1024
+_USAGE_MAX_MODELS = 64
+_TOKEN_MAX = (1 << 63) - 1
+
+
+def _usage_fields(blob: bytes, *, singular: set[int] | None = None) -> dict[int, bytes | int]:
+    """Strict wire reader for accounting. Never accept a truncated prefix."""
+    result: dict[int, bytes | int] = {}
+    i = 0
+    while i < len(blob):
+        tag, i = _pb_varint(blob, i)
+        if tag is None or not 0 < tag >> 3 < (1 << 29):
+            raise ValueError("invalid usage tag")
+        number, wire = tag >> 3, tag & 7
+        if wire == 0:
+            value, i = _pb_varint(blob, i)
+            if value is None:
+                raise ValueError("invalid usage integer")
+        elif wire == 2:
+            size, i = _pb_varint(blob, i)
+            if size is None or i + size > len(blob):
+                raise ValueError("truncated usage message")
+            value = blob[i:i + size]
+            i += size
+        elif wire in (1, 5):
+            size = 8 if wire == 1 else 4
+            if i + size > len(blob):
+                raise ValueError("truncated fixed field")
+            i += size
+            continue
+        else:
+            raise ValueError("unsupported usage wire type")
+        if number in result and (singular is None or number in singular):
+            # Repeated unrelated fields occur in ChatModel; only fields used
+            # for accounting are inspected separately below.
+            if result[number] != value:
+                raise ValueError("ambiguous usage field")
+        result[number] = value
+    return result
+
+
+def _gemini_usage(
+    con: sqlite3.Connection, tables: set[str], session_id: str, *, strict: bool = False,
+) -> list[TurnSnapshot]:
+    """Read limits and counters from the same SQLite snapshot, including WAL."""
+    owned = not con.in_transaction
+    try:
+        if owned:
+            con.execute("BEGIN")
+        return _read_gemini_usage(con, tables, session_id, strict=strict)
+    except sqlite3.Error:
+        if strict:
+            raise
+        logger.warning("Antigravity usage unavailable: database read failed")
+        return []
+    finally:
+        if owned and con.in_transaction:
+            con.rollback()  # End the read transaction; never checkpoint the source.
+
+
+def _read_gemini_usage(
+    con: sqlite3.Connection, tables: set[str], session_id: str, *, strict: bool = False,
+) -> list[TurnSnapshot]:
+    """gen_metadata #1.#4 ModelUsageStats -> cumulative usage-only model counters.
+
+    Installed 1.5.23/2.38.0 descriptors: #2 uncached input, #3 output including
+    thinking (#9 + #10), #4 cache write, #5 cache read, #11 response ID.
+    Omitted scalar counters in a recognized proto3 usage message mean zero;
+    an absent/empty usage message is unknown and contributes nothing.
+    """
+    if "gen_metadata" not in tables:
+        if strict:
+            raise ValueError("missing generation schema in baseline source")
+        return []
+    try:
+        count, size, largest = con.execute(
+            "SELECT COUNT(*), COALESCE(SUM(length(data)),0),"
+            " COALESCE(MAX(length(data)),0) FROM gen_metadata"
+        ).fetchone()
+        if count > _USAGE_MAX_ROWS or size > _USAGE_MAX_BYTES or largest > _USAGE_MAX_ROW_BYTES:
+            raise ValueError("usage scan limit exceeded")
+        seen: dict[str, tuple[str, int, int, int]] = {}
+        for idx, blob in con.execute("SELECT idx,data FROM gen_metadata ORDER BY idx"):
+            if not isinstance(blob, bytes):
+                raise ValueError("nonbinary generation")
+            # Ignore repeated unrelated metadata, validate singular accounting
+            # fields and the complete envelope before trusting any counter.
+            root = _usage_fields(blob, singular={1})
+            chat = root.get(1)
+            if not isinstance(chat, bytes):
+                continue
+            fields = _usage_fields(chat, singular={4, 19, 21})
+            raw = fields.get(4)
+            if raw is None or raw == b"":
+                continue
+            if not isinstance(raw, bytes):
+                raise ValueError("invalid usage message")
+            usage = _usage_fields(raw)
+            numbers = {}
+            for n in (2, 3, 4, 5, 9, 10):
+                value = usage.get(n, 0)
+                if not isinstance(value, int) or not 0 <= value <= _TOKEN_MAX:
+                    raise ValueError("invalid token counter")
+                numbers[n] = value
+            if not any(n in usage for n in (2, 3, 4, 5, 9, 10)):
+                continue
+            if numbers[3] != numbers[9] + numbers[10]:
+                raise ValueError("output token identity mismatch")
+            model = (_pb_text(fields.get(19), _MODEL_ID_RE)
+                     or _pb_text(fields.get(21), _MODEL_LABEL_RE) or "unknown")
+            response = usage.get(11)
+            if response is not None and (not isinstance(response, bytes) or len(response) > 1024):
+                raise ValueError("invalid response ID")
+            identity = "response:" + response.hex() if response else f"row:{idx}"
+            values = (model, numbers[2] + numbers[4] + numbers[5], numbers[3], numbers[5])
+            if identity in seen and seen[identity] != values:
+                raise ValueError("conflicting generation counters")
+            seen[identity] = values
+        grouped: dict[str, list[int]] = {}
+        for model, ti, to, tc in seen.values():
+            bucket = grouped.setdefault(model, [0, 0, 0])
+            for i, value in enumerate((ti, to, tc)):
+                bucket[i] += value
+                if bucket[i] > _TOKEN_MAX:
+                    raise ValueError("token total overflow")
+        if len(grouped) > _USAGE_MAX_MODELS:
+            raise ValueError("too many accounting models")
+        return [TurnSnapshot(
+            turn_id=f"antigravity-usage:{session_id}:{hashlib.sha256(model.encode()).hexdigest()[:16]}",
+            status="completed", doing="Antigravity model token accounting", model=model,
+            is_accounting=True,
+            tokens_in=values[0], tokens_out=values[1], tokens_cached=values[2],
+        ) for model, values in sorted(grouped.items()) if any(values)]
+    except (sqlite3.Error, ValueError, TypeError, OverflowError):
+        if strict:
+            raise ValueError("cannot seed an incomplete Antigravity usage baseline") from None
+        # Don't expose blobs, model responses or credentials in diagnostics.
+        logger.warning("Antigravity usage unavailable: invalid or oversized accounting data")
+        return []
+
 
 def _pb_text(value: object, pattern: re.Pattern[str]) -> str:
     if not isinstance(value, (bytes, bytearray)) or not value:
@@ -355,22 +501,26 @@ def desktop_conversations_dir(cli_root: Path) -> Path | None:
 
 
 def scan_gemini_all(
-    root: Path, now: float, *, max_sessions: int = 50
+    root: Path, now: float, *, max_sessions: int = 50, include_inactive: bool = False,
 ) -> list[SessionSnapshot]:
     """CLI 폴더와 데스크톱 앱 폴더를 함께 스캔한다(없는 폴더는 건너뜀).
 
     ``root``가 기본 CLI 폴더가 아니면(테스트·사용자 지정 경로) 그 폴더만 읽는다."""
-    states = scan_gemini(root, now, max_sessions=max_sessions)
+    states = scan_gemini(root, now, max_sessions=max_sessions, include_inactive=include_inactive)
     desktop = desktop_conversations_dir(root)
     if desktop is not None and desktop.is_dir():
-        states.extend(scan_gemini(desktop, now, max_sessions=max_sessions))
+        states.extend(scan_gemini(
+            desktop, now, max_sessions=max_sessions, include_inactive=include_inactive,
+        ))
         if max_sessions > 0 and len(states) > max_sessions:
             states.sort(key=lambda s: s.event_at or "", reverse=True)
             states = states[:max_sessions]
     return states
 
 
-def scan_gemini(root: Path, now: float, *, max_sessions: int = 50) -> list[SessionSnapshot]:
+def scan_gemini(
+    root: Path, now: float, *, max_sessions: int = 50, include_inactive: bool = False,
+) -> list[SessionSnapshot]:
     """root = ~/.gemini/antigravity-cli/conversations(또는 데스크톱 앱 폴더).
 
     주의: steps 테이블은 protobuf blob 기반이라 스키마가 불안정하다.
@@ -388,13 +538,14 @@ def scan_gemini(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessi
             continue
         # WAL 모드 — 본체가 오래돼도 -wal이 최신이면 활성 세션이다.
         mtime = _gemini_db_mtime(path)
-        if not _alive(mtime, now):
+        if not include_inactive and not _alive(mtime, now):
             continue
         mtimes[path.stem] = mtime
         doing = "gemini session"
         model = ""
         steps: list[dict] = []
         steps_unmatched = 0
+        usage_turns: list[TurnSnapshot] = []
         try:
             con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
             try:
@@ -406,7 +557,8 @@ def scan_gemini(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessi
                 }
                 # 모델은 steps 파싱 실패와 무관하게 읽는다(스키마 불안정 대비).
                 model = _gemini_model(con, tables)
-                if "steps" in tables:
+                usage_turns = _gemini_usage(con, tables, path.stem, strict=include_inactive)
+                if "steps" in tables and not include_inactive:
                     row = con.execute(
                         "SELECT step_payload FROM steps ORDER BY idx DESC LIMIT 1"
                     ).fetchone()
@@ -416,6 +568,8 @@ def scan_gemini(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessi
             finally:
                 con.close()
         except sqlite3.Error as e:
+            if include_inactive:
+                raise ValueError("cannot read complete Antigravity baseline") from e
             logger.debug("gemini db read failed %s: %s", path, e)
 
         meta = summaries.get(path.stem) or {}
@@ -427,6 +581,11 @@ def scan_gemini(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessi
                 status=_base_status(mtime, now),
                 doing=doing,
                 model=model,
+                turns=usage_turns,
+                tokens_in=sum(t.tokens_in or 0 for t in usage_turns) if usage_turns else None,
+                tokens_out=sum(t.tokens_out or 0 for t in usage_turns) if usage_turns else None,
+                tokens_cached=(sum(t.tokens_cached or 0 for t in usage_turns)
+                               if usage_turns else None),
                 event_at=_iso(mtime),
                 path=str(path),
                 steps=steps,
