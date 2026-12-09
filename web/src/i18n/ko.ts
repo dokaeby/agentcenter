@@ -1057,6 +1057,12 @@ export const ko: Record<string, string> = {
   "skills.upload.submit": "업로드",
   "skills.op.pending": "작업 대기 중 — 수집기가 적용합니다",
   "skills.op.forbidden": "이 작업을 수행할 권한이 없습니다 (operator 이상 필요)",
+  "skills.limits.title": "검증 범위·미검증 한계",
+  "skills.limits.async": "변경 op는 비동기 큐입니다 — 요청 접수 ≠ 완료. 수집기가 적용해야 실제 반영됩니다.",
+  "skills.limits.scan": "보안 검사는 정적 검사이며 실행 안전성을 보장하지 않습니다.",
+  "skills.limits.korean": "한국어 설명·사용법은 출력 계약 미확정으로 미제공 상태입니다.",
+  "skills.limits.recovery": "삭제 후 복구 지원은 확인되지 않았습니다.",
+  "skills.limits.disabled": "비활성화는 .disabled 폴더 이동 방식이며 Codex 실제 적용 효과는 미검증입니다.",
 
   // ── Skill Radar ────────────────────────────────────────
   "radar.desc": "AI 스킬 · 플러그인 트렌딩 — GitHub Search · 일일 Top · LLM 요약",

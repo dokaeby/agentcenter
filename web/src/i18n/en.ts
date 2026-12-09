@@ -1055,6 +1055,12 @@ export const en: Record<string, string> = {
   "skills.upload.submit": "Upload",
   "skills.op.pending": "Op pending — collector is applying it",
   "skills.op.forbidden": "You do not have permission for this op (operator role required)",
+  "skills.limits.title": "Verification scope & unverified limits",
+  "skills.limits.async": "Change ops are an async queue — queued ≠ done. The collector must apply them to take effect.",
+  "skills.limits.scan": "Security checks are static scans and do not guarantee runtime safety.",
+  "skills.limits.korean": "Korean description/usage is unprovided — output contract undecided.",
+  "skills.limits.recovery": "Recovery after deletion is unverified.",
+  "skills.limits.disabled": "Disabling uses the .disabled folder move; actual Codex effect is unverified.",
 
   // ── skill radar ────────────────────────────────────────
   "radar.desc": "AI skill · plugin trending — GitHub Search · daily Top · LLM summaries",

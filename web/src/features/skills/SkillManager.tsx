@@ -334,6 +334,17 @@ export default function SkillManager() {
         </div>
       </section>
 
+      <details className="panel">
+        <summary>{t("skills.limits.title")}</summary>
+        <ul>
+          <li>{t("skills.limits.async")}</li>
+          <li>{t("skills.limits.scan")}</li>
+          <li>{t("skills.limits.korean")}</li>
+          <li>{t("skills.limits.recovery")}</li>
+          <li>{t("skills.limits.disabled")}</li>
+        </ul>
+      </details>
+
       {dialog === "install" && (
         <InstallDialog sources={sources} onClose={() => setDialog(null)} onOp={runOp} onDone={bump} />
       )}
