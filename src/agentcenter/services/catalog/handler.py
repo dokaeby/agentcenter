@@ -42,6 +42,12 @@ def handle_job(store: Store, settings: Any, job: dict[str, Any]) -> None:
         organization_id=organization_id,
         source_url=str(payload.get("source_url") or ""),
         ref=str(payload.get("ref") or ""),
+        **{
+            k: payload[k]
+            for k in ("skill_path", "radar_repo", "expected_package_sha256")
+            if k in payload
+        },
+        requested_by=str(payload.get("requested_by") or ""),
     )
     job_id = str(job.get("id") or "")
     store.set_job_resource_id(job_id, result["asset_version_id"])

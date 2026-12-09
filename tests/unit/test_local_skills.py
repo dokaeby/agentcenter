@@ -220,6 +220,60 @@ def _create_op(store: Store, oid: str, mid: str, op: str = "set_enabled", **payl
     return store.create_skill_op(oid, machine_id=mid, op=op, payload=body, created_by="test")
 
 
+def test_completion_waits_for_inventory_and_running_is_pending(api_env) -> None:
+    store, app = api_env
+    oid, mid, _cid, cred, token, _vw = _seed(store)
+    op = _create_op(store, oid, mid, enabled=False)
+    op_id = op["id"]
+    with TestClient(app) as c:
+        detail_url = f"/api/v1/skills/op/{op_id}"
+        queued = c.get(detail_url, headers=_cookie(token)).json()["op"]
+        assert queued["completed"] is False and queued["completion_state"] == "queued"
+        claim = c.post(f"/api/v1/connectors/self/skill-ops/{op_id}/claim",
+                       json={}, headers=_bearer(cred)).json()
+        assert store.count_pending_skill_ops(oid, machine_id=mid) == 1
+        result = c.post(f"/api/v1/connectors/self/skill-ops/{op_id}/result",
+                        json={"status": "done", "claim_token": claim["claim_token"],
+                              "result": {"inventory_sync": {"state": "pending"}}},
+                        headers=_bearer(cred))
+        assert result.status_code == 200
+        done = c.get(detail_url, headers=_cookie(token)).json()["op"]
+        assert done["status"] == "done" and done["completed"] is False
+        assert done["completion_state"] == "awaiting_inventory"
+        assert store.count_pending_skill_ops(oid, machine_id=mid) == 0
+        assert _sync(c, cred, _sync_body(
+            _source("claude", [_skill("alpha", enabled=False)])
+        )).status_code == 200
+        observed = c.get(detail_url, headers=_cookie(token)).json()["op"]
+        assert observed["completed"] is True and observed["inventory_state"] == "synced"
+        assert store.list_skills(oid)[0]["enabled"] == 0
+
+
+def test_backup_restore_validation_and_permissions(api_env) -> None:
+    _store, app = api_env
+    _oid, mid, _cid, _cred, token, viewer = _seed(_store)
+    with TestClient(app) as c:
+        for op, payload in (
+            ("backup", {"source_id": "claude", "name": "alpha"}),
+            ("list_backups", {"source_id": "claude"}),
+            ("restore", {"source_id": "claude", "backup_id": "a" * 32, "confirmed": True}),
+        ):
+            body = {"op": op, "machine_id": mid, "payload": payload}
+            assert c.post("/api/v1/skills/ops", json=body,
+                          headers=_cookie(viewer)).status_code == 403
+            r = c.post("/api/v1/skills/ops", json=body, headers=_cookie(token))
+            assert r.status_code == 201, r.text
+            assert r.json()["op"]["completed"] is False
+        for payload in (
+            {"source_id": "claude", "backup_id": "../outside", "confirmed": True},
+            {"source_id": "claude", "backup_id": "a" * 32, "confirmed": "true"},
+            {"source_id": "claude", "backup_id": "a" * 32},
+        ):
+            r = c.post("/api/v1/skills/ops", json={"op": "restore", "machine_id": mid,
+                                                  "payload": payload}, headers=_cookie(token))
+            assert r.status_code == 422
+
+
 def test_ops_pending_claim_result_cas(api_env) -> None:
     store, app = api_env
     oid, mid, cid, cred, _op, _vw = _seed(store)
@@ -553,6 +607,27 @@ def test_skills_org_isolation(api_env) -> None:
 # ---------------------------------------------------------------------------
 # T016 — op 생성·조회 엔드포인트
 # ---------------------------------------------------------------------------
+
+
+def test_unreviewed_installs_cannot_queue_or_claim(api_env) -> None:
+    store, app = api_env
+    oid, mid, _cid, cred, token, _viewer = _seed(store)
+    with TestClient(app) as c:
+        for op, payload in (
+            ("install_git", {"source_id": "agents", "url": "https://github.com/owner/repo"}),
+            ("upload", {"source_id": "agents", "name": "demo",
+                        "files": [{"path": "SKILL.md", "content": "demo"}]}),
+        ):
+            r = c.post("/api/v1/skills/ops",
+                       json={"op": op, "machine_id": mid, "payload": payload},
+                       headers=_cookie(token))
+            assert r.status_code == 403, r.text
+            row = store.create_skill_op(oid, machine_id=mid, op=op, payload=payload,
+                                        created_by="test")
+            r = c.post(f"/api/v1/connectors/self/skill-ops/{row['id']}/claim",
+                       json={}, headers=_bearer(cred))
+            assert r.status_code == 403, r.text
+            assert store.get_skill_op(row["id"])["status"] == "queued"
 
 
 def test_create_skill_op_and_get(api_env) -> None:

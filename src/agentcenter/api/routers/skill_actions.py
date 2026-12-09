@@ -46,6 +46,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from ...services.skill_registration import registration_status
 from ..deps import principal_id, require_org
 from ..idempotency import IdempotencyGuard
 from ..pagination import parse_limit as _parse_limit
@@ -298,6 +299,12 @@ def register(app: FastAPI, ctx: Any) -> None:
                 )
             commit_sha = commit_sha_raw.strip().lower()
         params = {"commit_sha": commit_sha} if commit_sha else {}
+        if action == "install":
+            guard.release()
+            return ctx.err(
+                403, "skill_registration_blocked", "Skill service approval is required", request,
+                details=registration_status(),
+            )
         dup = store.find_active_skill_action(machine_id, full_name, action)
         if dup is not None:
             guard.release()
@@ -457,6 +464,14 @@ def register(app: FastAPI, ctx: Any) -> None:
         assert conn is not None
         org_id = str(conn["organization_id"])
         connector_id = str(conn["id"])
+        row = store.get_skill_action(action_id)
+        if (row is not None and str(row.get("organization_id") or "") == org_id
+                and str(row.get("connector_id") or "") == connector_id
+                and row.get("action") == "install"):
+            return ctx.err(
+                403, "skill_registration_blocked", "Skill service approval is required", request,
+                details=registration_status(),
+            )
         claimed = store.claim_skill_action(
             action_id, organization_id=org_id, connector_id=connector_id
         )

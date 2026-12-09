@@ -74,7 +74,7 @@ def _make_world(store: Store, settings: Settings, *, action: str = "install") ->
     )
     source = store.create_source(organization_id=org_id, source_url="https://example.com")
     asset = store.create_asset(
-        organization_id=org_id, source_id=str(source["id"]), name="tool", asset_type="skill"
+        organization_id=org_id, source_id=str(source["id"]), name="tool", asset_type="plugin"
     )
     version = store.create_asset_version(
         asset_id=str(asset["id"]), source_ref="v1", content_hash="ch-1"

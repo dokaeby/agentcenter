@@ -6,6 +6,7 @@ asset_versions는 INSERT 전용 불변 행(UPDATE 메서드 없음)."""
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 from typing import Any
 
@@ -14,6 +15,248 @@ from ._common import _LIKE_SQL, _json_list, _json_obj, _like_escape, _new_id
 
 
 class CatalogAssetsStoreMixin:
+    def append_skill_evidence(
+        self,
+        organization_id: str,
+        *,
+        asset_version_id: str,
+        kind: str,
+        decision: str,
+        package_sha256: str,
+        archive_sha256: str,
+        source_ref: str,
+        policy_version: str,
+        note: str,
+        created_by: str,
+        scan_report_id: str = "",
+        link_id: str = "",
+        metadata: dict | None = None,
+        expires_at: str = "",
+    ) -> dict:
+        record_id = _new_id()
+        with self.tx(immediate=True) as c:
+            c.execute(
+                "UPDATE assets SET updated_at=updated_at WHERE id="
+                "(SELECT asset_id FROM asset_versions WHERE id=?)",
+                (asset_version_id,),
+            )
+            previous = c.execute(
+                "SELECT created_at FROM skill_review_evidence WHERE organization_id=?"
+                " AND asset_version_id=? AND kind=? ORDER BY created_at DESC,id DESC LIMIT 1",
+                (organization_id, asset_version_id, kind),
+            ).fetchone()
+            now = _now()
+            if previous and (last := _dt(previous["created_at"])) and now <= last:
+                now = last + timedelta(microseconds=1)
+            c.execute(
+                "INSERT INTO skill_review_evidence(id,organization_id,asset_version_id,"
+                "kind,decision,"
+                "package_sha256,archive_sha256,source_ref,policy_version,scan_report_id,link_id,"
+                "metadata_json,note,expires_at,created_by,created_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    record_id,
+                    organization_id,
+                    asset_version_id,
+                    kind,
+                    decision,
+                    package_sha256,
+                    archive_sha256,
+                    source_ref,
+                    policy_version,
+                    scan_report_id,
+                    link_id,
+                    json.dumps(metadata or {}, sort_keys=True),
+                    note,
+                    expires_at,
+                    created_by,
+                    _iso(now),
+                ),
+            )
+        return dict(
+            self._conn.execute(
+                "SELECT * FROM skill_review_evidence WHERE id=?", (record_id,)
+            ).fetchone()
+        )
+
+    def list_skill_evidence(
+        self, organization_id: str, asset_version_id: str, *, kind: str = "", limit: int = 50
+    ) -> list[dict]:
+        sql = "SELECT * FROM skill_review_evidence WHERE organization_id=? AND asset_version_id=?"
+        params: list[Any] = [organization_id, asset_version_id]
+        if kind:
+            sql += " AND kind=?"
+            params.append(kind)
+        sql += " ORDER BY created_at DESC,id DESC LIMIT ?"
+        params.append(min(max(limit, 1), 100))
+        return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
+
+    def list_skill_approval_versions(self, organization_id: str, *, limit: int = 100) -> list[str]:
+        """Version ids whose latest approval record is 'approved' (candidates only).
+
+        Eligibility is re-derived by registration_status; this is a bounded pre-filter."""
+        rows = self._conn.execute(
+            "SELECT e.asset_version_id AS vid FROM skill_review_evidence e"
+            " WHERE e.organization_id=? AND e.kind='approval' AND e.decision='approved'"
+            " AND NOT EXISTS (SELECT 1 FROM skill_review_evidence n"
+            "  WHERE n.organization_id=e.organization_id"
+            "  AND n.asset_version_id=e.asset_version_id AND n.kind='approval'"
+            "  AND (n.created_at>e.created_at OR (n.created_at=e.created_at AND n.id>e.id)))"
+            " ORDER BY e.created_at DESC,e.id DESC LIMIT ?",
+            (organization_id, min(max(limit, 1), 200)),
+        ).fetchall()
+        return [str(r["vid"]) for r in rows]
+
+    def get_skill_content(self, organization_id: str, package_sha256: str) -> dict | None:
+        row = self._conn.execute(
+            "SELECT * FROM skill_contents WHERE organization_id=? AND package_sha256=?",
+            (organization_id, package_sha256),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def attach_skill_content(
+        self, organization_id: str, asset_version_id: str, *, package: dict, artifact_ref_id: str
+    ) -> dict:
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO skill_contents(id,organization_id,package_sha256,policy,"
+                "artifact_ref_id,"
+                "manifest_json,created_at) VALUES(?,?,?,?,?,?,?)"
+                " ON CONFLICT(organization_id,package_sha256) DO NOTHING",
+                (
+                    _new_id(),
+                    organization_id,
+                    package["package_sha256"],
+                    package["policy"],
+                    artifact_ref_id,
+                    json.dumps(package, sort_keys=True),
+                    _iso(_now()),
+                ),
+            )
+            content = self.get_skill_content(organization_id, package["package_sha256"])
+            if (
+                not content
+                or json.loads(content["manifest_json"]) != package
+                or content["artifact_ref_id"] != artifact_ref_id
+            ):
+                raise ValueError("canonical content conflict")
+            c.execute(
+                "INSERT INTO skill_content_versions(organization_id,asset_version_id,"
+                "content_id,created_at)"
+                " VALUES(?,?,?,?) ON CONFLICT(organization_id,asset_version_id) DO NOTHING",
+                (organization_id, asset_version_id, content["id"], _iso(_now())),
+            )
+            current = c.execute(
+                "SELECT content_id FROM skill_content_versions WHERE organization_id=?"
+                " AND asset_version_id=?",
+                (organization_id, asset_version_id),
+            ).fetchone()
+            if current["content_id"] != content["id"]:
+                raise ValueError("version content conflict")
+        return content
+
+    def skill_content_for_version(self, organization_id: str, asset_version_id: str) -> dict | None:
+        row = self._conn.execute(
+            "SELECT c.* FROM skill_contents c JOIN skill_content_versions v"
+            " ON c.id=v.content_id AND c.organization_id=v.organization_id"
+            " WHERE v.organization_id=? AND v.asset_version_id=?",
+            (organization_id, asset_version_id),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def list_skill_content_origins(self, organization_id: str, content_id: str) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT v.id,v.asset_id,v.source_ref,v.content_hash FROM skill_content_versions cv"
+            " JOIN asset_versions v ON v.id=cv.asset_version_id JOIN assets a ON a.id=v.asset_id"
+            " WHERE cv.organization_id=? AND a.organization_id=? AND cv.content_id=?"
+            " ORDER BY v.created_at,v.id LIMIT 101",
+            (organization_id, organization_id, content_id),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def create_skill_review_link(
+        self,
+        organization_id: str,
+        *,
+        asset_version_id: str,
+        radar_repo: str,
+        skill_path: str,
+        commit_sha: str,
+        package_sha256: str,
+        radar_cache_sha256: str,
+        created_by: str,
+    ) -> dict[str, Any]:
+        key = (
+            organization_id,
+            asset_version_id,
+            radar_repo,
+            skill_path,
+            commit_sha,
+            package_sha256,
+        )
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO skill_review_links(id,organization_id,asset_version_id,radar_repo,"
+                "skill_path,commit_sha,package_sha256,radar_cache_sha256,created_by,created_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(organization_id,asset_version_id,"
+                "radar_repo,skill_path,commit_sha,package_sha256) DO NOTHING",
+                (_new_id(), *key, radar_cache_sha256, created_by, _iso(_now())),
+            )
+        row = self._conn.execute(
+            "SELECT * FROM skill_review_links WHERE organization_id=? AND asset_version_id=?"
+            " AND radar_repo=? AND skill_path=? AND commit_sha=? AND package_sha256=?",
+            key,
+        ).fetchone()
+        assert row is not None
+        return dict(row)
+
+    def list_skill_review_links(
+        self,
+        organization_id: str,
+        *,
+        asset_version_id: str = "",
+        radar_repo: str = "",
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM skill_review_links WHERE organization_id=?"
+        params: list[Any] = [organization_id]
+        if asset_version_id:
+            sql += " AND asset_version_id=?"
+            params.append(asset_version_id)
+        if radar_repo:
+            sql += " AND radar_repo=?"
+            params.append(radar_repo)
+        sql += " ORDER BY created_at DESC,id DESC LIMIT ?"
+        params.append(min(max(limit, 1), 101))
+        return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
+
+    def find_same_skill_package(
+        self, organization_id: str, package: dict[str, Any], *, exclude_version_id: str = ""
+    ) -> list[dict[str, Any]]:
+        """Exact content matches within one organization; preserve each origin/version."""
+        digest = str(package.get("package_sha256") or "")
+        if not organization_id or not digest:
+            return []
+        rows = self._conn.execute(
+            "SELECT v.id,v.asset_id,v.source_ref,v.manifest FROM asset_versions v"
+            " JOIN assets a ON a.id=v.asset_id"
+            " WHERE a.organization_id=? AND a.asset_type='skill' AND v.id!=?"
+            " AND v.manifest LIKE ? ORDER BY v.created_at,v.id",
+            (organization_id, exclude_version_id, f"%{digest}%"),
+        ).fetchall()
+        matches = []
+        for row in rows:
+            try:
+                manifest = json.loads(row["manifest"])
+            except (TypeError, ValueError):
+                continue
+            other = manifest.get("skill_package") if isinstance(manifest, dict) else None
+            if not isinstance(other, dict):
+                continue
+            if all(other.get(k) == package.get(k) for k in ("policy", "package_sha256", "files")):
+                matches.append({k: row[k] for k in ("id", "asset_id", "source_ref")})
+        return matches
+
     # ---- assets ----
 
     def create_asset(
@@ -101,6 +344,7 @@ class CatalogAssetsStoreMixin:
         source_id: str,
         name: str,
         provider: str = "",
+        upstream_id: str = "",
     ) -> dict[str, Any] | None:
         """import dedup — (org, source_id, name[, provider]) 정확 일치 자산 1건.
 
@@ -114,6 +358,9 @@ class CatalogAssetsStoreMixin:
         if provider:
             sql += " AND provider=?"
             params.append(provider)
+        if upstream_id:
+            sql += " AND upstream_id=?"
+            params.append(upstream_id)
         r = self._conn.execute(sql, params).fetchone()
         return dict(r) if r else None
 
@@ -271,10 +518,14 @@ class CatalogAssetsStoreMixin:
         ids = [str(a) for a in asset_ids if a]
         if not ids:
             return {}
-        marks = ",".join("?" for _ in ids)
+        marks = ",".join("(?)" for _ in ids)
         rows = self._conn.execute(
-            f"SELECT * FROM asset_versions WHERE asset_id IN ({marks})"  # noqa: S608 — marks는 '?' 플레이스홀더 반복
-            " ORDER BY created_at ASC, id ASC",
+            f"WITH requested(asset_id) AS (VALUES {marks})"  # noqa: S608 — fixed placeholders
+            " SELECT v.* FROM requested r JOIN asset_versions v"
+            " ON v.id=(SELECT newest.id FROM asset_versions newest"
+            " WHERE newest.asset_id=r.asset_id"
+            " ORDER BY newest.created_at DESC,newest.id DESC LIMIT 1)"
+            " ORDER BY v.created_at ASC,v.id ASC",
             ids,
         ).fetchall()
         latest: dict[str, dict[str, Any]] = {}

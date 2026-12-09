@@ -459,6 +459,23 @@ def apply_operation(
         except OperationError as e:
             raise DispatchError(e.reason, str(e)) from e
 
+    if op.get("action") == "install":
+        from .skill_registration import evaluate_version
+
+        version = store.get_asset_version(str(op.get("asset_version_id") or ""))
+        asset = store.get_asset(str((version or {}).get("asset_id") or ""))
+        if asset and str(asset.get("asset_type") or "").lower() == "skill":
+            # Re-derived at apply time: stale/expired/revoked approvals fail closed.
+            status = evaluate_version(store, organization_id, version or {})
+            if (
+                not status["service_catalog_eligible"]
+                or str(asset.get("organization_id") or "") != organization_id
+            ):
+                raise DispatchError(
+                    "skill_registration_blocked", "Skill service approval is required",
+                    details=status,
+                )
+
     # ---- 원자 커밋: 상태 CAS + 명령 원장 + outbox + 감사 ----
     # PG deadlock(40P01)·SQLite busy는 tx 롤백 후 409로 변환한다 —
     # 잠금 순서 충돌은 운영 오류가 아니라 재시도 가능한 경합이다.

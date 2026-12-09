@@ -23,6 +23,8 @@ op 종류:
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import re
@@ -30,13 +32,13 @@ import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable
-from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlparse
 
+from connector import skill_backup as recovery
 from connector.skill_actions import _TREE_MAX_BYTES, _check_tree_limits
-from connector.skill_inventory import parse_skill_dirs_env
+from connector.skill_inventory import SkillInventorySync, parse_skill_dirs_env
 
 logger = logging.getLogger("agentcenter.skill_ops")
 
@@ -149,6 +151,7 @@ class SkillOpsEngine:
         if root is None or not _valid_skill_name(name):
             return None
         for sub in (root, root / ".disabled"):
+            recovery.checked(root, sub / name)
             cand = _child_dir(sub, name)
             if cand is not None and cand.is_dir():
                 return cand
@@ -187,12 +190,16 @@ class SkillOpsEngine:
     def _op_set_enabled(self, p: dict[str, Any]) -> dict[str, Any]:
         root = self._dirs.get(str(p.get("source_id") or ""))
         name = str(p.get("name") or "")
-        enabled = bool(p.get("enabled"))
+        enabled = p.get("enabled")
+        if type(enabled) is not bool:
+            raise ValueError("enabled must be a boolean")
         if root is None:
             raise ValueError("unknown source_id")
         if not _valid_skill_name(name):
             raise ValueError("invalid skill name")
         disabled = root / ".disabled"
+        recovery.checked(root, root / name)
+        recovery.checked(root, disabled / name)
         if enabled:
             src = _child_dir(disabled, name)
             dst = _child_dir(root, name)
@@ -213,6 +220,7 @@ class SkillOpsEngine:
         skill = self._find_skill_dir(str(p.get("source_id") or ""), str(p.get("name") or ""))
         if skill is None:
             raise ValueError("skill not found")
+        recovery.checked(self._dirs[str(p["source_id"])], skill / str(p.get("path") or ""))
         target = self._resolve_in_skill(skill, str(p.get("path") or ""))
         if target is None or not target.is_file():
             raise ValueError("invalid path or not a file")
@@ -250,6 +258,7 @@ class SkillOpsEngine:
         skill = self._find_skill_dir(str(p.get("source_id") or ""), str(p.get("name") or ""))
         if skill is None:
             raise ValueError("skill not found")
+        recovery.checked(self._dirs[str(p["source_id"])], skill / str(p.get("path") or ""))
         target = self._resolve_in_skill(skill, str(p.get("path") or ""))
         if target is None:
             raise ValueError("invalid path")
@@ -273,7 +282,16 @@ class SkillOpsEngine:
             except OSError as e:
                 raise ValueError(f"backup failed: {type(e).__name__}") from e
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+        # Replace the directory entry, never modify a shared hardlink inode in place.
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+            staged = Path(stream.name)
+        recovery.checked(self._dirs[str(p["source_id"])], target)
+        if target.exists():
+            shutil.copymode(target, staged)
+        os.replace(staged, target)
         return {"written": str(p.get("path")), "backup": backup}
 
     def _op_install_git(self, p: dict[str, Any]) -> dict[str, Any]:
@@ -404,16 +422,161 @@ class SkillOpsEngine:
         root = self._dirs.get(str(p.get("source_id") or ""))
         if skill is None or root is None:
             raise ValueError("skill not found")
-        trash = root / ".trash"
-        trash.mkdir(parents=True, exist_ok=True)
-        ts = datetime.now(UTC).strftime("%Y%m%d%H%M%S")
-        dest = trash / f"{skill.name}-{ts}"
-        n = 2
-        while dest.exists():
-            dest = trash / f"{skill.name}-{ts}-{n}"
-            n += 1
-        skill.rename(dest)
-        return {"trashed": dest.name}
+        return recovery.save_backup(root, skill, remove=True)
+
+    def _op_backup(self, p: dict[str, Any]) -> dict[str, Any]:
+        skill = self._find_skill_dir(str(p.get("source_id") or ""), str(p.get("name") or ""))
+        if skill is None:
+            raise ValueError("skill not found")
+        return recovery.save_backup(self._dirs[str(p["source_id"])], skill, remove=False)
+
+    def _op_restore(self, p: dict[str, Any]) -> dict[str, Any]:
+        root = self._dirs.get(str(p.get("source_id") or ""))
+        if root is None:
+            raise ValueError("unknown source_id")
+        return recovery.restore_backup(
+            root, str(p.get("backup_id") or ""), confirmed=p.get("confirmed") is True
+        )
+
+    def _op_list_backups(self, p: dict[str, Any]) -> dict[str, Any]:
+        root = self._dirs.get(str(p.get("source_id") or ""))
+        if root is None:
+            raise ValueError("unknown source_id")
+        folder = recovery.checked(root, root / ".backups")
+        items = []
+        if folder.is_dir():
+            for record in sorted(folder.iterdir())[:201]:
+                if not re.fullmatch(r"[0-9a-f]{32}", record.name):
+                    continue
+                try:
+                    data, _content = recovery.load_backup(root, record.name)
+                    items.append(
+                        {
+                            k: data[k]
+                            for k in (
+                                "backup_id",
+                                "name",
+                                "created_at",
+                                "original_enabled",
+                            )
+                        }
+                        | {
+                            "state": "ready",
+                            "restore_available": not (
+                                recovery.checked(root, root / data["name"]).exists()
+                                or recovery.checked(
+                                    root, root / ".disabled" / data["name"]
+                                ).exists()
+                            ),
+                        }
+                    )
+                except (OSError, ValueError):
+                    items.append(
+                        {"backup_id": record.name, "state": "invalid", "restore_available": False}
+                    )
+        return {"backups": items[:200], "truncated": len(items) > 200}
+
+    def _op_recovery_status(self, p: dict[str, Any]) -> dict[str, Any]:
+        root = self._dirs.get(str(p.get("source_id") or ""))
+        if root is None:
+            raise ValueError("unknown source_id")
+        operation_id = str(p.get("operation_id") or "")
+        backup_id = str(p.get("backup_id") or "")
+        if not operation_id and not backup_id:
+            raise ValueError("operation_id or backup_id required")
+        result: dict[str, Any] = {
+            "receipt_state": "not_requested",
+            "backup_state": "not_requested",
+            "restore_available": False,
+            "manual_review_required": False,
+            "automatic_actions": [],
+            "service_catalog_eligible": False,
+        }
+        if operation_id:
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", operation_id):
+                raise ValueError("invalid operation_id")
+            receipt = recovery.checked(
+                root,
+                root
+                / ".skill-op-receipts"
+                / (hashlib.sha256(operation_id.encode()).hexdigest() + ".json"),
+            )
+            result["operation_id"] = operation_id
+            if not receipt.exists():
+                result["receipt_state"] = "missing"
+                result["manual_review_required"] = True
+            else:
+                try:
+                    data = recovery.read_json(root, receipt)
+                    if not re.fullmatch(
+                        r"[0-9a-f]{64}", str(data.get("fingerprint") or "")
+                    ) or data.get("operation_id") not in (None, operation_id):
+                        raise ValueError("invalid receipt identity")
+                    cached = data.get("result")
+                    result["receipt_sha256"] = recovery.metadata_sha256(data)
+                    subject = data.get("subject") or {}
+                    if not isinstance(subject, dict):
+                        raise ValueError("invalid receipt subject")
+                    name = p.get("name") or subject.get("name")
+                    if name:
+                        if subject.get("name") and subject["name"] != name:
+                            raise ValueError("receipt subject mismatch")
+                        result["observation"] = recovery.observed_skill_state(root, name)
+                    if data.get("state") == "done" and isinstance(cached, dict):
+                        result["receipt_state"] = "completed"
+                        found_id = cached.get("backup_id")
+                        if backup_id and found_id and backup_id != found_id:
+                            raise ValueError("receipt and backup mismatch")
+                        backup_id = backup_id or str(found_id or "")
+                    else:
+                        result["receipt_state"] = "outcome_unknown"
+                        result["manual_review_required"] = True
+                        resolution = recovery.receipt_reconciliation(root, operation_id, data)
+                        if resolution is not None:
+                            result.update(
+                                receipt_state="manually_reconciled",
+                                manual_review_required=False,
+                                reconciliation=resolution,
+                                original_operation_outcome="unknown",
+                            )
+                except (OSError, ValueError):
+                    result["receipt_state"] = "invalid"
+                    result["manual_review_required"] = True
+                    return result
+        if backup_id:
+            result["backup_id"] = backup_id
+            try:
+                data, _content = recovery.load_backup(root, backup_id)
+                conflicts = (
+                    recovery.checked(root, root / data["name"]).exists()
+                    or recovery.checked(root, root / ".disabled" / data["name"]).exists()
+                )
+                result.update(
+                    backup_state="ready",
+                    name=data["name"],
+                    restore_available=not conflicts,
+                    restore_block_reasons=["target_exists"] if conflicts else [],
+                    restore_requires_confirmation=True,
+                    restore_enabled=False,
+                )
+            except (OSError, ValueError):
+                result.update(
+                    backup_state="invalid_or_incomplete",
+                    manual_review_required=True,
+                    restore_block_reasons=["backup_integrity_unverified"],
+                )
+        if result["manual_review_required"]:
+            result["restore_available"] = False
+            result.setdefault("restore_block_reasons", []).append("manual_reconciliation_required")
+        return result
+
+    def _op_reconcile(self, p: dict[str, Any]) -> dict[str, Any]:
+        root = self._dirs.get(str(p.get("source_id") or ""))
+        if root is None:
+            raise ValueError("unknown source_id")
+        return recovery.reconcile_receipt(
+            root, p, actor=p.get("_actor", "unknown"), reconcile_id=p.get("_operation_id", "")
+        )
 
     # ---- 디스패치 ---------------------------------------------------------
 
@@ -430,13 +593,106 @@ class SkillOpsEngine:
             "install_git": self._op_install_git,
             "upload": self._op_upload,
             "uninstall": self._op_uninstall,
+            "backup": self._op_backup,
+            "restore": self._op_restore,
+            "list_backups": self._op_list_backups,
+            "recovery_status": self._op_recovery_status,
+            "reconcile": self._op_reconcile,
         }.get(op)
         if handler is None:
             return "failed", None, f"unknown op: {op}"
+        receipt = None
+        started_here = False
         try:
-            return "done", handler(payload), None
+            if op in {"set_enabled", "write_file", "uninstall", "backup", "restore", "reconcile"}:
+                root = self._dirs.get(str(payload.get("source_id") or ""))
+                if root is None:
+                    raise ValueError("unknown source_id")
+                op_id = str(op_row.get("id") or "")
+                if not op_id:
+                    raise ValueError("operation id required")
+                fingerprint = hashlib.sha256(
+                    json.dumps(
+                        {"op": op, "payload": payload},
+                        sort_keys=True,
+                    ).encode()
+                ).hexdigest()
+                folder = recovery.checked(root, root / ".skill-op-receipts")
+                folder.mkdir(exist_ok=True)
+                receipt = folder / (hashlib.sha256(op_id.encode()).hexdigest() + ".json")
+                recovery.checked(root, receipt)
+                try:
+                    with receipt.open("x", encoding="utf-8") as stream:
+                        started_here = True
+                        json.dump(
+                            {
+                                "fingerprint": fingerprint,
+                                "state": "started",
+                                "operation_id": op_id,
+                                "op": op,
+                                "subject": {
+                                    k: payload[k]
+                                    for k in ("source_id", "name", "backup_id", "path", "enabled")
+                                    if k in payload
+                                },
+                            },
+                            stream,
+                        )
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                except FileExistsError:
+                    cached = recovery.read_json(root, receipt)
+                    if cached.get("fingerprint") != fingerprint:
+                        raise ValueError("operation id payload mismatch") from None
+                    if cached.get("state") != "done":
+                        raise ValueError(
+                            "operation outcome unknown; reconcile before retry"
+                        ) from None
+                    if not isinstance(cached.get("result"), dict):
+                        raise ValueError("invalid execution receipt") from None
+                    return "done", cached["result"], None
+            result = handler(
+                {
+                    **payload,
+                    "_actor": str(op_row.get("created_by") or "unknown"),
+                    "_operation_id": str(op_row.get("id") or ""),
+                }
+            )
+            if receipt is not None:
+                result = {
+                    **result,
+                    "execution_receipt": {
+                        "state": "completed",
+                        "operation_id": op_id,
+                        "fingerprint": fingerprint,
+                    },
+                }
+                recovery.atomic_json(
+                    root,
+                    receipt,
+                    {
+                        "fingerprint": fingerprint,
+                        "state": "done",
+                        "result": result,
+                        "operation_id": op_id,
+                        "op": op,
+                    },
+                )
+            return "done", result, None
         except Exception as e:
             logger.warning("skill op %s failed: %s", op_row.get("id"), e)
+            if receipt is not None and (started_here or "outcome unknown" in str(e)):
+                return (
+                    "failed",
+                    {
+                        "execution_receipt": {
+                            "state": "outcome_unknown",
+                            "operation_id": str(op_row.get("id") or ""),
+                        },
+                        "manual_review_required": True,
+                    },
+                    str(e)[:500],
+                )
             return "failed", None, str(e)[:500]
 
 
@@ -458,6 +714,8 @@ class SkillOpsRunner:
     ) -> None:
         self._http = http
         self._engine = engine if engine is not None else SkillOpsEngine()
+        self._inventory = SkillInventorySync(http, dirs=self._engine._dirs)
+        self._pending_sources: set[str] = set()
         # 마지막 poll_once가 관측한 pending 큐 깊이 — status reporter가
         # 큐 요약을 보고할 때 사용. 미수집/응답 깨짐이면 None(0이 아님).
         self.last_pending: int | None = None
@@ -476,6 +734,17 @@ class SkillOpsRunner:
 
     def poll_once(self) -> dict[str, int]:
         """pending 조회 → 순차 실행·보고. {"done": n, "failed": n} 반환."""
+        if self._pending_sources:
+            try:
+                observed = self._inventory.sync_once(force=True)
+                if observed.get("synced") is True:
+                    self._pending_sources.difference_update(
+                        sid
+                        for sid, reachable in observed.get("sources_reachable", {}).items()
+                        if reachable is True
+                    )
+            except Exception:  # noqa: BLE001 — retry observation without replaying the mutation
+                logger.warning("skill inventory refresh is still pending")
         data = self._get("/api/v1/connectors/self/skill-ops/pending")
         if not isinstance(data, dict):
             self.last_pending = None
@@ -503,13 +772,44 @@ class SkillOpsRunner:
             if code != 200 or not isinstance(resp, dict):
                 logger.warning("skill op claim failed id=%s http=%s", op_id, code)
                 continue
-            if str(resp.get("status") or "") in ("done", "failed"):
+            if str(resp.get("status") or "") != "running":
                 continue
             token = str(resp.get("claim_token") or "")
             if not token:
                 logger.warning("skill op claim missing token id=%s", op_id)
                 continue
-            status, result, error = self._engine.run_op(row)
+            execution_row = {**row, **resp}
+            status, result, error = self._engine.run_op(execution_row)
+            if status == "done" and row.get("op") in {
+                "set_enabled",
+                "write_file",
+                "uninstall",
+                "restore",
+                "upload",
+                "install_git",
+            }:
+                try:
+                    observed = self._inventory.sync_once(force=True)
+                    synced = (
+                        observed.get("synced") is True
+                        and observed.get("sources_reachable", {}).get(
+                            execution_row.get("payload", {}).get("source_id")
+                        )
+                        is True
+                    )
+                except Exception:  # noqa: BLE001 — mutation succeeded; observation is separate
+                    synced = False
+                source_id = str(execution_row.get("payload", {}).get("source_id") or "")
+                if synced:
+                    self._pending_sources.discard(source_id)
+                else:
+                    self._pending_sources.add(source_id)
+                result = {
+                    **(result or {}),
+                    "inventory_sync": {
+                        "state": "synced" if synced else "pending",
+                    },
+                }
             body: dict[str, Any] = {"status": status, "claim_token": token}
             if result is not None:
                 body["result"] = result

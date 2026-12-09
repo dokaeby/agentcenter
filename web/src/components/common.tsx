@@ -123,8 +123,8 @@ export function Modal({
       <div className="dialog-content">
         <header className="panel-head">
           <h2>{title}</h2>
-          <button className="panel-link" onClick={close}>
-            {t("common.close")}
+          <button className="dialog-close" onClick={close} aria-label={t("common.close")}>
+            ✕
           </button>
         </header>
         <div className="panel-body">{children}</div>

@@ -159,7 +159,7 @@ def test_it014_shared_dependency_blocks_remove_result(env) -> None:
         organization_id=org_id,
         source_id=str(source["id"]),
         name="tool",
-        asset_type="skill",
+        asset_type="plugin",
     )
     version = store.create_asset_version(
         asset_id=str(asset["id"]), source_ref="v1", content_hash="ch-1"

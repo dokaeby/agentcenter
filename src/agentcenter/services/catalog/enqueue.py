@@ -22,6 +22,7 @@ def _encode_request(
     ref: str,
     requested_by: str,
     source_id: str,
+    selection: dict | None = None,
 ) -> str:
     return json.dumps(
         {
@@ -29,6 +30,7 @@ def _encode_request(
             "ref": ref,
             "requested_by": requested_by,
             "source_id": source_id,
+            **(selection or {}),
         },
         ensure_ascii=False,
         separators=(",", ":"),
@@ -46,7 +48,7 @@ def _decode_request(resource_id: str) -> dict[str, Any]:
 
 
 def _find_pending_import(
-    store: Store, organization_id: str, source_url: str, ref: str
+    store: Store, organization_id: str, source_url: str, ref: str, selection: dict | None = None
 ) -> dict[str, Any] | None:
     """동일 (org, source_url, ref)의 queued/running import job — 중복 enqueue
     방지. 목록 스캔은 조직 job 수가 파일럿 규모에서 충분히 작다."""
@@ -63,6 +65,10 @@ def _find_pending_import(
             if (
                 str(payload.get("source_url") or "") == source_url
                 and str(payload.get("ref") or "") == ref
+                and all(
+                    payload.get(k) == (selection or {}).get(k)
+                    for k in ("skill_path", "radar_repo", "expected_package_sha256")
+                )
             ):
                 return job
     return None
@@ -76,6 +82,9 @@ def enqueue_import(
     source_url: str,
     ref: str,
     requested_by: str = "",
+    skill_path: str | None = None,
+    radar_repo: str | None = None,
+    expected_package_sha256: str | None = None,
 ) -> dict[str, Any]:
     """import job 접수 — 정책 사전검사 + queued job 생성.
 
@@ -94,8 +103,17 @@ def enqueue_import(
         raise AssetImportError("validation_failed", "organization context required")
     host = _check_source_url(store, settings, organization_id, url)
     source = _matching_source(store, organization_id, host)
+    from ..extractor import ExtractionError
+    from ..skill_selection import validate_selection
 
-    existing = _find_pending_import(store, organization_id, url, pinned)
+    try:
+        selection = validate_selection(
+            store, url, pinned, skill_path, radar_repo, expected_package_sha256
+        )
+    except (ValueError, ExtractionError) as e:
+        raise AssetImportError("validation_failed", str(e)) from e
+
+    existing = _find_pending_import(store, organization_id, url, pinned, selection)
     if existing is not None:
         logger.info(
             "asset import deduplicated org=%s job=%s url_host=%s",
@@ -110,6 +128,7 @@ def enqueue_import(
         ref=pinned,
         requested_by=requested_by,
         source_id=str((source or {}).get("id") or ""),
+        selection=selection,
     )
     # DEFER: 조직별 동시 import job 수 제한(레이트 리밋)은 스펙 결정이
     # 필요해 보류 — 현 상태는 _find_pending_import의 (url,ref) 중복
