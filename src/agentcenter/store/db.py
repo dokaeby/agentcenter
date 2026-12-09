@@ -35,6 +35,7 @@ from .pg_dialect import _pg_translate as _pg_translate
 from .platform import PlatformStoreMixin
 from .queue import QueueStoreMixin
 from .radar import RadarStoreMixin
+from .runtime_domain import RuntimeDomainStoreMixin
 from .schema_pg import SCHEMA_PG
 from .schema_sqlite import SCHEMA
 from .skill_actions import SkillActionsStoreMixin
@@ -64,6 +65,7 @@ class Store(
     ConnectorStatusStoreMixin,
     SkillInventoryStoreMixin,
     UsageHudStoreMixin,
+    RuntimeDomainStoreMixin,
 ):
     """동기 store. path가 postgres(ql):// DSN이면 PostgreSQL, 아니면 SQLite 파일."""
 
@@ -193,6 +195,7 @@ class Store(
         self._run_migration(9, "runtime_observations", self._migrate_runtime_observations)
         self._run_migration(10, "agent_session_title", self._migrate_agent_session_title)
         self._run_migration(11, "usage_response_model", self._migrate_usage_response_model)
+        self._run_migration(12, "agent_runtime", self._migrate_agent_runtime)
 
     @property
     def _conn(self) -> Any:

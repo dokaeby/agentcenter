@@ -14,6 +14,7 @@
 | [004-conflict-merge](004-conflict-merge/) | 중복·상충 검사, 머지 제안·revision, 다중 대상 적용 | M4 / G4 | AC-SM-05, AC-SM-06 | 03 §3.5, 04 §7~§8, 06, 07, 08, 10 |
 | [005-agent-observability](005-agent-observability/) | 에이전트·Run·이벤트 정규화, heartbeat·연결 상태, SSE | M5 / G5 | AC-OBS-01, AC-OBS-02 | 03 §3.6, 04 §9~§10, 06, 07, 08, 10, 13 |
 | [006-pilot-ops](006-pilot-ops/) | 배포·migration·비밀 주입, 백업·격리 복원, 검수·파일럿·운영 전환 | M6 / G6 | (IT-023 포함) | 03 §3.7·§4·§6, 12, 15, 16, 17 |
+| [012-agent-runtime](012-agent-runtime/) | 에이전트 런타임(tool loop·세션 메모리·RAG·LangGraph·승인) — spec 자체가 계약(contracts/runtime-api.md) | — | spec.md US1~US5 | spec contracts/runtime-api.md, data-model.md |
 
 ## 의존 순서
 

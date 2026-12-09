@@ -37,6 +37,25 @@ class LLMError(Exception):
     pass
 
 
+class ToolCall(BaseModel):
+    """모델이 요청한 도구 호출 1건 — arguments는 파싱된 JSON 객체."""
+
+    id: str
+    name: str
+    arguments: dict[str, Any]
+
+
+class ToolCallResult(BaseModel):
+    """tool-calling 응답 — content·tool_calls·raw_message.
+
+    raw_message는 응답 message dict 원문 — 다음 턴의 assistant 메시지로
+    messages에 그대로 append해 대화 이력을 이어간다."""
+
+    content: str | None
+    tool_calls: list[ToolCall]
+    raw_message: dict[str, Any]
+
+
 # json_schema를 거부한 (base_url, model) — 매 호출마다 400을 먹고
 # 폴백하는 것을 막기 위해 프로세스 내에서 기억한다. 제공자가 나중에
 # 지원을 추가해도 프로세스 재시작 전까지는 json_object로 간다(기능
@@ -198,6 +217,101 @@ class OpenAICompatClient:
                     return extract_json(text), usage
                 except ValueError:
                     return text, usage
+            except (httpx.HTTPError, KeyError, IndexError, ValueError, ValidationError) as e:
+                last_err = e
+                if attempt < self._max_retries:
+                    logger.warning(
+                        "llm %s attempt %d/%d failed: %s — retrying",
+                        model.model,
+                        attempt + 1,
+                        self._max_retries + 1,
+                        str(e)[:200],
+                    )
+                    time.sleep(self._backoff * (2**attempt))
+                    continue
+                logger.error(
+                    "llm %s failed after %d attempts: %s",
+                    model.model,
+                    attempt + 1,
+                    str(e)[:200],
+                )
+                raise LLMError(f"llm call failed after {attempt + 1} attempts: {e}") from e
+        raise LLMError(f"llm call failed: {last_err}")
+
+    def complete_with_tools(
+        self,
+        *,
+        model: ModelConfig,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] = "auto",
+    ) -> tuple[ToolCallResult, dict[str, int]]:
+        """OpenAI tool-calling chat/completions — messages는 system/user/
+        assistant/tool role을 포함한 전체 배열. 재시도·usage 추출은
+        complete()와 동일 규칙. tool_calls의 function.arguments는 JSON
+        문자열로 오므로 파싱해 dict로 저장한다(파싱 실패 시 {})."""
+        headers = {"Content-Type": "application/json"}
+        if model.api_key:
+            headers["Authorization"] = f"Bearer {model.api_key}"
+        payload: dict[str, Any] = {
+            "model": model.model,
+            "messages": messages,
+            "temperature": model.temperature,
+            "max_tokens": model.max_tokens,
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = tool_choice
+        url = f"{model.base_url.rstrip('/')}/chat/completions"
+        last_err: Exception | None = None
+        for attempt in range(self._max_retries + 1):
+            try:
+                with httpx.Client(timeout=model.timeout_seconds) as client:
+                    resp = client.post(url, headers=headers, json=payload)
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt < self._max_retries:
+                    logger.warning(
+                        "llm %s attempt %d/%d http %s — retrying",
+                        model.model,
+                        attempt + 1,
+                        self._max_retries + 1,
+                        resp.status_code,
+                    )
+                    time.sleep(self._backoff * (2**attempt))
+                    continue
+                if resp.status_code >= 400:
+                    raise LLMError(f"llm http {resp.status_code}: {resp.text[:200]!r}")
+                resp.raise_for_status()
+                data = resp.json()
+                message = data["choices"][0]["message"]
+                usage = {
+                    "tokens_in": data.get("usage", {}).get("prompt_tokens", 0),
+                    "tokens_out": data.get("usage", {}).get("completion_tokens", 0),
+                }
+                tool_calls: list[ToolCall] = []
+                for tc in message.get("tool_calls") or []:
+                    fn = tc.get("function") or {}
+                    args_raw = fn.get("arguments") or "{}"
+                    try:
+                        args = json.loads(args_raw)
+                    except (TypeError, ValueError):
+                        args = {}
+                    if not isinstance(args, dict):
+                        args = {}
+                    tool_calls.append(
+                        ToolCall(
+                            id=str(tc.get("id") or ""),
+                            name=str(fn.get("name") or ""),
+                            arguments=args,
+                        )
+                    )
+                return (
+                    ToolCallResult(
+                        content=message.get("content"),
+                        tool_calls=tool_calls,
+                        raw_message=message,
+                    ),
+                    usage,
+                )
             except (httpx.HTTPError, KeyError, IndexError, ValueError, ValidationError) as e:
                 last_err = e
                 if attempt < self._max_retries:

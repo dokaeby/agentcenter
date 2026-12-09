@@ -420,6 +420,10 @@ def create_app(
     from .routers import usage_hud as _r_usage_hud
 
     _r_usage_hud.register(app, ctx)
+    # spec 012 — 에이전트 런타임: agents/tools/sessions/runs/corpus API.
+    from .routers import runtime as _r_runtime
+
+    _r_runtime.register(app, ctx)
 
     # 관제센터 프론트엔드(web/dist, Vite React SPA) — 빌드 산출물이 있을
     # 때만 마운트한다. jobMate의 v2/dist 마운트와 같은 패턴.

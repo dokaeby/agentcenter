@@ -205,6 +205,21 @@ class RunsMixin:
                 return self.get_run(run_id)
         return self.get_run(run_id)
 
+    def cas_run_status(self, run_id: str, *, from_status: str, to_status: str) -> bool:
+        """run status expected CAS — status=from_status일 때만 UPDATE, rowcount==1이면 성공.
+
+        resume의 waiting_approval→queued 등 전이 레이스 방지에 사용: 전이에 성공한
+        호출부만 진행한다. update_run_projection의 terminal 가드는 terminal 덮어를
+        막을 뿐이라 queued→queued는 통과한다 — 이 메서드는 from 정확 일치다."""
+        now = _iso(_now())
+        with self.tx() as c:
+            cur = c.execute(
+                "UPDATE runs SET status=?, version=version+1, updated_at=?"
+                " WHERE id=? AND status=?",
+                (to_status, now, run_id, from_status),
+            )
+            return int(getattr(cur, "rowcount", 0) or 0) == 1
+
     def list_runs(
         self,
         organization_id: str,
