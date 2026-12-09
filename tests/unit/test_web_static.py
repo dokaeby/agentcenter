@@ -31,7 +31,7 @@ def test_web_static_html_no_cache(tmp_path):
         store.close()
 
 
-def test_web_static_hashed_asset_keeps_default_cache(tmp_path):
+def test_web_static_hashed_asset_is_immutable(tmp_path):
     assets = sorted((_DIST / "assets").glob("index-*.js"))
     if not assets:
         return  # dist 미빌드 환경에서는 스킵
@@ -41,6 +41,23 @@ def test_web_static_hashed_asset_keeps_default_cache(tmp_path):
         with TestClient(app) as c:
             r = c.get(f"/app/assets/{assets[0].name}")
             assert r.status_code == 200
-            assert "no-cache" not in r.headers.get("cache-control", "")
+            cache = r.headers.get("cache-control", "")
+            assert "immutable" in cache and "max-age=31536000" in cache
+    finally:
+        store.close()
+
+
+def test_web_static_asset_is_gzip_compressed(tmp_path):
+    assets = sorted((_DIST / "assets").glob("index-*.js"))
+    if not assets:
+        return
+    store = Store(tmp_path / "web.db")
+    try:
+        app = create_app(settings=Settings(mode="debug", db_path=tmp_path / "web.db"), store=store)
+        with TestClient(app) as c:
+            r = c.get(f"/app/assets/{assets[0].name}", headers={"Accept-Encoding": "gzip"})
+            assert r.status_code == 200
+            assert r.headers.get("content-encoding") == "gzip"
+            assert "Accept-Encoding" in r.headers.get("vary", "")
     finally:
         store.close()
