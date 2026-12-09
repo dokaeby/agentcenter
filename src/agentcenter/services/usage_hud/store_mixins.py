@@ -338,8 +338,12 @@ class UsageHudStoreMixin:
         since_day: str | None = None,
         connector_id: str | None = None,
         limit: int = 10000,
+        after: tuple[str, str, str, str] | None = None,
     ) -> list[dict[str, Any]]:
-        """일별 토큰 행 조회 — day ASC. since_day는 yyyy-MM-dd 문자열 비교."""
+        """일별 토큰 행 조회 — day ASC. since_day는 yyyy-MM-dd 문자열 비교.
+
+        after=(day,source,model,connector_id)이면 그 키 뒤부터 이어 읽는다.
+        OFFSET 대신 키셋을 써서 페이지 사이 삽입이 중복 집계를 만들지 않는다."""
         n = _clamp_limit(limit, default=10000, maximum=50000)
         clauses = ["organization_id=?"]
         params: list[Any] = [organization_id]
@@ -349,10 +353,13 @@ class UsageHudStoreMixin:
         if connector_id:
             clauses.append("connector_id=?")
             params.append(connector_id)
+        if after is not None:
+            clauses.append("(day,source,model,connector_id) > (?,?,?,?)")
+            params.extend(after)
         params.append(n)
         sql = (
             f"SELECT * FROM usage_token_daily WHERE {' AND '.join(clauses)}"  # noqa: S608 — 고정 클레임 + ? 바인딩
-            " ORDER BY day, source, model LIMIT ?"
+            " ORDER BY day, source, model, connector_id LIMIT ?"
         )
         return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
 

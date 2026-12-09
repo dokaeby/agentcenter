@@ -140,6 +140,33 @@ CREATE TABLE IF NOT EXISTS install_keys (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_install_keys_hash ON install_keys(key_hash);
 CREATE INDEX IF NOT EXISTS idx_install_keys_org ON install_keys(organization_id);
 
+-- 디바이스 코드 등록 — 설치 파일에 키를 박지 않기 위한 무인증 승인 흐름.
+-- device_code/user_code 원문은 저장하지 않고 해시/표시값만 남긴다.
+CREATE TABLE IF NOT EXISTS device_enrollments (
+  id TEXT PRIMARY KEY,
+  device_code_hash TEXT NOT NULL,
+  user_code TEXT NOT NULL,
+  machine_name TEXT NOT NULL DEFAULT '',
+  machine_os TEXT NOT NULL DEFAULT '',
+  fingerprint TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'approved', 'consumed', 'expired')),
+  organization_id TEXT,
+  approved_by TEXT,
+  approved_at TEXT,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  consumed_at TEXT,
+  -- 소비 시 생성한 커넥터 id — 응답 유실 복구(멱등 재폴링)의 근거.
+  -- 기존 DB는 migrations._ensure_pre_schema_columns가 ALTER로 보강한다.
+  connector_id TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_device_enrollments_device_code
+  ON device_enrollments(device_code_hash);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_device_enrollments_user_code
+  ON device_enrollments(user_code);
+CREATE INDEX IF NOT EXISTS idx_device_enrollments_status ON device_enrollments(status);
+
 CREATE TABLE IF NOT EXISTS capability_records (
   id TEXT PRIMARY KEY,
   organization_id TEXT NOT NULL DEFAULT '',

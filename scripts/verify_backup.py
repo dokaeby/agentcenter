@@ -24,8 +24,13 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from agentcenter.ops.restore import load_manifest, verify_backup_set, verify_db_refs
-from agentcenter.ops.secrets import apply_contract_env
+from agentcenter.ops.restore import (
+    RestoreError,
+    load_manifest,
+    verify_backup_set,
+    verify_db_refs,
+)
+from agentcenter.ops.secrets import SecretFileError, apply_contract_env
 
 
 def main() -> int:
@@ -34,9 +39,20 @@ def main() -> int:
     parser.add_argument("--dsn", default="", help="target (restored) DB DSN")
     args = parser.parse_args()
 
-    apply_contract_env()
-    set_check = verify_backup_set(args.backup_dir)
-    _, manifest = load_manifest(args.backup_dir)
+    try:
+        apply_contract_env()
+    except (SecretFileError, UnicodeDecodeError) as e:
+        # SecretFileError 메시지는 경로·예외 타입명만 — 노출 안전.
+        # UnicodeDecodeError 메시지는 디코딩 바이트 파편을 담을 수 있어 타입명만 노출한다.
+        message = str(e) if isinstance(e, SecretFileError) else type(e).__name__
+        print(json.dumps({"ok": False, "error": "secret_file_error", "message": message}))
+        return 2
+    try:
+        set_check = verify_backup_set(args.backup_dir)
+        _, manifest = load_manifest(args.backup_dir)
+    except RestoreError as e:
+        print(json.dumps({"ok": False, "error": e.reason, "message": str(e)}))
+        return 2
 
     dsn = args.dsn or os.environ.get("DATABASE_URL", "") or os.environ.get(
         "POSTGRES_URL", ""
@@ -45,9 +61,15 @@ def main() -> int:
         print(json.dumps({"backup_set": set_check, "db_refs": "skipped_no_dsn"}))
         return 0 if set_check["ok"] else 2
 
+    import psycopg
+
     from agentcenter.store.db import Store
 
-    store = Store(dsn)
+    try:
+        store = Store(dsn)
+    except (OSError, psycopg.Error) as e:
+        print(json.dumps({"ok": False, "error": "db_error", "message": type(e).__name__}))
+        return 2
     try:
         refs = verify_db_refs(store, manifest)
     finally:

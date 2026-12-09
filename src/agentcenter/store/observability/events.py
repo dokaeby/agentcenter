@@ -30,11 +30,23 @@ class EventsMixin:
         source_sequence: int | None = None,
         payload: str = "{}",
         payload_hash: str = "",
-        receive_cursor: int = 0,
+        receive_cursor: int | None = None,
     ) -> dict[str, Any]:
+        """이벤트 행 저장. receive_cursor가 None이면 같은 트랜잭션에서
+        전역 카운터를 증가시켜 부여한다.
+
+        할당을 별도 트랜잭션으로 분리하면 커서를 선점한 호출이 INSERT 전에
+        지연되는 사이 더 높은 커서가 먼저 커밋될 수 있고, 폴러는 커밋된
+        최댓값까지 전진한 뒤 늦게 커밋된 낮은 커서의 이벤트를 영구히
+        놓친다(RevStore F2). 커서 증가와 INSERT를 한 트랜잭션으로 묶어
+        커밋된 커서가 항상 연속 프리픽스가 되게 한다."""
         eid = _new_id()
         now = _iso(_now())
-        with self.tx() as c:
+        with self.tx(immediate=True) as c:
+            if receive_cursor is None:
+                receive_cursor = self._bump_domain_counter(
+                    c, self._EVENTS_CURSOR_COUNTER
+                )
             c.execute(
                 "INSERT INTO events(id,organization_id,connector_id,event_id,"
                 "session_id,run_id,resolved_session_id,resolved_run_id,type,"

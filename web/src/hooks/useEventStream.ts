@@ -42,7 +42,7 @@ export interface EventStreamState {
   error: string | null;
 }
 
-const MAX_EVENTS = 500;
+const MAX_EVENTS = 2000;
 const BASE_BACKOFF_MS = 1000;
 const MAX_BACKOFF_MS = 30000;
 
@@ -62,10 +62,11 @@ function parseSseBlock(block: string): { id: string; event: string; data: string
 
 export function useEventStream(
   path = "/api/v1/events/stream",
-  opts: { maxEvents?: number; enabled?: boolean } = {},
+  opts: { maxEvents?: number; enabled?: boolean; initialCursor?: number } = {},
 ): EventStreamState {
   const maxEvents = opts.maxEvents ?? MAX_EVENTS;
   const enabled = opts.enabled ?? true;
+  const initialCursor = opts.initialCursor ?? 0;
   const [state, setState] = useState<EventStreamState>({
     events: [],
     lastCursor: 0,
@@ -74,6 +75,12 @@ export function useEventStream(
     error: null,
   });
   const lastCursorRef = useRef(0);
+  // 시작 커서는 한 번만 고정한다 — 이력 폴링이 갱신한 커서로 재연결하면
+  // 끊긴 동안의 이벤트를 건너뛴다.
+  const initialCursorRef = useRef(initialCursor);
+  if (initialCursorRef.current === 0 && initialCursor > 0) {
+    initialCursorRef.current = initialCursor;
+  }
   const lastPathRef = useRef(path);
 
   const pushEvent = useCallback(
@@ -105,8 +112,8 @@ export function useEventStream(
       const filterQs = qs.toString();
       const collected: ObservabilityEvent[] = [];
       let before: string | null = null;
-      // 페이지 상한 10 × 200건 — 보존 기간 내 전체를 커버하지 못해도
-      // 최신 구간부터 메우고 나머지는 다음 410/재연결에서 이어 받는다.
+      // 페이지 상한 10 × 200건 = 화면 버퍼(2,000건)와 같은 범위.
+      // 그보다 오래된 갭은 화면에 담을 수 없으므로 최신 구간만 복원한다.
       for (let page = 0; page < 10; page++) {
         const params = new URLSearchParams({ limit: "200" });
         if (before) params.set("cursor", before);
@@ -177,7 +184,8 @@ export function useEventStream(
     const connect = async (): Promise<void> => {
       while (!ctrl.signal.aborted) {
         try {
-          const cursor = lastCursorRef.current;
+          // 첫 연결은 초기 이력의 최신 커서에서 시작해 조회와 구독 사이 이벤트를 받는다.
+          const cursor = lastCursorRef.current || initialCursorRef.current;
           // path가 이미 쿼리를 포함할 수 있다 — ?/ & 구분을 정확히.
           const sep = path.includes("?") ? "&" : "?";
           const url = cursor > 0 ? `${path}${sep}cursor=${cursor}` : path;

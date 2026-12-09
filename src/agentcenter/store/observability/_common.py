@@ -44,26 +44,34 @@ class CommonStoreMixin:
 
     _EVENTS_CURSOR_COUNTER = "events.receive_cursor"
 
-    def next_domain_counter(self, name: str) -> int:
-        """단조 증가 카운터의 다음 값 — UPDATE 행 잠금으로 직렬화.
+    def _bump_domain_counter(self, conn: Any, name: str) -> int:
+        """이미 열린 트랜잭션에서 카운터를 1 증가 — 호출자 트랜잭션에 묶인다.
 
         INSERT OR IGNORE로 행을 보장한 뒤 value=value+1 ... RETURNING으로
         새 값을 읽는다. SQLite/PostgreSQL 모두 RETURNING을 지원하며,
         동시 호출은 행 잠금에서 직렬화돼 중복 값을 반환하지 않는다."""
         now_iso = _iso(_now())
+        conn.execute(
+            "INSERT OR IGNORE INTO domain_counters(name,value,updated_at)"
+            " VALUES(?,?,?)",
+            (name, 0, now_iso),
+        )
+        row = conn.execute(
+            "UPDATE domain_counters SET value=value+1, updated_at=?"
+            " WHERE name=? RETURNING value",
+            (now_iso, name),
+        ).fetchone()
+        assert row is not None
+        return int(row["value"] if isinstance(row, dict) else row[0])
+
+    def next_domain_counter(self, name: str) -> int:
+        """단조 증가 카운터의 다음 값 — 자체 트랜잭션으로 즉시 커밋.
+
+        커밋 시점이 호출자 작업과 무관한 카운터 전용 경로다. DB 행과
+        커서를 함께 커밋해야 하는 경우(events.receive_cursor)는
+        `_bump_domain_counter`를 호출자 트랜잭션 안에서 쓴다."""
         with self.tx(immediate=True) as c:
-            c.execute(
-                "INSERT OR IGNORE INTO domain_counters(name,value,updated_at)"
-                " VALUES(?,?,?)",
-                (name, 0, now_iso),
-            )
-            row = c.execute(
-                "UPDATE domain_counters SET value=value+1, updated_at=?"
-                " WHERE name=? RETURNING value",
-                (now_iso, name),
-            ).fetchone()
-            assert row is not None
-            return int(row["value"] if isinstance(row, dict) else row[0])
+            return self._bump_domain_counter(c, name)
 
     # ---- connectors (foundation 테이블 — 관제 조회용 읽기) ----
 

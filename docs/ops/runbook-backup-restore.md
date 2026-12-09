@@ -14,7 +14,8 @@
 
 ## 2. 백업 절차 (15 §4, `python -m agentcenter.ops.backup`)
 
-1. 백업 ID 발급 → `bak-<hex>` 디렉터리 + `manifest-<id>.json`
+1. 백업 ID 발급 → `<dest>/`(scripts/backup.sh는 `/backups/<name>`) + `manifest-<id>.json`
+   — manifest의 `db.source_id`에 원본 DB 지문 기록
 2. **변경 동결** — worker stop(jobs claim 중단) + api 쓰기 차단.
    적용 중 대상은 강제 중단하지 않고 불확실 상태를 기록한다.
    `--freeze-performed` 플래그로 manifest.consistent=true를 명시 —
@@ -24,9 +25,13 @@
 4. DB 스냅샷 시점(`db_snapshot_at`)을 manifest에 기록
 5. 읽기 일관 논리 백업 — PG는 `pg_dump -Fc`, SQLite는 backup API
 6. artifact+manifest 복사·개별 sha256 검증 — 불일치는 manifest.verification에 기록
-7. DB 해시·크기·완료 시각·manifest 해시 기록(암호화는 저장소 계층 책임)
+7. DB 지문(`db.source_id` — PG 정규화 DSN·SQLite resolved 경로의 sha256)·해시·크기·완료 시각·manifest 해시 기록(암호화는 저장소 계층 책임)
 8. 별도 장애 영역 업로드 + 표본 검수(다운로드·해독 가능성)
 9. `audit_logs`에 `backup_created` 기록 후 동결 해제
+
+같은 NAME/dest 재실행은 거부된다 — dest가 비어있지 않으면(잔여 파일 하나라도)
+`create_backup`이 쓰기 전에 `dest_not_empty`로 중단하고 CLI는 사유 JSON과
+rc 2로 끝난다. 재실행은 dest를 비우거나 새 backup NAME을 쓴다.
 
 ```bash
 # 동결 상태에서 실행 (api+worker stop 후 — deploy.sh step2 또는 수동)
@@ -50,9 +55,10 @@ scripts/backup.sh <backup_name> --freeze-performed --actor <운영자>
 백업은 반드시 키를 설정한다.
 
 **백업 집합**(15 §3): PostgreSQL 전체 + artifact(원본·복원 백업) +
-manifest(백업 ID·시각·schema revision·크기·해시) + 삭제표식 스냅샷 +
+manifest(백업 ID·시각·schema revision·DB 지문 `db.source_id`·크기·해시) + 삭제표식 스냅샷 +
 키 참조(키 ID·버전·저장소 참조 — 실제 키 제외) + 배포 호환성(이미지
-digest·설정 schema·어댑터 버전). 비밀값·개인 절대 경로는 제외된다.
+digest·설정 schema·어댑터 버전). 비밀값·DSN 원문·개인 절대 경로는
+제외된다(DB 지문은 정규화 식별자의 sha256만 — 15 §3).
 
 **실패 시**: backup_created 감사의 decision='degraded' 또는 스크립트
 종료코드 2 — 즉시 운영 경보(15 §8). 불일치를 성공으로 집계하지 않는다.
@@ -92,7 +98,8 @@ scripts/restore.sh <backup_dir> --actor <운영자>
 #    복원) → recovery_epoch bump → 제어 파일 값 대조 → api+worker 재기동
 #   → 컨테이너 내부에서 current_epoch() 재확인 → 리포트를
 #   <backup_dir>/restore-report.json에 저장
-# 옵션: --no-restore-artifacts, --no-epoch-bump, --force-destructive,
+# 옵션: --allow-same-db, --no-restore-artifacts, --no-epoch-bump,
+#       --force-destructive,
 #       --no-compose(로컬 폴백: uv run python -m agentcenter.ops.restore)
 ```
 - `verify_backup_set` — manifest·DB 파일·artifact 파일 sha256 대조
@@ -103,6 +110,17 @@ scripts/restore.sh <backup_dir> --actor <운영자>
   이 경우 삭제표식·epoch bump·권한 무효화도 수행하지 않는다**
   (원인을 먼저 해결하고 재실행; `--force-destructive`는 불일치를 알고
   진행해야 할 때만)
+- **동일 DB 복원 게이트** — 파괴 단계 직전에 복원 대상 DB 지문을 manifest
+  `db.source_id`와 대조한다. 지문은 DSN 표기의 정규화 비교일 뿐 서버 신원의
+  증거가 아니다(원본과 동일 DSN의 격리 사본은 구별 불가). 지문이 같거나
+  어느 한쪽이라도 지문을 만들 수 없으면(DSN 파싱 실패 — fail-closed) 또는
+  manifest에 지문이 없으면(구버전·편집 manifest)
+  `same_db_confirmation_required`로 거부한다(rc 2 — epoch bump·권한 무효화·
+  재기동 없음). 지문이 다르면 자동 통과하고 경고 로그가 사후 감사용으로 남는다.
+  라이브 원본 DB를 의도적으로 무효화할 때만 `--allow-same-db`를 넘긴다.
+  이 게이트는 `--force-destructive`로 우회되지 않는다. 리포트 `target_db`에
+  `backup_source_id`·`same_as_backup_source`(true=지문 동일, false=다름,
+  null=대조 불가)가 기록된다.
 - `apply_deletion_markers` — 백업본 + 최신 마커 저장소의 삭제표식 재적용
   (조직 단위는 keyset 페이지네이션으로 전수 순회)
 - `recovery_epoch` B 발급 — 외부 제어 저장소

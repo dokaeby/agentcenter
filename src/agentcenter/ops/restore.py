@@ -36,6 +36,7 @@ from ..config import Settings
 from ..store.db import Store
 from ..store.util import _iso, _now
 from . import deletion_markers, recovery_epoch
+from .backup import DbIdentityError, db_identity
 from .secrets import apply_contract_env
 
 logger = logging.getLogger("agentcenter.ops.restore")
@@ -43,7 +44,8 @@ logger = logging.getLogger("agentcenter.ops.restore")
 
 class RestoreError(Exception):
     """복원 검증 실패 — reason: manifest_missing | manifest_invalid |
-    hash_mismatch | db_refs_mismatch | epoch_error."""
+    hash_mismatch | db_refs_mismatch | epoch_error |
+    same_db_confirmation_required."""
 
     def __init__(self, reason: str, message: str = "", *, details: dict[str, Any] | None = None):
         self.reason = reason
@@ -86,10 +88,28 @@ def load_manifest(backup_dir: str | os.PathLike[str]) -> tuple[Path, dict[str, A
         raise RestoreError("manifest_invalid", f"multiple manifests in {bdir}")
     try:
         doc = json.loads(manifests[0].read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
         raise RestoreError("manifest_invalid", f"manifest unreadable: {type(e).__name__}") from e
     if not isinstance(doc, dict) or doc.get("v") != 1:
         raise RestoreError("manifest_invalid", "manifest schema version unsupported")
+    db = doc.get("db")
+    if db is not None and not isinstance(db, dict):
+        raise RestoreError("manifest_invalid", "manifest 'db' must be an object")
+    artifacts = doc.get("artifacts")
+    if artifacts is not None:
+        if not isinstance(artifacts, dict):
+            raise RestoreError("manifest_invalid", "manifest 'artifacts' must be an object")
+        entries = artifacts.get("entries")
+        if entries is not None:
+            if not isinstance(entries, list):
+                raise RestoreError(
+                    "manifest_invalid", "manifest 'artifacts.entries' must be a list"
+                )
+            if any(not isinstance(e, dict) for e in entries):
+                raise RestoreError("manifest_invalid", "manifest artifact entry must be an object")
+    deletion_markers = doc.get("deletion_markers")
+    if deletion_markers is not None and not isinstance(deletion_markers, dict):
+        raise RestoreError("manifest_invalid", "manifest 'deletion_markers' must be an object")
     return bdir, doc
 
 
@@ -578,6 +598,7 @@ def run_post_restore(
     bump_epoch: bool = True,
     force_destructive: bool = False,
     restore_blobs: bool = False,
+    allow_same_db: bool = False,
 ) -> dict[str, Any]:
     """복원 후 검증·무효화 오케스트레이션 — scripts/restore.sh와 CLI가 호출.
 
@@ -589,6 +610,15 @@ def run_post_restore(
     운영자가 위험을 알고 진행할 때만 force_destructive=True를 명시한다
     (CLI --force-destructive).
 
+    오복원 가드: 복원 대상 DB 지문이 manifest의 원본 DB 지문과 같으면
+    (백업을 뜬 그 DB에 그대로 복원 — 라이브 세션·커넥터가 즉사한다)
+    파괴적 무효화를 실행하지 않고 RestoreError로 거부한다. 운영자가
+    의도한 경우에만 allow_same_db=True(CLI --allow-same-db)를 명시한다.
+    지문은 DSN 표기의 정규화 비교다 — 서버 신원의 증거가 아니다(같은 DSN
+    표기의 격리 사본과 원본은 지문으로 구별 불가). 라이브 또는 출처 DSN을
+    지문으로 정규화할 수 없으면 대조가 불가능 — 같은 방식으로 거부한다
+    (fail-closed).
+
     blob_check: 복원 "대상" artifact_root의 파일 존재+sha256 대조 —
     backup 세트와 DB 참조가 맞아도 바이트 복원이 빠지면 read_only다."""
     report: dict[str, Any] = {
@@ -599,6 +629,41 @@ def run_post_restore(
     report["backup_set"] = set_check
     _, manifest = load_manifest(backup_dir)
     report["backup_id"] = manifest.get("backup_id")
+
+    # 오복원 가드 — manifest 원본 DB 지문 ↔ 실행 중 store의 DB 지문.
+    # 지문은 DSN 정규화 비교일 뿐 서버 신원의 증거가 아니다(오탐·미탐 가능)
+    # — 다른 지문이면 통과하되 경고로 남긴다(사후 감사). 정규화 불가(DSN
+    # 파싱 실패·dbname 없음)는 대조 불가이므로 fail-closed로 거부한다.
+    db_section = manifest.get("db")
+    if not isinstance(db_section, dict):
+        db_section = {}
+    source_id = str(db_section.get("source_id") or "")
+    source_id_kind = str(db_section.get("source_id_kind") or "")
+    source_id_omitted = db_section.get("source_id_omitted") == "unparseable_dsn"
+
+    live_identity = ""
+    live_identity_error = ""
+    try:
+        live_identity = db_identity(_resolve_dsn(settings))
+    except DbIdentityError as exc:
+        live_identity_error = str(exc)
+
+    same_source_db: bool | None = None
+    if source_id and not live_identity_error:
+        same_source_db = live_identity == source_id
+        if same_source_db is False:
+            logger.warning(
+                "restore target fingerprint differs from backup source "
+                "(source=%s%s live=%s) — proceeding without same-db confirmation",
+                source_id,
+                f" kind={source_id_kind}" if source_id_kind else "",
+                live_identity,
+            )
+    report["target_db"] = {
+        "backup_source_id": source_id,
+        "backup_source_kind": source_id_kind,
+        "same_as_backup_source": same_source_db,
+    }
 
     # artifact 바이트 복원 — 운영 절차(15 §6-4)에서 manifest의
     # backup_path→storage_key 재배치를 수행한 뒤 검증한다. 플래그를
@@ -624,6 +689,45 @@ def run_post_restore(
         report["new_epoch"] = recovery_epoch.current_epoch(settings)
         report["finished_at"] = _iso(_now()) or ""
         return report
+
+    # 오복원 가드 — 지문이 같은데 확인 플래그가 없으면 파괴 단계 전에
+    # 중단한다(삭제표식·epoch·세션/커넥터 무효화 모두 실행하지 않는다).
+    # 지문 부재(옛 manifest·필드 삭제)·양쪽 지문 정규화 불가도 대조 불가이므로
+    # 확인 없이는 거부한다 — 아니면 필드 하나 지워서 가드를 우회할 수 있다.
+    if not allow_same_db and same_source_db is not False:
+        if same_source_db:
+            message = (
+                "restore target database fingerprint matches the backup source — "
+                "this is either the source database or an isolated copy with an "
+                "identical DSN/path (indistinguishable by fingerprint); refusing "
+                "destructive post-restore invalidation "
+                "(sessions/connectors/enrollments/outbox/jobs/idempotency) — "
+                "re-run with --allow-same-db only when wiping this database's "
+                "live authority is intended"
+            )
+        elif live_identity_error:
+            message = (
+                "live database DSN cannot be normalized into a fingerprint "
+                f"({live_identity_error}); cannot prove the restore target is "
+                "not the backup source — re-run with --allow-same-db only after "
+                "confirming the target database is isolated and never live"
+            )
+        elif source_id_omitted:
+            message = (
+                "backup source DSN was not normalizable into a fingerprint at "
+                "backup time (db.source_id omitted) — cannot prove the restore "
+                "target is not the backup source; re-run with --allow-same-db "
+                "only after confirming the target database is isolated and "
+                "never live"
+            )
+        else:
+            message = (
+                "manifest has no db.source_id (backup set predates the guard or "
+                "was edited) — cannot prove the restore target is not the backup "
+                "source; re-run with --allow-same-db only after confirming the "
+                "target database is isolated and never live"
+            )
+        raise RestoreError("same_db_confirmation_required", message)
 
     report["deletion_markers"] = apply_deletion_markers_from_backup(store, backup_dir, manifest)
 
@@ -676,6 +780,17 @@ def main() -> int:
             "경로로 먼저 복원한 뒤 검증·무효화를 진행한다(15 §6-4 재배치)"
         ),
     )
+    parser.add_argument(
+        "--allow-same-db",
+        action="store_true",
+        help=(
+            "복원 대상 DB 지문이 백업 출처와 같아도 파괴적 무효화를 진행한다 "
+            "— 지문은 DSN 표기 비교라 원본일 수도, 동일 DSN/경로의 격리 "
+            "사본일 수도 있다(지문으로 구별 불가). 백업을 뜬 라이브 DB를 "
+            "의도적으로 무효화할 때만 사용(기본은 same_db_confirmation_"
+            "required로 거부)"
+        ),
+    )
     args = parser.parse_args()
 
     apply_contract_env()
@@ -691,11 +806,24 @@ def main() -> int:
             bump_epoch=not args.no_epoch_bump,
             force_destructive=args.force_destructive,
             restore_blobs=args.restore_artifacts,
+            allow_same_db=args.allow_same_db,
         )
         print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
         # read_only 또는 백업 집합 불일치 시에도 리포트는 출력하되
         # 종료 코드는 검증 실패를 표시한다(호출부가 쓰기 재개를 막도록).
         return 0 if report.get("read_only") is False else 2
+    except RestoreError as e:
+        # 거부·검증 실패는 리포트 대신 사유 JSON + 비정상 종료 —
+        # restore.sh가 쓰기를 재개하지 않게 한다.
+        print(
+            json.dumps(
+                {"ok": False, "error": e.reason, "message": str(e)},
+                ensure_ascii=False,
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return 2
     finally:
         store.close()
 

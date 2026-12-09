@@ -2,13 +2,13 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
-#[cfg(target_os = "macos")]
 use std::process::Stdio;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use ac_config::{load_local, LocalConfig};
 use ac_daemon::Daemon;
-use ac_net::ApiClient;
+use ac_net::{ApiClient, DeviceTokenOutcome};
 use ac_platform::paths;
 use ac_platform::{Credential, CredentialStore};
 use anyhow::{bail, Context, Result};
@@ -30,12 +30,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum CliCommand {
-    /// Register this machine with a one-time enrollment token
+    /// Register this machine with a one-time enrollment token or a device code
     Enroll {
         #[arg(long)]
         url: String,
+        /// One-time enrollment token issued by the console
+        #[arg(long, conflicts_with = "device")]
+        token: Option<String>,
+        /// Approve in the browser instead of using a token
         #[arg(long)]
-        token: String,
+        device: bool,
         #[arg(long)]
         name: Option<String>,
     },
@@ -58,9 +62,7 @@ fn config_path(cli: &Cli) -> PathBuf {
 }
 
 fn hostname() -> String {
-    std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
-        .unwrap_or_else(|_| "unknown".into())
+    ac_platform::hostname()
 }
 
 fn init_logging(config: &LocalConfig) {
@@ -74,6 +76,33 @@ fn init_logging(config: &LocalConfig) {
     }
 }
 
+/// 자격증명을 저장하고 토큰 등록과 같은 형식으로 출력한다.
+fn save_credential(
+    connector_id: &str,
+    machine_id: &str,
+    organization_id: &str,
+    token: String,
+    recovery_epoch: String,
+) -> Result<()> {
+    let store = CredentialStore::new(paths::config_dir());
+    store.save(&Credential {
+        connector_id: connector_id.to_string(),
+        machine_id: machine_id.to_string(),
+        organization_id: organization_id.to_string(),
+        token,
+        recovery_epoch,
+    })?;
+    println!(
+        "enrolled machine_id={} connector_id={} organization_id={}",
+        machine_id, connector_id, organization_id
+    );
+    println!(
+        "credential saved to {}",
+        paths::config_dir().join("credential.json").display()
+    );
+    Ok(())
+}
+
 async fn enroll(url: &str, token: &str, name: &str, ca_file: &str) -> Result<()> {
     let response = ApiClient::enroll(
         url,
@@ -83,23 +112,100 @@ async fn enroll(url: &str, token: &str, name: &str, ca_file: &str) -> Result<()>
         Some(ca_file),
     )
     .await?;
-    let store = CredentialStore::new(paths::config_dir());
-    store.save(&Credential {
-        connector_id: response.connector_id.clone(),
-        machine_id: response.machine_id.clone(),
-        organization_id: response.organization_id.clone(),
-        token: response.credential,
-        recovery_epoch: response.recovery_epoch,
-    })?;
-    println!(
-        "enrolled machine_id={} connector_id={}",
-        response.machine_id, response.connector_id
-    );
-    println!(
-        "credential saved to {}",
-        paths::config_dir().join("credential.json").display()
-    );
-    Ok(())
+    save_credential(
+        &response.connector_id,
+        &response.machine_id,
+        &response.organization_id,
+        response.credential,
+        response.recovery_epoch,
+    )
+}
+
+/// `expires_at`(RFC 3339)을 로컬 마감 시각으로 바꾼다. 파싱 실패 시 계약 TTL(600초)로 보정.
+fn expiry_deadline(expires_at: &str) -> SystemTime {
+    ac_net::parse_rfc3339_epoch(expires_at)
+        .and_then(|secs| u64::try_from(secs).ok())
+        .and_then(|secs| SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(secs)))
+        .unwrap_or_else(|| SystemTime::now() + Duration::from_secs(600))
+}
+
+/// 서버가 자격증명을 돌려주면 그 값을, 생략하면(재전송/응답 유실 복구) 로컬 값을 쓴다.
+fn pick_credential(from_server: Option<String>, local: &str) -> String {
+    from_server.unwrap_or_else(|| local.to_string())
+}
+
+/// 승인 URL을 기본 브라우저로 연다. 실패해도 CLI 출력의 URL로 진행할 수 있다.
+fn system32(name: &str) -> PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    root.join("System32").join(name)
+}
+
+fn open_approval_page(url: &str) {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return;
+    }
+    // rundll32는 셸을 거치지 않아 URL의 &가 명령으로 해석되지 않는다.
+    let (program, args): (PathBuf, Vec<&str>) = if cfg!(target_os = "macos") {
+        (PathBuf::from("open"), vec![url])
+    } else if cfg!(target_os = "windows") {
+        (system32("rundll32.exe"), vec!["url.dll,FileProtocolHandler", url])
+    } else {
+        (PathBuf::from("xdg-open"), vec![url])
+    };
+    let _ = ProcessCommand::new(program)
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+/// device-code 승인을 기다린 뒤 자격증명을 저장한다.
+async fn enroll_device(url: &str, name: &str, ca_file: &str) -> Result<()> {
+    // 서버가 해시를 저장하므로 응답이 유실돼도 같은 값으로 재시도할 수 있다.
+    let credential = ac_net::device_credential();
+    let start = ApiClient::device_start(
+        url,
+        name,
+        std::env::consts::OS,
+        ac_platform::machine_fingerprint(),
+        Some(ca_file),
+    )
+    .await?;
+    println!("to approve this device, open: {}", start.verification_uri);
+    println!("user code: {}", start.user_code);
+    open_approval_page(&start.verification_uri);
+    let interval = ac_net::poll_interval(start.interval);
+    let deadline = expiry_deadline(&start.expires_at);
+    let mut failures = 0u32;
+    loop {
+        if SystemTime::now() >= deadline {
+            bail!("device authorization expired — run `enroll --device` again");
+        }
+        tokio::time::sleep(interval).await;
+        if SystemTime::now() >= deadline {
+            bail!("device authorization expired — run `enroll --device` again");
+        }
+        match ApiClient::device_token(url, &start.device_code, &credential, Some(ca_file)).await {
+            Ok(DeviceTokenOutcome::Pending) => failures = 0,
+            Ok(DeviceTokenOutcome::Approved(approved)) => {
+                return save_credential(
+                    &approved.connector_id,
+                    &approved.machine_id,
+                    &approved.organization_id,
+                    pick_credential(approved.credential, &credential),
+                    approved.recovery_epoch,
+                );
+            }
+            // 네트워크/5xx는 만료 시각까지 백오프로 재시도한다.
+            Err(err) if err.is_transient() => {
+                tokio::time::sleep(ac_net::backoff(failures)).await;
+                failures = failures.saturating_add(1);
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
 }
 
 async fn run(config: LocalConfig) -> Result<()> {
@@ -289,6 +395,25 @@ fn doctor(config: &LocalConfig) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn systemd_quote(value: &str) -> String {
+    let escaped = value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%");
+    format!("\"{escaped}\"")
+}
+
 #[cfg(target_os = "macos")]
 fn service_plist(config: &LocalConfig, config_file: &Path) -> Result<PathBuf> {
     let home = dirs::home_dir().context("no home dir")?;
@@ -302,6 +427,10 @@ fn service_plist(config: &LocalConfig, config_file: &Path) -> Result<PathBuf> {
     };
     std::fs::create_dir_all(&state_dir)?;
     let log = state_dir.join("collector.log");
+    let exe_xml = xml_escape(&exe.display().to_string());
+    let config_xml = xml_escape(&config_file.display().to_string());
+    let home_xml = xml_escape(&home.display().to_string());
+    let log_xml = xml_escape(&log.display().to_string());
     let plist = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -318,11 +447,7 @@ fn service_plist(config: &LocalConfig, config_file: &Path) -> Result<PathBuf> {
   <key>StandardErrorPath</key><string>{}</string>
 </dict></plist>
 "#,
-        exe.display(),
-        config_file.display(),
-        home.display(),
-        log.display(),
-        log.display()
+        exe_xml, config_xml, home_xml, log_xml, log_xml
     );
     let path = dir.join("com.agentcenter.collector.plist");
     std::fs::write(&path, plist)?;
@@ -503,8 +628,8 @@ fn install_service(_config: &LocalConfig, config_file: &Path) -> Result<()> {
         "[Unit]\nDescription=AgentCenter collector\nAfter=network-online.target\n\n\
          [Service]\nType=simple\nExecStart={} --config {} run\nRestart=always\nRestartSec=5\n\n\
          [Install]\nWantedBy=default.target\n",
-        exe.display(),
-        config_file.display()
+        systemd_quote(&exe.display().to_string()),
+        systemd_quote(&config_file.display().to_string())
     );
     let path = dir.join("agentcenter-collector.service");
     std::fs::write(&path, unit)?;
@@ -539,38 +664,67 @@ fn uninstall_service() -> Result<()> {
 }
 
 #[cfg(windows)]
-fn install_service(_config: &LocalConfig, config_file: &Path) -> Result<()> {
-    let exe = std::env::current_exe()?;
-    let action = format!(
-        "\"{}\" --config \"{}\" run",
-        exe.display(),
-        config_file.display()
-    );
-    let status = ProcessCommand::new("schtasks")
-        .args([
-            "/Create",
-            "/SC",
-            "ONLOGON",
-            "/TN",
-            "AgentCenter Collector",
-            "/TR",
-            &action,
-            "/F",
-        ])
-        .status()?;
-    if !status.success() {
-        bail!("schtasks failed");
+fn batch_quote(path: &Path) -> Result<String> {
+    let text = path.to_string_lossy();
+    if text.contains('"') || text.contains('\r') || text.contains('\n') {
+        bail!("invalid path for startup entry");
     }
-    println!("installed scheduled task AgentCenter Collector");
+    // cmd.exe는 배치 파일에서 %VAR%를 확장하므로 %를 두 번 쓴다.
+    Ok(text.replace('%', "%%").replace('^', "^^"))
+}
+
+#[cfg(windows)]
+fn install_service(_config: &LocalConfig, config_file: &Path) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+
+    // 이전 schtasks 기반 설치가 남아 있으면 새 Startup 항목과 중복 실행된다.
+    let _ = ProcessCommand::new(system32("schtasks.exe"))
+        .args(["/Delete", "/TN", "AgentCenter Collector", "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+
+    let exe = std::env::current_exe()?;
+    let startup_dir = dirs::config_dir()
+        .context("no config dir")?
+        .join("Microsoft/Windows/Start Menu/Programs/Startup");
+    std::fs::create_dir_all(&startup_dir)?;
+    let path = startup_dir.join("AgentCenter Collector.cmd");
+    let exe_arg = batch_quote(&exe)?;
+    let cfg_arg = batch_quote(config_file)?;
+    let line = format!(
+        "@echo off\r\n\"{exe_arg}\" --config \"{cfg_arg}\" run\r\n"
+    );
+    std::fs::write(&path, line)?;
+    // 관리자 권한 없이 동작하도록 시작프로그램을 쓰고, 설치 직후에도 한 번 띄운다.
+    let cfg = config_file.display().to_string();
+    let started = ProcessCommand::new(&exe)
+        .args(["--config", cfg.as_str(), "run"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x0000_0008 | 0x0000_0200) // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        .spawn();
+    if started.is_err() {
+        eprintln!("warning: could not start AgentCenter Collector; it will start at next logon");
+    }
+    println!("installed startup entry {}", path.display());
     Ok(())
 }
 
 #[cfg(windows)]
 fn uninstall_service() -> Result<()> {
-    let _ = ProcessCommand::new("schtasks")
+    if let Some(dir) = dirs::config_dir() {
+        let path = dir
+            .join("Microsoft/Windows/Start Menu/Programs/Startup")
+            .join("AgentCenter Collector.cmd");
+        if path.exists() {
+            std::fs::remove_file(&path)?;
+        }
+    }
+    let _ = ProcessCommand::new(system32("schtasks.exe"))
         .args(["/Delete", "/TN", "AgentCenter Collector", "/F"])
         .status();
-    println!("removed scheduled task AgentCenter Collector");
+    println!("removed startup entry AgentCenter Collector");
     Ok(())
 }
 
@@ -578,25 +732,30 @@ fn uninstall_service() -> Result<()> {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     let path = config_path(&cli);
-    // 파싱 실패를 기본값으로 대체하면 사용자가 끈 소스가 다시 켜진다 — 즉시 실패.
+    // 파싱·읽기 실패를 기본값으로 대체하면 사용자가 끈 소스가 다시 켜진다 — 즉시 실패.
     let config = match load_local(&path) {
         Ok(config) => config,
         Err(err) => {
-            eprintln!("failed to parse {}: {err}", path.display());
+            eprintln!("failed to load config: {err}");
             std::process::exit(2);
         }
     };
     init_logging(&config);
 
     match cli.command {
-        CliCommand::Enroll { url, token, name } => {
-            enroll(
-                &url,
-                &token,
-                &name.unwrap_or_else(hostname),
-                config.ca_file.as_str(),
-            )
-            .await
+        CliCommand::Enroll {
+            url,
+            token,
+            device,
+            name,
+        } => {
+            let name = name.unwrap_or_else(hostname);
+            match (token, device) {
+                (Some(token), false) => enroll(&url, &token, &name, config.ca_file.as_str()).await,
+                (None, true) => enroll_device(&url, &name, config.ca_file.as_str()).await,
+                (None, false) => bail!("either --token or --device is required"),
+                (Some(_), true) => bail!("--token and --device are mutually exclusive"),
+            }
         }
         CliCommand::Run => run(config).await,
         CliCommand::Status => status(&config),
@@ -624,8 +783,83 @@ mod tests {
     }
 
     #[test]
+    fn xml_escape_handles_special_characters() {
+        assert_eq!(
+            xml_escape("/Users/a&b/<x>\"q\"/it's"),
+            "/Users/a&amp;b/&lt;x&gt;&quot;q&quot;/it&apos;s"
+        );
+    }
+
+    #[test]
+    fn systemd_quote_escapes_spaces_and_quotes() {
+        assert_eq!(systemd_quote("/a b/c\"d"), "\"/a b/c\\\"d\"");
+        assert_eq!(systemd_quote("/tmp/ac%h.toml"), "\"/tmp/ac%%h.toml\"");
+    }
+
+    #[test]
     fn default_config_path_ends_with_collector_toml() {
         let cli = Cli::try_parse_from(["agentcenter-collector", "status"]).unwrap();
         assert!(config_path(&cli).ends_with("collector.toml"));
+    }
+
+    #[test]
+    fn enroll_accepts_device_without_token() {
+        let cli = Cli::try_parse_from([
+            "agentcenter-collector",
+            "enroll",
+            "--url",
+            "http://localhost:8000",
+            "--device",
+        ])
+        .unwrap();
+        match cli.command {
+            CliCommand::Enroll { token, device, .. } => {
+                assert!(device);
+                assert!(token.is_none());
+            }
+            _ => panic!("expected enroll"),
+        }
+    }
+
+    #[test]
+    fn enroll_token_and_device_conflict() {
+        assert!(Cli::try_parse_from([
+            "agentcenter-collector",
+            "enroll",
+            "--url",
+            "http://localhost:8000",
+            "--token",
+            "t",
+            "--device",
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn device_credential_prefers_server_value() {
+        assert_eq!(
+            pick_credential(Some("ac_server".into()), "ac_local"),
+            "ac_server"
+        );
+    }
+
+    #[test]
+    fn device_credential_falls_back_to_local_on_replay() {
+        assert_eq!(pick_credential(None, "ac_local"), "ac_local");
+    }
+
+    #[test]
+    fn expiry_deadline_parses_and_falls_back() {
+        assert_eq!(
+            expiry_deadline("1970-01-01T00:00:00Z"),
+            SystemTime::UNIX_EPOCH
+        );
+        let now = SystemTime::now();
+        let deadline = expiry_deadline("not-a-timestamp");
+        let delta = deadline
+            .duration_since(now)
+            .unwrap_or(Duration::from_secs(0))
+            .as_secs();
+        assert!((595..=605).contains(&delta));
     }
 }

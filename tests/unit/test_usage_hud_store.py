@@ -384,3 +384,20 @@ def test_quota_samples_retention_prunes_old(store: Store) -> None:
     assert len(rows) == 1
     assert rows[0]["sampled_at"] == fresh
     assert rows[0]["used_percent"] == 2.0
+
+
+def test_token_daily_keyset_after(store: Store) -> None:
+    for day, model in (("2025-01-01", "a"), ("2025-01-02", "b"), ("2025-01-03", "c")):
+        store.upsert_token_daily(
+            ORG, CONN, day, "claude", model, input_tokens=10
+        )
+    first = store.list_token_daily(ORG, limit=1)
+    assert first[0]["day"] == "2025-01-01"
+    after = (
+        first[0]["day"],
+        first[0]["source"],
+        first[0]["model"],
+        first[0]["connector_id"],
+    )
+    second = store.list_token_daily(ORG, limit=1, after=after)
+    assert second[0]["day"] == "2025-01-02"

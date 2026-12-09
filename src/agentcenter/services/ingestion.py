@@ -431,7 +431,6 @@ def process_event(
         )
 
     received_at = _now().isoformat()
-    cursor = store.next_domain_counter(store._EVENTS_CURSOR_COUNTER)
 
     # 해석용 파생 필드 — 원본 dict를 오염시키지 않기 위해 내부 키 사용.
     try:
@@ -540,7 +539,6 @@ def process_event(
             source_sequence=item.get("source_sequence"),
             payload=payload_raw,
             payload_hash=payload_hash,
-            receive_cursor=cursor,
         )
     except store._integrity_errors:
         # 경합 진 쪽 — 승자 행이 실제로 있는지 재확인한다. 다른 UNIQUE
@@ -581,7 +579,7 @@ def process_event(
     return {
         "event_id": event_id,
         "status": status,
-        "receive_cursor": cursor,
+        "receive_cursor": int(event_row["receive_cursor"]),
         "resolved_session_id": resolved_session_id,
         "resolved_run_id": resolved_run_id,
     }

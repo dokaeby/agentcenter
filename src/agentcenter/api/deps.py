@@ -39,6 +39,11 @@ class OrgScope:
     machine_id: str = ""
 
 
+def _org_active(store: Store, org_id: str) -> bool:
+    org = store.get_organization(org_id)
+    return org is not None and str(org.get("status") or "active") == "active"
+
+
 def resolve_scope(request: Request, ctx: Any, store: Store) -> OrgScope | None:
     """request.state.principal → OrgScope. 조직 컨텍스트 해석 불가 시 None.
 
@@ -65,12 +70,20 @@ def resolve_scope(request: Request, ctx: Any, store: Store) -> OrgScope | None:
         current = str(user.get("current_org_id") or "")
         if current:
             m = store.get_membership(current, uid)
-            if m is not None and m.get("status") == "active":
+            if (
+                m is not None
+                and m.get("status") == "active"
+                and _org_active(store, current)
+            ):
                 org_id = current
                 role = str(m.get("role") or "viewer")
-        if not org_id and memberships:
-            org_id = str(memberships[0].get("organization_id") or "")
-            role = str(memberships[0].get("role") or "viewer")
+        if not org_id:
+            for m in memberships:
+                candidate = str(m.get("organization_id") or "")
+                if candidate and _org_active(store, candidate):
+                    org_id = candidate
+                    role = str(m.get("role") or "viewer")
+                    break
         if not org_id:
             return None
         return OrgScope(org_id=org_id, kind="session", role=role, user_id=uid)
@@ -78,7 +91,7 @@ def resolve_scope(request: Request, ctx: Any, store: Store) -> OrgScope | None:
     if kind == "connector":
         conn = principal.get("connector") or {}
         org_id = str(conn.get("organization_id") or "")
-        if not org_id:
+        if not org_id or not _org_active(store, org_id):
             return None
         return OrgScope(
             org_id=org_id,

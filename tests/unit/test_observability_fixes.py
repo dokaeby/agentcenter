@@ -532,3 +532,56 @@ def test_process_batch_item_isolation_on_store_error(tmp_path):
     finally:
         store.insert_event = orig  # type: ignore[method-assign]
         store.close()
+
+
+# ---------------- receive_cursor 원자성 (RevStore F2) ----------------
+
+
+def test_receive_cursor_committed_as_contiguous_prefix(tmp_path) -> None:
+    """커서 할당과 INSERT가 분리되면 폴러가 이벤트를 영구 유실한다.
+
+    A가 커서를 선점한 뒤 INSERT 전에 멈춰 있는 동안 B가 완료되면, 폴러는
+    커밋된 최댓값(B의 커서)까지 전진한다. 이후 A가 더 낮은 커서로
+    커밋돼도 폴러는 A를 다시 보지 못한다(SSE Last-Event-ID 계약 위반).
+    할당과 INSERT가 같은 트랜잭션이면 커밋된 max가 항상 연속 프리픽스라
+    이 유실이 불가능하다."""
+    store = _store(tmp_path)
+    org = "o1"
+    paused = threading.Event()
+    release = threading.Event()
+    orig = store.insert_event
+    out: dict[str, dict[str, Any]] = {}
+
+    def gated(**kw: Any) -> dict[str, Any]:
+        if kw.get("event_id") == "a":
+            paused.set()
+            assert release.wait(timeout=10)
+        return orig(**kw)
+
+    def _ingest(tag: str) -> None:
+        out[tag] = ingestion.process_event(
+            store, organization_id=org, machine_id="m1", connector_id="c1",
+            item=_item(id=tag), max_payload_bytes=1024,
+        )
+
+    store.insert_event = gated  # type: ignore[method-assign]
+    ta = threading.Thread(target=_ingest, args=("a",))
+    try:
+        ta.start()
+        assert paused.wait(timeout=10)
+        _ingest("b")
+        # 폴러가 지금 전진한다 — 커밋된 최댓값이 곧 커서다.
+        observed = store.max_receive_cursor(org)
+        assert observed is not None
+        release.set()
+        ta.join(timeout=10)
+        assert not ta.is_alive()
+        # 전진한 커서 뒤로 늦게 커밋된 이벤트가 남아 있으면 영구 유실.
+        late = store.list_events(org, after_cursor=observed, limit=100)
+        assert [e["event_id"] for e in late] == ["a"]
+        rows = store.list_events(org, after_cursor=0, limit=100)
+        assert [int(r["receive_cursor"]) for r in rows] == [1, 2]
+    finally:
+        release.set()
+        store.insert_event = orig  # type: ignore[method-assign]
+        store.close()

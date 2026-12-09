@@ -11,9 +11,9 @@ v1.0.1 문서는 spec 006까지의 API 기준이었다. 이 문서는 현재 코
 
 spec 009 이후 §8에 로컬 PC 수집기 채널(`GET /connectors/self/config`, `GET`·`PUT /collector-config`, `POST /connectors/self/status`, self-enroll)이 추가됐다.
 v1.0.3에서 조직 설치 키(`/install-keys`, enroll 폴백)가 §2에 추가됐다.
-v1.0.4는 수집기 **원클릭 설치 스크립트** `/collector/installer`를 추가했다(§2).
+v1.0.4는 수집기 **원클릭 설치 스크립트** `/collector/installer`(operator+, 조직 install key 내장)와 **디바이스 코드 등록**(`/collector/device/start·verify·token`)을 추가했다(§2).
 
-`app.py`의 `security_middleware`가 `/api/*` 전체에 인증을 강제하고(예외: `/api/v1/health`, `/api/v1/auth/*`, `/api/v1/connectors/enroll`), 세션 인증 상태변경 요청에는 Origin/Referer CSRF 검증을 적용한다. 전역 요청 본문 상한은 1MiB, 초과 시 413 `payload_too_large`다.
+`app.py`의 `security_middleware`가 `/api/*` 전체에 인증을 강제하고(예외: `/api/v1/health`, `/api/v1/auth/*`, `/api/v1/connectors/enroll`, `/api/v1/collector/device/start`, `/api/v1/collector/device/token`), 세션 인증 상태변경 요청에는 Origin/Referer CSRF 검증을 적용한다. 전역 요청 본문 상한은 1MiB, 초과 시 413 `payload_too_large`다.
 
 ## 1. 공통 규약
 
@@ -35,7 +35,7 @@ v1.0.4는 수집기 **원클릭 설치 스크립트** `/collector/installer`를 
 
 ### 1.2 멱등성 예외
 
-비밀 원문을 발급하는 경로는 `Idempotency-Key`를 요구하지 않고 응답을 멱등 캐시에 저장하지 않는다: `POST /connector-enrollments`(등록 토큰), `POST /connectors/enroll`(credential), `POST /commands/{id}/claim`(fence 정확성 우선 — 순수 CAS), `POST /commands/{id}/authorize-write`(write_grant 원문 보호, `(command_id,step_key)` UNIQUE가 도메인 멱등). `POST /collector/installer`(설치 키 평문 발급)도 해당한다. `POST /heartbeats`도 선택 적용(멱등·재연결 폭주 허용). `POST /events/batch`는 Idempotency-Key 필수다.
+비밀 원문을 발급하는 경로는 `Idempotency-Key`를 요구하지 않고 응답을 멱등 캐시에 저장하지 않는다: `POST /connector-enrollments`(등록 토큰), `POST /connectors/enroll`(credential), `POST /commands/{id}/claim`(fence 정확성 우선 — 순수 CAS), `POST /commands/{id}/authorize-write`(write_grant 원문 보호, `(command_id,step_key)` UNIQUE가 도메인 멱등), `POST /collector/installer`(스크립트에 install key 원문을 내장 — 재시도는 새 키 발급). `POST /heartbeats`도 선택 적용(멱등·재연결 폭주 허용). `POST /events/batch`는 Idempotency-Key 필수다.
 
 ## 2. 인증·조직·프로젝트·머신
 
@@ -57,7 +57,11 @@ v1.0.4는 수집기 **원클릭 설치 스크립트** `/collector/installer`를 
 | POST | `/install-keys` | operator+ | `{label?, ttl_days?, max_uses?}` → 201 `{install_key_id, label, key, expires_at, max_uses, created_at}`. `key`는 `acik_`+token_urlsafe(32) 평문 — **응답 1회만**, DB는 SHA-256 해시. `ttl_days` 생략/null=무기한(상한 3650일), `max_uses` 생략/null=무제한(상한 100000), bool·float·문자열은 422 |
 | GET | `/install-keys` | operator+ | → `{items[]}` — key_hash 제외 목록(`id,label,created_by,created_at,expires_at,revoked_at,last_used_at,use_count,max_uses`) |
 | POST | `/install-keys/{key_id}/revoke` | operator+ | 키 폐기 → `{install_key}`. 이후 enroll은 401. 타 조직/미존재 404 |
-| POST | `/collector/installer` | operator+ | `{os: "macos"\|"windows"\|"linux", arch?: "x64"\|"arm"}` → **응답 본문이 설치 스크립트**. 1일·최대 3회(`ttl_days=1, max_uses=3`) 설치 키를 발급해 스크립트에 1회 포함하고, 스크립트 실행 시 수집기 에셋을 내려받아 `enroll`+`install-service`까지 수행한 뒤 스스로 삭제한다. 응답 헤더: `Content-Disposition: attachment; filename="install-agentcenter-collector.<ext>"` (macOS `.command`, Windows `.cmd`, Linux `.sh`), `X-AgentCenter-Filename`, `Cache-Control: no-store`. Media type: POSIX `text/x-shellscript; charset=utf-8`, Windows `text/plain; charset=utf-8`. 키 발급 전 `base_url` 형식과 에셋 URL 정의 여부를 검증하고 실패 시 발급 키를 폐기한다(실제 릴리스 에셋 존재 여부는 확인하지 않는다). `arch`는 Linux에서만 쓰이고 macOS/Windows는 무시한다. base URL·토큰·릴리스 태그는 정규식 allowlist(URL은 `https?://[A-Za-z0-9._:/-]+`, 토큰은 `[A-Za-z0-9_-]{8,128}`, 태그는 `[A-Za-z0-9._-]{1,64}`)만 허용 — 미허용 값은 422. `os`가 3종 밖이거나 `arch`가 `x64`/`arm` 밖이면 422 `validation_failed`, 릴리스 태그가 유효하지 않아 에셋 URL을 만들 수 없거나 URL 검증에 실패해도 422. 인증 없음 401, viewer/approver 403, 운영 감사 `collector_installer_generated` 기록 |
+| POST | `/collector/installer` | operator+ (세션/API 키, 조직당 30회/시간) | `{os: "macos"\|"windows"\|"linux", arch?: "x64"\|"arm"}` → 설치 스크립트 본문(macOS `.command`, Windows `.cmd`, Linux `.sh`). 매 요청마다 전용 install key(`acik_`, TTL 365일, label `installer-{os}-{arch}-{시각}`)를 발급해 스크립트에 내장한다 — 실행 시 `enroll --token`으로 바로 조직에 결합된다. 헤더: `Content-Disposition`, `X-AgentCenter-Filename`, `Cache-Control: no-store`. `base_url`·플랫폼 에셋 URL·키 형식만 검증(422). 스크립트 빌드 실패 시 발급 키는 즉시 폐기된다. |
+| POST | `/collector/device/start` | **공개(무인증, IP 30/분)** | `{machine:{name,os}, fingerprint?}` → 201 `{device_code, user_code, verification_uri, expires_at, interval:5}`. TTL 600초, user_code `XXXX-XXXX`(혼동 문자 제외), device_code는 43자 URL-safe. |
+| GET | `/collector/device/verify?code=` | operator+ (세션/API 키) | 코드 상태·기기명·OS·만료 → 200, 미존재 404. |
+| POST | `/collector/device/verify` | operator+ (세션/API 키) | `{user_code}` → 200 `{status:"approved",...}`. 조직·승인자가 바인딩됨. 404/409(이미 처리)/410(만료). |
+| POST | `/collector/device/token` | **공개(무인증, 실패 폴 60/분)** | `{device_code, credential?}` → 202 `{status:"pending"}` 또는 200 `{status:"approved", connector_id, machine_id, organization_id, recovery_epoch, credential?}`. `credential`(클라이언트 생성 `ac_`+20~64자)을 보내면 응답에서 생략되고, 소비된 코드도 같은 credential이면 ids를 200으로 멱등 재생한다(해시 일치, 응답 유실 복구). 불일치·무효·만료 400 `device_invalid`, 형식 오류 422. |
 | POST | `/connectors/{connector_id}/revoke` | operator+ + Idempotency-Key | credential 철회 → `{connector_id, revoked, revoked_at}`. 재호출 200 수렴 |
 
 `project_scope`는 검증된 프로젝트 ID 집합(JSON 배열)이다. capability의 `support_level`은 `verified_auto`/`guided`/`manual`/`investigating`/`unsupported` — `verified_auto` 외 자동 쓰기 불가.

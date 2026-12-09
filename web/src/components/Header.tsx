@@ -7,11 +7,11 @@ import { Icon, LogoMark } from "./icons";
 
 /** 로컬 수집기 다운로드 — GitHub Releases 에셋. 플랫폼 미감지 시 릴리스 페이지. */
 const COLLECTOR_DOWNLOADS = {
-  macos: "https://github.com/dokaeby/agentcenter/releases/download/collector-v0.1.3/agentcenter-collector-macos-universal",
-  windows: "https://github.com/dokaeby/agentcenter/releases/download/collector-v0.1.3/agentcenter-collector-windows-x86_64.exe",
-  linuxX64: "https://github.com/dokaeby/agentcenter/releases/download/collector-v0.1.3/agentcenter-collector-linux-x86_64",
-  linuxArm: "https://github.com/dokaeby/agentcenter/releases/download/collector-v0.1.3/agentcenter-collector-linux-aarch64",
-  page: "https://github.com/dokaeby/agentcenter/releases/tag/collector-v0.1.3",
+  macos: "https://github.com/dokaeby/agentcenter/releases/download/collector-v0.1.10/agentcenter-collector-macos-universal",
+  windows: "https://github.com/dokaeby/agentcenter/releases/download/collector-v0.1.10/agentcenter-collector-windows-x86_64.exe",
+  linuxX64: "https://github.com/dokaeby/agentcenter/releases/download/collector-v0.1.10/agentcenter-collector-linux-x86_64",
+  linuxArm: "https://github.com/dokaeby/agentcenter/releases/download/collector-v0.1.10/agentcenter-collector-linux-aarch64",
+  page: "https://github.com/dokaeby/agentcenter/releases/tag/collector-v0.1.10",
 };
 
 interface CollectorTarget {
@@ -95,13 +95,13 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
   const { items: machines } = useMachineDirectory();
   const [installOpen, setInstallOpen] = useState(false);
   const [downloading, setDownloading] = useState(false);
-  const [installError, setInstallError] = useState<null | "auth" | "failed">(null);
+  const [installFailed, setInstallFailed] = useState(false);
   const installTarget = installOpen ? collectorTarget() : null;
 
   const onCollectorDownload = async () => {
     if (!installTarget) return;
     setDownloading(true);
-    setInstallError(null);
+    setInstallFailed(false);
     try {
       // 설치 스크립트를 만들 수 없는 플랫폼(모바일 등)은 릴리스 페이지로 보낸다.
       if (!installTarget.apiOs) {
@@ -120,15 +120,25 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
         saveBlob(await res.blob(), name);
         return;
       }
-      setInstallError(res.status === 401 || res.status === 403 ? "auth" : "failed");
+      setInstallFailed(true);
     } catch {
-      setInstallError("failed");
+      setInstallFailed(true);
     } finally {
       setDownloading(false);
     }
   };
   const health = useApi<{ status: string }>("/api/v1/health", live ? 10000 : false);
-  const account = useApi<{ user: { display_name: string; email: string } }>("/api/v1/me", false);
+  const account = useApi<{
+    user: { display_name: string; email: string };
+    current_org_id: string;
+    organizations: { id: string; role: string }[];
+  }>("/api/v1/me", false);
+  // 설치 스크립트는 조직 install key를 내장하므로 로그인+operator만 발급 가능.
+  // /api/v1/me는 세션 전용 — 비로그인·API 키 컨텍스트에서는 버튼을 숨긴다.
+  const installRole = account.data?.organizations.find(
+    (o) => o.id === account.data?.current_org_id
+  )?.role;
+  const canInstall = installRole === "operator";
   const online = !health.error && health.data?.status === "ok";
   const healthLabel = online
     ? t("header.online")
@@ -138,14 +148,17 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
 
   return <header className="topbar">
     <a className="brand" href="#"><LogoMark /><span>AgentCenter</span></a>
-    <button
-      className="header-chip install-btn"
-      type="button"
-      title={t("header.installHint")}
-      onClick={() => setInstallOpen(true)}
-    >
-      <Icon name="download" size={15} />{t("header.install")}
-    </button>
+    {account.data && (
+      <button
+        className="header-chip install-btn"
+        type="button"
+        title={canInstall ? t("header.installHint") : t("header.installOperatorOnly")}
+        disabled={!canInstall}
+        onClick={() => setInstallOpen(true)}
+      >
+        <Icon name="download" size={15} />{t("header.install")}
+      </button>
+    )}
     <div className="office">{section}</div>
     <div className="topbar-right">
       {machines.length > 1 && onMachine && (
@@ -197,9 +210,9 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
         {installTarget.os === "macOS" && (
           <p><small>{t("header.installMacBlocked")}</small></p>
         )}
-        {installError && (
+        {installFailed && (
           <p className="notice" role="status">
-            {t(installError === "auth" ? "header.installNeedOperator" : "header.installFailed")}{" "}
+            {t("header.installFailed")}{" "}
             <a href={installTarget.url}>{t("header.installManualLink")}</a>
           </p>
         )}

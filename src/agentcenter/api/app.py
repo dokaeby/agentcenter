@@ -252,6 +252,9 @@ def create_app(
                     "/api/v1/auth/",
                     # 커넥터 등록 — 일회용 등록 토큰이 곧 인증 수단
                     "/api/v1/connectors/enroll",
+                    # 디바이스 코드 등록 — 코드 자체가 인증 수단
+                    "/api/v1/collector/device/start",
+                    "/api/v1/collector/device/token",
                 )
             )
         ):
@@ -363,6 +366,7 @@ def create_app(
     from .routers import conflicts as _r_conflicts
     from .routers import connectors as _r_connectors
     from .routers import core as _r_core
+    from .routers import device_enroll as _r_device_enroll
     from .routers import enrollments as _r_enrollments
     from .routers import inventory as _r_inventory
     from .routers import jobs as _r_jobs
@@ -383,6 +387,7 @@ def create_app(
     _r_machines.register(app, ctx)
     _r_enrollments.register(app, ctx)
     _r_connectors.register(app, ctx)
+    _r_device_enroll.register(app, ctx)
     _r_jobs.register(app, ctx)
     # spec 002 도메인 라우터 — 현재 register()는 라우트를 추가하지 않는
     # 골격이며, 스토리 단계(US1~US5)에서 순차적으로 채운다.
@@ -439,27 +444,30 @@ def create_app(
     if _web_dist.is_dir():
         app.mount("/app", _WebStaticFiles(directory=_web_dist, html=True), name="web_app")
 
-    # v2 — 수집기 연동 정보를 보여주는 경량 대시보드(빌드 없는 정적 파일).
-    _v2_dir = Path(__file__).resolve().parents[3] / "v2"
+    # v2 정적 대시보드는 web SPA로 흡수됐다 — 기존 링크는 인프라 화면으로 보낸다.
+    # Traefik이 /agentcenter 프리픽스를 strip하므로 절대 /app은 프리픽스를 잃는다.
+    # 요청 경로 깊이에 맞춘 상대 경로로 prefix 유무 모두에서 /app/#infra에 도달한다.
+    @app.get("/v2", include_in_schema=False)
+    @app.get("/v2/{path:path}", include_in_schema=False)
+    def _v2_redirect(request: Request, path: str = "") -> RedirectResponse:
+        # 디코딩된 path를 쓰면 %2F가 세그먼트 구분자로 세어져 깊이가 틀어진다.
+        # 브라우저가 해석하는 원시 경로(raw_path)의 '/'만 센다.
+        raw = request.scope.get("raw_path")
+        if raw:
+            raw_path = raw.decode("latin-1") if isinstance(raw, bytes) else str(raw)
+            # '/v2' 이후의 '/' 개수 = prefix 루트까지 올라가야 하는 깊이.
+            # 빈 세그먼트('//')도 브라우저 URL 해석에서는 한 단계로 센다.
+            cut = raw_path.find("/", 1)
+            ups = raw_path[cut:].count("/") if cut != -1 else 0
+            return RedirectResponse("../" * ups + "app/#infra", status_code=307)
+        # ASGI 서버가 raw_path를 생략한 경우 절대 경로로 폴백한다(프리픽스 미보존).
+        return RedirectResponse("/app/#infra", status_code=307)
 
-    class _V2StaticFiles(_WebStaticFiles):
-        # v2 자산은 해시 파일명이 아니므로 항상 재검증한다.
-        # collector/(Rust 워크스페이스)는 배포 산출물이 아니라 공개하면 안 된다.
-        async def get_response(self, path: str, scope: Scope) -> Response:
-            if path == "collector" or path.startswith("collector/"):
-                return Response("Not Found", status_code=404)
-            response = await super().get_response(path, scope)
-            response.headers["Cache-Control"] = "no-cache"
-            return response
-
-    if _v2_dir.is_dir():
-        app.mount("/v2", _V2StaticFiles(directory=_v2_dir, html=True), name="web_v2")
-
-        @app.get("/", include_in_schema=False)
-        def _root_to_app() -> RedirectResponse:
-            # 상대경로 — Traefik이 /agentcenter 프리픽스를 strip하므로
-            # 절대경로 /app/으로 보내면 프리픽스가 유실된다.
-            return RedirectResponse("app/", status_code=307)
+    @app.get("/", include_in_schema=False)
+    def _root_to_app() -> RedirectResponse:
+        # 상대경로 — Traefik이 /agentcenter 프리픽스를 strip하므로
+        # 절대경로 /app/으로 보내면 프리픽스가 유실된다.
+        return RedirectResponse("app/", status_code=307)
 
     return app
 

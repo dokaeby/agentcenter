@@ -17,8 +17,11 @@
 
 from __future__ import annotations
 
+import bisect
 import json
 import re
+import time
+from array import array
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -125,6 +128,7 @@ class ScanOutcome:
 
     findings: list[Finding] = field(default_factory=list)
     uninspected: list[UninspectedItem] = field(default_factory=list)
+    timed_out: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -478,21 +482,51 @@ _DYNAMIC_FETCH = _rx(
 )
 
 
-def _line_of(text: str, pos: int) -> tuple[int, str]:
-    """pos 위치의 1-based 라인 번호와 라인 텍스트."""
-    start = text.rfind("\n", 0, pos) + 1
-    end = text.find("\n", pos)
-    if end == -1:
-        end = len(text)
-    line_no = text.count("\n", 0, pos) + 1
-    return line_no, text[start:end]
+def _expired(deadline: float | None) -> bool:
+    """시간 예산 도달 여부 — deadline이 없으면 항상 False."""
+    return deadline is not None and time.monotonic() >= deadline
 
 
-def _end_line_of(text: str, pos: int) -> int:
-    end = text.find("\n", pos)
-    if end == -1:
-        return text.count("\n") + 1
-    return text.count("\n", 0, end) + 1
+class _LineIndex:
+    """텍스트 라인 오프셋 — 매치 위치 → 라인 번호/라인 텍스트.
+
+    라인 시작 배열은 첫 조회 때 한 번만 계산한다(매치 없는 파일은 비용 0).
+    매치마다 rfind/find/count로 전체를 다시 훑던 O(매치×길이)를
+    O(매치×log(라인수))로 바꾼다 — start/end 라인 값은 이전과 동일하다."""
+
+    __slots__ = ("text", "_starts")
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self._starts: array | None = None
+
+    def _starts_array(self) -> array:
+        starts = self._starts
+        if starts is None:
+            starts = array("q", [0])
+            pos = self.text.find("\n")
+            while pos != -1:
+                starts.append(pos + 1)
+                pos = self.text.find("\n", pos + 1)
+            self._starts = starts
+        return starts
+
+    def line_of(self, pos: int) -> tuple[int, str]:
+        """pos 위치의 1-based 라인 번호와 라인 텍스트."""
+        starts = self._starts_array()
+        line_no = bisect.bisect_right(starts, pos)
+        end = self.text.find("\n", pos)
+        if end == -1:
+            end = len(self.text)
+        return line_no, self.text[starts[line_no - 1] : end]
+
+    def end_line_of(self, pos: int) -> int:
+        """pos 위치의 1-based 라인 번호 — 매치 끝이 개행이면 그 라인."""
+        starts = self._starts_array()
+        end = self.text.find("\n", pos)
+        if end == -1:
+            return len(starts)
+        return bisect.bisect_right(starts, end)
 
 
 def _clip(text: str) -> str:
@@ -676,12 +710,18 @@ def _emit_regex_rule(
     outcome: ScanOutcome,
     rule: _Rule,
     scanned: ScannedText,
-) -> None:
+    index: _LineIndex,
+    deadline: float | None,
+) -> bool:
+    """규칙 매치를 findings로 — deadline 도달 시 중단하고 False 반환."""
     text = scanned.text
     for pattern in rule.patterns:
         for m in pattern.finditer(text):
-            line_no, line = _line_of(text, m.start())
-            end_line = _end_line_of(text, m.end())
+            if _expired(deadline):
+                outcome.timed_out = True
+                return False
+            line_no, line = index.line_of(m.start())
+            end_line = index.end_line_of(m.end())
             if rule.mask:
                 evidence = _masked_evidence(line, m.group(0))
             elif rule.rule_id == "info_access.generic_secret":
@@ -711,9 +751,10 @@ def _emit_regex_rule(
                     review_note=review_note,
                 )
             )
+    return True
 
 
-def _emit_private_key(outcome: ScanOutcome, scanned: ScannedText) -> None:
+def _emit_private_key(outcome: ScanOutcome, scanned: ScannedText, index: _LineIndex) -> None:
     """PEM 개인키 블록 — BEGIN~END 전체를 1개 finding으로."""
     text = scanned.text
     pos = 0
@@ -723,7 +764,7 @@ def _emit_private_key(outcome: ScanOutcome, scanned: ScannedText) -> None:
             return
         end_m = _PRIVATE_KEY_END.search(text, begin.end())
         end_pos = end_m.end() if end_m else len(text)
-        line_no, line = _line_of(text, begin.start())
+        line_no, line = index.line_of(begin.start())
         outcome.findings.append(
             Finding(
                 rule_id=_PRIVATE_KEY_RULE_ID,
@@ -731,7 +772,7 @@ def _emit_private_key(outcome: ScanOutcome, scanned: ScannedText) -> None:
                 severity="critical",
                 path=scanned.path,
                 start_line=line_no,
-                end_line=_end_line_of(text, end_pos - 1),
+                end_line=index.end_line_of(end_pos - 1),
                 # BEGIN/END 마커만 근거 — 키 본문은 evidence에 넣지 않고
                 # 라인의 자격증명 형태도 마스킹한다.
                 evidence=_safe_evidence(line),
@@ -741,7 +782,7 @@ def _emit_private_key(outcome: ScanOutcome, scanned: ScannedText) -> None:
         pos = end_pos
 
 
-def _emit_env_exfil(outcome: ScanOutcome, scanned: ScannedText) -> None:
+def _emit_env_exfil(outcome: ScanOutcome, scanned: ScannedText, index: _LineIndex) -> None:
     """환경변수/시크릿 읽기 + 네트워크 송신이 같은 파일에 공존 — 유출 위험."""
     text = scanned.text
     env_m = _ENV_READ.search(text)
@@ -749,7 +790,7 @@ def _emit_env_exfil(outcome: ScanOutcome, scanned: ScannedText) -> None:
         return
     # 네트워크 호출이 없는 순수 참조는 잡지 않는다 — env 읽기만으로는
     # 정보 접근이 아니라 '유출 경로 존재'가 finding의 근거다.
-    line_no, line = _line_of(text, env_m.start())
+    line_no, line = index.line_of(env_m.start())
     outcome.findings.append(
         Finding(
             rule_id=_ENV_EXFIL_RULE_ID,
@@ -764,22 +805,32 @@ def _emit_env_exfil(outcome: ScanOutcome, scanned: ScannedText) -> None:
     )
 
 
-def run_static_rules(files: Iterable[ScannedText]) -> ScanOutcome:
+def run_static_rules(files: Iterable[ScannedText], *, deadline: float | None = None) -> ScanOutcome:
     """스캔 입력 텍스트 목록에 정적 규칙을 적용한다.
 
     반환 ScanOutcome은 findings와 규칙 수준 uninspected(dynamic_download·
     remote_mcp_internal·remote_dependency)를 포함한다 — 크기/시간/복호화
-    한계는 호출부(scanner.py)가 추가한다."""
+    한계는 호출부(scanner.py)가 추가한다. deadline(time.monotonic 기준)이
+    주어지면 단일 입력 내부에서도 도달 시 중단하고 timed_out=True를 남긴다."""
     outcome = ScanOutcome()
     for scanned in files:
         path, text = scanned.path, scanned.text
         if not text:
             continue
+        index = _LineIndex(text)
         for rule in _REGEX_RULES:
-            if _rule_applies(rule, path, text):
-                _emit_regex_rule(outcome, rule, scanned)
-        _emit_private_key(outcome, scanned)
-        _emit_env_exfil(outcome, scanned)
+            if _expired(deadline):
+                outcome.timed_out = True
+                return outcome
+            if _rule_applies(rule, path, text) and not _emit_regex_rule(
+                outcome, rule, scanned, index, deadline
+            ):
+                return outcome
+        if _expired(deadline):
+            outcome.timed_out = True
+            return outcome
+        _emit_private_key(outcome, scanned, index)
+        _emit_env_exfil(outcome, scanned, index)
         _detect_uninspected(outcome, scanned)
     return outcome
 

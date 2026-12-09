@@ -51,6 +51,35 @@ class IdentityStoreMixin:
         assert row is not None
         return row
 
+    def create_personal_org_if_absent(
+        self, user_id: str, name: str, role: str = "operator"
+    ) -> dict[str, Any] | None:
+        """사용자 첫 활성 멤버십이 없을 때만 개인 조직을 만든다.
+
+        SQLite는 BEGIN IMMEDIATE, PostgreSQL은 사용자 단위 advisory lock으로
+        같은 신원의 동시 최초 로그인 중복 생성을 막는다."""
+        oid = _new_id()
+        now = _iso(_now())
+        with self.tx(immediate=True) as c:
+            if self._pg:
+                c.execute("SELECT pg_advisory_xact_lock(hashtext(?))", (user_id,))
+            exists = c.execute(
+                "SELECT 1 FROM memberships WHERE user_id=? AND status='active' LIMIT 1",
+                (user_id,),
+            ).fetchone()
+            if exists is not None:
+                return None
+            c.execute(
+                "INSERT INTO organizations(id,name,status,created_at,updated_at) VALUES(?,?,?,?,?)",
+                (oid, name, "active", now, now),
+            )
+            c.execute(
+                "INSERT INTO memberships(organization_id,user_id,role,status,created_at,updated_at)"
+                " VALUES(?,?,?,?,?,?)",
+                (oid, user_id, role, "active", now, now),
+            )
+        return self.get_organization(oid)
+
     def get_organization(self, oid: str) -> dict[str, Any] | None:
         r = self._conn.execute("SELECT * FROM organizations WHERE id=?", (oid,)).fetchone()
         return self._org_json(r) if r else None
@@ -539,6 +568,119 @@ class IdentityStoreMixin:
             cur = c.execute(
                 "UPDATE install_keys SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
                 (_iso(_now()), key_id),
+            )
+            return int(getattr(cur, "rowcount", 0) or 0) > 0
+
+    # ---------- device_enrollments (디바이스 코드 등록) ----------
+
+    def create_device_enrollment(
+        self,
+        device_code_hash: str,
+        user_code: str,
+        machine_name: str,
+        machine_os: str,
+        fingerprint: str,
+        ttl_seconds: int = 600,
+    ) -> dict[str, Any]:
+        """디바이스 코드 등록 행 생성 — device_code는 해시만 저장한다.
+
+        status='pending'으로 시작하고 expires_at(기본 10분)이 지나면
+        서비스가 lazy하게 expired로 전이한다."""
+        did = _new_id()
+        now = _now()
+        exp = now + timedelta(seconds=ttl_seconds)
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO device_enrollments(id,device_code_hash,user_code,"
+                "machine_name,machine_os,fingerprint,status,expires_at,created_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?)",
+                (
+                    did,
+                    device_code_hash,
+                    user_code,
+                    machine_name,
+                    machine_os,
+                    fingerprint,
+                    "pending",
+                    _iso(exp),
+                    _iso(now),
+                ),
+            )
+        row = self._conn.execute(
+            "SELECT * FROM device_enrollments WHERE id=?", (did,)
+        ).fetchone()
+        assert row is not None
+        return dict(row)
+
+    def get_device_enrollment_by_device_code(
+        self, device_code_hash: str
+    ) -> dict[str, Any] | None:
+        """device_code 해시 → 등록 행. 만료 전이는 호출부가 판단한다."""
+        r = self._conn.execute(
+            "SELECT * FROM device_enrollments WHERE device_code_hash=?",
+            (device_code_hash,),
+        ).fetchone()
+        return dict(r) if r else None
+
+    def get_device_enrollment_by_user_code(self, user_code: str) -> dict[str, Any] | None:
+        """user_code(정규화된 XXXX-XXXX) → 등록 행."""
+        r = self._conn.execute(
+            "SELECT * FROM device_enrollments WHERE user_code=?",
+            (user_code,),
+        ).fetchone()
+        return dict(r) if r else None
+
+    def expire_device_enrollment(self, enrollment_id: str) -> bool:
+        """pending/approved 행이 만료 시각을 지났으면 expired로 전이 — CAS.
+
+        승인 후 TTL 안에 소비되지 않은 코드도 만료로 마감한다."""
+        now_iso = _iso(_now())
+        with self.tx() as c:
+            cur = c.execute(
+                "UPDATE device_enrollments SET status='expired'"
+                " WHERE id=? AND status IN ('pending','approved') AND expires_at<=?",
+                (enrollment_id, now_iso),
+            )
+            return int(getattr(cur, "rowcount", 0) or 0) > 0
+
+    def approve_device_enrollment(
+        self, enrollment_id: str, organization_id: str, approved_by: str
+    ) -> dict[str, Any] | None:
+        """pending·미만료 행을 approved로 승인 — CAS.
+
+        승인은 요청자의 조직·principal에 결합한다(클라이언트 주장 무시).
+        이미 승인/소비/만료됐거나 만료 시각을 지났으면 None."""
+        now_iso = _iso(_now())
+        with self.tx() as c:
+            cur = c.execute(
+                "UPDATE device_enrollments SET status='approved',"
+                " organization_id=?, approved_by=?, approved_at=?"
+                " WHERE id=? AND status='pending' AND expires_at>?",
+                (organization_id, approved_by, now_iso, enrollment_id, now_iso),
+            )
+            if int(getattr(cur, "rowcount", 0) or 0) == 0:
+                return None
+            fresh = c.execute(
+                "SELECT * FROM device_enrollments WHERE id=?", (enrollment_id,)
+            ).fetchone()
+            return dict(fresh) if fresh else None
+
+    def consume_device_enrollment(
+        self, enrollment_id: str, connector_id: str | None = None
+    ) -> bool:
+        """approved·미만료 행을 consumed로 전이 — 단일 소비 CAS.
+
+        서비스가 machine/connector 생성을 같은 tx로 묶은 뒤 호출한다 —
+        커밋 전 실패하면 credential도 발급되지 않고 상태도 남는다.
+        connector_id는 소비와 같은 UPDATE로 기록해 응답 유실 후 멱등
+        재폴링의 근거가 된다."""
+        now_iso = _iso(_now())
+        with self.tx() as c:
+            cur = c.execute(
+                "UPDATE device_enrollments SET status='consumed', consumed_at=?,"
+                " connector_id=?"
+                " WHERE id=? AND status='approved' AND expires_at>?",
+                (now_iso, connector_id, enrollment_id, now_iso),
             )
             return int(getattr(cur, "rowcount", 0) or 0) > 0
 

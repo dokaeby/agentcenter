@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import socket
 import threading
+from collections.abc import Iterable
 from typing import Any
 
 import psycopg
@@ -147,6 +148,21 @@ class _PGConn:
                     raise
                 self._reconnect()
                 return self._c.execute(_pg_translate(sql), params)
+
+    def executemany(
+        self, sql: str, seq_of_params: Iterable[tuple[Any, ...] | list[Any]]
+    ) -> Any:
+        """sqlite3.Cursor.executemany 패러티 — 행마다 execute를 반복한다.
+
+        psycopg 커서의 executemany를 쓰지 않는 이유: 이 래퍼는 SQL 방언
+        변환과 연결 재시도(execute)를 한 곳에서 처리하므로 문장 단위 실행을
+        그대로 재사용해야 동작이 갈라지지 않는다. sqlite3와 동일하게 행
+        순서/값을 보존하며, 빈 시퀀스는 아무것도 실행하지 않는다(0행 삽입).
+        """
+        result: Any = None
+        for params in seq_of_params:
+            result = self.execute(sql, params)
+        return result
 
     def __enter__(self) -> _PGConn:
         self._lock.acquire()

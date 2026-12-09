@@ -142,8 +142,10 @@ def _extract_with_fallback(data: bytes, filename: str) -> tuple[list[ExtractedFi
                 continue
             if not first_error:
                 first_error = e.reason
-    if first_error:
+    if first_error and not saw_unsupported:
         return None, first_error
+    # 실제 파일명이 아카이브가 아니고 합성 후보도 전부 실패하면 "형식 불명"
+    # 이다 — 텍스트 단일 파일은 호출부가 _maybe_single_text로 판별한다.
     return None, "unsupported_format" if saw_unsupported else "corrupt"
 
 
@@ -259,8 +261,29 @@ def _load_scan_inputs(
     if files is None:
         if reason == "unsupported_format":
             # 단일 파일 자산 가능성 — 텍스트 계열이면 1개 입력으로 스캔.
+            # 파일 루프와 같은 상한을 먼저 적용한다(초과 입력은 디코딩·스캔 금지).
+            if len(data) > _MAX_FILE_SCAN_BYTES:
+                uninspected.append(
+                    UninspectedItem(
+                        reason="oversized_file",
+                        path=filename,
+                        detail=f"file exceeds per-file scan cap {_MAX_FILE_SCAN_BYTES}B",
+                    )
+                )
+                return result
             text = _maybe_single_text(data, filename, ref)
             if text is not None:
+                size = len(text.encode("utf-8", errors="replace"))
+                max_doc = int(getattr(limits, "max_doc_bytes", 4 * 1024 * 1024))
+                if size > max_doc:
+                    uninspected.append(
+                        UninspectedItem(
+                            reason="analysis_gap",
+                            path="",
+                            detail="scanned text bytes exceed analysis_max_doc_bytes",
+                        )
+                    )
+                    return result
                 result.inputs.append(ScannedText(path=filename or "asset", text=text))
                 return result
             uninspected.append(
@@ -414,18 +437,23 @@ def execute_scan(
         extra_findings.extend(permission_findings(perms))
 
     started = time.monotonic()
+    deadline = started + max_seconds
     timed_out = loaded.timed_out
     outcome_findings: list[Finding] = []
     # 입력 로드 단계에서 이미 시간 초과면 규칙 실행을 생략한다 —
     # 부분 입력으로 timed_out을 기록하는 것이 추가 스캔보다 안전하다.
     for scanned in [] if timed_out else all_inputs:
-        if time.monotonic() - started >= max_seconds:
+        if time.monotonic() >= deadline:
             timed_out = True
             break
         # 파일 단위로 규칙을 돌려 시간 초과 시 부분 결과를 보존한다.
-        partial = run_static_rules([scanned])
+        # deadline을 넘겨 단일 파일 내부에서도 조기에 멈춘다.
+        partial = run_static_rules([scanned], deadline=deadline)
         outcome_findings.extend(partial.findings)
         uninspected.extend(partial.uninspected)
+        if partial.timed_out:
+            timed_out = True
+            break
         if len(outcome_findings) >= _MAX_FINDINGS:
             uninspected.append(
                 UninspectedItem(
