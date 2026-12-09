@@ -17,6 +17,9 @@ export interface RadarItem {
   taxonomy?: string;
   platform?: string;
   summary?: string[];
+  summary_status?: string;
+  content_hash?: string;
+  duplicates?: string[];
 }
 export interface RadarRepoDetail extends RadarItem {
   readme_excerpt?: string;

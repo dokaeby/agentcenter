@@ -433,7 +433,18 @@ function RepoDetail({ item, lang, machineId, noMachine, onBack, onTopic }: {
             ? <span className="pill stale" title={t("radar.licenseTitle", { license: item.license })}>{licenseShort(item.license)}</span>
             : <span className="pill stale">{t("radar.noLicense")}</span>}
           {(item.appearances ?? 1) > 1 && <span className="pill stale">{t("radar.appearances", { n: item.appearances ?? 0 })}</span>}
+          {item.summary_status && <span className="pill stale" title={t("radar.summaryStatus")}>{item.summary_status}</span>}
+          {(item.duplicates ?? []).length > 0 && (
+            <span className="pill stale" title={(item.duplicates ?? []).join("\n")}>
+              {t("radar.duplicates", { n: (item.duplicates ?? []).length })}
+            </span>
+          )}
         </div>
+        {item.content_hash && (
+          <p className="panel-sub" title={item.content_hash}>
+            {t("radar.contentHash")}: {item.content_hash.slice(0, 12)}…
+          </p>
+        )}
 
         <h3 className="radar-h">{t("radar.summaryTitle")}</h3>
         {langs.length > 1 && (
