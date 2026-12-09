@@ -145,8 +145,13 @@ def _persist(
     session_id: str,
     run_id: str,
     msg: dict[str, Any],
-) -> None:
-    """메모리 정책과 무관하게 호출부가 게이트 — 여기선 그대로 적재."""
+    seq: int,
+) -> int:
+    """메모리 정책과 무관하게 호출부가 게이트 — 여기선 그대로 적재.
+
+    적재 실패는 run을 죽이지 않되 무시하지도 않는다 — runtime.error
+    이벤트(persist_failed)로 run 기록에 남긴다. 반환값은 소비된 seq의
+    다음 값 — 실패 이벤트를 emit했으면 seq+1, 아니면 seq 그대로."""
     try:
         storeio.append_runtime_message(
             store,
@@ -158,8 +163,26 @@ def _persist(
             tool_calls=msg.get("tool_calls") or [],
             tool_call_id=str(msg.get("tool_call_id") or ""),
         )
-    except Exception as e:  # 메모리 적재 실패가 run을 죽이면 안 된다
+        return seq
+    except Exception as e:
         logger.warning("runtime message persist failed run=%s: %s", run_id, e)
+        try:
+            storeio.emit_run_event(
+                store,
+                organization_id=organization_id,
+                run_id=run_id,
+                session_id=session_id,
+                seq=seq,
+                event_type="runtime.error",
+                payload={
+                    "code": "persist_failed",
+                    "message": f"{type(e).__name__}: role={msg.get('role')}",
+                },
+            )
+        except Exception:
+            logger.debug("persist failure event emit failed run=%s", run_id, exc_info=True)
+            return seq
+        return seq + 1
 
 
 def _history_to_messages(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -289,7 +312,7 @@ def _resolve_pending_on_resume(
         }
         messages.append(tool_msg)
         # resume로 해소된 tool 결과도 run 감사 기록으로 남긴다.
-        _persist(
+        seq = _persist(
             store,
             organization_id=org,
             session_id=session_id,
@@ -299,6 +322,7 @@ def _resolve_pending_on_resume(
                 "content": content,
                 "tool_call_id": call["id"],
             },
+            seq=seq,
         )
         seq = _emit(
             store,
@@ -391,8 +415,12 @@ def _assistant_tool_message(content: str, tool_calls: list[dict[str, Any]]) -> d
     }
 
 
-def _build_turn_messages(ctx: _LoopContext, *, task: str, resume: bool) -> list[dict[str, Any]]:
-    """system(+untrusted 고지) → compaction/이력 → user task 순으로 조립한다."""
+def _build_turn_messages(
+    ctx: _LoopContext, *, task: str, resume: bool, seq: int
+) -> tuple[list[dict[str, Any]], int]:
+    """system(+untrusted 고지) → compaction/이력 → user task 순으로 조립한다.
+
+    반환: (messages, seq) — user task persist 실패 이벤트가 seq를 소비할 수 있다."""
     memory_policy = str(ctx.agent_def.get("memory_policy") or "session")
     system = str(ctx.agent_def.get("system_prompt") or "")
     if system:
@@ -423,14 +451,15 @@ def _build_turn_messages(ctx: _LoopContext, *, task: str, resume: bool) -> list[
     if not resume:
         messages.append(user_msg)
         if memory_policy == "session" and ctx.session_id:
-            _persist(
+            seq = _persist(
                 ctx.store,
                 organization_id=ctx.org,
                 session_id=ctx.session_id,
                 run_id=ctx.run_id,
                 msg=user_msg,
+                seq=seq,
             )
-    return messages
+    return messages, seq
 
 
 def _apply_resume(
@@ -655,7 +684,7 @@ def _execute_tools(
         tool_msg = {"role": "tool", "tool_call_id": call["id"], "content": wrapped}
         messages.append(tool_msg)
         if session_id:
-            _persist(
+            seq = _persist(
                 store,
                 organization_id=org,
                 session_id=session_id,
@@ -665,6 +694,7 @@ def _execute_tools(
                     "content": tool_content,
                     "tool_call_id": call["id"],
                 },
+                seq=seq,
             )
         seq = _emit(
             store,
@@ -703,12 +733,13 @@ def _finish_run(
         payload={"from": "running", "to": "completed", "reason": "final_answer"},
     )
     if ctx.session_id:
-        _persist(
+        seq = _persist(
             ctx.store,
             organization_id=ctx.org,
             session_id=ctx.session_id,
             run_id=ctx.run_id,
             msg={"role": "assistant", "content": answer},
+            seq=seq,
         )
     storeio.update_run_status(ctx.store, ctx.run_id, "completed")
     return {"status": "completed", "answer": answer, "steps": steps, "usage": usage}
@@ -805,7 +836,7 @@ def run_agent_loop(
     seq = storeio.next_event_seq(store, ctx.org, run_id)
     usage: dict[str, int] = {"tokens_in": 0, "tokens_out": 0}
     steps = 0
-    messages = _build_turn_messages(ctx, task=task, resume=resume)
+    messages, seq = _build_turn_messages(ctx, task=task, resume=resume, seq=seq)
 
     storeio.update_run_status(store, run_id, "running")
 
@@ -846,12 +877,13 @@ def run_agent_loop(
             assistant_msg = _assistant_tool_message(content, tool_calls)
             messages.append(assistant_msg)
             if session_id:
-                _persist(
+                seq = _persist(
                     store,
                     organization_id=ctx.org,
                     session_id=session_id,
                     run_id=run_id,
                     msg=assistant_msg,
+                    seq=seq,
                 )
             seq, early = _execute_tools(
                 ctx=ctx, seq=seq, step=steps, tool_calls=tool_calls, messages=messages

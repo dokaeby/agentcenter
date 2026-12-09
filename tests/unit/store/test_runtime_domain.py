@@ -231,6 +231,29 @@ def test_corpus_document_upsert_and_chunks(store: Store) -> None:
     assert store.list_corpus_chunks(doc["id"]) == []
 
 
+def test_iter_corpus_chunks_with_embeddings_batches(store: Store) -> None:
+    """spec 013 T007 — rag 스캔용 배치 제너레이터: list_*와 동일 행·순서,
+    배치 크기를 넘어도 전부 순회한다."""
+    doc = store.upsert_corpus_document(ORG, title="D", content_hash="h")
+    store.insert_corpus_chunks(
+        doc["id"],
+        ORG,
+        [
+            {"chunk_index": i, "content": f"c{i}", "embedding": {"vector": [float(i)]}}
+            for i in range(5)
+        ],
+    )
+    store.insert_corpus_chunks(
+        doc["id"], ORG, [{"chunk_index": 9, "content": "noemb"}]
+    )
+    rows = list(
+        store.iter_corpus_chunks_with_embeddings(ORG, limit=100, batch=2)
+    )
+    assert [r["chunk_index"] for r in rows] == [0, 1, 2, 3, 4]
+    assert all(r["organization_id"] == ORG for r in rows)
+    assert list(store.iter_corpus_chunks_with_embeddings(ORG2)) == []
+
+
 def test_create_runtime_run_projects_to_observability(store: Store) -> None:
     d = store.create_agent_definition(
         ORG, name="bot", system_prompt="s", model="claude-x"

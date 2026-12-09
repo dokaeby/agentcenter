@@ -92,21 +92,24 @@ impl super::Daemon {
                 .map(|loaded| loaded.state.sessions.len())
                 .unwrap_or(0)
         };
-        let claude_error = self.claude_error.lock().expect("error lock").clone();
-        let codex_error = self.codex_error.lock().expect("error lock").clone();
-        let devin_error = self.devin_error.lock().expect("error lock").clone();
-        let gemini_error = self.gemini_error.lock().expect("error lock").clone();
-        let opencode_error = self.opencode_error.lock().expect("error lock").clone();
+        let errors = self.errors.read().expect("errors lock").clone();
         let mut sources = serde_json::Map::new();
         for (id, enabled) in &cfg.sources {
+            // local_agent의 에러 슬롯은 opencode 스캔 실패를 공유한다(기존 동작).
+            let error_key = if id.as_str() == "local_agent" {
+                "opencode"
+            } else {
+                id.as_str()
+            };
+            let error = errors.get(error_key).and_then(|e| e.as_deref());
             let (implemented, error, count) = match id.as_str() {
-                "claude" => (true, claude_error.as_deref(), sessions("claude")),
-                "codex" => (true, codex_error.as_deref(), sessions("codex")),
-                "devin" => (true, devin_error.as_deref(), sessions("devin")),
-                "gemini" => (true, gemini_error.as_deref(), sessions("gemini")),
+                "claude" => (true, error, sessions("claude")),
+                "codex" => (true, error, sessions("codex")),
+                "devin" => (true, error, sessions("devin")),
+                "gemini" => (true, error, sessions("gemini")),
                 "local_agent" => (
                     true,
-                    opencode_error.as_deref(),
+                    error,
                     sessions("opencode") + sessions("goose") + sessions("crush") + sessions("omp"),
                 ),
                 _ => (false, None, 0),

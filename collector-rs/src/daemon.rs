@@ -238,9 +238,43 @@ impl Daemon {
             let events: Vec<Value> = match serde_json::from_slice(&item.bytes) {
                 Ok(events) => events,
                 Err(err) => {
-                    // 깨진 배치는 보존한다 — 조용히 버리면 복구 기회가 사라진다.
-                    eprintln!("[daemon] 스풀 배치 파싱 실패(보존) seq={}: {err}", item.seq);
-                    break;
+                    // 깨진 배치는 보존하되 큐에서는 격리한다 — 그대로 두면
+                    // 매 사이클 재파싱 로그가 쌓이고, 그냥 넘기면(continue)
+                    // 뒤 배치가 먼저 승인돼 receive_cursor 순서가 뒤집힌다.
+                    eprintln!("[daemon] 스풀 배치 파싱 실패(격리) seq={}: {err}", item.seq);
+                    // seq 재사용·동일 초 재격리로 기존 .corrupt를 덮어쓰지 않게
+                    // 나노초 스탬프를 붙인다. `.id`도 함께 치워 고아 파일을 남기지 않는다.
+                    let stamp = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0);
+                    let quarantine = |suffix: &str| {
+                        item.path.with_file_name(format!(
+                            "{}.{suffix}-{stamp}",
+                            item.path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default()
+                        ))
+                    };
+                    let moved = std::fs::rename(&item.path, quarantine("corrupt")).and_then(|_| {
+                        let id_path = item.path.with_extension("id");
+                        if id_path.exists() {
+                            std::fs::rename(&id_path, quarantine("id"))?;
+                        }
+                        Ok(())
+                    });
+                    match moved {
+                        Ok(()) => continue,
+                        // 격리 실패(권한 등) — 순서 유지를 위해 보류하고 다음 사이클 재시도.
+                        Err(rename_err) => {
+                            eprintln!(
+                                "[daemon] 스풀 배치 격리 실패 seq={}: {rename_err}",
+                                item.seq
+                            );
+                            break;
+                        }
+                    }
                 }
             };
             let batch_id = item.id.as_str();

@@ -102,8 +102,12 @@ def _persist_msg(
     run_id: str,
     role: str,
     content: str,
-) -> None:
-    """그래프 상태 체크포인트 — 실패해도 run을 죽이지 않는다(engine._persist와 동일shape)."""
+    seq: int,
+) -> int:
+    """그래프 상태 체크포인트 — 실패해도 run을 죽이지 않는다(engine._persist와 동일shape).
+
+    `seq`는 마지막으로 소비된 seq. 적재 실패는 seq+1에 runtime.error
+    (persist_failed) 이벤트를 남기고 다음 seq를 반환한다."""
     try:
         storeio.append_runtime_message(
             store,
@@ -113,8 +117,26 @@ def _persist_msg(
             role=role,
             content=content,
         )
+        return seq
     except Exception as e:  # pragma: no cover - store 오류는 best-effort
         logger.warning("graph message persist failed run=%s: %s", run_id, e)
+        try:
+            _emit(
+                store,
+                org=org,
+                run_id=run_id,
+                session_id=session_id,
+                seq=seq + 1,
+                event_type="runtime.error",
+                payload={
+                    "code": "persist_failed",
+                    "message": f"{type(e).__name__}: role={role}",
+                },
+            )
+        except Exception:
+            logger.debug("persist failure event emit failed run=%s", run_id, exc_info=True)
+            return seq
+        return seq + 1
 
 
 def _history_messages(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -429,8 +451,14 @@ def _node_llm(
     outputs = dict(state.get("outputs") or {})
     outputs[node_id] = content
     msg = {"role": "assistant", "content": content}
-    _persist_msg(
-        store, org=org, session_id=session_id, run_id=run_id, role="assistant", content=content
+    seq = _persist_msg(
+        store,
+        org=org,
+        session_id=session_id,
+        run_id=run_id,
+        role="assistant",
+        content=content,
+        seq=seq,
     )
     seq += 1
     _emit(
@@ -498,8 +526,14 @@ def _pause_for_approval(
     )
     # 체크포인트 마커 — worker resume 감지(_run_has_progress) 보장
     marker = f"{_PAUSE_MARKER_PREFIX} node '{node_id}' awaiting approval for {tool or 'gate'}"
-    _persist_msg(
-        store, org=org, session_id=session_id, run_id=run_id, role="assistant", content=marker
+    seq = _persist_msg(
+        store,
+        org=org,
+        session_id=session_id,
+        run_id=run_id,
+        role="assistant",
+        content=marker,
+        seq=seq,
     )
     seq += 1
     _emit(
@@ -576,7 +610,15 @@ def _node_tool(
         payload={"node": node_id, "tool": name, "ok": outcome.ok, "content": content[:2000]},
     )
     wrapped = wrap_untrusted(f"tool:{name}", sanitize_untrusted(content)[:8000])
-    _persist_msg(store, org=org, session_id=session_id, run_id=run_id, role="user", content=wrapped)
+    seq = _persist_msg(
+        store,
+        org=org,
+        session_id=session_id,
+        run_id=run_id,
+        role="user",
+        content=wrapped,
+        seq=seq,
+    )
     outputs = dict(state.get("outputs") or {})
     outputs[node_id] = content
     seq += 1

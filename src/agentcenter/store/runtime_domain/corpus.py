@@ -173,3 +173,31 @@ class RuntimeCorpusStoreMixin:
             (organization_id, n),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    def iter_corpus_chunks_with_embeddings(
+        self, organization_id: str, *, limit: int = 1000, batch: int = 500
+    ) -> Any:
+        """임베딩 청크 스캔 제너레이터 — LIMIT/OFFSET 배치 fetch로
+        피크 메모리를 batch 행 분량으로 제한한다(rag 검색용).
+
+        embedding JSON이 청크당 수 KB라 전체를 한 번에 fetchall하면
+        org당 최대 ~10k행×수KB가 메모리에 올라간다. 각 배치는 독립
+        execute라 PG/SQLite 모두 배치 경계에서 커넥션을 놓는다."""
+        n = _clamp_limit(limit, default=1000, maximum=10000)
+        size = max(1, int(batch))
+        offset = 0
+        while offset < n:
+            take = min(size, n - offset)
+            rows = self._conn.execute(
+                "SELECT * FROM corpus_chunks WHERE organization_id=?"
+                " AND embedding<>'' ORDER BY document_id, chunk_index"
+                " LIMIT ? OFFSET ?",
+                (organization_id, take, offset),
+            ).fetchall()
+            if not rows:
+                return
+            for r in rows:
+                yield dict(r)
+            if len(rows) < take:
+                return
+            offset += len(rows)

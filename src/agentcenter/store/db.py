@@ -289,7 +289,9 @@ class Store(
                     conn.execute("BEGIN")
                 seq = getattr(self._local, "sp_seq", 0) + 1
                 self._local.sp_seq = seq
-                sp = f"sp_tx_{seq}"
+                # 스레드 ident를 포함 — ident 재사용·스레드 로컬 seq 초기화와
+                # 무관하게 동일 커넥션에서 이름이 겹치지 않게 한다.
+                sp = f"sp_tx_{threading.get_ident()}_{seq}"
                 self._local.tx_depth = depth + 1
                 sp_open = False
                 try:

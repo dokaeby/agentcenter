@@ -221,3 +221,21 @@ def test_cancel_mid_run(store: Store, settings) -> None:
     assert res["status"] == "cancelled"
     res2 = svc.cancel_run(store, ORG, out["run_id"], actor="t")
     assert res2["changed"] is False  # 멱등
+
+
+def test_start_run_rolls_back_run_when_job_creation_fails(
+    store: Store, settings, monkeypatch
+) -> None:
+    """spec 013 T001 — run+job 생성은 단일 트랜잭션. job INSERT 실패 시
+    run 행이 고아로 남으면 안 된다(이전엔 각 store 호출이 별도 tx였다)."""
+    agent = _agent(store, [])
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("job insert failed")
+
+    monkeypatch.setattr(store, "create_job", _boom)
+    with pytest.raises(RuntimeError, match="job insert failed"):
+        svc.start_run(
+            store, settings, org_id=ORG, agent_id=agent["id"], task="x"
+        )
+    assert store.list_runs(ORG) == []

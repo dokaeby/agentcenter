@@ -440,3 +440,22 @@ def test_resume_loads_history_beyond_default_limit() -> None:
           if e["type"] == "runtime.tool_result"]
     msg = "pending tool_call beyond default limit should be resolved on resume"
     assert any(p.get("approval_id") == "appr-1" for p in tr), msg
+
+
+def test_persist_failure_emits_runtime_error_event() -> None:
+    # spec 013 US1-6 — message 적재 실패는 run을 죽이지 않되 runtime.error
+    # 이벤트로 run 기록에 남아야 한다(이전엔 warning 로그만 남고 묻혔다).
+    class _FailStore(FakeStore):
+        def append_runtime_message(self, **kwargs):
+            raise RuntimeError("db gone")
+
+    store = _FailStore([_echo_tool()])
+    provider = FakeProvider([_tool_result(content="final answer")])
+    out = _run(store, provider)
+    assert out["status"] == "completed"
+    errors = [
+        e for e in store.events
+        if e["type"] == "runtime.error"
+        and "persist_failed" in str(e.get("payload") or "")
+    ]
+    assert errors, "persist failure must be recorded as a runtime.error event"

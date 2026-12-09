@@ -44,6 +44,8 @@ logger = logging.getLogger("agentcenter.ops.backup")
 BACKUP_SCHEMA_VERSION = 1
 # 설정 계약 스키마 버전 — env 계약이 바뀌면 올린다(릴리스 manifest와 별개).
 CONFIG_SCHEMA_VERSION = 1
+# subprocess(pg_dump/tar/openssl) 실행 타임아웃(초).
+_SUBPROCESS_TIMEOUT_SECONDS = 3600
 
 
 class BackupError(Exception):
@@ -214,7 +216,7 @@ def _dump_pg(dsn: str, dest_dir: Path, backup_id: str) -> Path:
         env=env,
         capture_output=True,
         text=True,
-        timeout=3600,
+        timeout=_SUBPROCESS_TIMEOUT_SECONDS,
         check=False,
     )
     if proc.returncode != 0 or not out.exists():
@@ -469,7 +471,7 @@ def encrypt_backup_set(
             [tar_tool, "-czf", str(tar_path), "-C", str(bdir), "."],
             capture_output=True,
             text=True,
-            timeout=3600,
+            timeout=_SUBPROCESS_TIMEOUT_SECONDS,
             check=False,
         )
         if proc.returncode != 0 or not tar_path.exists():
@@ -497,7 +499,7 @@ def encrypt_backup_set(
             env=enc_env,
             capture_output=True,
             text=True,
-            timeout=3600,
+            timeout=_SUBPROCESS_TIMEOUT_SECONDS,
             check=False,
         )
         if proc.returncode != 0 or not archive.exists() or archive.stat().st_size == 0:
@@ -582,7 +584,7 @@ def decrypt_backup_set(
             env=enc_env,
             capture_output=True,
             text=True,
-            timeout=3600,
+            timeout=_SUBPROCESS_TIMEOUT_SECONDS,
             check=False,
         )
         if proc.returncode != 0 or not tar_path.exists() or tar_path.stat().st_size == 0:
@@ -594,7 +596,7 @@ def decrypt_backup_set(
             [tar_tool, "-xzf", str(tar_path), "-C", str(dest)],
             capture_output=True,
             text=True,
-            timeout=3600,
+            timeout=_SUBPROCESS_TIMEOUT_SECONDS,
             check=False,
         )
         if proc.returncode != 0:

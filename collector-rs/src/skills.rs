@@ -585,13 +585,14 @@ fn install_action(a: &SkillAction, roots: &[PathBuf]) -> OpOutcome {
                 return OpOutcome::failed("skill source contains no files");
             }
             Ok(files) => {
-                let replaced = remove_if_exists(&target);
-                if let Err(err) = replaced {
-                    let _ = fs::remove_dir_all(&staging);
-                    last_error = format!("replace failed: {err}");
-                    continue;
-                }
-                match fs::rename(&staging, &target) {
+                // rename을 먼저 시도한다 — 실패 시에만 기존 대상을 지우고 재시도.
+                // (Windows rename은 기존 대상을 덮어쓰지 못한다.) 지우기 전에
+                // rename을 시도해야 rename 실패가 기존 설치를 파괴하지 않는다.
+                let renamed = fs::rename(&staging, &target).or_else(|_| {
+                    remove_if_exists(&target)?;
+                    fs::rename(&staging, &target)
+                });
+                match renamed {
                     Ok(()) => {
                         return OpOutcome::Done {
                             detail: format!("installed {} files={files}", a.skill),

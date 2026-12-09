@@ -47,8 +47,21 @@ pub(super) fn subagent_titles(
     });
     let Ok(rows) = rows else { return out };
 
-    let agent_re = regex::Regex::new(r"subagent started with agent_id=([0-9a-f]{8})").unwrap();
-    let call_re = regex::Regex::new(r#""tool_call_id"\s*:\s*"(call_[^"]+)""#).unwrap();
+    // 스캔마다 재컴파일하지 않도록 프로세스당 1회만 만든다.
+    fn agent_re() -> &'static regex::Regex {
+        static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        RE.get_or_init(|| {
+            regex::Regex::new(r"subagent started with agent_id=([0-9a-f]{8})").expect("valid regex")
+        })
+    }
+    fn call_re() -> &'static regex::Regex {
+        static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        RE.get_or_init(|| {
+            regex::Regex::new(r#""tool_call_id"\s*:\s*"(call_[^"]+)""#).expect("valid regex")
+        })
+    }
+    let agent_re = agent_re();
+    let call_re = call_re();
     let mut pending: Vec<(String, String, String)> = Vec::new(); // (sid, agent_id, call_id)
     for row in rows.flatten() {
         let (sid, msg) = row;

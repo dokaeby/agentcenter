@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { terminal, type Run } from "../api/metrics";
 import { runHref } from "../features/runs/model";
 import { labelMap, t } from "../i18n";
@@ -74,9 +74,12 @@ export function toWorkRow(run: Run, machine?: string): WorkRow {
 export default function WorkTable({ rows, hasMore }: { rows: WorkRow[]; hasMore: boolean }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<(typeof filterKeys)[number]>("active");
-  const matchesFilter = (row: WorkRow) =>
-    filter === "all" ||
-    (filter === "active" ? row.status === "running" || row.status === "start" : filter === row.status);
+  const matchesFilter = useCallback(
+    (row: WorkRow) =>
+      filter === "all" ||
+      (filter === "active" ? row.status === "running" || row.status === "start" : filter === row.status),
+    [filter],
+  );
   const visible = rows.filter((row) => matchesFilter(row) &&
     [row.id, row.label, row.agent, row.model, row.statusLabel].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
   const count = (status: WorkRow["status"]) => rows.filter((row) => row.status === status).length;

@@ -146,6 +146,45 @@ def test_search_store_method_missing() -> None:
     assert rag.search_corpus(NoCorpus(), ORG, [1.0]) == []
 
 
+def test_search_uses_batched_iter_when_available() -> None:
+    """spec 013 T007 — iter_* 배치 스캔 경로도 list_*와 동일 결과를 낸다."""
+
+    class IterStore(FakeStore):
+        def iter_corpus_chunks_with_embeddings(
+            self, organization_id: str, *, limit: int = 1000, batch: int = 500
+        ):
+            self.scanned_orgs.append(organization_id)
+            rows = [
+                c for c in self._chunks
+                if c.get("organization_id") == organization_id
+            ]
+            for r in rows[:limit]:
+                yield r
+
+    store = IterStore(
+        [
+            _chunk("c-same", [1.0, 0.0], content="match"),
+            _chunk("c-orth", [0.0, 1.0], content="orthogonal"),
+        ]
+    )
+    hits = rag.search_corpus(store, ORG, [1.0, 0.0])
+    assert [h["chunk_id"] for h in hits] == ["c-same", "c-orth"]
+    assert store.scanned_orgs == [ORG]
+
+
+def test_search_iter_mid_scan_failure_degrades() -> None:
+    """제너레이터 순회 중 store 오류도 빈 결과로 degrade한다(기존 계약)."""
+
+    class BoomStore:
+        def iter_corpus_chunks_with_embeddings(self, organization_id, **_kw):
+            yield {"id": "c1", "organization_id": ORG, "embedding": _emb([1.0])}
+            raise RuntimeError("db gone")
+
+    hits = rag.search_corpus(BoomStore(), ORG, [1.0, 0.0])
+    # 스캔 도중 실패해도 이미 읽은 행까지는 결과에 반영되고 예외는 안 난다
+    assert isinstance(hits, list)
+
+
 def test_embed_query_delegates_to_service(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "agentcenter.runtime.service._embed_texts",

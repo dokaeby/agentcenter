@@ -76,23 +76,31 @@ fn frontmatter(text: &str) -> (Option<String>, Option<String>, Vec<String>) {
     (name, description, tools)
 }
 
+/// 디렉터리 중첩 깊이 상한 — 비정상적으로 깊은 트리의 스택 고갈 방지.
+/// 상한을 넘는 디렉터리는 크기 집계에서 제외한다.
+const MAX_DIR_DEPTH: usize = 64;
+
 fn dir_stats(root: &Path) -> (u64, u64) {
     let (mut count, mut size) = (0u64, 0u64);
-    let Ok(entries) = fs::read_dir(root) else {
-        return (count, size);
-    };
-    for entry in entries.flatten() {
-        let Ok(meta) = entry.metadata() else { continue };
-        if meta.file_type().is_symlink() {
+    // 재귀 대신 명시 스택 — 깊이 상한으로 순회 범위를 제한한다.
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
             continue;
-        }
-        if meta.is_dir() {
-            let (c, s) = dir_stats(&entry.path());
-            count += c;
-            size += s;
-        } else {
-            count += 1;
-            size += meta.len();
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                if depth < MAX_DIR_DEPTH {
+                    stack.push((entry.path(), depth + 1));
+                }
+            } else {
+                count += 1;
+                size += meta.len();
+            }
         }
     }
     (count, size)
@@ -232,5 +240,19 @@ mod tests {
         let source = scan_source("agents", Path::new("/definitely/not/here"));
         assert!(!source.reachable);
         assert!(source.skills.is_empty());
+    }
+
+    #[test]
+    fn dir_stats_stops_at_depth_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut deep = dir.path().to_path_buf();
+        for _ in 0..(MAX_DIR_DEPTH + 2) {
+            deep = deep.join("d");
+        }
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("hidden.txt"), "x").unwrap();
+        fs::write(dir.path().join("top.txt"), "x").unwrap();
+        // hidden.txt는 깊이 상한 밖 — top.txt 1개만 집계된다.
+        assert_eq!(dir_stats(dir.path()), (1, 1));
     }
 }

@@ -81,11 +81,37 @@ def embed_query(text: str) -> list[float] | None:
     return parse_embedding(first)
 
 
-def _chunks_for_org(store: Any, organization_id: str) -> list[dict[str, Any]]:
-    """org의 임베딩 청크 스캔 — store 메서드 부재·실패 시 빈 목록."""
+def _chunks_for_org(store: Any, organization_id: str) -> Any:
+    """org의 임베딩 청크 스캔 — store 메서드 부재·실패 시 빈 반복자.
+
+    iter_* 배치 제너레이터가 있으면 피크 메모리를 배치 크기로 제한하고,
+    없으면(duck-typed store) list_* 폴백으로 동일 행을 순회한다."""
+    it_fn = getattr(store, "iter_corpus_chunks_with_embeddings", None)
+    if callable(it_fn):
+        try:
+            gen = it_fn(organization_id, limit=_SCAN_LIMIT)
+        except TypeError:
+            try:
+                gen = it_fn(organization_id)
+            except Exception as e:
+                logger.warning("rag chunk scan failed org=%s: %s", organization_id, e)
+                return iter(())
+        except Exception as e:
+            logger.warning("rag chunk scan failed org=%s: %s", organization_id, e)
+            return iter(())
+
+        def _safe() -> Any:
+            # 제너레이터 본문은 순회 중에야 실행된다 — 스캔 도중의 store
+            # 오류도 빈 결과로 degrade하기 위해 여기서 삼킨다.
+            try:
+                yield from gen
+            except Exception as e:
+                logger.warning("rag chunk scan failed org=%s: %s", organization_id, e)
+
+        return _safe()
     fn = getattr(store, "list_corpus_chunks_with_embeddings", None)
     if not callable(fn):
-        return []
+        return iter(())
     try:
         rows = fn(organization_id, limit=_SCAN_LIMIT)
     except TypeError:
@@ -93,11 +119,11 @@ def _chunks_for_org(store: Any, organization_id: str) -> list[dict[str, Any]]:
             rows = fn(organization_id)
         except Exception as e:
             logger.warning("rag chunk scan failed org=%s: %s", organization_id, e)
-            return []
+            return iter(())
     except Exception as e:
         logger.warning("rag chunk scan failed org=%s: %s", organization_id, e)
-        return []
-    return [dict(r) for r in (rows or [])]
+        return iter(())
+    return iter([dict(r) for r in (rows or [])])
 
 
 def search_corpus(

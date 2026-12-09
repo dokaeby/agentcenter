@@ -35,8 +35,12 @@ def _pg_translate(sql: str) -> str:
     '%%' 이스케이프만 허용). LIKE 패턴 등 리터럴 '%'가 SQL에 있으면
     ProgrammingError가 나므로, '?'→'%s' 변환 전에 기존 '%'를 전부 '%%'로
     이스케이프한다 — psycopg가 '%%'를 '%' 하나로 되돌리므로 PG가 보는
-    리터럴은 SQLite 의도와 동일하다."""
-    sql = sql.replace("%", "%%")
+    리터럴은 SQLite 의도와 동일하다.
+
+    이미 '%%'로 이스케이프된 쌍은 보존한다 — 모든 '%'를 기계적으로 두 배로
+    하면 '%%'→'%%%%'가 돼 psycopg가 '%' 두 개로 복원해 이스케이프가 깨진다.
+    센티널은 SQL 텍스트에 나타날 수 없는 NUL을 쓴다."""
+    sql = sql.replace("%%", "\x00").replace("%", "%%").replace("\x00", "%%")
     sql = sql.replace("?", "%s")
     if "INSERT OR IGNORE INTO" in sql:
         sql = sql.replace("INSERT OR IGNORE INTO", "INSERT INTO", 1)

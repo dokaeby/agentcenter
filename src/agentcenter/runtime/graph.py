@@ -366,15 +366,19 @@ def _initial_state(
         messages.append({"role": "system", "content": system})
     if task:
         messages.append({"role": "user", "content": task})
-        # 그래프 재개 계약 — memory_policy와 무관하게 이력을 적재한다
-        _persist_msg(
+        # 그래프 재개 계약 — memory_policy와 무관하게 이력을 적재한다.
+        # persist 실패 시 seq0를 error 이벤트가 소비하므로 반환값을 state.seq에 반영
+        seq = _persist_msg(
             store,
             org=org,
             session_id=session_id,
             run_id=run_id,
             role="user",
             content=task,
+            seq=seq0 - 1,
         )
+    else:
+        seq = seq0 - 1
     state0 = {
         **base,
         "messages": messages,
@@ -383,7 +387,7 @@ def _initial_state(
         "iterations": 0,
         # seq0는 첫 이벤트 슬롯 — 노드는 state.seq+1부터 emit하므로 0에서 시작해야
         # 이벤트가 seq0부터 조밀해져 next_event_seq(len+1)와 충돌하지 않는다
-        "seq": seq0 - 1,
+        "seq": seq,
         "answer": "",
         "condition_result": None,
         "approval_decision": "",

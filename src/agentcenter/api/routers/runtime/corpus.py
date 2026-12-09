@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -48,7 +49,10 @@ def register(app: FastAPI, ctx: Any) -> None:
             return _model_error(request, ctx, e, guard)
         try:
             svc = _runtime_service()
-            row = svc.create_corpus_document(
+            # ingest는 임베딩 httpx 호출(동기)을 포함 — 이벤트 루프 블로킹
+            # 방지를 위해 스레드로 오프로드한다(runs.py judge 경로와 동일).
+            row = await asyncio.to_thread(
+                svc.create_corpus_document,
                 store,
                 organization_id=scope.org_id,
                 actor=principal_id(scope),

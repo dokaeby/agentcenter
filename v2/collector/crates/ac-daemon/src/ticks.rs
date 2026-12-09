@@ -4,11 +4,11 @@ impl super::Daemon {
     pub(crate) async fn tick_claude(&self) -> anyhow::Result<()> {
         let snapshots = match scan_claude_dir(&self.claude_root) {
             Ok(snapshots) => {
-                Self::set_error(&self.claude_error, None);
+                self.set_error("claude", None);
                 snapshots
             }
             Err(err) => {
-                Self::set_error(&self.claude_error, Some(err.to_string()));
+                self.set_error("claude", Some(err.to_string()));
                 return Err(err.into()); // 스캔 실패를 세션 종료로 오판하지 않는다.
             }
         };
@@ -30,7 +30,7 @@ impl super::Daemon {
         } else {
             Vec::new()
         };
-        Self::set_error(&self.codex_error, None);
+        self.set_error("codex", None);
         let loaded = self.store.load("codex", &self.epoch)?;
         let diff = diff_snapshots(
             loaded.state,
@@ -50,7 +50,7 @@ impl super::Daemon {
         } else {
             Vec::new()
         };
-        Self::set_error(&self.devin_error, None);
+        self.set_error("devin", None);
         let loaded = self.store.load("devin", &self.epoch)?;
         let diff = diff_snapshots(
             loaded.state,
@@ -70,7 +70,7 @@ impl super::Daemon {
         } else {
             Vec::new()
         };
-        Self::set_error(&self.gemini_error, None);
+        self.set_error("gemini", None);
         let loaded = self.store.load("gemini", &self.epoch)?;
         let diff = diff_snapshots(
             loaded.state,
@@ -88,16 +88,16 @@ impl super::Daemon {
             let now_ms = Utc::now().timestamp_millis();
             match scan_opencode_db(&self.opencode_db, now_ms) {
                 Ok(snapshots) => {
-                    Self::set_error(&self.opencode_error, None);
+                    self.set_error("opencode", None);
                     snapshots
                 }
                 Err(err) => {
-                    Self::set_error(&self.opencode_error, Some(err.clone()));
+                    self.set_error("opencode", Some(err.clone()));
                     return Err(anyhow::anyhow!(err));
                 }
             }
         } else {
-            Self::set_error(&self.opencode_error, None);
+            self.set_error("opencode", None);
             Vec::new()
         };
         tracing::debug!(sessions = snapshots.len(), "opencode scanned");
@@ -188,14 +188,22 @@ impl super::Daemon {
         let now = Utc::now();
         // 꺼진 소스의 stale track이 세션 수에 남지 않게 enabled 여부를 본다.
         // opencode/goose/crush/omp는 local_agent 게이트를 공유한다.
-        let enabled = self.config.read().expect("config lock").sources.clone();
+        // config 전체를 클론하지 않고 켜진 소스 이름만 추린다.
+        let enabled: HashSet<String> = {
+            let cfg = self.config.read().expect("config lock");
+            cfg.sources
+                .iter()
+                .filter(|(_, on)| **on)
+                .map(|(k, _)| k.clone())
+                .collect()
+        };
         let is_on = |name: &str| {
             let key = if matches!(name, "opencode" | "goose" | "crush" | "omp") {
                 "local_agent"
             } else {
                 name
             };
-            enabled.get(key).copied().unwrap_or(false)
+            enabled.contains(key)
         };
         // 소스별 live 세션 수 + 최악 상태 (Python per_tool 집계와 동일 소스 집합).
         let mut per_tool: Vec<(String, usize)> = Vec::new();

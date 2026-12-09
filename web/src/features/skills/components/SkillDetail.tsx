@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError } from "../../../api/client";
 import { Modal } from "../../../components/common";
 import { t } from "../../../i18n";
@@ -15,12 +15,22 @@ type Tab = "overview" | "inspection" | "history" | "usage";
 
 const TABS: Tab[] = ["overview", "inspection", "history", "usage"];
 
-/** op 폴링 — done/failed 또는 90초 타임아웃까지 ~3초 간격 조회. */
-async function pollSkillOp(opId: number | string): Promise<SkillOpRecord> {
+/** op 폴링 — done/failed 또는 90초 타임아웃까지 ~3초 간격 조회.
+ *  signal이 abort되면 대기/요청을 즉시 중단하고 AbortError를 던진다. */
+async function pollSkillOp(opId: number | string, signal?: AbortSignal): Promise<SkillOpRecord> {
+  const abortError = () => new DOMException("The operation was aborted.", "AbortError");
   const deadline = Date.now() + 90_000;
   for (;;) {
-    await new Promise((r) => setTimeout(r, 3000));
-    const op = await getSkillOp(opId);
+    if (signal?.aborted) throw abortError();
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(resolve, 3000);
+      signal?.addEventListener("abort", () => {
+        clearTimeout(timer);
+        reject(abortError());
+      }, { once: true });
+    });
+    if (signal?.aborted) throw abortError();
+    const op = await getSkillOp(opId, signal);
     if (op.status === "done" || op.status === "failed" || Date.now() > deadline) return op;
   }
 }
@@ -47,6 +57,9 @@ export function SkillDetail({ item, onOp, onNotice, onDeleted, onClose }: {
   const [loadedContent, setLoadedContent] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [history, setHistory] = useState<OpHistoryEntry[]>([]);
+  // 진행 중인 op 폴링의 취소 핸들 — 언마운트 시 abort해 폴링을 중단한다.
+  const opPollAbort = useRef<AbortController | null>(null);
+  useEffect(() => () => opPollAbort.current?.abort(), []);
 
   const content = editing ? draft : loadedContent;
   const hasContent = typeof content === "string" && content.length > 0;
@@ -71,7 +84,9 @@ export function SkillDetail({ item, onOp, onNotice, onDeleted, onClose }: {
       const op = await onOp("read_file", { ...opBase, path: "SKILL.md" });
       record("read_file", op);
       if (op?.id != null) {
-        const done = await pollSkillOp(op.id);
+        const ctrl = new AbortController();
+        opPollAbort.current = ctrl;
+        const done = await pollSkillOp(op.id, ctrl.signal);
         if (done.status === "done" && done.result?.content != null) {
           setLoadedContent(done.result.content);
           setReadState("idle");
@@ -82,7 +97,8 @@ export function SkillDetail({ item, onOp, onNotice, onDeleted, onClose }: {
         setReadState("failed");
       }
     } catch {
-      setReadState("failed");
+      // 언마운트로 인한 abort는 실패가 아니다 — 상태를 건드리지 않는다.
+      if (!opPollAbort.current?.signal.aborted) setReadState("failed");
     } finally {
       setBusy(null);
     }

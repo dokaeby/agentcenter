@@ -8,6 +8,7 @@ store/runtime_domain.py 믹스인의 정확한 메서드명은 병렬 개발 중
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 from typing import Any
@@ -218,32 +219,39 @@ def create_runtime_run(
     - task는 runtime_messages(role='user', run_id=run_id)로 먼저 적재해
       job 페이로드 없이도 워커가 task를 복원할 수 있게 한다( jobs 테이블에
       payload 컬럼이 없다).
-    반환: {run_id, session_id, status, job_id?}."""
+    반환: {run_id, session_id, status, job_id?}.
+
+    run+메시지+job 적재는 store.tx() 하나로 묶는다 — job 생성 실패 시
+    run만 남는 고아 상태를 막는다(tx 없는 duck-typed store는대로
+    각 호출이 자체 트랜잭션을 연다)."""
     fn = _require(store, "create_runtime_run")
-    row = fn(
-        organization_id,
-        runtime_session_id=session_id,
-    )
-    out = dict(row or {})
-    run_id = str(out.get("run_id") or out.get("id") or "")
-    if not run_id:
-        raise RuntimeError("create_runtime_run returned no run id")
-    # user task를 run의 첫 메시지로 고정 — resume/재시작 시 복원 근거.
-    append_runtime_message(
-        store,
-        organization_id=organization_id,
-        session_id=session_id,
-        run_id=run_id,
-        role="user",
-        content=task,
-    )
-    job = enqueue_runtime_job(
-        store,
-        organization_id=organization_id,
-        run_id=run_id,
-        session_id=session_id,
-        agent_id=agent_id,
-    )
+    tx_fn = getattr(store, "tx", None)
+    cm = tx_fn() if callable(tx_fn) else contextlib.nullcontext()
+    with cm:
+        row = fn(
+            organization_id,
+            runtime_session_id=session_id,
+        )
+        out = dict(row or {})
+        run_id = str(out.get("run_id") or out.get("id") or "")
+        if not run_id:
+            raise RuntimeError("create_runtime_run returned no run id")
+        # user task를 run의 첫 메시지로 고정 — resume/재시작 시 복원 근거.
+        append_runtime_message(
+            store,
+            organization_id=organization_id,
+            session_id=session_id,
+            run_id=run_id,
+            role="user",
+            content=task,
+        )
+        job = enqueue_runtime_job(
+            store,
+            organization_id=organization_id,
+            run_id=run_id,
+            session_id=session_id,
+            agent_id=agent_id,
+        )
     out["run_id"] = run_id
     out["session_id"] = session_id
     out.setdefault("status", "queued")

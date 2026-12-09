@@ -7,6 +7,7 @@ storeio를 경유하고, 목록의 keyset 커서((created_at,id) 튜플)는
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import logging
 from typing import Any
@@ -327,20 +328,26 @@ def _chunk_text(text: str) -> list[str]:
     text = str(text or "").strip()
     if not text:
         return []
+    n = len(text)
+    # 경계 후보(위치+1, 패턴 길이)를 한 번만 스캔해 수집 — 청크마다 rfind를
+    # 반복하지 않는다. "\n\n"은 두 번째 "\n"도 후보가 되어 사실상 문단 끝 뒤.
+    bounds = [
+        (i + 1, 2 if text[i : i + 2] == ". " else 1)
+        for i in range(n - 1)
+        if text[i] == "\n" or text[i : i + 2] == ". "
+    ]
     chunks: list[str] = []
     start = 0
-    n = len(text)
     while start < n:
         end = min(start + _CHUNK_SIZE, n)
         if end < n:
-            # 문단/문장 경계에서 자른다.
-            boundary = max(
-                text.rfind("\n\n", start, end),
-                text.rfind(". ", start, end),
-                text.rfind("\n", start, end),
-            )
-            if boundary > start + _CHUNK_SIZE // 2:
-                end = boundary + 1
+            # start 이후·패턴이 end 안에 들어가는 가장 가까운 경계를 고른다.
+            i = bisect.bisect_right(bounds, (end, 2)) - 1
+            while i >= 0 and (bounds[i][0] + bounds[i][1] > end + 1
+                              or bounds[i][0] - 1 <= start + _CHUNK_SIZE // 2):
+                i -= 1
+            if i >= 0:
+                end = bounds[i][0]
         piece = text[start:end].strip()
         if piece:
             chunks.append(piece)

@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -61,60 +60,65 @@ fn parse_time(value: &Value) -> Option<DateTime<Utc>> {
         .map(|dt| dt.with_timezone(&Utc))
 }
 
-fn texts_of(content: &Value) -> Vec<String> {
-    let mut out = Vec::new();
-    if let Some(items) = content.as_array() {
-        for item in items {
-            if let Some(text) = item.get("text").and_then(Value::as_str) {
-                if !text.trim().is_empty() {
-                    out.push(text.trim().to_string());
-                }
-            }
-        }
-    }
-    out
+/// content 배열의 비어 있지 않은 text만 순서대로 내보내는 지연 이터레이터.
+/// 호출부는 첫/마지막 유효 요소만 필요로 하므로 Vec 수집 없이
+/// `next()`/`next_back()`으로 조기 종료한다.
+fn texts_of(content: &Value) -> impl DoubleEndedIterator<Item = String> + '_ {
+    content.as_array().into_iter().flatten().filter_map(|item| {
+        item.get("text")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+    })
+}
+
+/// (pattern, replacement) — 적용 순서는 Python _redact_secrets와 동일.
+/// 호출마다 컴파일하지 않도록 프로세스당 1회만 만든다.
+fn secret_res() -> &'static [(regex::Regex, &'static str)] {
+    static RES: std::sync::OnceLock<Vec<(regex::Regex, &'static str)>> = std::sync::OnceLock::new();
+    RES.get_or_init(|| {
+        [
+            // PEM 블록
+            (
+                r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
+                "[REDACTED]",
+            ),
+            // Authorization/Bearer/Basic 토큰
+            (r"(?i)(authorization|bearer|basic)\s+\S+", "$1 [REDACTED]"),
+            // JWT (3 base64url 세그먼트)
+            (
+                r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
+                "[REDACTED]",
+            ),
+            // 토큰 프리픽스
+            ("sk-[A-Za-z0-9_-]{20,}", "[REDACTED]"),
+            ("ghp_[A-Za-z0-9]{36}", "[REDACTED]"),
+            ("glpat-[A-Za-z0-9_-]{20,}", "[REDACTED]"),
+            ("AKIA[0-9A-Z]{16}", "[REDACTED]"),
+            ("AIza[0-9A-Za-z_-]{35}", "[REDACTED]"),
+            // URL userinfo
+            (r"://[^/\s]*:[^/\s]*@", "://[REDACTED]@"),
+            // 민감 key=value
+            (
+                r"(?i)(password|passwd|token|api[_-]?key|secret|authorization)\s*[:=]\s*\S+",
+                "$1=[REDACTED]",
+            ),
+        ]
+        .iter()
+        .map(|(pat, rep)| (regex::Regex::new(pat).expect("valid regex"), *rep))
+        .collect()
+    })
 }
 
 pub fn redact_secrets(text: &str) -> String {
     // Python _redact_secrets 포팅 — 관측 payload 안전 경계.
     let mut out = text.to_string();
-    // PEM 블록
-    if let Ok(re) = regex::Regex::new(
-        r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
-    ) {
-        out = re.replace_all(&out, "[REDACTED]").to_string();
-    }
-    // Authorization/Bearer/Basic 토큰
-    if let Ok(re) = regex::Regex::new(r"(?i)(authorization|bearer|basic)\s+\S+") {
-        out = re.replace_all(&out, "$1 [REDACTED]").to_string();
-    }
-    // JWT (3 base64url 세그먼트)
-    if let Ok(re) =
-        regex::Regex::new(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")
-    {
-        out = re.replace_all(&out, "[REDACTED]").to_string();
-    }
-    // 토큰 프리픽스
-    for pat in [
-        "sk-[A-Za-z0-9_-]{20,}",
-        "ghp_[A-Za-z0-9]{36}",
-        "glpat-[A-Za-z0-9_-]{20,}",
-        "AKIA[0-9A-Z]{16}",
-        "AIza[0-9A-Za-z_-]{35}",
-    ] {
-        if let Ok(re) = regex::Regex::new(pat) {
-            out = re.replace_all(&out, "[REDACTED]").to_string();
+    for (re, rep) in secret_res() {
+        // 매치가 없으면 Cow::Borrowed — 불필요한 재할당을 피한다.
+        if let std::borrow::Cow::Owned(replaced) = re.replace_all(&out, *rep) {
+            out = replaced;
         }
-    }
-    // URL userinfo
-    if let Ok(re) = regex::Regex::new(r"://[^/\s]*:[^/\s]*@") {
-        out = re.replace_all(&out, "://[REDACTED]@").to_string();
-    }
-    // 민감 key=value
-    if let Ok(re) = regex::Regex::new(
-        r"(?i)(password|passwd|token|api[_-]?key|secret|authorization)\s*[:=]\s*\S+",
-    ) {
-        out = re.replace_all(&out, "$1=[REDACTED]").to_string();
     }
     out
 }
@@ -223,15 +227,15 @@ pub fn parse_claude_lines<'a>(
                         tool_calls += 1;
                     }
                 }
-                if let Some(text) = texts_of(&content).last() {
-                    snap.doing = crate::localdb::clip(text, 80);
+                if let Some(text) = texts_of(&content).next_back() {
+                    snap.doing = crate::localdb::clip(&text, 80);
                 }
             }
             "user" => {
                 if snap.title.is_empty() {
-                    if let Some(text) = texts_of(&content).first() {
+                    if let Some(text) = texts_of(&content).next() {
                         if !text.starts_with('<') {
-                            snap.title = crate::localdb::clip(text, 60);
+                            snap.title = crate::localdb::clip(&text, 60);
                         }
                     }
                 }
@@ -319,22 +323,6 @@ pub fn parse_claude_lines<'a>(
     snap
 }
 
-fn read_tail(path: &Path) -> std::io::Result<String> {
-    let mut file = fs::File::open(path)?;
-    let len = file.metadata()?.len();
-    let start = len.saturating_sub(TAIL_BYTES);
-    file.seek(SeekFrom::Start(start))?;
-    let mut bytes = Vec::new();
-    file.take(TAIL_BYTES).read_to_end(&mut bytes)?;
-    let mut text = String::from_utf8_lossy(&bytes).into_owned();
-    if start > 0 {
-        if let Some(pos) = text.find('\n') {
-            text = text[pos + 1..].to_string();
-        }
-    }
-    Ok(text)
-}
-
 pub fn scan_claude_dir(root: &Path) -> std::io::Result<Vec<Snapshot>> {
     let now = SystemTime::now();
     let mut out = Vec::new();
@@ -370,7 +358,9 @@ pub fn scan_claude_dir(root: &Path) -> std::io::Result<Vec<Snapshot>> {
                     Utc.timestamp_opt(d.as_secs() as i64, d.subsec_nanos())
                         .single()
                 });
-            let Ok(text) = read_tail(&path) else { continue };
+            let Ok(text) = crate::localdb::read_tail(&path, TAIL_BYTES) else {
+                continue;
+            };
             let key = path
                 .file_stem()
                 .and_then(|s| s.to_str())

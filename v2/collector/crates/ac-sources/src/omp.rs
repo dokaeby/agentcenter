@@ -65,7 +65,10 @@ fn read_capped(path: &Path, max_bytes: u64) -> (String, u64) {
     let Ok(file) = open_no_follow(path) else {
         return (String::new(), 0);
     };
-    let mut buf = Vec::new();
+    // 실제 파일 크기만큼만 선할당 — 작은 파일에 max_bytes 버퍼를 잡지 않는다.
+    // 파일이 그 사이 커져도 take(max_bytes)가 읽기를 상한한다.
+    let size = file.metadata().ok().map(|m| m.len()).unwrap_or(0);
+    let mut buf = Vec::with_capacity(size.min(max_bytes) as usize);
     if file.take(max_bytes).read_to_end(&mut buf).is_err() {
         // 부분 읽기 후 오류 — 실제 읽은 양을 알 수 없으므로 최악값으로 청구한다.
         return (String::new(), max_bytes);
@@ -437,6 +440,20 @@ mod tests {
         assert_eq!(snaps[0].session_key, "deadbeef-1234");
         assert_eq!(snaps[0].project, "-proj-foo");
         assert_eq!(snaps[0].title, "No session line");
+    }
+
+    #[test]
+    fn read_capped_reads_small_file_and_truncates_large() {
+        let dir = tempfile::tempdir().unwrap();
+        let small = dir.path().join("small.txt");
+        std::fs::write(&small, "hello").unwrap();
+        let (text, used) = read_capped(&small, 1024);
+        assert_eq!(text, "hello");
+        assert_eq!(used, 5);
+        let (text, used) = read_capped(&small, 3);
+        assert_eq!(text, "hel");
+        assert_eq!(used, 3);
+        assert_eq!(read_capped(&dir.path().join("missing"), 10).1, 0);
     }
 
     #[test]

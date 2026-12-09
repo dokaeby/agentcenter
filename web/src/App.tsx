@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Header from "./components/Header";
 import KpiCards from "./components/KpiCards";
 import { ThroughputPanel, ModelPanel, CostPanel } from "./components/MetricPanels";
@@ -19,7 +19,7 @@ import { MachineDirectoryProvider, useMachineDirectory } from "./features/infra/
 import { Icon } from "./components/icons";
 import { active, successStats, useDashboardMetrics, type Run } from "./api/metrics";
 import { Modal } from "./components/common";
-import { getLang, setLang, t, type Lang } from "./i18n";
+import { ensureLang, getLang, setLang, t, type Lang } from "./i18n";
 
 type View = "dashboard" | "approvals" | "device" | "monitor" | "sessions" | "runtime" | "ops" | "audit" | "infra" | "skills" | "radar" | "usage";
 
@@ -58,6 +58,8 @@ function AppShell() {
   const [machineId, setMachineId] = useState("");
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [lang, setLangState] = useState<Lang>(getLang);
+  // 빠른 연속 언어 전환 시 마지막 요청만 적용한다(이전 로드가 늦게 끝나 덮어쓰는 것 방지).
+  const langReq = useRef(0);
   const { byId: machinesById, ready: machinesReady } = useMachineDirectory();
 
   // 디렉터리 로드 후 선택 머신이 사라졌으면 필터를 해제한다 — 삭제된
@@ -115,13 +117,17 @@ function AppShell() {
   }, []);
 
   useEffect(() => {
+    // 앱이 렌더하는 컨테이너(#root) 안만 관찰한다 — body 전체 subtree를
+    // 보면 앱 외부 DOM 변경에도 mark()가 불필요하게 실행된다.
+    const root = document.getElementById("root");
+    if (!root) return;
     const mark = () => {
-      document.querySelectorAll<HTMLElement>(".panel-body:has(.usage-table)")
+      root.querySelectorAll<HTMLElement>(".panel-body:has(.usage-table)")
         .forEach((el) => { if (!el.hasAttribute("tabindex")) el.tabIndex = 0; });
     };
     mark();
     const mo = new MutationObserver(mark);
-    mo.observe(document.body, { childList: true, subtree: true });
+    mo.observe(root, { childList: true, subtree: true });
     return () => mo.disconnect();
   }, []);
 
@@ -131,7 +137,15 @@ function AppShell() {
         section={t(`section.${view === "radar" ? "radar" : view}`)}
         setLive={setLive} setHours={setHours}
         alertCount={alerts.length} onAlerts={() => setAlertsOpen(true)}
-        onLang={(next) => { setLang(next); setLangState(next); }}
+        onLang={(next) => {
+          // 사전 청크를 먼저 받은 뒤 언어를 바꿔 키 노출 없이 전환한다.
+          const req = ++langReq.current;
+          void ensureLang(next).then(() => {
+            if (req !== langReq.current) return;
+            setLang(next);
+            setLangState(next);
+          });
+        }}
         machineId={view === "dashboard" ? machineId : ""}
         onMachine={view === "dashboard" ? setMachineId : undefined}
         showHours={view === "dashboard"}
