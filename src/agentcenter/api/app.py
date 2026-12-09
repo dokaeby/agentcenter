@@ -453,6 +453,12 @@ def create_app(
                 response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
             return response
 
+    # woff2는 표준 mimetypes에 없어 octet-stream으로 나간다 — 브라우저는
+    # 로드하지만 폰트 최적화/캐시 판정이 보수적으로 떨어진다.
+    import mimetypes
+
+    mimetypes.add_type("font/woff2", ".woff2")
+
     _web_dist = Path(__file__).resolve().parents[3] / "web" / "dist"
     if _web_dist.is_dir():
         app.mount("/app", _WebStaticFiles(directory=_web_dist, html=True), name="web_app")

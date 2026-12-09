@@ -61,3 +61,18 @@ def test_web_static_asset_is_gzip_compressed(tmp_path):
             assert "Accept-Encoding" in r.headers.get("vary", "")
     finally:
         store.close()
+
+
+def test_web_static_font_content_type(tmp_path):
+    fonts = sorted((_DIST / "assets").glob("*.woff2"))
+    if not fonts:
+        return
+    store = Store(tmp_path / "web.db")
+    try:
+        app = create_app(settings=Settings(mode="debug", db_path=tmp_path / "web.db"), store=store)
+        with TestClient(app) as c:
+            r = c.get(f"/app/assets/{fonts[0].name}")
+            assert r.status_code == 200
+            assert r.headers["content-type"] == "font/woff2"
+    finally:
+        store.close()
