@@ -34,10 +34,29 @@ def test_session_create_and_messages(api_env) -> None:
         assert r_bad.status_code == 404
         # messages — 비어 있음.
         r = c.get(f"{SESSIONS_URL}/{sid}/messages", headers=_cookie(vw))
-        assert r.status_code == 200
-        assert r.json()["items"] == []
+        assert r.status_code == 404
+        assert c.get(f"{SESSIONS_URL}/{sid}/messages", headers=_cookie(op)).status_code == 200
         # 존재하지 않는 session → 404.
         assert c.get(f"{SESSIONS_URL}/nope/messages", headers=_cookie(vw)).status_code == 404
         # 세션 목록.
         r = c.get(SESSIONS_URL, headers=_cookie(vw))
-        assert [i["id"] for i in r.json()["items"]] == [sid]
+        assert r.json()["items"] == []
+        assert [i["id"] for i in c.get(SESSIONS_URL, headers=_cookie(op)).json()["items"]] == [sid]
+
+
+def test_foreign_session_looks_like_missing_session(api_env) -> None:
+    store, app, _svc = api_env
+    _oid, op, viewer = _seed(store)
+    with TestClient(app) as client:
+        agent = _create_agent(client, op)
+        created = client.post(
+            SESSIONS_URL,
+            json={"agent_id": agent["id"]},
+            headers={**_cookie(op), **_idem()},
+        )
+        sid = created.json()["id"]
+        foreign = client.get(f"{SESSIONS_URL}/{sid}/messages", headers=_cookie(viewer))
+        missing = client.get(f"{SESSIONS_URL}/missing/messages", headers=_cookie(viewer))
+        assert foreign.status_code == missing.status_code == 404
+        assert foreign.json()["error"]["code"] == missing.json()["error"]["code"]
+        assert foreign.json()["error"]["message"] == missing.json()["error"]["message"]

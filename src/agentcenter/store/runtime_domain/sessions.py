@@ -24,14 +24,15 @@ class RuntimeSessionsStoreMixin:
         *,
         agent_id: str,
         title: str = "",
+        created_by: str = "",
     ) -> dict[str, Any]:
         sid = _new_id()
         now = _iso(_now())
         with self.tx() as c:
             c.execute(
                 "INSERT INTO runtime_sessions(id,organization_id,agent_id,"
-                "title,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-                (sid, organization_id, agent_id, title, now, now),
+                "title,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+                (sid, organization_id, agent_id, title, created_by, now, now),
             )
         row = self.get_runtime_session(sid)
         assert row is not None
@@ -48,6 +49,7 @@ class RuntimeSessionsStoreMixin:
         organization_id: str,
         *,
         agent_id: str = "",
+        created_by: str | None = None,
         limit: int = 50,
     ) -> list[dict[str, Any]]:
         """세션 목록 — updated_at DESC(최근 활동 순)."""
@@ -57,6 +59,9 @@ class RuntimeSessionsStoreMixin:
         if agent_id:
             sql += " AND agent_id=?"
             params.append(agent_id)
+        if created_by is not None:
+            sql += " AND created_by=?"
+            params.append(created_by)
         sql += " ORDER BY updated_at DESC, id DESC LIMIT ?"
         params.append(n)
         rows = self._conn.execute(sql, params).fetchall()

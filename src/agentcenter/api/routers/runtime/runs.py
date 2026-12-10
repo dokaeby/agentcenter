@@ -7,6 +7,7 @@ agentcenter.api.routers.runtime.runs.faithfulness_score / rubric_score다.
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -15,6 +16,7 @@ from pydantic import ValidationError
 
 from ....eval.judge import faithfulness_score, rubric_score
 from ....llm.provider import OpenAICompatProvider
+from ....runtime.conversation.setup import PERSONAL_TOOLS
 from ....runtime.models import RunCreateIn
 from ...deps import principal_id, require_org
 from ..observability._common import _event_view
@@ -39,7 +41,7 @@ def register(app: FastAPI, ctx: Any) -> None:
     async def create_run(request: Request) -> Any:
         store = request.app.state.store
         settings = request.app.state.settings
-        scope, denied = require_org(request, ctx, store, min_role="operator")
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
         if denied is not None:
             return denied
         assert scope is not None
@@ -63,11 +65,35 @@ def register(app: FastAPI, ctx: Any) -> None:
             agent = svc.get_agent_definition(store, scope.org_id, model.agent_id)
             if agent is None:
                 return guard.error(request, ctx, 404, "not_found", "agent definition not found")
+            # viewer는 본인 대화 조회 도구만 가진 에이전트만 시작할 수 있다.
+            # 도구의 실제 소유자 검사도 실행 시점에 다시 수행한다.
+            if scope.role != "operator":
+                raw_tools = agent.get("tools")
+                try:
+                    tools = json.loads(raw_tools) if isinstance(raw_tools, str) else raw_tools
+                except (TypeError, ValueError):
+                    tools = []
+                if (
+                    scope.kind != "session"
+                    or agent.get("name") != "Conversation Assistant"
+                    or not isinstance(tools, list)
+                    or not tools
+                    or not set(tools) <= PERSONAL_TOOLS
+                ):
+                    return guard.error(request, ctx, 403, "forbidden", "agent requires operator")
+            elif scope.kind == "api_key" and agent.get("name") == "Conversation Assistant":
+                return guard.error(
+                    request, ctx, 403, "forbidden", "personal agent requires user session"
+                )
             # session_id가 오면 같은 조직의 runtime session이어야 한다.
             session_id = (model.session_id or "").strip() or None
             if session_id is not None:
                 session = svc.get_session(store, scope.org_id, session_id)
                 if session is None:
+                    return guard.error(request, ctx, 404, "not_found", "session not found")
+                if scope.role != "operator" and str(
+                    session.get("created_by") or ""
+                ) != principal_id(scope):
                     return guard.error(request, ctx, 404, "not_found", "session not found")
             run = svc.start_run(
                 store,
@@ -112,7 +138,9 @@ def register(app: FastAPI, ctx: Any) -> None:
             run = svc.get_run(store, scope.org_id, run_id)
         except Exception as e:
             return _svc_error(request, ctx, e, None)
-        if run is None:
+        if run is None or (
+            scope.role != "operator" and str(run.get("created_by") or "") != principal_id(scope)
+        ):
             return ctx.err(404, "not_found", "run not found", request)
         return dict(run)
 
@@ -127,7 +155,13 @@ def register(app: FastAPI, ctx: Any) -> None:
         assert scope is not None
         # runs 행은 org 스코프로 확인 — 다른 조직 run_id는 404.
         run = store.get_run(run_id)
-        if run is None or str(run.get("organization_id") or "") != scope.org_id:
+        if (
+            run is None
+            or str(run.get("organization_id") or "") != scope.org_id
+            or (
+                scope.role != "operator" and str(run.get("created_by") or "") != principal_id(scope)
+            )
+        ):
             return ctx.err(404, "not_found", "run not found", request)
         limit, err = _parse_limit(request, ctx, max_limit=_LIMIT_MAX)
         if err is not None:

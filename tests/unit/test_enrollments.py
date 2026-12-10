@@ -37,6 +37,23 @@ def _org(store: Store, name: str = "Org") -> dict:
     return store.create_organization(name)
 
 
+def test_existing_machine_owner_column_migration(tmp_path) -> None:
+    path = tmp_path / "legacy-owner.db"
+    old = Store(path)
+    org = _org(old)
+    machine = old.create_machine(str(org["id"]), "old-pc")
+    with old.tx() as db:
+        db.execute("DELETE FROM schema_migrations WHERE name='machine_owner'")
+        db.execute("ALTER TABLE machines DROP COLUMN owner_user_id")
+    old.close()
+    upgraded = Store(path)
+    try:
+        assert upgraded.get_machine(str(machine["id"]))["owner_user_id"] == ""
+        assert any(row["name"] == "machine_owner" for row in upgraded.schema_migrations())
+    finally:
+        upgraded.close()
+
+
 # ---------- 서비스 레벨: 미바인딩 토큰 발급·소비 ----------
 
 
@@ -392,17 +409,45 @@ def test_install_key_enroll_is_reusable(store: Store) -> None:
     assert row["expires_at"] is None  # ttl_days=None → 무기한
     assert row["key_hash"] == hash_token(key)
 
-    r1 = connector_svc.enroll_with_token(
-        store, key, machine={"name": "edge-1", "os": "linux"}
-    )
-    r2 = connector_svc.enroll_with_token(
-        store, key, machine={"name": "edge-2", "os": "linux"}
-    )
+    r1 = connector_svc.enroll_with_token(store, key, machine={"name": "edge-1", "os": "linux"})
+    r2 = connector_svc.enroll_with_token(store, key, machine={"name": "edge-2", "os": "linux"})
     assert r1 is not None and r2 is not None
     assert r1[0]["machine_id"] != r2[0]["machine_id"]
     # last_used_at이 기록된다
     keys = store.list_install_keys(str(org["id"]))
     assert keys[0]["last_used_at"] is not None
+
+
+def test_install_key_owner_and_fingerprint_reuse(store: Store) -> None:
+    org = _org(store)
+    user = store.upsert_oidc_user("https://idp.test", "owner-a")
+    store.ensure_membership(str(org["id"]), str(user["id"]), role="operator")
+    key, _ = connector_svc.issue_install_key(store, str(org["id"]), created_by=f"user:{user['id']}")
+    first = connector_svc.enroll_with_token(
+        store, key, machine={"name": "pc", "os": "linux", "fingerprint": "fp-owner"}
+    )
+    assert first is not None
+    mid = str(first[0]["machine_id"])
+    assert store.get_machine(mid)["owner_user_id"] == str(user["id"])
+
+    # 머신 재등록은 관리자 지정 소유자를 덮어쓰지 않는다.
+    other = store.upsert_oidc_user("https://idp.test", "owner-b")
+    store.ensure_membership(str(org["id"]), str(other["id"]), role="operator")
+    other_key, _ = connector_svc.issue_install_key(
+        store, str(org["id"]), created_by=f"user:{other['id']}"
+    )
+    with pytest.raises(EnrollMachineError):
+        connector_svc.enroll_with_token(
+            store, other_key, machine={"name": "pc", "os": "linux", "fingerprint": "fp-owner"}
+        )
+    assert store.get_machine(mid)["owner_user_id"] == str(user["id"])
+
+    api_key, _ = connector_svc.issue_install_key(store, str(org["id"]), created_by="api_key")
+    unowned = connector_svc.enroll_with_token(
+        store, api_key, machine={"name": "api-pc", "os": "linux"}
+    )
+    assert unowned is not None
+    assert store.get_machine(str(unowned[0]["machine_id"]))["owner_user_id"] == ""
 
 
 def test_install_key_missing_machine_keeps_key_usable(store: Store) -> None:
@@ -414,9 +459,7 @@ def test_install_key_missing_machine_keeps_key_usable(store: Store) -> None:
     # 롤백으로 last_used_at도 기록되지 않는다
     assert store.list_install_keys(str(org["id"]))[0]["last_used_at"] is None
     # 수정 후 같은 키로 재시도 성공
-    result = connector_svc.enroll_with_token(
-        store, key, machine={"name": "ok", "os": "macOS"}
-    )
+    result = connector_svc.enroll_with_token(store, key, machine={"name": "ok", "os": "macOS"})
     assert result is not None
 
 
@@ -425,28 +468,16 @@ def test_install_key_revoked_and_expired_rejected(store: Store) -> None:
     org = _org(store)
     key, row = connector_svc.issue_install_key(store, org["id"])
     assert store.revoke_install_key(str(row["id"])) is True
-    assert (
-        connector_svc.enroll_with_token(
-            store, key, machine={"name": "x", "os": "y"}
-        )
-        is None
-    )
+    assert connector_svc.enroll_with_token(store, key, machine={"name": "x", "os": "y"}) is None
 
-    key2, row2 = connector_svc.issue_install_key(
-        store, org["id"], ttl_days=1
-    )
+    key2, row2 = connector_svc.issue_install_key(store, org["id"], ttl_days=1)
     # expires_at을 과거로 되돌려 만료 시뮬레이션
     store._conn.execute(
         "UPDATE install_keys SET expires_at='2000-01-01T00:00:00+00:00' WHERE id=?",
         (str(row2["id"]),),
     )
     store._conn.commit()
-    assert (
-        connector_svc.enroll_with_token(
-            store, key2, machine={"name": "x", "os": "y"}
-        )
-        is None
-    )
+    assert connector_svc.enroll_with_token(store, key2, machine={"name": "x", "os": "y"}) is None
 
 
 def test_install_key_ttl_validation(store: Store) -> None:
@@ -465,9 +496,7 @@ def test_install_key_enroll_uses_key_org(store: Store) -> None:
     org = _org(store, "OrgKey")
     _other = _org(store, "OrgOther")
     key, _row = connector_svc.issue_install_key(store, org["id"])
-    result = connector_svc.enroll_with_token(
-        store, key, machine={"name": "m", "os": "linux"}
-    )
+    result = connector_svc.enroll_with_token(store, key, machine={"name": "m", "os": "linux"})
     assert result is not None
     connector, _cred = result
     assert connector["organization_id"] == str(org["id"])
@@ -518,6 +547,46 @@ def test_api_install_key_full_flow(api_env) -> None:
         assert r.status_code == 401
 
 
+def test_operator_assigns_existing_machine_owner(api_env) -> None:
+    store, app = api_env
+    org, _operator, token = _operator_session(store, org_name="OwnerApi", sub="owner-op")
+    owner = store.upsert_oidc_user("https://idp.test", "assigned-owner")
+    store.ensure_membership(str(org["id"]), str(owner["id"]), role="viewer")
+    foreign = store.upsert_oidc_user("https://idp.test", "foreign-owner")
+    other_org = store.create_organization("OtherOwnerOrg")
+    store.ensure_membership(str(other_org["id"]), str(foreign["id"]), role="viewer")
+    with TestClient(app) as client:
+        client.cookies.set(SESSION_COOKIE, token)
+        created = client.post(
+            "/api/v1/machines",
+            json={"name": "old-pc"},
+            headers={"Idempotency-Key": "owner-create"},
+        )
+        assert created.status_code == 201, created.text
+        mid = created.json()["id"]
+        assert store.get_machine(mid)["owner_user_id"] == ""
+        rejected = client.patch(
+            f"/api/v1/machines/{mid}",
+            json={"expected_version": 1, "owner_user_id": str(foreign["id"])},
+            headers={"Idempotency-Key": "owner-reject"},
+        )
+        assert rejected.status_code == 404
+        assigned = client.patch(
+            f"/api/v1/machines/{mid}",
+            json={"expected_version": 1, "owner_user_id": str(owner["id"])},
+            headers={"Idempotency-Key": "owner-assign"},
+        )
+        assert assigned.status_code == 200, assigned.text
+        assert store.get_machine(mid)["owner_user_id"] == str(owner["id"])
+        cleared = client.patch(
+            f"/api/v1/machines/{mid}",
+            json={"expected_version": 2, "owner_user_id": ""},
+            headers={"Idempotency-Key": "owner-clear"},
+        )
+        assert cleared.status_code == 200, cleared.text
+        assert store.get_machine(mid)["owner_user_id"] == ""
+
+
 def test_install_key_max_uses_exhaustion(store: Store) -> None:
     """max_uses 상한 — N회 성공 후 claim이 원자적으로 실패한다."""
     org = _org(store)
@@ -537,17 +606,13 @@ def test_install_key_connector_records_key_id(store: Store) -> None:
     키 폐기 시 파생 credential 추적 근거."""
     org = _org(store)
     key, row = connector_svc.issue_install_key(store, org["id"])
-    result = connector_svc.enroll_with_token(
-        store, key, machine={"name": "m", "os": "linux"}
-    )
+    result = connector_svc.enroll_with_token(store, key, machine={"name": "m", "os": "linux"})
     assert result is not None
     connector, _cred = result
     assert connector["install_key_id"] == str(row["id"])
     # 일회용 토큰 enroll은 ''
     token, _r = connector_svc.issue_enrollment(store, org["id"], None)
-    result2 = connector_svc.enroll_with_token(
-        store, token, machine={"name": "m2", "os": "linux"}
-    )
+    result2 = connector_svc.enroll_with_token(store, token, machine={"name": "m2", "os": "linux"})
     assert result2 is not None
     assert result2[0]["install_key_id"] == ""
 
@@ -586,7 +651,5 @@ def test_api_install_key_rejects_non_integer_fields(api_env) -> None:
                 assert r.status_code == 422, (field, bad, r.status_code)
                 assert r.json()["error"]["details"]["field"] == field
         # 정상 정수는 통과
-        r = c.post(
-            "/api/v1/install-keys", json={"ttl_days": 30, "max_uses": 5}
-        )
+        r = c.post("/api/v1/install-keys", json={"ttl_days": 30, "max_uses": 5})
         assert r.status_code == 201
