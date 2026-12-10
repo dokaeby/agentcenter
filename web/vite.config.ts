@@ -1,7 +1,9 @@
 import { defineConfig, loadEnv, type ProxyOptions } from "vite";
 import react from "@vitejs/plugin-react";
+import { createLocalApiGuard } from "./dev/live-api-guard";
 
 export default defineConfig(({ mode }) => {
+  const guard = createLocalApiGuard();
   // Private dev-server configuration only: never expose this as a VITE_* variable.
   const devEnv = loadEnv(mode, process.cwd(), "AGENTCENTER_DEV_");
   const session = devEnv.AGENTCENTER_DEV_SESSION_COOKIE?.trim();
@@ -13,10 +15,11 @@ export default defineConfig(({ mode }) => {
     changeOrigin: true,
     secure: true,
     configure(proxy) {
-      proxy.on("proxyReq", (request) => {
+      proxy.on("proxyReq", (request, incoming) => {
         // Do not forward unrelated localhost cookies to the real server.
         request.removeHeader("cookie");
         if (session) request.setHeader("cookie", `agentcenter_session=${session}`);
+        guard.forward(request, incoming);
       });
       proxy.on("proxyRes", (response) => {
         // The remote session remains server-side, never a localhost browser cookie.
@@ -29,7 +32,7 @@ export default defineConfig(({ mode }) => {
     base: "./",
     server: {
       host: "127.0.0.1",
-      // This preview is deliberately read-only even if a UI mutation button is clicked.
+      // Mutation buttons stay blocked; only an explicitly requested list_trash read may POST.
       proxy: {
         "/api": apiProxy,
       },
@@ -38,18 +41,7 @@ export default defineConfig(({ mode }) => {
       name: "agentcenter-read-only-preview",
       apply: "serve",
       configureServer(server) {
-        server.middlewares.use((request, response, next) => {
-          if (!(request.url ?? "").startsWith("/api")) return next();
-          const oidc = /^\/api\/v1\/auth\/oidc\//.test(request.url ?? "");
-          if (!oidc && ["GET", "HEAD", "OPTIONS"].includes(request.method ?? "")) return next();
-          response.statusCode = oidc ? 401 : 403;
-          response.setHeader("Content-Type", "application/json");
-          response.end(JSON.stringify({ error: {
-            code: oidc ? "dev_session_required" : "dev_read_only",
-            message: oidc ? "Configure the private development session to view live data."
-              : "Live API changes are disabled in this local preview.",
-          } }));
-        });
+        server.middlewares.use(guard.middleware);
       },
     }],
     build: { chunkSizeWarningLimit: 900 },
