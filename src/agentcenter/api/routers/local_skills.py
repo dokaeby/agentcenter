@@ -100,6 +100,44 @@ def _skill_row_json(row: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+_ASSET_MATCH_LIMIT = 5
+
+
+def _attach_asset_matches(store: Any, org_id: str, items: list[dict[str, Any]]) -> None:
+    """Exact package identity only: local digest == canonical Asset content digest.
+
+    Same organization only. Names, frontmatter versions and summary hashes are never
+    used. Versions without canonical content (pre-CAS imports) are not matched."""
+    cache: dict[str, tuple[list[dict[str, Any]], bool]] = {}
+    for item in items:
+        digest = str(item.get("package_sha256") or "")
+        item["package_identity"] = "computed" if digest else "unavailable"
+        item["asset_match_basis"] = "skill-package-content-v1-exact"
+        if not digest:
+            item["asset_matches"], item["asset_matches_truncated"] = [], False
+            continue
+        if digest not in cache:
+            matches: list[dict[str, Any]] = []
+            content = store.get_skill_content(org_id, digest)
+            origins = (
+                store.list_skill_content_origins(org_id, content["id"]) if content else []
+            )
+            for origin in origins[:_ASSET_MATCH_LIMIT]:
+                asset = store.get_asset(str(origin.get("asset_id") or ""))
+                if not asset or asset.get("organization_id") != org_id:
+                    continue
+                matches.append(
+                    {
+                        "asset_id": asset["id"],
+                        "version_id": origin.get("id"),
+                        "name": str(asset.get("name") or "")[:200],
+                        "source_ref": str(origin.get("source_ref") or "")[:200],
+                    }
+                )
+            cache[digest] = (matches, len(origins) > _ASSET_MATCH_LIMIT)
+        item["asset_matches"], item["asset_matches_truncated"] = cache[digest]
+
+
 def _op_json(
     row: dict[str, Any], *, include_payload: bool = True, store: Any = None
 ) -> dict[str, Any]:
@@ -553,6 +591,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             limit=1000,
         )
         items = [_skill_row_json(r) for r in rows]
+        _attach_asset_matches(store, org_id, items)
 
         # 소스 요약 — skill_sources 행 + (machine,source)별 집계.
         # 집계에만 있고 소스 행이 없는 과도기 데이터도 노출한다

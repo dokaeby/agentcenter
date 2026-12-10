@@ -105,8 +105,8 @@ class SkillInventoryStoreMixin:
                     "id,organization_id,machine_id,source_id,name,relpath,"
                     "enabled,description,version,allowed_tools_json,"
                     "frontmatter_json,file_count,size_bytes,mtime,has_skill_md,"
-                    "parse_error,synced_at)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                    "parse_error,package_sha256,synced_at)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
                     " ON CONFLICT(organization_id,machine_id,source_id,name)"
                     " DO UPDATE SET"
                     " relpath=excluded.relpath,"
@@ -120,6 +120,7 @@ class SkillInventoryStoreMixin:
                     " mtime=excluded.mtime,"
                     " has_skill_md=excluded.has_skill_md,"
                     " parse_error=excluded.parse_error,"
+                    " package_sha256=excluded.package_sha256,"
                     " synced_at=excluded.synced_at",
                     (
                         uuid.uuid4().hex,
@@ -138,6 +139,7 @@ class SkillInventoryStoreMixin:
                         row.get("mtime") if isinstance(row.get("mtime"), str) else None,
                         1 if row.get("has_skill_md") else 0,
                         str(row.get("parse_error") or ""),
+                        str(row.get("package_sha256") or ""),
                         now,
                     ),
                 )
