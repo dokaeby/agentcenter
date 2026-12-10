@@ -18,7 +18,7 @@ import AuditPage from "./features/audit/AuditPage";
 import InfraPage from "./features/infra/InfraPage";
 import { MachineDirectoryProvider, useMachineDirectory } from "./features/infra/MachineDirectory";
 import { Icon } from "./components/icons";
-import { active, successStats, useDashboardMetrics, type Run } from "./api/metrics";
+import { active, useDashboardMetrics, type Run } from "./api/metrics";
 import { Modal } from "./components/common";
 import { ensureLang, getLang, setLang, t, type Lang } from "./i18n";
 
@@ -79,9 +79,6 @@ function AppShell() {
   const sessionCount = data.runs.data
     ? new Set(runs.filter((run) => isLiveRun(run) && run.session_id).map((run) => run.session_id)).size
     : null;
-  const completeRuns = Boolean(data.runs.data) && !data.runs.data?.next_cursor;
-  const runStats = successStats(runs, completeRuns);
-  const success = runStats.success;
   const events = data.events.map(toEventRow);
   const alerts = events.filter((event) => event.level === "WARN" || event.level === "ERROR");
   const dataError = data.agents.error || data.runs.error || data.history.error;
@@ -192,7 +189,7 @@ function AppShell() {
           </div>
           {accessError && <div className="notice" role="status">{t("dash.loginPre")}<a href="/api/v1/auth/oidc/login">{t("common.login")}</a>{t("dash.loginPost")}</div>}
           {dataError && !accessError && <p className="notice" role="status">{t("dash.loadFail")}</p>}
-          <KpiCards success={success} successCoverage={completeRuns ? runStats : null}
+          <KpiCards
             agentCount={agentCount == null ? null : `${agentCount}${data.agents.data?.next_cursor ? "+" : ""}`}
             sessionCount={sessionCount == null ? null : String(sessionCount)} />
           <WorkTable rows={work} hasMore={hasMoreInWindow} />
