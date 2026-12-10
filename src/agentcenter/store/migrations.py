@@ -814,6 +814,76 @@ class MigrationStoreMixin:
     def _migrate_usage_response_model(self) -> bool:
         return self._ensure_columns("usage_records", {"response_model": "TEXT"})
 
+    # 1209-SV02 — 대화 턴 원문 저장. 방언 공통 DDL(TEXT/INTEGER)이라 SQLite·PG 모두
+    # 이 스텝으로 만든다. 도구 실행 결과는 저장하지 않는다.
+    _CONVERSATION_DDL: tuple[str, ...] = (
+        """CREATE TABLE IF NOT EXISTS conversation_turns (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  agent_session_id TEXT NOT NULL,
+  connector_id TEXT NOT NULL,
+  turn_key TEXT NOT NULL,
+  turn_no INTEGER NOT NULL,
+  user_text TEXT NOT NULL DEFAULT '',
+  commentary_text TEXT NOT NULL DEFAULT '',
+  final_answer_text TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'complete',
+  content_hash TEXT NOT NULL,
+  extractor_version TEXT NOT NULL DEFAULT '',
+  occurred_at TEXT NOT NULL DEFAULT '',
+  parent_external_session_id TEXT NOT NULL DEFAULT '',
+  branch_turn_no INTEGER,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  UNIQUE(agent_session_id, turn_key)
+)""",
+        "CREATE INDEX IF NOT EXISTS idx_conv_turns_org"
+        " ON conversation_turns(organization_id, updated_at)",
+        "CREATE INDEX IF NOT EXISTS idx_conv_turns_session"
+        " ON conversation_turns(agent_session_id, turn_no)",
+        "CREATE INDEX IF NOT EXISTS idx_conv_turns_expires"
+        " ON conversation_turns(expires_at)",
+    )
+
+    def _migrate_conversation_turns(self) -> bool:
+        try:
+            for stmt in self._CONVERSATION_DDL:
+                self._conn.execute(stmt)
+        except Exception as e:
+            logger.warning("conversation_turns ensure failed: %s", e)
+            return False
+        return True
+
+    def _migrate_conversation_vectors(self) -> bool:
+        """PostgreSQL 전용 — pgvector 확장과 벡터 파생 테이블.
+
+        원문 테이블이 기준이고 벡터는 파생이다. 확장이 없는 PG(기본 이미지)나
+        권한 부족이면 경고만 남기고 False — 원문 저장은 영향받지 않으며
+        다음 기동에 재시도한다. SQLite는 벡터 검색을 지원하지 않는다."""
+        if not self._pg:
+            return True
+        try:
+            self._conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
+            self._conn.execute(
+                "CREATE TABLE IF NOT EXISTS conversation_turn_vectors ("
+                " turn_id TEXT NOT NULL,"
+                " model TEXT NOT NULL,"
+                " dimensions INTEGER NOT NULL,"
+                " embedding vector(1536) NOT NULL,"
+                " created_at TEXT NOT NULL,"
+                " PRIMARY KEY (turn_id, model))"
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_conv_vectors_hnsw"
+                " ON conversation_turn_vectors USING hnsw (embedding vector_cosine_ops)"
+            )
+        except Exception as e:
+            logger.warning("conversation vector tables ensure failed: %s", e)
+            return False
+        return True
+
     # ---- schema_migrations 버전 bookkeeping ----
     # 실제 업그레이드 메커니즘은 여전히 각 _migrate_*의 멱등 ALTER이다.
     # schema_migrations 테이블은 "어느 스텝이 적용됐는지"를 ops 가시성

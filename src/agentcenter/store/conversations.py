@@ -1,0 +1,133 @@
+# mypy: disable-error-code="attr-defined"
+"""ConversationsMixin — 대화 턴 원문 저장소 (1209-SV02).
+
+conversation_turns는 사용자 요청·안내문(도구 사용 중 중간 진행 문구)·최종 답변을
+저장한다. 보존은 세션의 마지막 갱신 시각 기준이며 만료 시 파생 데이터(벡터)와
+함께 삭제한다. 도구 실행 결과는 저장하지 않는다.
+"""
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+
+from .observability._common import _new_id
+from .util import _iso, _now
+
+_TURN_COLS = (
+    "user_text",
+    "commentary_text",
+    "final_answer_text",
+    "status",
+    "content_hash",
+    "extractor_version",
+    "occurred_at",
+    "turn_no",
+    "parent_external_session_id",
+    "branch_turn_no",
+)
+
+
+class ConversationsMixin:
+    def get_conversation_turn(
+        self, agent_session_id: str, turn_key: str
+    ) -> dict[str, Any] | None:
+        r = self._conn.execute(
+            "SELECT * FROM conversation_turns WHERE agent_session_id=? AND turn_key=?",
+            (agent_session_id, turn_key),
+        ).fetchone()
+        return dict(r) if r else None
+
+    def list_conversation_turns(
+        self, agent_session_id: str
+    ) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM conversation_turns WHERE agent_session_id=?"
+            " ORDER BY turn_no ASC, id ASC",
+            (agent_session_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def upsert_conversation_turn(
+        self,
+        *,
+        organization_id: str,
+        agent_id: str,
+        agent_session_id: str,
+        connector_id: str,
+        turn_key: str,
+        fields: dict[str, Any],
+        retention_days: int,
+    ) -> str:
+        """턴 하나를 저장한다. 반환: inserted | unchanged | updated.
+
+        content_hash가 같으면 unchanged(만료 시각도 연장하지 않는다).
+        새 턴·내용 변경 시 같은 세션의 모든 턴 만료 시각을 갱신한다 —
+        진행 중인 세션의 앞부분이 먼저 지워지지 않게 한다."""
+        now_dt = _now()
+        now = _iso(now_dt)
+        expires = _iso(now_dt + timedelta(days=retention_days))
+        existing = self.get_conversation_turn(agent_session_id, turn_key)
+        if existing is not None and existing["content_hash"] == fields["content_hash"]:
+            return "unchanged"
+        with self.tx() as c:
+            if existing is None:
+                c.execute(
+                    "INSERT INTO conversation_turns(id,organization_id,agent_id,"
+                    "agent_session_id,connector_id,turn_key,turn_no,user_text,"
+                    "commentary_text,final_answer_text,status,content_hash,"
+                    "extractor_version,occurred_at,parent_external_session_id,"
+                    "branch_turn_no,created_at,updated_at,expires_at)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        _new_id(),
+                        organization_id,
+                        agent_id,
+                        agent_session_id,
+                        connector_id,
+                        turn_key,
+                        fields["turn_no"],
+                        fields["user_text"],
+                        fields["commentary_text"],
+                        fields["final_answer_text"],
+                        fields["status"],
+                        fields["content_hash"],
+                        fields["extractor_version"],
+                        fields["occurred_at"],
+                        fields["parent_external_session_id"],
+                        fields["branch_turn_no"],
+                        now,
+                        now,
+                        expires,
+                    ),
+                )
+                outcome = "inserted"
+            else:
+                sets = ",".join(f"{k}=?" for k in _TURN_COLS)
+                c.execute(
+                    f"UPDATE conversation_turns SET {sets},updated_at=?,expires_at=?"  # noqa: S608 — 고정 컬럼명
+                    " WHERE id=?",
+                    (*[fields[k] for k in _TURN_COLS], now, expires, existing["id"]),
+                )
+                outcome = "updated"
+            c.execute(
+                "UPDATE conversation_turns SET expires_at=? WHERE agent_session_id=?",
+                (expires, agent_session_id),
+            )
+        return outcome
+
+    def purge_expired_conversation_turns(self, now_iso: str | None = None) -> int:
+        """expires_at이 지난 턴과 그 파생 벡터를 같은 트랜잭션에서 삭제한다."""
+        cutoff = now_iso or _iso(_now())
+        have_vectors = "conversation_turn_vectors" in self._existing_tables()
+        with self.tx() as c:
+            if have_vectors:
+                c.execute(
+                    "DELETE FROM conversation_turn_vectors WHERE turn_id IN"
+                    " (SELECT id FROM conversation_turns WHERE expires_at<?)",
+                    (cutoff,),
+                )
+            cur = c.execute(
+                "DELETE FROM conversation_turns WHERE expires_at<?", (cutoff,)
+            )
+        return int(getattr(cur, "rowcount", 0) or 0)
+

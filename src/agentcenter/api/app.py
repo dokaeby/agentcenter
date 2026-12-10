@@ -415,10 +415,12 @@ def create_app(
     # spec 005 — 관제·이력: 커넥터 수집(heartbeat/events) + 조회·수동 등록·SSE.
     # spec 009 US3 — 수집기 상태 보고(self/status)도 같은 커넥터 전용 채널.
     from .routers import collector_status as _r_collector_status
+    from .routers import conversation_ingest as _r_conversation_ingest
     from .routers import observability as _r_observability
     from .routers import observability_ingest as _r_observability_ingest
 
     _r_observability_ingest.register(app, ctx)
+    _r_conversation_ingest.register(app, ctx)
     _r_collector_status.register(app, ctx)
     _r_observability.register(app, ctx)
     # spec 011 — 토큰 사용량 HUD: 커넥터 ingest + 조회/prefs 엔드포인트.

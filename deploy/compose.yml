@@ -56,7 +56,9 @@ x-app-image: &app-image
 
 services:
   postgres:
-    image: postgres:16-bookworm
+    # pgvector 포함 PostgreSQL 16 — 대화 임베딩 검색용(1209-SV02/SV05).
+    # 기존 pgdata 볼륨과 호환(같은 16 메이저). 교체 전 백업 필수.
+    image: pgvector/pgvector:pg16
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-agentcenter}

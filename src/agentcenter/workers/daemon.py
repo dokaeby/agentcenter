@@ -70,6 +70,20 @@ def _maybe_enqueue_daily_radar(store: Store, settings: Settings, state: dict) ->
     state["radar_date"] = today
 
 
+CONVERSATION_PURGE_SECONDS = 3600.0
+
+
+def _maybe_purge_conversations(store: Store, state: dict) -> None:
+    """만료된 대화 턴과 파생 벡터를 1시간에 한 번 삭제한다(1209-SV02)."""
+    now = time.monotonic()
+    if now - state.get("conv_purge_at", -CONVERSATION_PURGE_SECONDS) < CONVERSATION_PURGE_SECONDS:
+        return
+    state["conv_purge_at"] = now
+    deleted = store.purge_expired_conversation_turns()
+    if deleted:
+        logger.info("conversation turns purged count=%d", deleted)
+
+
 def run_forever(
     store: Store,
     settings: Settings,
@@ -102,6 +116,7 @@ def run_forever(
     while not stop():
         try:
             _maybe_enqueue_daily_radar(store, settings, state)
+            _maybe_purge_conversations(store, state)
             stats = run_dispatch_cycle(store, handlers)
             if any(stats.values()):
                 logger.info("dispatch cycle stats=%s", stats)

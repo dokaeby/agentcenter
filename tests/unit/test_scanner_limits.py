@@ -90,7 +90,8 @@ def test_large_text_scan_completes_in_seconds() -> None:
     elapsed = time.monotonic() - started
 
     assert len(outcome.findings) == 80000
-    assert elapsed < 5.0, f"large scan took {elapsed:.1f}s — line offset is rescanned per match"
+    # Shared Windows test runs vary around 5s; the old rescanning path took ~50s.
+    assert elapsed < 10.0, f"large scan took {elapsed:.1f}s — line offset is rescanned per match"
 
 
 def test_large_text_deadline_aborts_single_input() -> None:

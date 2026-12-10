@@ -85,6 +85,7 @@ from connector.collector_common import (
     acquire_instance_lock,
     load_env_file,
 )
+from connector.conversation_sync import ConversationSync, ConversationSyncLoop, upload_enabled
 from connector.local_agent_collector import (
     LocalAgentCollector,
     LocalSource,
@@ -780,6 +781,7 @@ class PcCollector:
         skill_loop: SkillActionLoop | None = None,
         status_reporter: StatusReporter | None = None,
         usage_hud: UsageHudCollector | None = None,
+        conversation_loop: ConversationSyncLoop | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._clock = clock
@@ -810,6 +812,13 @@ class PcCollector:
         # 스레드(StatusReporter와 같은 패턴). config.usage_hud.enabled로
         # on/off, 기본 활성.
         self.usage_hud = usage_hud or UsageHudCollector(self.http)
+        # 1209-SV03 — 대화 턴 전송. 대화 본문이 PC를 떠나므로 기본은 꺼짐이고
+        # AGENTCENTER_CONV_UPLOAD=1일 때만 켠다(주입된 loop는 테스트용).
+        self.conversations = conversation_loop or (
+            ConversationSyncLoop(ConversationSync(self.http, self._state_dir))
+            if upload_enabled()
+            else None
+        )
         self._config_poll = (
             config_poll_seconds if config_poll_seconds is not None else env_config_poll_seconds()
         )
@@ -896,6 +905,8 @@ class PcCollector:
         self.skill.start()
         self.status.start()
         self.usage_hud.start()
+        if self.conversations is not None:
+            self.conversations.start()
         self._write_status_file()
         # 기동 직후 1회 config 조회 — 영속본보다 최신 서버값을 우선 적용.
         self.config.fetch_once()
@@ -928,6 +939,8 @@ class PcCollector:
         self._write_status_file()
         self.status.stop()
         self.usage_hud.stop()
+        if self.conversations is not None:
+            self.conversations.stop()
         self.skill.stop()
         self.sources.stop_all()
         logger.info("pc_collector stopped")

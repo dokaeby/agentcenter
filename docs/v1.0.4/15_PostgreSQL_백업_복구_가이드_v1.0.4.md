@@ -18,7 +18,7 @@ v1.0.4 기준 `src/agentcenter/ops/{backup,restore,recovery_epoch,deletion_marke
 거부(`dest_not_empty`)·manifest `db.source_id` 지문·동일 DB 복원 게이트를
 추가했다(§3·§4·§6).
 
-DB는 PostgreSQL(compose `postgres:16-bookworm`) 또는 SQLite(개발·리허설·Coolify 단일 컨테이너 기본),
+DB는 PostgreSQL(compose `pgvector/pgvector:pg16`) 또는 SQLite(개발·리허설·Coolify 단일 컨테이너 기본),
 artifact 저장소는 `AGENTCENTER_ARTIFACT_ROOT`(기본 `/data/artifacts`)의
 content-addressed 로컬 파일이다. 커넥터 머신의 실제 파일 상태와 외부
 MCP·서비스 쓰기는 중앙 DB 복원으로 과거로 돌아가지 않는다.

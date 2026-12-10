@@ -12,9 +12,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import secrets
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -31,7 +33,12 @@ CONNECTOR_CREDENTIAL = "conn-cred-obs"
 
 
 @pytest.fixture()
-def env(tmp_path):
+def env(tmp_path, monkeypatch):
+    from agentcenter.api.routers.observability import usage as usage_api
+
+    # Each test has its own database/price table. Do not inherit a previous
+    # app's process-wide price cache when verifying an isolated API instance.
+    monkeypatch.setattr(usage_api, "_PRICE_TABLE_CACHE", None)
     settings = Settings(
         mode="debug",
         db_path=tmp_path / "agentcenter.db",
@@ -90,6 +97,185 @@ def _event(eid: str, etype: str = "run_state_changed", **over: Any) -> dict[str,
 
 def _batch(events: list[dict[str, Any]]) -> dict[str, Any]:
     return {"events": events}
+
+
+@pytest.mark.parametrize("stage", ["before", "after"])
+@pytest.mark.parametrize("retry_key", ["same", "new"])
+def test_usage_write_failure_api_retry_and_restart(env, monkeypatch, stage, retry_key):
+    store, app, settings = env
+    org, _ = _org_user(store, org_name="Atomic usage", role="viewer", sub="atomic-user")
+    oid = str(org["id"])
+    machine = _machine(store, oid)
+    _connector(store, oid, str(machine["id"]))
+    original = store.insert_usage_record
+    good = _event("atomic-good", etype="usage_reported", payload={
+        "client_name": "atomic-client", "usage": {"input_tokens": 3, "output_tokens": 1},
+    })
+    failed = _event("atomic-failed", etype="usage_reported", session_id="retry-s",
+                    run_id="retry-r", payload={"client_name": "retry-client", "usage": {
+                        "input_tokens": 11, "output_tokens": 6, "cached_tokens": 2,
+                    }})
+    body = _batch([good, failed])
+
+    def fail(**kwargs):
+        if kwargs.get("input_tokens") == 11:
+            if stage == "after":
+                original(**kwargs)
+            raise RuntimeError("synthetic usage storage failure")
+        return original(**kwargs)
+
+    with TestClient(app) as client:
+        monkeypatch.setattr(store, "insert_usage_record", fail)
+        first = client.post("/api/v1/events/batch", json=body,
+                            headers={**_auth(), "Idempotency-Key": "atomic-retry"})
+        assert first.status_code == 200
+        assert first.json()["summary"] == {
+            "accepted": 1, "duplicate": 0, "conflict": 0, "rejected": 1, "unresolved": 0,
+        }
+        assert store.get_event_by_connector_event(
+            str(store._conn.execute("SELECT id FROM connectors").fetchone()[0]),
+            "atomic-failed",
+        ) is None
+        assert store._conn.execute(
+            "SELECT COUNT(*) FROM agents WHERE client_name='retry-client'",
+        ).fetchone()[0] == 0
+        assert store._conn.execute("SELECT COUNT(*) FROM usage_records").fetchone()[0] == 1
+        monkeypatch.setattr(store, "insert_usage_record", original)
+        key = "atomic-retry" if retry_key == "same" else "atomic-new-key"
+        second = client.post("/api/v1/events/batch", json=body,
+                             headers={**_auth(), "Idempotency-Key": key})
+        assert second.status_code == 200
+        assert [row["status"] for row in second.json()["results"]] == ["duplicate", "accepted"]
+        replay = client.post("/api/v1/events/batch", json=body,
+                             headers={**_auth(), "Idempotency-Key": key})
+        assert replay.json() == second.json()
+        before = {
+            table: [dict(row) for row in store._conn.execute(
+                f"SELECT * FROM {table}",  # noqa: S608 — fixed test table names
+            )]
+            for table in ("agent_sessions", "runs", "events", "usage_records")
+        }
+
+    # Reopen the database and construct a new app, without a listening server.
+    store.close()
+    restored = Store(settings.db_path)
+    try:
+        with TestClient(create_app(settings=settings, store=restored)) as client:
+            third = client.post("/api/v1/events/batch", json=body,
+                                headers={**_auth(), "Idempotency-Key": "atomic-after-restart"})
+            assert [row["status"] for row in third.json()["results"]] == [
+                "duplicate", "duplicate",
+            ]
+            cached = client.post("/api/v1/events/batch", json=body,
+                                 headers={**_auth(), "Idempotency-Key": key})
+            assert cached.json() == second.json()
+            changed = dict(failed, payload={"client_name": "retry-client", "usage": {
+                "input_tokens": 12, "output_tokens": 6,
+            }})
+            conflict = client.post("/api/v1/events/batch", json=_batch([changed]),
+                                   headers={**_auth(), "Idempotency-Key": "atomic-conflict"})
+            assert conflict.json()["results"][0]["status"] == "conflict"
+            after = {
+                table: [dict(row) for row in restored._conn.execute(
+                    f"SELECT * FROM {table}",  # noqa: S608 — fixed test table names
+                )]
+                for table in before
+            }
+            assert after == before
+            assert sum(row["input_tokens"] for row in after["usage_records"]) == 14
+            assert sum(row["output_tokens"] for row in after["usage_records"]) == 7
+    finally:
+        restored.close()
+
+
+def test_legacy_partial_usage_copy_recovers_only_reconciled_delta(env, tmp_path, monkeypatch):
+    """기존 누락은 원문 재투영 대신 후속 집계를 뺀 고정 차액 ID로 복구한다."""
+    from agentcenter.services import ingestion
+
+    master, _, settings = env
+    org, _ = _org_user(master, org_name="Legacy repair", role="viewer", sub="legacy-user")
+    oid = str(org["id"])
+    machine = _machine(master, oid)
+    connector = _connector(master, oid, str(machine["id"]))
+    scope = {"organization_id": oid, "machine_id": str(machine["id"]),
+             "connector_id": str(connector["id"]), "max_payload_bytes": 4096}
+    originals, corrections = [], []
+    insert_usage = master.insert_usage_record
+    # Construct legacy partial storage explicitly; this is synthetic fixture setup.
+    for index in range(12):
+        common = {"session_id": f"legacy-s-{index}", "run_id": f"legacy-r-{index}"}
+        missing = _event(f"legacy-missing-{index}", etype="usage_reported", **common,
+                         payload={"client_name": "legacy-client", "response_model": "test-model",
+                                  "usage": {"input_tokens": 100, "output_tokens": 20,
+                                            "cached_tokens": 60}})
+        with monkeypatch.context() as patch:
+            patch.setattr(master, "insert_usage_record", lambda **kwargs: None)
+            assert ingestion.process_event(master, item=missing, **scope)["status"] == "accepted"
+        followup = _event(f"legacy-followup-{index}", etype="usage_reported", **common,
+                          payload={"client_name": "legacy-client", "response_model": "test-model",
+                                   "usage": {"input_tokens": 90, "output_tokens": 15,
+                                             "cached_tokens": 50}})
+        ingestion.process_event(master, item=followup, **scope)
+        originals.append(missing)
+        corrections.append(_event(f"reconciled-gap-v1-{index}", etype="usage_reported", **common,
+                                  payload={"client_name": "legacy-client",
+                                           "response_model": "test-model", "usage": {
+                                               "input_tokens": 10, "output_tokens": 5,
+                                               "cached_tokens": 10,
+                                           }}))
+    assert master.insert_usage_record == insert_usage
+    path = Path(settings.db_path)
+    master.close()  # close/checkpoint this synthetic fixture before copying
+    source_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+    copied = tmp_path / "legacy-copy.sqlite"
+    shutil.copy2(path, copied)
+    settings = settings.model_copy(update={"db_path": copied})
+    store = Store(copied)
+    try:
+        with TestClient(create_app(settings=settings, store=store)) as client:
+            stable = {
+                table: [dict(row) for row in store._conn.execute(
+                    f"SELECT * FROM {table}",  # noqa: S608 — fixed test table names
+                )] for table in ("agent_sessions", "runs", "usage_records", "events")
+            }
+            replay = client.post("/api/v1/events/batch", json=_batch(originals),
+                                 headers={**_auth(), "Idempotency-Key": "legacy-originals"})
+            assert replay.json()["summary"]["duplicate"] == 12
+            assert store._conn.execute("SELECT COUNT(*) FROM usage_records").fetchone()[0] == 12
+            repaired = client.post("/api/v1/events/batch", json=_batch(corrections),
+                                   headers={**_auth(), "Idempotency-Key": "legacy-corrections"})
+            assert repaired.json()["summary"]["accepted"] == 12
+            cached = client.post("/api/v1/events/batch", json=_batch(corrections),
+                                 headers={**_auth(), "Idempotency-Key": "legacy-corrections"})
+            assert cached.json() == repaired.json()
+            totals = store._conn.execute(
+                "SELECT SUM(input_tokens),SUM(output_tokens),SUM(cached_tokens) FROM usage_records",
+            ).fetchone()
+            assert tuple(totals) == (1200, 240, 720)
+            for table in ("agent_sessions", "runs"):
+                assert [dict(row) for row in store._conn.execute(
+                    f"SELECT * FROM {table}",  # noqa: S608 — fixed test table names
+                )] == stable[table]
+            for table in ("usage_records", "events"):
+                current = {row["id"]: dict(row) for row in store._conn.execute(
+                    f"SELECT * FROM {table}",  # noqa: S608 — fixed test table names
+                )}
+                assert all(current[row["id"]] == row for row in stable[table])
+    finally:
+        store.close()
+    restored = Store(copied)
+    try:
+        with TestClient(create_app(settings=settings, store=restored)) as client:
+            replay = client.post("/api/v1/events/batch", json=_batch(corrections),
+                                 headers={**_auth(), "Idempotency-Key": "legacy-restart"})
+            assert replay.json()["summary"]["duplicate"] == 12
+            assert restored._conn.execute(
+                "SELECT COUNT(*) FROM usage_records",
+            ).fetchone()[0] == 24
+            assert restored._conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    finally:
+        restored.close()
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == source_hash
 
 
 # ---------------- US1: heartbeat + events/batch ----------------

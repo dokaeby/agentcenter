@@ -245,6 +245,8 @@ export const en: Record<string, string> = {
 
   // metric panels
   "mp.sectionTitle": "LLM Model & Cost Analytics",
+  "mp.days7": "7d",
+  "mp.days30": "30d",
   "mp.empty": "No aggregate data",
   "mp.costEmptySub": "Daily trends appear when billed model calls are recorded.",
   "mp.throughput": "Usage records & token throughput",

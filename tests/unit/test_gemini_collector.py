@@ -304,19 +304,61 @@ def test_blob_snippet():
 
 
 def test_wal_mtime_keeps_active_session(tmp_path):
-    """WAL 모드 — 본체 .db는 오래됐지만 -wal이 최신이면 활성 세션."""
+    """실제 SQLite 쓰기 프레임이 있는 최신 WAL은 계속 활동 근거다."""
     root = tmp_path / "conversations"
     db = _make_conv_db(root / "walconv.db", [b"\x00\x01wal session work\x00"])
-    # 본체는 100초 전(rest) — -wal만 5초 전
-    os.utime(db, (NOW - 100, NOW - 100))
-    wal = root / "walconv.db-wal"
-    wal.write_bytes(b"")
+    writer = sqlite3.connect(db)
+    try:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("INSERT INTO steps VALUES(1, ?)", (b"new WAL write",))
+        writer.commit()
+        os.utime(db, (NOW - 700, NOW - 700))
+        wal = root / "walconv.db-wal"
+        os.utime(wal, (NOW - 5, NOW - 5))
+        assert _gemini_db_mtime(db) == pytest.approx(NOW - 5, abs=1.0)
+        states = scan_gemini(root, NOW)
+        assert len(states) == 1
+        assert states[0].session_key == "walconv"
+        assert states[0].status == "working"
+    finally:
+        writer.close()
+
+
+@pytest.mark.parametrize("age", [50, 700])
+@pytest.mark.parametrize("payload", [
+    b"",  # 읽기 연결이 생성할 수 있는 0바이트 WAL
+    b"\x37\x7f\x06\x82",  # 불완전한 헤더
+    b"\x37\x7f\x06\x82" + b"\x00" * 4 + (4096).to_bytes(4, "big") + b"\x00" * 20,
+    # 정상 헤더 뒤 불완전한 첫 프레임
+    b"\x37\x7f\x06\x83" + b"\x00" * 4 + (4096).to_bytes(4, "big") + b"\x00" * 4119,
+    b"\x00" * 8192,  # 크기만 큰 잘못된 헤더
+    b"\x37\x7f\x06\x82" + b"\x00" * 4 + (513).to_bytes(4, "big") + b"\x00" * 8192,
+])
+def test_empty_or_incomplete_wal_is_not_activity(tmp_path, age, payload):
+    db = _make_conv_db(tmp_path / "old.db", [b"old work"])
+    os.utime(db, (NOW - age, NOW - age))
+    wal = db.with_name(db.name + "-wal")
+    wal.write_bytes(payload)
     os.utime(wal, (NOW - 5, NOW - 5))
-    assert _gemini_db_mtime(db) == pytest.approx(NOW - 5, abs=1.0)
-    states = scan_gemini(root, NOW)
-    assert len(states) == 1
-    assert states[0].session_key == "walconv"
-    assert states[0].status == "working"  # -wal mtime 기준
+    assert _gemini_db_mtime(db) == pytest.approx(NOW - age, abs=1.0)
+    # 내용이 있는 손상 WAL은 SQLite로 열지 않고 활동 판정만 검증한다.
+    if not payload:
+        states = scan_gemini(tmp_path, NOW)
+        assert [state.status for state in states] == (["rest"] if age == 50 else [])
+
+
+def test_unreadable_wal_falls_back_to_database_mtime(tmp_path, monkeypatch):
+    db = _make_conv_db(tmp_path / "old.db", [b"old work"])
+    original_open = Path.open
+
+    def denied(path, *args, **kwargs):
+        if path.name.endswith("-wal"):
+            raise PermissionError("synthetic WAL read denial")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", denied)
+    assert _gemini_db_mtime(db) == pytest.approx(NOW - 10, abs=1.0)
 
 
 def test_shm_mtime_alone_is_not_activity(tmp_path):
@@ -324,8 +366,8 @@ def test_shm_mtime_alone_is_not_activity(tmp_path):
     활동 근거에서 제외해 유휴 세션이 영구 '활성'으로 남지 않게 한다."""
     root = tmp_path / "conversations"
     db = _make_conv_db(root / "shmconv.db", [b"\x00\x01old work\x00"])
-    # 본체는 100초 전(rest) — -shm만 5초 전이어도 working이 되면 안 된다
-    os.utime(db, (NOW - 100, NOW - 100))
+    # 본체는 50초 전(rest, 60초 생존 범위 안) — -shm만 최신이어도 working이 아니다.
+    os.utime(db, (NOW - 50, NOW - 50))
     shm = root / "shmconv.db-shm"
     shm.write_bytes(b"")
     os.utime(shm, (NOW - 5, NOW - 5))
@@ -604,6 +646,53 @@ def test_usage_reads_uncheckpointed_wal_and_releases_read_transaction(tmp_path):
             groups = _gemini_usage(reader, {"gen_metadata"}, "wal")
             assert groups[0].tokens_in == 320
             assert not reader.in_transaction
+
+
+def test_readonly_empty_wal_does_not_reactivate_or_replay_history(tmp_path):
+    """시험 DB에서 조회 부산물 → 무전송, 실제 쓰기 → 새 차액만 전송."""
+    http = FakeHTTP()
+    collector, root, _ = _collector(tmp_path, http)
+    path = _make_gen_db(root / "historical.db", [_usage_gen()])
+    setup = sqlite3.connect(path)
+    try:
+        assert setup.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+    finally:
+        setup.close()
+    os.utime(path, (NOW - 86400, NOW - 86400))
+
+    reader = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        assert reader.execute("SELECT COUNT(*) FROM gen_metadata").fetchone()[0] == 1
+        wal = path.with_name(path.name + "-wal")
+        assert wal.exists() and wal.stat().st_size == 0
+        collector.cycle()
+        assert http.batches == []
+        assert collector.state.sessions == {}
+        assert collector.seed_accounting_baseline(
+            scan_gemini(root, NOW, include_inactive=True),
+        ) == 1
+        collector.cycle()
+        assert http.batches == []
+
+        writer = sqlite3.connect(path)
+        try:
+            writer.execute("PRAGMA wal_autocheckpoint=0")
+            row = _usage_gen(rid="new", ti=9, out=6, cached=2)
+            writer.execute("INSERT INTO gen_metadata VALUES(1,?,?)", (row, len(row)))
+            writer.commit()
+            assert wal.stat().st_size > 32
+            collector.cycle()
+            restarted, _, _ = _collector(tmp_path, http)
+            restarted.cycle()
+            usage = [e for b in http.batches for e in b if e["type"] == "usage_reported"]
+            assert len(usage) == 1
+            assert usage[0]["payload"]["usage"] == {
+                "input_tokens": 11, "output_tokens": 6, "cached_tokens": 2,
+            }
+        finally:
+            writer.close()
+    finally:
+        reader.close()
 
 
 def test_usage_transport_failure_and_source_counter_rewind(tmp_path):

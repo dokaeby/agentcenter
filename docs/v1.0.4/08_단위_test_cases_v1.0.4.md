@@ -3,10 +3,10 @@
 | 항목 | 값 |
 |---|---|
 | 문서 버전 | 1.0.4 |
-| 기준일 | 2026-12-07 |
+| 기준일 | 2026-12-07 (2026-12-09 커넥터 영역 갱신) |
 | 제품 | agentcenter |
 | 문서 상태 | AS-BUILT — 케이스별 실제 테스트 파일·실행 결과 반영 |
-| 테스트 상태 | `tests/unit` 수집 1160건, 전체 스위트 1366건 통과(2026-12-07 `uv run --python 3.12 --extra dev pytest -q` 실측). Rust 수집기 `cargo test --workspace` 137 passed(3 ignored live) 별도 통과. 판정 근거: `docs/ops/test-results.md` §2, `specs/003-change-operations/gate-review.md`, `specs/004-conflict-merge/G4_EVIDENCE.md`, `specs/005-agent-observability/g5_evidence.md` |
+| 테스트 상태 | `tests/unit` 수집 1160건, 전체 스위트 1366건 통과(2026-12-07 `uv run --python 3.12 --extra dev pytest -q` 실측). 2026-12-09 최신 전체 실행 기록은 **1616 passed·6 skipped**(21번 검증 이력, `data/test-runs/fix3-full-final.log`)이며 이 문서 갱신에서 전체 스위트를 재실행한 값은 아니다. Rust 수집기 `cargo test --workspace` 137 passed(3 ignored live) 별도 통과. 판정 근거: `docs/ops/test-results.md` §2, `specs/003-change-operations/gate-review.md`, `specs/004-conflict-merge/G4_EVIDENCE.md`, `specs/005-agent-observability/g5_evidence.md` |
 
 ## 1. 범위와 판정
 
@@ -14,6 +14,8 @@ v1.0.0의 UT-001~UT-032 설계 케이스를 현재 `tests/unit/` 구현에 매�
 v1.0.3에서 커넥터 수집기 단위 테스트 5종(`test_{claude_code,codex,devin,gemini,local_agent}_collector.py`),
 설치 키 테스트(`test_enrollments.py` 내 install_keys 22건),
 `tests/architecture/test_layering.py` 계층 경계 테스트가 추가됐고,
+v1.0.4에서는 `source_registry.py` 도구 표(`TOOL_SPECS`)·공통 기반, PC·사용량 HUD 수집기,
+기타 로컬 세션 소스(opencode/goose/crush/omp) 단위 테스트가 추가됐다. 아래 §3 표에 반영했다.
 Rust 수집기 `v2/collector/`는 cargo 테스트 137건(passed, 3 ignored live)을 별도 보유한다(수집은
 `cargo test --workspace` — pytest 스위트와 분리 집계).
 순수 정책·정규화·상태 전이·해시 결합·시계 경계의 결정적 검증이며 외부 서비스·실제 모델 호출 없이
@@ -196,7 +198,7 @@ Rust 수집기 `v2/collector/`는 cargo 테스트 137건(passed, 3 ignored live)
 
 ## 3. v1.0.0 범위 밖 신규 단위 영역
 
-spec 003~011 구현으로 추가된 테스트 파일(수집 건수는 `def test_` 기준 근사치):
+spec 003~011 구현으로 추가된 테스트 파일(수집 건수는 `def test_` 기준 근사치, 2026-12-09 스냅샷이며 동시 작업으로 증가할 수 있다):
 
 | 영역 | 테스트 파일(건수) | 내용 |
 |---|---|---|
@@ -206,13 +208,28 @@ spec 003~011 구현으로 추가된 테스트 파일(수집 건수는 `def test_
 | 운영 | test_ops_backup_restore(12), test_ops_recovery_epoch(8), test_ops_secrets(16) | 백업/복원·epoch·시크릿 파일 |
 | Skill Radar | test_radar_pipeline(12) | 수집→분석→랭킹 파이프라인(규칙 기반) |
 | 자산·인벤토리 | test_asset_version(6), test_asset_search(5), test_catalog_import(12), test_inventory(11), test_artifact_store(15), test_readme_preserve(12), test_readme_analysis_service(14) | 버전·검색·카탈로그·추출물·README 분석 |
-| 커넥터 수집기 (v1.0.3 신규) | test_claude_code_collector(23), test_codex_collector(21), test_devin_collector(22), test_gemini_collector(22), test_local_agent_collector(27), test_devin_adapter | 로컬 도구 transcript/db 스캔→이벤트 변환·결정적 event_id·usage 델타·인스턴스 락·비밀 마스킹 |
+| 커넥터 수집기 (v1.0.3 신규) | test_claude_code_collector(37), test_codex_collector(54), test_devin_collector(22), test_gemini_collector(59), test_local_agent_collector(78), test_devin_adapter(10) | 로컬 도구 transcript/db 스캔→이벤트 변환·결정적 event_id·usage 델타·인스턴스 락·비밀 마스킹·출처(unknown/conflict) 판별 |
+| 수집기 도구 표·공통 기반 (v1.0.4) | test_source_registry(11), test_collector_foundation(10) | `TOOL_SPECS` 도구 표·`scanner_ref` 해석·순환 로그 보관, 수집기 config/connector_status 스키마·마이그레이션·stop 이벤트 |
+| PC·사용량 HUD 수집기 (spec 009) | test_pc_collector(35), test_phosphor_collector(19) | 호스트 지표 수집·`ps` 부재 fail-open, HUD `token_daily`·가격표·프로바이더 환경변수 격리 |
+| 기타 로컬 세션 소스 | test_local_session_sources(18) | opencode/goose/crush/omp 스캔·경로/symlink/파일 크기 상한 처리 |
 | 설치 키·enroll (v1.0.3 신규) | test_enrollments.py 내 install_keys 22건 | `acik_` 발급·원자 claim·revoked/만료/max_uses·폴백·rate limit·`_optional_int` 검증 |
 | 계층 경계 (v1.0.3 신규) | tests/architecture/test_layering.py(1) | store→services/api/workers·services→api 역참조 금지 AST 검사 (spec 008) |
 | 보안·정책 | test_static_rules(32), test_scan_policy(12), test_extractor_paths(17), test_fetcher_ssrf(20), test_tenancy_policy(12), test_capability_gate(14), test_connector_binding(7), test_approval_binding(13), test_idempotency(10), test_queue_lease(6), test_dispatcher(7), test_windows_skill_adapter(18) | 스캔·추출·SSRF·테넌시·capability·멱등·lease·어댑터 계약 |
 
 ## 4. 실행 기록
 
+- 2026-12-09 DOC-02 갱신(스냅샷): 위 커넥터·수집기 관련 11개 파일을 Windows Python 3.12에서
+  `TEMP`/`TMP=data/test-runs`, `-p no:cacheprovider`, `-B -X utf8`로 실행해
+  **444 passed, 2 skipped(23.68초)**, 수집 **446건**. 같은 날 11:52 1차 실행은
+  415 passed·417건이었고, 이후 다른 담당이 같은 파일에 테스트를 추가해 증가한 것이며 실패가 아니다.
+  수치는 시점 스냅샷이므로 인용 전에 `--collect-only`로 재확인한다.
+  표의 괄호 숫자는 종전과 같은 `def test_` 기준 근사치이며, 파라미터화로 수집 건수가 더 많은
+  파일은 `def 수/수집 수`로 병기한다: claude 37/61, codex 54/69, devin 22/23, gemini 59/96,
+  local_agent 78/79, devin_adapter 10/10, source_registry 11/20, pc_collector 35/41,
+  phosphor 19/19, local_session_sources 18/18, collector_foundation 10/10.
+  근거 로그는 `data/test-runs/doc02-1209.log`·`doc02-1209.xml`이다.
+  이 갱신은 전체 스위트를 다시 돌린 결과가 아니며, 전체 최신 수치는 21번의
+  `fix3-full-final`(1616 passed·6 skipped) 기록을 인용한다.
 - 2026-12-07 본 문서 기준 실측: `uv run --python 3.12 --extra dev pytest -q` → **1366 passed**.
   수집 분포: unit 1160 / integration 161 / contract 41 / architecture 1 / tests 루트 19.
 - `uv run --python 3.12 --extra dev ruff check src tests` → All checks passed.
