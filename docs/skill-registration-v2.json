@@ -43,6 +43,6 @@
   "limits": [
     "Operation commands already issued are not recalled on later revocation",
     "Approval is human attestation, not professional security or legal inspection",
-    "The executor consuming install commands must send package_sha256 (computed from the staged files) to authorize-write; no such executor exists in this repository"
+    "The install executor connector/skill_install_commands.py computes package_sha256 from the staged files and sends it to authorize-write; no connector process starts it yet, and the caller supplies stage(command) -> (path, name) because commands carry no package bytes"
   ]
 }

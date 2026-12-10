@@ -303,6 +303,11 @@ def register(app: FastAPI, ctx: Any) -> None:
                 "command is already claimed by a live lease",
                 request,
             )
+        # 실행기가 authorize-write 본문을 만들려면 대상 구성 해시가 필요하다 —
+        # claim 응답에 포함해 별도 조회 없이 한 번에 받게 한다.
+        target_row = (
+            store.get_operation_target(str(claimed.get("operation_target_id") or "")) or {}
+        )
         resp = {
             "command_id": command_id,
             "status": "running",
@@ -311,6 +316,9 @@ def register(app: FastAPI, ctx: Any) -> None:
             "operation_target_id": claimed.get("operation_target_id") or "",
             "action": claimed.get("action") or "",
             "payload_hash": claimed.get("payload_hash") or "",
+            "expected_configuration_hash": str(
+                target_row.get("expected_configuration_hash") or ""
+            ),
             "recovery_epoch": claimed.get("recovery_epoch"),
         }
         ctx._audit(
