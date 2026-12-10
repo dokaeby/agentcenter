@@ -110,17 +110,18 @@ jobs:
 
               $psi = [System.Diagnostics.ProcessStartInfo]::new()
               $psi.FileName = "cmd.exe"
-              $psi.Arguments = "/d /c call `"$installer`""
               $psi.UseShellExecute = $false
               $psi.RedirectStandardInput = $true
-              $psi.RedirectStandardOutput = $true
-              $psi.RedirectStandardError = $true
+              $stdoutPath = Join-Path $env:TEMP "agentcenter-install.stdout.log"
+              $stderrPath = Join-Path $env:TEMP "agentcenter-install.stderr.log"
+              Remove-Item $stdoutPath, $stderrPath -Force -ErrorAction SilentlyContinue
+              $psi.Arguments = "/d /c call `"$installer`" > `"$stdoutPath`" 2> `"$stderrPath`""
               $proc = [System.Diagnostics.Process]::Start($psi)
               $proc.StandardInput.WriteLine("")
               $proc.StandardInput.Flush()
-              $stdout = $proc.StandardOutput.ReadToEnd()
-              $stderr = $proc.StandardError.ReadToEnd()
               $proc.WaitForExit()
+              $stdout = if (Test-Path $stdoutPath) { Get-Content $stdoutPath -Raw } else { "" }
+              $stderr = if (Test-Path $stderrPath) { Get-Content $stderrPath -Raw } else { "" }
               Write-Host $stdout
               Write-Host $stderr
               if ($proc.ExitCode -ne 0) { throw "installer exited $($proc.ExitCode)" }
