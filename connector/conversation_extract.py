@@ -103,7 +103,9 @@ def extract_claude(path: Path) -> dict[str, Any]:
             continue
         t = d.get("type")
         if t == "custom-title":
-            title = d.get("customTitle") or d.get("title") or title
+            raw_title = d.get("customTitle") or d.get("title")
+            if raw_title:
+                title = mask(str(raw_title))
             continue
         if t not in ("user", "assistant"):
             continue

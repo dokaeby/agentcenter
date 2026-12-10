@@ -188,6 +188,49 @@ def test_changed_answer_is_resent(tmp_path):
     assert http.calls[-1]["body"]["turns"][0]["final_answer_text"] == "추가 답변"
 
 
+def test_custom_title_secret_is_masked(tmp_path):
+    p = _claude_session(tmp_path / "claude", "s9", 1)
+    with p.open("a", encoding="utf-8") as f:
+        f.write("\n" + json.dumps(
+            {"type": "custom-title", "sessionId": "s9",
+             "customTitle": f"배포 토큰 {SECRET} password=hunter2"},
+            ensure_ascii=False))
+    session = cx.extract_claude(p)
+    assert session["title"]
+    assert SECRET not in session["title"] and "hunter2" not in session["title"]
+    http = FakeHTTP()
+    sync, _ = _sync(tmp_path, http, Clock(p.stat().st_mtime + 1000))
+    sync.cycle()
+    raw = json.dumps(http.calls[0]["body"], ensure_ascii=False)
+    assert SECRET not in raw and "hunter2" not in raw
+
+
+def _agy_brain(root: Path, name: str) -> Path:
+    d = root / name / "logs"
+    d.mkdir(parents=True)
+    (d / "transcript.jsonl").write_text("", encoding="utf-8")
+    return root / name
+
+
+def test_antigravity_symlinked_session_is_skipped(tmp_path):
+    base = tmp_path / "agy"
+    brain = base / "brain"
+    brain.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    normal = _agy_brain(brain, "normal")
+    _agy_brain(outside, "hidden")
+    (brain / "link").symlink_to(outside, target_is_directory=True)
+    leak = brain / "leak"
+    (leak / "logs").mkdir(parents=True)
+    (leak / "logs" / "transcript.jsonl").symlink_to(
+        outside / "hidden" / "logs" / "transcript.jsonl")
+    roots = {"claude": tmp_path / "none-claude", "codex": tmp_path / "none-codex",
+             "antigravity": [base]}
+    srcs = list(cs.discover(set(), [], roots=roots))
+    assert [s.key for s in srcs] == ["normal"]
+    assert srcs[0].path.resolve() == (normal / "logs" / "transcript.jsonl").resolve()
+
+
 # ---- 추출기: 수정 전 추출기와 같은 결과(복사본이 있을 때만) ----
 SAMPLES = Path(__file__).resolve().parents[2] / "data" / "ss01-samples"
 

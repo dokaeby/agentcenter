@@ -147,7 +147,11 @@ def process_turns(
     known = store.find_agent_session_by_external(organization_id, session_ext)
     if known is not None and known.get("external_session_id") == session_ext:
         found = store.get_agent(str(known["agent_id"]))
-        if found is not None and found.get("organization_id") == organization_id:
+        if (
+            found is not None
+            and found.get("organization_id") == organization_id
+            and found.get("machine_id") == machine_id
+        ):
             agent, session = found, known
     if agent is None:
         agent = ingestion._resolve_agent(

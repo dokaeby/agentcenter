@@ -32,7 +32,10 @@ _TOKEN_PREFIX_RE = re.compile(
     r"|\bya29\.[0-9A-Za-z_-]{20,}"
 )
 _URL_USERINFO_RE = re.compile(r"\b([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s/?#@]+@")
-_KV_RE = re.compile(r"\b([A-Za-z][A-Za-z0-9_.\-]{0,63})\"?(\s*[:=]\s*)\"?([^\s\"',;)\]}]+)")
+_KV_RE = re.compile(
+    r"\b([A-Za-z][A-Za-z0-9_.\-]{0,63})\"?(\s*[:=]\s*)"
+    r"(\"(?:\\.|[^\"\\])*\"?|'(?:\\.|[^'\\])*'?|[^\s\"',;)\]}]+)"
+)
 _SECRET_NAME_RE = re.compile(
     r"(?i)(^|[_\-])(key|token|secret|password|passwd|credential|apikey|authkey)"
     r"(?![_\-]?(?:count|total|used|remaining|limit|budget|cost|price)s?\b)($|[_\-])"
@@ -43,6 +46,10 @@ _SECRET_NAME_CAMEL_RE = re.compile(r"[a-z](Key|Token|Secret|Password|Passwd|Cred
 def _kv_repl(m: re.Match[str]) -> str:
     name = m.group(1)
     if _SECRET_NAME_RE.search(name) or _SECRET_NAME_CAMEL_RE.search(name):
+        value = m.group(3)
+        if value[:1] in ('"', "'"):
+            quote = value[0]
+            return f"{name}{m.group(2)}{quote}{REDACTED}{quote}"
         return f"{name}{m.group(2)}{REDACTED}"
     return m.group(0)
 
