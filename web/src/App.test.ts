@@ -1,6 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Run } from "./api/metrics";
-import { isLiveRun } from "./App";
+import App, { isLiveRun } from "./App";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 function run(overrides: Partial<Run> = {}): Run {
   return {
@@ -27,5 +33,16 @@ describe("isLiveRun", () => {
   it("excludes completed runs and runs whose session already ended", () => {
     expect(isLiveRun(run({ status: "completed" }))).toBe(false);
     expect(isLiveRun(run({ session_ended_at: "2026-01-01T01:00:00Z" }))).toBe(false);
+  });
+});
+
+describe("approval center removal", () => {
+  it("does not expose the approval center even when its old hash is opened", () => {
+    vi.stubGlobal("location", { hash: "#approvals" });
+    const html = renderToStaticMarkup(createElement(App));
+    expect(html).toContain('href="#ops"');
+    expect(html).not.toContain('href="#approvals"');
+    expect(html).not.toContain("승인 센터");
+    expect(html).not.toContain("Approval Center");
   });
 });

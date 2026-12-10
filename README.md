@@ -52,7 +52,7 @@ flowchart LR
 | `src/agentcenter/services/` | 관측·스킬·승인·충돌·사용량·설치 등 도메인 서비스 |
 | `src/agentcenter/store/` | SQLite/PostgreSQL 공용 스토어와 마이그레이션 |
 | `src/agentcenter/workers/` | 레이더·분석·백그라운드 작업 |
-| `web/src/` | React SPA — 대시보드, 실행, 세션, 모니터, 승인, 기기, 운영, 감사, 인프라, 스킬, 레이더, 사용량 |
+| `web/src/` | React SPA — 대시보드, 실행, 세션, 모니터, 기기, 운영, 감사, 인프라, 스킬, 레이더, 사용량 |
 | `v2/collector/` | Rust 워크스페이스: 수집기 바이너리와 `ac-*` 크레이트 |
 | `connector/` | 기존 Python 수집기와 플랫폼별 어댑터 |
 | `deploy/`, `scripts/` | Docker Compose, 배포·백업·복구 |
