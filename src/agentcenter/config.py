@@ -16,7 +16,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="AGENTCENTER_", env_file=".env", extra="ignore")
+    # env_ignore_empty — .env/.환경변수의 빈 값은 '미설정'으로 본다.
+    # (예: `AGENTCENTER_ALLOW_EPHEMERAL_DB=` 가 bool 파싱 오류로 api/worker 기동을 막던 문제)
+    model_config = SettingsConfigDict(
+        env_prefix="AGENTCENTER_", env_file=".env", extra="ignore", env_ignore_empty=True
+    )
 
     db_path: Path = Path("data/agentcenter.db")
     # postgres(ql):// DSN — 설정 시 db_path 대신 PostgreSQL 사용 (Neon, Coolify PG 등)

@@ -260,3 +260,5 @@ deploy/.env
 deploy/secrets/
 deploy/control/
 deploy/backups/
+
+*.freebuff
