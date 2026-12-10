@@ -19,6 +19,7 @@ export interface RunView {
   client_name: string | null;
   requested_model: string | null;
   response_model: string | null;
+  reasoning_effort?: string | null;
   model_evidence: string | null;
   status: string;
   last_source_epoch: string | null;

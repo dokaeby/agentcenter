@@ -201,7 +201,7 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
         </label>
       )}
       <span className={`online-badge ${online ? "" : "offline"}`} role="status">
-        <i />{online ? `시스템 정상 · ${health.latency ?? "–"}ms` : healthLabel}
+        <i />{online ? t("header.systemOk", { ms: health.latency ?? "–" }) : healthLabel}
       </span>
       {hostStatus && (
         <span className={`online-badge ${hostStatus.online ? "" : "offline"}`} title={hostStatus.title || hostStatus.name}>

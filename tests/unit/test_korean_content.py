@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import uuid
+from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,6 +17,7 @@ from agentcenter.security import SESSION_COOKIE, hash_token
 from agentcenter.services import korean_content as content
 from agentcenter.services import readme_analysis
 from agentcenter.services.korean_contract import Violation, decode, validate_content
+from agentcenter.store.catalog_domain import analysis as analysis_store
 from agentcenter.store.db import Store
 
 LINES = [
@@ -108,7 +110,11 @@ def test_existing_results_are_displayable_but_not_semantically_approved(env, sou
         assert store._conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == before
 
 
-def test_latest_failure_and_stale_result_are_preserved(env):
+def test_latest_failure_and_stale_result_are_preserved(env, monkeypatch):
+    # Identical clock readings and reverse-sorted random IDs must not change insertion order.
+    monkeypatch.setattr(analysis_store, "_now", lambda: datetime(2026, 12, 10, tzinfo=UTC))
+    ids = iter(["z" * 32, "a" * 32, "0" * 32])
+    monkeypatch.setattr(analysis_store, "_new_id", lambda: next(ids))
     store, org, _foreign, _app, _headers = env
     asset, version = asset_version(store, org, "Do not upload. Use `tool --safe`.")
     analysis(store, org, version, source_hash="outdated")

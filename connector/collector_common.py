@@ -337,6 +337,20 @@ class TurnSnapshot:
     is_accounting: bool = False  # Model counter bucket, not a user conversation turn.
 
 
+_OBSERVED_EFFORTS = frozenset({"low", "medium", "high"})
+
+
+def normalize_effort(value: Any) -> str:
+    """추론 강도 원문 → 'low'|'medium'|'high'|''.
+
+    실측으로 확인된 값만 통과시킨다. 그 밖의 값(미관측 단계·형식 오류)은
+    추측해 매핑하지 않고 빈 문자열로 버린다."""
+    if not isinstance(value, str):
+        return ""
+    text = value.strip().lower()
+    return text if text in _OBSERVED_EFFORTS else ""
+
+
 @dataclass
 class SessionSnapshot:
     """스캔 1회 결과 — 세션 1개의 관측 스냅샷.
@@ -351,6 +365,7 @@ class SessionSnapshot:
     doing: str = ""
     model: str = ""  # 응답 모델 (response_model)
     requested_model: str = ""  # 요청 모델 (선택 출처)
+    effort: str = ""  # 추론 강도 low|medium|high (관측된 값만, 없으면 빈 값)
     tokens_in: int | None = None  # 누적 입력 토큰 (수집 불가 시 None)
     tokens_out: int | None = None
     tokens_cached: int | None = None
@@ -405,6 +420,7 @@ class SessionTrack:
     project: str = ""
     model: str = ""
     requested_model: str = ""
+    effort: str = ""
     client_name: str = ""
     surface: str = ""
     evidence: str = ""
@@ -437,6 +453,7 @@ class SessionTrack:
             "project": self.project,
             "model": self.model,
             "requested_model": self.requested_model,
+            "effort": self.effort,
             "client_name": self.client_name,
             "surface": self.surface,
             "evidence": self.evidence,
@@ -494,6 +511,7 @@ class SessionTrack:
             project=str(d.get("project") or ""),
             model=str(d.get("model") or ""),
             requested_model=str(d.get("requested_model") or ""),
+            effort=normalize_effort(d.get("effort")),
             client_name=str(d.get("client_name") or ""),
             surface=str(d.get("surface") or ""),
             evidence=str(d.get("evidence") or ""),
@@ -590,6 +608,7 @@ def _signature(state: Any) -> str:
             str(state.project),
             str(state.model),
             str(state.requested_model),
+            str(getattr(state, "effort", "")),
             str(getattr(state, "client_name", "")),
             str(getattr(state, "surface", "")),
         ]
@@ -1026,6 +1045,7 @@ class CollectorEngine:
             "project": state.project,
             "response_model": state.model or None,
             "requested_model": state.requested_model or None,
+            "reasoning_effort": normalize_effort(getattr(state, "effort", "")) or None,
             "provider_family": self.provider_family,
             "surface": getattr(state, "surface", "") or self.surface,
             "evidence": getattr(state, "evidence", "") or self.evidence,
@@ -1131,7 +1151,10 @@ class CollectorEngine:
                 )
                 digest = hashlib.sha256(json.dumps([previous, current]).encode()).hexdigest()[:24]
                 rec["id"] = f"accounting:{key}:{digest}"
-                for name in ("title", "doing", "project", "requested_model", "model_label"):
+                for name in (
+                    "title", "doing", "project", "requested_model", "model_label",
+                    "reasoning_effort",
+                ):
                     rec.pop(name, None)  # A delayed retry must not restore old work metadata.
                 # No accounting-only run_id/status. The per-event model is
                 # persisted independently by the usage store, not by runs.
@@ -1266,7 +1289,8 @@ class CollectorEngine:
                 # 고정 단계 ID에는 현재 세션의 가변 정보를 넣지 않는다.
                 # 각 스캐너의 attempt는 실제 재시도가 아닌 스캔 창 안의 순번이다.
                 for field_name in (
-                    "title", "response_model", "requested_model", "model_label", "project"
+                    "title", "response_model", "requested_model", "model_label", "project",
+                    "reasoning_effort",
                 ):
                     env["payload"].pop(field_name, None)
                 env["payload"]["attempt"] = None
@@ -1326,6 +1350,7 @@ class CollectorEngine:
                 status=tr.status or "rest",
                 model=tr.model,
                 requested_model=tr.requested_model,
+                effort=tr.effort,
                 client_name=tr.client_name,
                 surface=tr.surface,
                 evidence=tr.evidence,
@@ -1601,6 +1626,7 @@ class CollectorEngine:
                     "project": st.project,
                     "model": st.model,
                     "requested_model": st.requested_model,
+                    "effort": normalize_effort(getattr(st, "effort", "")),
                     "client_name": getattr(st, "client_name", ""),
                     "surface": getattr(st, "surface", ""),
                     "evidence": getattr(st, "evidence", ""),

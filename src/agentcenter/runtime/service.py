@@ -342,12 +342,12 @@ def list_session_messages(
 
 # ---- corpus documents ----
 
-_CHUNK_SIZE = 1000
-_CHUNK_OVERLAP = 200
+_CHUNK_SIZE = 500
+_CHUNK_OVERLAP = 125
 
 
 def _chunk_text(text: str) -> list[str]:
-    """단순 문자 청킹 — 문단 경계 우선, ~1000자/200 오버랩 (US4에서 고도화)."""
+    """단순 문자 청킹 — 문단 경계 우선, 500자/125 오버랩(22번 D26, US4에서 고도화)."""
     text = str(text or "").strip()
     if not text:
         return []

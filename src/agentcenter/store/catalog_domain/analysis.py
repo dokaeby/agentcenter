@@ -6,6 +6,7 @@ readme_analyses / scan_reports 섹션."""
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from typing import Any
 
 from ..util import _iso, _now
@@ -30,9 +31,24 @@ class CatalogAnalysisStoreMixin:
         job_id: str = "",
         status: str = "queued",
     ) -> dict[str, Any]:
-        now = _iso(_now())
         aid = _new_id()
-        with self.tx() as c:
+        with self.tx(immediate=True) as c:
+            if self._pg:
+                # Serialize writers for the same version across PostgreSQL workers.
+                c.execute(
+                    "SELECT id FROM asset_versions WHERE id=? FOR UPDATE", (asset_version_id,)
+                )
+            latest = c.execute(
+                "SELECT MAX(created_at) FROM readme_analyses"
+                " WHERE organization_id=? AND asset_version_id=?",
+                (organization_id, asset_version_id),
+            ).fetchone()[0]
+            now_dt = _now()
+            if latest:
+                previous = datetime.fromisoformat(latest)
+                if now_dt <= previous:
+                    now_dt = previous + timedelta(microseconds=1)
+            now = _iso(now_dt)
             c.execute(
                 "INSERT INTO readme_analyses(id,organization_id,asset_version_id,"
                 "language,source_hash,source_link,covered_ranges,summary,"

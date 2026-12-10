@@ -163,3 +163,22 @@ def test_unknown_event_type_is_history_only(tmp_path) -> None:
         assert store.get_run(run["id"])["status"] == "running"
     finally:
         store.close()
+
+
+def test_reasoning_effort_projection_keeps_unknown_null(tmp_path) -> None:
+    """관측된 low/medium/high만 저장하고 미지 값은 NULL, 키가 없으면 기존값 보존."""
+    store = _store(tmp_path)
+    try:
+        run = _mk_run(store)
+
+        def project(payload: dict, seq: int) -> dict:
+            ev = _event(store, etype="run_state_changed", payload=payload, seq=seq)
+            rp.project_event_to_run(store, organization_id="o1", run=store.get_run(run["id"]),
+                                    event=ev, received_at="2026-01-01T00:02:00+00:00")
+            return store.get_run(run["id"])
+
+        assert project({"status": "running", "reasoning_effort": "High"}, 6)["reasoning_effort"] == "high"
+        assert project({"status": "running"}, 7)["reasoning_effort"] == "high"  # 키 없음 → 보존
+        assert project({"status": "running", "reasoning_effort": "ultra"}, 8)["reasoning_effort"] is None
+    finally:
+        store.close()

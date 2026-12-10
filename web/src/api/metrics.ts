@@ -37,6 +37,8 @@ export interface Run {
   machine_id?: string | null;
   requested_model?: string | null;
   response_model?: string | null;
+  /** 수집기가 관측한 추론 강도(low|medium|high). 미관측이면 null. */
+  reasoning_effort?: string | null;
   status: string;
   created_at: string;
   updated_at: string;

@@ -200,6 +200,33 @@ def test_setup_upgrades_legacy_agent_once(tmp_path):
         db.close()
 
 
+def test_setup_refreshes_only_previous_default_search_prompts(tmp_path):
+    from agentcenter.runtime.conversation import setup
+
+    db = DatabaseStore(tmp_path / "prompts.db")
+    try:
+        oid = str(db.create_organization("O")["id"])
+        ids = ensure_conversation_agents(db, oid, "m")
+        old_own = setup._PROMPT_PRE_D30.format(owner_rule="")
+        old_admin = setup._PROMPT_PRE_D30.format(
+            owner_rule=" 소유자 이름이 있으면 함께 적으세요."
+        )
+        db.update_agent_definition(ids["agent_own"], fields={"system_prompt": old_own})
+        db.update_agent_definition(ids["agent_admin"], fields={"system_prompt": old_admin})
+
+        assert ensure_conversation_agents(db, oid, "m") == ids
+        for key in ("agent_own", "agent_admin"):
+            agent = db.get_agent_definition(ids[key])
+            assert "원문에서 가져온 한 문장" in agent["system_prompt"]
+            assert "conversation_search_" in agent["tools"]
+
+        db.update_agent_definition(ids["agent_own"], fields={"system_prompt": "custom"})
+        assert ensure_conversation_agents(db, oid, "m") == ids
+        assert db.get_agent_definition(ids["agent_own"])["system_prompt"] == "custom"
+    finally:
+        db.close()
+
+
 def test_sqlite_search_reports_unavailable(tmp_path):
     db = DatabaseStore(tmp_path / "q.db")
     try:
@@ -212,3 +239,28 @@ def test_sqlite_search_reports_unavailable(tmp_path):
         assert out["error"] == "vector_search_unavailable"
     finally:
         db.close()
+
+
+def test_min_score_filters_low_results_and_reports_it():
+    rows = [dict(row(1), score=0.62), dict(row(2), score=0.41), dict(row(3), score=0.39)]
+    out = run(FakeStore(rows), "user:a", {"query": "q"})
+    assert [r["turn_no"] for r in out["results"]] == [1, 2]
+    assert out["below_min_score"] == 1 and out["min_score"] == 0.4 and out["has_more"] is False
+
+
+def test_all_below_min_score_is_distinguishable_from_empty():
+    out = run(FakeStore([dict(row(1), score=0.2)]), "user:a", {"query": "q"})
+    assert out["results"] == [] and out["below_min_score"] == 1
+
+
+def test_min_score_comes_from_settings():
+    S = SimpleNamespace
+
+    rows = [dict(row(1), score=0.62), dict(row(2), score=0.55)]
+    out = run(
+        FakeStore(rows),
+        "user:a",
+        {"query": "q"},
+        settings=S(**vars(SETTINGS), conversation_search_min_score=0.6),
+    )
+    assert [r["turn_no"] for r in out["results"]] == [1] and out["min_score"] == 0.6

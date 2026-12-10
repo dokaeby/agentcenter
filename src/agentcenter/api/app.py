@@ -452,9 +452,10 @@ def create_app(
             # StaticFiles.get_path가 os.path.normpath를 거치므로 Windows에서는
             # "assets\x.js"로 들어온다 — 구분자를 "/"로 맞춰 판별한다.
             rel = path.replace("\\", "/")
+            request_path = str(scope.get("path") or "").replace("\\", "/")
             if rel == "." or rel.endswith(".html"):
                 response.headers["Cache-Control"] = "no-cache"
-            elif rel.startswith(self._IMMUTABLE_PREFIX):
+            elif rel.startswith(self._IMMUTABLE_PREFIX) or "/app/assets/" in request_path:
                 response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
             return response
 

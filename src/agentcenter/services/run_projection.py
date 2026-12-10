@@ -199,6 +199,11 @@ def project_event_to_run(
     ):
         if key in payload:
             kwargs[col] = _payload_str(payload, key)
+    # 추론 강도 — 관측된 low/medium/high만 기록. 키가 없으면 기존값 보존,
+    # 명시 null/미지 값은 NULL(미수집)로 되돌린다.
+    if "reasoning_effort" in payload:
+        eff = (_payload_str(payload, "reasoning_effort") or "").lower()
+        kwargs["reasoning_effort"] = eff if eff in {"low", "medium", "high"} else None
     model_keys = {"requested_model", "response_model"} & set(payload)
     ev = _payload_str(payload, "model_evidence") or _payload_str(payload, "evidence")
     if "model_evidence" in payload or "evidence" in payload:

@@ -56,6 +56,25 @@ export function modelOf(run: RunView, fallback = "–"): string {
   return run.response_model || run.requested_model || fallback;
 }
 
+const EFFORT_LABELS: Record<string, string> = { low: "Low", medium: "Medium", high: "High" };
+
+/** 모델명 옆에 관측된 추론 강도를 붙인 표시용 문자열 — 예: "gpt-6-sol (Low)".
+ *  강도가 low/medium/high가 아니면(미관측·미지 값) 모델명만 돌려준다. */
+export function modelWithEffort(
+  run: { response_model?: string | null; requested_model?: string | null; reasoning_effort?: string | null },
+  fallback = "–",
+): string {
+  const model = run.response_model || run.requested_model;
+  if (!model) return fallback;
+  const key = (run.reasoning_effort ?? "").toLowerCase();
+  const effort = EFFORT_LABELS[key];
+  if (!effort) return model;
+  // Antigravity는 모델 id 끝에 강도가 붙어 올 수 있다(예: claude-sonnet-5-5-medium) —
+  // 괄호 표기와 중복되므로 같은 접미사만 떼고 보여준다. 저장값은 바꾸지 않는다.
+  const base = model.toLowerCase().endsWith(`-${key}`) ? model.slice(0, -(key.length + 1)) : model;
+  return `${base} (${effort})`;
+}
+
 /** run 상태 → 통일된 pill 톤.
  *  작업 중=초록(running), 승인 대기=노랑(waiting), 실패=빨강(planning),
  *  완료·취소·미확인=회색(end), 대기(queued/idle/waiting_input)=청록(start). */

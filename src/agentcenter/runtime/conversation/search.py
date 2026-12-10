@@ -2,7 +2,8 @@
 
 권한은 실행 시점에 다시 검사하고, 소유자·조직 조건은 SQL WHERE에 둔다
 (검색 후 걸러내면 상위 k가 비어 존재 여부가 새어 나간다).
-점수는 코사인 유사도(1 − pgvector `<=>` 거리, D18)이며 임계값은 두지 않는다(D22 보류).
+점수는 코사인 유사도(1 − pgvector `<=>` 거리, D18)다. D28·D30에 따라 하한(기본 0.4)만 두어
+너무 낮은 결과를 뺀다 — 관련 여부의 최종 판단은 에이전트가 원문을 읽고 한다.
 PostgreSQL(pgvector) 전용 — 그 외는 vector_search_unavailable.
 """
 
@@ -124,9 +125,15 @@ def search_conversations(
     except Exception:
         return _error("vector_search_unavailable")
 
-    has_more = len(rows) > top_k
+    try:
+        min_score = float(getattr(settings, "conversation_search_min_score", 0.4))
+    except (TypeError, ValueError):
+        min_score = 0.4
+    kept = [r for r in rows if float(r["score"]) >= min_score]
+    below = len(rows) - len(kept)  # top_k+1개만 가져오므로 '최소' 개수다
+    has_more = len(kept) > top_k
     results: list[dict[str, Any]] = []
-    for r in rows[:top_k]:
+    for r in kept[:top_k]:
         item = {
             "turn_id": r["id"],
             "session_id": r["agent_session_id"],
@@ -147,4 +154,8 @@ def search_conversations(
             )
         results.append(item)
     _audit(store, organization_id, actor, scope, results)
-    return {"results": results, "has_more": has_more}
+    out: dict[str, Any] = {"results": results, "has_more": has_more}
+    if below:
+        out["below_min_score"] = below
+        out["min_score"] = min_score
+    return out

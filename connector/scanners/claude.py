@@ -58,6 +58,7 @@ from connector.collector_common import (
     _tool_use_names,
     _usage_int,
     classify_native_tool_processes,
+    normalize_effort,
 )
 
 logger = logging.getLogger("agentcenter.claude_code_collector")
@@ -415,6 +416,7 @@ def scan_claude(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessi
         pending: list[str] = []
         doing = ""
         model = ""
+        effort = ""
         requests = 0
         tool_calls = 0
         for e in entries:
@@ -428,6 +430,11 @@ def scan_claude(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessi
                 mv = msg.get("model")
                 if isinstance(mv, str) and mv:
                     model = mv
+                # 턴별 추론 강도 — assistant 항목의 perTurnEffort/effort(실측).
+                # 마지막으로 관측된 값을 취한다.
+                ev = normalize_effort(e.get("perTurnEffort") or e.get("effort"))
+                if ev:
+                    effort = ev
                 requests += 1
                 names = _tool_use_names(content)
                 tool_calls += len(names)
@@ -469,6 +476,7 @@ def scan_claude(root: Path, now: float, *, max_sessions: int = 50) -> list[Sessi
                 status=status,
                 doing=doing or (pending[-1] if pending else ""),
                 model=model,
+                effort=effort,
                 tokens_in=tokens_in,
                 tokens_out=tokens_out,
                 tokens_cached=tokens_cached,

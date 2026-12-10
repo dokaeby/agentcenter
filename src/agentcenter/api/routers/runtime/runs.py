@@ -7,7 +7,6 @@ agentcenter.api.routers.runtime.runs.faithfulness_score / rubric_score다.
 from __future__ import annotations
 
 import asyncio
-import json
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -16,8 +15,10 @@ from pydantic import ValidationError
 
 from ....eval.judge import faithfulness_score, rubric_score
 from ....llm.provider import OpenAICompatProvider
-from ....runtime.conversation.setup import PERSONAL_TOOLS
+from ....runtime import router as _router
+from ....runtime.conversation.setup import ensure_conversation_agents
 from ....runtime.models import RunCreateIn
+from ....runtime.tool_policy import may_start
 from ...deps import principal_id, require_org
 from ..observability._common import _event_view
 from ._common import (
@@ -32,6 +33,7 @@ from ._common import (
     _runtime_service,
     _svc_error,
 )
+from .conversation_agents import DEFAULT_MODEL as DEFAULT_CONVERSATION_MODEL
 
 
 def register(app: FastAPI, ctx: Any) -> None:
@@ -61,30 +63,60 @@ def register(app: FastAPI, ctx: Any) -> None:
             return _model_error(request, ctx, e, guard)
         try:
             svc = _runtime_service()
+            # SV08-3 — agent_id="auto"면 호출자가 시작할 수 있는 후보 중에서 서버가 고른다.
+            route_info: dict[str, str] | None = None
+            if model.agent_id == _router.ROUTE_AUTO:
+
+                def _candidates() -> list[Any]:
+                    listed = svc.list_agent_definitions(
+                        store, scope.org_id, enabled=True, limit=200
+                    )
+                    return _router.candidates_for(
+                        [dict(a) for a in listed], role=scope.role, scope_kind=scope.kind
+                    )
+
+                cands = _candidates()
+                if not cands and (scope.kind == "session" or scope.role == "operator"):
+                    # 첫 사용 — 내장 대화 도우미가 아직 없으면 서버가 한 번 준비한다.
+                    # operator는 ensure 엔드포인트를 직접 호출할 수 있으므로(로그인 없는 로컬 개발
+                    # 모드의 loopback 포함) 같은 권한 안이다.
+                    # 고정 정의의 멱등 생성이라 권한을 넓히지 않으며, 감사 기록을 남긴다.
+                    # 같은 이름의 다른 설정이 있으면 덮어쓰지 않고 아래 409로 이어진다.
+                    try:
+                        await asyncio.to_thread(
+                            ensure_conversation_agents,
+                            store,
+                            scope.org_id,
+                            str(getattr(settings, "llm_model", "") or "").strip()
+                            or DEFAULT_CONVERSATION_MODEL,
+                        )
+                        _audit(request, ctx, "conversation_agents_auto_ensured", scope, {})
+                        cands = _candidates()
+                    except ValueError:
+                        cands = []
+                decision = await asyncio.to_thread(
+                    _router.choose_route, settings, model.task, cands
+                )
+                if decision is None:
+                    return guard.error(
+                        request, ctx, 409, "no_routable_agent",
+                        "no available conversation agent for this account",
+                    )  # fmt: skip
+                model = model.model_copy(update={"agent_id": decision.candidate.agent_id})
+                route_info = {"route": decision.candidate.route.key, "method": decision.method}
             # agent 존재·조직 스코프 확인.
             agent = svc.get_agent_definition(store, scope.org_id, model.agent_id)
             if agent is None:
                 return guard.error(request, ctx, 404, "not_found", "agent definition not found")
-            # viewer는 본인 대화 조회 도구만 가진 에이전트만 시작할 수 있다.
+            # 도구별 최소 역할 정책(SV08-2)으로 시작 가능 여부를 판단한다. viewer는 기본 제공
+            # 개인 에이전트만, 사용자 신원이 필요한 에이전트는 로그인 세션에서만 시작한다.
             # 도구의 실제 소유자 검사도 실행 시점에 다시 수행한다.
-            if scope.role != "operator":
-                raw_tools = agent.get("tools")
-                try:
-                    tools = json.loads(raw_tools) if isinstance(raw_tools, str) else raw_tools
-                except (TypeError, ValueError):
-                    tools = []
-                if (
-                    scope.kind != "session"
-                    or agent.get("name") != "Conversation Assistant"
-                    or not isinstance(tools, list)
-                    or not tools
-                    or not set(tools) <= PERSONAL_TOOLS
-                ):
-                    return guard.error(request, ctx, 403, "forbidden", "agent requires operator")
-            elif scope.kind == "api_key" and agent.get("name") == "Conversation Assistant":
-                return guard.error(
-                    request, ctx, 403, "forbidden", "personal agent requires user session"
-                )
+            if not may_start(agent, role=scope.role, scope_kind=scope.kind):
+                if scope.role == "operator":
+                    return guard.error(
+                        request, ctx, 403, "forbidden", "personal agent requires user session"
+                    )
+                return guard.error(request, ctx, 403, "forbidden", "agent requires operator")
             # session_id가 오면 같은 조직의 runtime session이어야 한다.
             session_id = (model.session_id or "").strip() or None
             if session_id is not None:
@@ -112,6 +144,8 @@ def register(app: FastAPI, ctx: Any) -> None:
             "session_id": run_d.get("session_id") or session_id or "",
             "status": run_d.get("status") or "queued",
         }
+        if route_info is not None:
+            resp["route"] = route_info
         _audit(
             request,
             ctx,
@@ -121,6 +155,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 "run_id": resp["run_id"],
                 "agent_id": model.agent_id,
                 "session_id": resp["session_id"],
+                **(route_info or {}),
             },
         )
         guard.store_response(status=202, payload=resp, resource_id=resp["run_id"])
