@@ -36,6 +36,7 @@ from .pg_dialect import _pg_translate as _pg_translate
 from .platform import PlatformStoreMixin
 from .queue import QueueStoreMixin
 from .radar import RadarStoreMixin
+from .runtime_domain import RuntimeDomainStoreMixin
 from .schema_pg import SCHEMA_PG
 from .schema_sqlite import SCHEMA
 from .skill_actions import SkillActionsStoreMixin
@@ -65,6 +66,7 @@ class Store(
     ConnectorStatusStoreMixin,
     SkillInventoryStoreMixin,
     UsageHudStoreMixin,
+    RuntimeDomainStoreMixin,
     ConversationsMixin,
 ):
     """동기 store. path가 postgres(ql):// DSN이면 PostgreSQL, 아니면 SQLite 파일."""
@@ -195,8 +197,11 @@ class Store(
         self._run_migration(9, "runtime_observations", self._migrate_runtime_observations)
         self._run_migration(10, "agent_session_title", self._migrate_agent_session_title)
         self._run_migration(11, "usage_response_model", self._migrate_usage_response_model)
-        self._run_migration(12, "conversation_turns", self._migrate_conversation_turns)
-        self._run_migration(13, "conversation_vectors", self._migrate_conversation_vectors)
+        self._run_migration(12, "agent_runtime", self._migrate_agent_runtime)
+        self._run_migration(13, "runtime_checkpoints", self._migrate_runtime_checkpoints)
+        self._run_migration(14, "runtime_feedback", self._migrate_runtime_feedback)
+        self._run_migration(15, "conversation_turns", self._migrate_conversation_turns)
+        self._run_migration(16, "conversation_vectors", self._migrate_conversation_vectors)
 
     @property
     def _conn(self) -> Any:
@@ -288,7 +293,9 @@ class Store(
                     conn.execute("BEGIN")
                 seq = getattr(self._local, "sp_seq", 0) + 1
                 self._local.sp_seq = seq
-                sp = f"sp_tx_{seq}"
+                # 스레드 ident를 포함 — ident 재사용·스레드 로컬 seq 초기화와
+                # 무관하게 동일 커넥션에서 이름이 겹치지 않게 한다.
+                sp = f"sp_tx_{threading.get_ident()}_{seq}"
                 self._local.tx_depth = depth + 1
                 sp_open = False
                 try:

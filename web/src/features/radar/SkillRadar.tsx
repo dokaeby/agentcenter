@@ -72,23 +72,22 @@ export default function SkillRadar() {
   // 로딩/에러 중에는 machineId만 비어 있을 뿐이다.
   const noMachine = !targetsQ.loading && !targetsQ.error && targets.length === 0;
   useEffect(() => {
-    if (targets.length && !targets.some((tg) => tg.machine_id === machineId)) {
-      setMachineId(targets[0].machine_id);
+    const items = targetsQ.data?.items ?? [];
+    if (items.length && !items.some((tg) => tg.machine_id === machineId)) {
+      setMachineId(items[0].machine_id);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [targetsQ.data]);
+  }, [targetsQ.data, machineId]);
   const platforms = statusQ.data?.platforms?.length ? statusQ.data.platforms : FALLBACK_PLATFORMS;
   useEffect(() => {
     if (platforms.length && !platforms.includes(platform)) setPlatform(platforms[0]);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statusQ.data]);
+  }, [platforms, platform]);
 
   const datesQ = useApi<DatesResponse>(radarApi.dates(platform, refreshTick), false);
   const dates = datesQ.data?.dates ?? [];
   useEffect(() => {
-    if (dates.length && (!date || !dates.includes(date))) setDate(dates[0]);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [datesQ.data]);
+    const list = datesQ.data?.dates ?? [];
+    if (list.length && (!date || !list.includes(date))) setDate(list[0]);
+  }, [datesQ.data, date]);
 
   const topicsQ = useApi<TopicsResponse>(radarApi.topics(refreshTick), false);
   const allTopics = topicsQ.data?.topics ?? [];
@@ -433,7 +432,18 @@ function RepoDetail({ item, lang, machineId, noMachine, onBack, onTopic }: {
             ? <span className="pill stale" title={t("radar.licenseTitle", { license: item.license })}>{licenseShort(item.license)}</span>
             : <span className="pill stale">{t("radar.noLicense")}</span>}
           {(item.appearances ?? 1) > 1 && <span className="pill stale">{t("radar.appearances", { n: item.appearances ?? 0 })}</span>}
+          {item.summary_status && <span className="pill stale" title={t("radar.summaryStatus")}>{item.summary_status}</span>}
+          {(item.duplicates ?? []).length > 0 && (
+            <span className="pill stale" title={(item.duplicates ?? []).join("\n")}>
+              {t("radar.duplicates", { n: (item.duplicates ?? []).length })}
+            </span>
+          )}
         </div>
+        {item.content_hash && (
+          <p className="panel-sub" title={item.content_hash}>
+            {t("radar.contentHash")}: {item.content_hash.slice(0, 12)}…
+          </p>
+        )}
 
         <h3 className="radar-h">{t("radar.summaryTitle")}</h3>
         {langs.length > 1 && (

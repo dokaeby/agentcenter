@@ -24,7 +24,13 @@ from pydantic import BaseModel
 
 from ..config import Settings
 from .budget import Budget, before_llm_call
-from .client import LLMClient, ModelConfig, OpenAICompatClient
+from .client import (
+    LLMClient,
+    ModelConfig,
+    OpenAICompatClient,
+    ToolCall,
+    ToolCallResult,
+)
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -137,3 +143,126 @@ class OpenAICompatProvider:
         cfg = self._model_config(model)
         output, usage = self._client.complete(model=cfg, system=system, user=user, schema=schema)
         return output, usage, cfg.model
+
+
+class AgentProvider(Protocol):
+    """agent runtime의 tool-calling 모델 경계 (spec 012).
+
+    AnalysisProvider와 달리 system/user 분리가 아니라 OpenAI 형식의
+    messages 배열 전체를 받는다 — runtime이 tool 결과를 history에
+    append하며 step 루프를 돌리기 때문. 예산은 runtime의 step_budget이
+    담당하므로 이 경계에는 budget 파라미터가 없다."""
+
+    def complete_with_tools(
+        self,
+        *,
+        model: ModelConfig | None = None,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] = "auto",
+    ) -> tuple[ToolCallResult, dict[str, int]]:
+        """tool-calling 1회 호출 — 반환: (ToolCallResult, usage)."""
+        ...
+
+
+class OpenAICompatAgentProvider:
+    """OpenAI 호환 엔드포인트의 agent tool-calling provider.
+
+    ModelConfig는 OpenAICompatProvider와 동일 규칙으로 Settings에서
+    주입한다. client는 OpenAICompatClient(또는 complete_with_tools를
+    구현한 duck type)를 주입할 수 있다."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        client: OpenAICompatClient | None = None,
+        model: str | None = None,
+    ) -> None:
+        self._settings = settings
+        self._client = client or OpenAICompatClient()
+        self._model_override = model
+
+    def _model_config(self, model: ModelConfig | None) -> ModelConfig:
+        if model is not None:
+            return model
+        name = self._model_override or self._settings.llm_model
+        if not name:
+            raise ValueError("llm model is not configured (llm_model)")
+        return ModelConfig(
+            model=name,
+            base_url=self._settings.llm_base_url or "https://api.openai.com/v1",
+            api_key=self._settings.llm_api_key,
+            timeout_seconds=float(getattr(self._settings, "llm_timeout_seconds", 60.0)),
+        )
+
+    def complete_with_tools(
+        self,
+        *,
+        model: ModelConfig | None = None,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] = "auto",
+    ) -> tuple[ToolCallResult, dict[str, int]]:
+        cfg = self._model_config(model)
+        return self._client.complete_with_tools(
+            model=cfg, messages=messages, tools=tools, tool_choice=tool_choice
+        )
+
+
+class FakeAgentProvider:
+    """결정적 agent-runtime 테스트 provider — canned 응답을 순서대로 반환.
+
+    responses 원소: ToolCallResult | dict | str.
+    - dict: {"content": str|None, "tool_calls": [{"name","arguments",...}]} —
+      ToolCallResult로 변환한다(id는 "call_N", raw_message={}).
+    - str: content만 있는 ToolCallResult로 변환.
+    소진 후에는 마지막 응답을 반복한다. calls에 {messages, tools}를
+    기록해 호출 인자 검증에 쓴다."""
+
+    def __init__(self, responses: list[Any] | None = None) -> None:
+        self._responses = list(responses or [])
+        self.calls: list[dict[str, Any]] = []
+
+    def complete_with_tools(
+        self,
+        *,
+        model: ModelConfig | None = None,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] = "auto",
+    ) -> tuple[ToolCallResult, dict[str, int]]:
+        self.calls.append({"messages": messages, "tools": tools})
+        if self._responses:
+            canned = (
+                self._responses.pop(0) if len(self._responses) > 1 else self._responses[0]
+            )
+        else:
+            canned = {"content": "ok", "tool_calls": []}
+        return self._coerce(canned), {"tokens_in": 0, "tokens_out": 0}
+
+    @staticmethod
+    def _coerce(canned: Any) -> ToolCallResult:
+        if isinstance(canned, ToolCallResult):
+            return canned
+        if isinstance(canned, str):
+            return ToolCallResult(content=canned, tool_calls=[], raw_message={})
+        if isinstance(canned, dict):
+            tool_calls: list[ToolCall] = []
+            for i, tc in enumerate(canned.get("tool_calls") or []):
+                if isinstance(tc, ToolCall):
+                    tool_calls.append(tc)
+                elif isinstance(tc, dict):
+                    tool_calls.append(
+                        ToolCall(
+                            id=str(tc.get("id") or f"call_{i + 1}"),
+                            name=str(tc.get("name") or ""),
+                            arguments=tc.get("arguments") or {},
+                        )
+                    )
+            return ToolCallResult(
+                content=canned.get("content"),
+                tool_calls=tool_calls,
+                raw_message={},
+            )
+        return ToolCallResult(content=str(canned), tool_calls=[], raw_message={})

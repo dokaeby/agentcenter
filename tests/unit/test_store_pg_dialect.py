@@ -136,3 +136,25 @@ def test_add_quota_samples_empty_batch_touches_nothing_on_pg_wrapper(
 
     assert host.add_quota_samples(ORG, CONN, "claude", []) == 0
     assert fake.calls == []
+
+
+def test_pg_translate_escapes_literal_percent_without_double_escaping() -> None:
+    """spec 013 T009 — 리터럴 '%'는 '%%'로 이스케이프하되 이미 '%%'인 쌍은
+    그대로 둔다. 이전 구현은 모든 '%'를 두 배로 해 '%%'→'%%%%'가 됐고,
+    psycopg가 '%' 두 개로 복원해 이스케이프가 깨졌다."""
+    from agentcenter.store.pg_dialect import _pg_translate
+
+    # bare % → %%
+    assert _pg_translate("SELECT * FROM t WHERE a='100%'") == (
+        "SELECT * FROM t WHERE a='100%%'"
+    )
+    # 이미 %% → 유지(이중 이스케이프 금지)
+    assert _pg_translate("SELECT * FROM t WHERE a='%%'") == (
+        "SELECT * FROM t WHERE a='%%'"
+    )
+    # 혼합 + ? 플레이스홀더 변환
+    assert _pg_translate("SELECT * FROM t WHERE a='%' AND b=? AND c='%%'") == (
+        "SELECT * FROM t WHERE a='%%' AND b=%s AND c='%%'"
+    )
+    # %%% = 이스케이프 쌍 + bare % → %%%% (psycopg가 %% 두 개로 복원)
+    assert _pg_translate("SELECT '%%%'") == "SELECT '%%%%'"

@@ -73,6 +73,11 @@ pub struct LocalRunTracker {
     /// "<source>:<session_key>" → running 지속 시작 epoch 초.
     marks: BTreeMap<String, f64>,
     dirty: bool,
+    /// 연속 저장 실패 횟수 — 성공 시 0으로 리셋.
+    save_failures: u32,
+    /// 저장 재시도 백오프 — 실패 중에는 이 횟수만큼 save 호출을 건너뛴다.
+    /// dirty는 유지되므로 백오프가 끝나면 자동 재시도된다.
+    save_skip: u32,
 }
 
 impl LocalRunTracker {
@@ -84,6 +89,8 @@ impl LocalRunTracker {
             threshold: threshold_seconds,
             marks: BTreeMap::new(),
             dirty: false,
+            save_failures: 0,
+            save_skip: 0,
         };
         tracker.marks = tracker.load_marks();
         tracker
@@ -179,23 +186,38 @@ impl LocalRunTracker {
     }
 
     /// tmp+rename 원자적 저장 — ac-state의 atomic save와 동일 패턴.
+    /// 실패 시 dirty를 유지하되 백오프한다 — 디스크 오류가 지속되면
+    /// 매 apply마다 쓰기를 재시도하는 폭주를 막는다.
     fn save(&mut self) {
+        if self.save_skip > 0 {
+            self.save_skip -= 1;
+            return;
+        }
         let Some(dir) = self.path.parent() else {
             return;
         };
-        if std::fs::create_dir_all(dir).is_err() {
-            return;
-        }
-        let tmp = self.path.with_file_name(format!(
-            "{}.{}.tmp",
-            self.path.file_name().unwrap_or_default().to_string_lossy(),
-            std::process::id()
-        ));
-        let body = serde_json::json!({"version": 1, "marks": self.marks});
-        if std::fs::write(&tmp, body.to_string()).is_ok()
-            && std::fs::rename(&tmp, &self.path).is_ok()
-        {
+        let saved = std::fs::create_dir_all(dir).is_ok() && {
+            let tmp = self.path.with_file_name(format!(
+                "{}.{}.tmp",
+                self.path.file_name().unwrap_or_default().to_string_lossy(),
+                std::process::id()
+            ));
+            let body = serde_json::json!({"version": 1, "marks": self.marks});
+            std::fs::write(&tmp, body.to_string()).is_ok()
+                && std::fs::rename(&tmp, &self.path).is_ok()
+        };
+        if saved {
             self.dirty = false;
+            self.save_failures = 0;
+        } else {
+            self.save_failures = self.save_failures.saturating_add(1);
+            // 실패 횟수만큼 건너뛴다(최대 16회분) — 재시도 폭주 방지.
+            self.save_skip = self.save_failures.min(16);
+            tracing::warn!(
+                path = %self.path.display(),
+                failures = self.save_failures,
+                "long-run marks save failed; backing off"
+            );
         }
     }
 }
@@ -310,6 +332,29 @@ mod tests {
         let mut snaps = vec![snap("s1", RunStatus::Running, "w")];
         // 재기동 후에도 첫 관측 시각(t0)이 유지 — 11초 후면 장기 실행.
         assert_eq!(tr2.apply("opencode", &mut snaps, t0() + 11.0), 1);
+    }
+
+    #[test]
+    fn save_failure_backs_off_instead_of_retrying_every_apply() {
+        let dir = tempfile::tempdir().unwrap();
+        // 부모 경로가 일반 파일이면 create_dir_all이 항상 실패한다.
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, "x").unwrap();
+        let mut tr = LocalRunTracker::new(blocker.join("run_marks.json"), 1.0);
+        let mut snaps = vec![snap("s1", RunStatus::Running, "w")];
+        // 첫 apply — 저장 실패, dirty 유지 + 백오프 1 설정.
+        tr.apply("opencode", &mut snaps, t0());
+        assert!(tr.dirty);
+        assert_eq!(tr.save_failures, 1);
+        assert_eq!(tr.save_skip, 1);
+        // 다음 apply — 백오프로 쓰기 시도 없이 skip만 소비한다.
+        tr.apply("opencode", &mut snaps, t0() + 1.0);
+        assert_eq!(tr.save_failures, 1);
+        assert_eq!(tr.save_skip, 0);
+        // 그 다음 apply — 재시도 → 실패 카운트 증가, 백오프 확대.
+        tr.apply("opencode", &mut snaps, t0() + 2.0);
+        assert_eq!(tr.save_failures, 2);
+        assert_eq!(tr.save_skip, 2);
     }
 
     #[test]

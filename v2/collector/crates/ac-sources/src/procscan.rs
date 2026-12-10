@@ -136,22 +136,29 @@ fn parse_ps_detail_line(line: &str) -> Option<PsRow> {
     Some((pid, cpu, mem, rss_kb, etime, rest.to_string()))
 }
 
+/// 캡처 출력 상한 — ps/powershell 출력은 보통 수십~수백KB.
+/// 상한에 걸리면 자식을 종료하고 지금까지의 출력만 돌려준다.
+const CAPTURE_MAX_BYTES: u64 = 1024 * 1024;
+
 /// 외부 명령 실행 — Python `timeout=5` 대응. 타임아웃 시 kill하고 None.
-/// stdout을 별도 스레드에서 읽는다 — 출력이 파이프 버퍼(64KB)를
-/// 넘으면 자식이 write 블록으로 멈춰 try_wait가 영원히 None을 반환하는
-/// 데드락이 발생하므로, 종료 대기와 출력 읽기를 분리해야 한다.
+/// stdout은 별도 스레드가 `CAPTURE_MAX_BYTES`까지 drain한다 — 상한 도달 시
+/// 즉시 반환하고, 그 외에는 자식 종료(EOF)까지 기다린다. 메인 스레드는
+/// `PS_TIMEOUT` 데드라인으로 자식을 감시해 stdout을 닫지 않는 자식이
+/// 호출을 무기한 블록하지 못하게 한다.
 pub(crate) fn run_capture(program: &str, args: &[&str]) -> Option<String> {
     use std::io::Read;
+    use std::sync::mpsc;
     let mut child = Command::new(program)
         .args(args)
         .stdout(std::process::Stdio::piped())
         .spawn()
         .ok()?;
-    let mut pipe = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
+    let pipe = child.stdout.take()?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
-        pipe.read_to_end(&mut buf).ok()?;
-        Some(buf)
+        let _ = pipe.take(CAPTURE_MAX_BYTES).read_to_end(&mut buf);
+        let _ = tx.send(buf);
     });
     let deadline = std::time::Instant::now() + PS_TIMEOUT;
     let exited = loop {
@@ -167,11 +174,19 @@ pub(crate) fn run_capture(program: &str, args: &[&str]) -> Option<String> {
             }
         }
     };
-    let buf = reader.join().ok()??;
+    // 자식 종료/kill 후 파이프는 EOF가 되지만, 손자가 fd를 물려받은 경우를
+    // 대비해 짧은 상한을 둔다.
+    // shortcut: 손자가 파이프를 계속 잡으면 읽기 스레드가 잔류한다 — 호출당
+    // 최대 1MiB 버퍼 1개라 누수는 작고, ps/powershell은 손자를 남기지 않는다.
+    let buf = rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
+    if buf.len() as u64 >= CAPTURE_MAX_BYTES {
+        // 상한 도달 — 지금까지의 출력만 돌려준다(종료 여부 무관).
+        return Some(String::from_utf8_lossy(&buf).into_owned());
+    }
     if !exited || buf.is_empty() {
         return None;
     }
-    Some(String::from_utf8_lossy(&buf).to_string())
+    Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
 #[cfg(not(windows))]
@@ -815,6 +830,13 @@ mod tests {
         assert!(!is_legacy_v1_cmdline(
             "agentcenter-collector --config /c run"
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_capture_reads_output_and_handles_missing_binary() {
+        assert_eq!(run_capture("printf", &["hello"]).as_deref(), Some("hello"));
+        assert!(run_capture("definitely-not-a-real-binary-xyz", &[]).is_none());
     }
 
     /// 실제 호스트에서 ps/proc 스캔이 이름을 잡는지 확인 — `cargo test -p ac-sources live_procscan -- --ignored --nocapture`

@@ -134,6 +134,17 @@ class RadarStoreMixin:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    def radar_same_content(self, content_hash: str, exclude_repo: str) -> list[str]:
+        """같은 content_hash를 가진 다른 repo_full_name 목록 (중복 그룹, 읽기 전용)."""
+        if not content_hash:
+            return []
+        rows = self._conn.execute(
+            "SELECT DISTINCT i.repo_full_name FROM radar_items i"
+            " WHERE i.content_hash=? AND i.repo_full_name != ?",
+            (content_hash, exclude_repo),
+        ).fetchall()
+        return [r["repo_full_name"] for r in rows]
+
     def radar_repo_latest(self, full_name: str) -> dict[str, Any] | None:
         """repo의 가장 최근 수집 item + platform/collected_date."""
         row = self._conn.execute(

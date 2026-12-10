@@ -3,6 +3,8 @@
 //! Python `connector/local_session_sources.py`의 `_epoch_seconds`/`_model_from_json`/
 //! `_alive_snapshot` 포팅 — 스키마 드리프트에 견디는 best-effort 읽기.
 
+use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use ac_core::RunStatus;
@@ -200,6 +202,25 @@ pub fn trim_by_recency(snaps: &mut Vec<Snapshot>) {
             )
     });
     snaps.truncate(MAX_SESSIONS);
+}
+
+/// JSONL 꼬리 `tail_bytes`만 읽는다 — claude/codex 공용.
+/// 잘린 첫 라인은 버리고, 손상된 UTF-8은 치환한다. 할당은 실제 읽을
+/// 바이트 수(min(파일 크기, tail_bytes))에 비례한다.
+pub(crate) fn read_tail(path: &Path, tail_bytes: u64) -> std::io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let start = len.saturating_sub(tail_bytes);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::with_capacity((len - start) as usize);
+    file.take(tail_bytes).read_to_end(&mut bytes)?;
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if start > 0 {
+        if let Some(pos) = text.find('\n') {
+            text = text[pos + 1..].to_string();
+        }
+    }
+    Ok(text)
 }
 
 pub const ROW_LIMIT: i64 = DB_ROW_LIMIT;

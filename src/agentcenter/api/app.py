@@ -297,6 +297,11 @@ def create_app(
     # (user_middleware는 add 순서의 역순으로 중첩 — 이 위치가 두 @app.middleware
     # 'http' 데코레이터 사이에 해당한다.)
     app.add_middleware(_RequestBodyLimitMiddleware)
+    # 정적 번들(JS/CSS)이 1MB를 넘어 느린 회선에서 체감 지연이 크다 —
+    # 1KB 이상 응답을 gzip으로 압축한다(Starlette 내장, 추가 의존성 없음).
+    from starlette.middleware.gzip import GZipMiddleware
+
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
 
     @app.middleware("http")
     async def access_log_middleware(request: Request, call_next: Any) -> Any:
@@ -422,6 +427,10 @@ def create_app(
     from .routers import usage_hud as _r_usage_hud
 
     _r_usage_hud.register(app, ctx)
+    # spec 012 — 에이전트 런타임: agents/tools/sessions/runs/corpus API.
+    from .routers import runtime as _r_runtime
+
+    _r_runtime.register(app, ctx)
 
     # 관제센터 프론트엔드(web/dist, Vite React SPA) — 빌드 산출물이 있을
     # 때만 마운트한다. jobMate의 v2/dist 마운트와 같은 패턴.
@@ -432,15 +441,25 @@ def create_app(
     from starlette.types import Scope
 
     class _WebStaticFiles(StaticFiles):
-        # SPA 진입점(index.html)은 항상 재검증 — 해시된 assets는 내용이
-        # 바뀌면 파일명이 바뀌므로 기본 캐시 동작을 유지한다.
-        # 304 재검증 응답에는 content-type이 없으므로 요청 경로로 판별한다
-        # (디렉터리 인덱스는 path="."로 들어온다).
+        # SPA 진입점(index.html)은 항상 재검증, 해시된 assets는 파일명이
+        # 내용 해시라 영구 캐시가 안전하다(immutable) — 재방문 시 재검증
+        # 왕복을 없앤다. 304 재검증 응답에는 content-type이 없으므로 요청
+        # 경로로 판별한다(디렉터리 인덱스는 path="."로 들어온다).
+        _IMMUTABLE_PREFIX = "assets/"
+
         async def get_response(self, path: str, scope: Scope) -> Response:
             response = await super().get_response(path, scope)
             if path == "." or path.endswith(".html"):
                 response.headers["Cache-Control"] = "no-cache"
+            elif path.startswith(self._IMMUTABLE_PREFIX):
+                response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
             return response
+
+    # woff2는 표준 mimetypes에 없어 octet-stream으로 나간다 — 브라우저는
+    # 로드하지만 폰트 최적화/캐시 판정이 보수적으로 떨어진다.
+    import mimetypes
+
+    mimetypes.add_type("font/woff2", ".woff2")
 
     _web_dist = Path(__file__).resolve().parents[3] / "web" / "dist"
     if _web_dist.is_dir():

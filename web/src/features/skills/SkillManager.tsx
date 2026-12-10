@@ -254,6 +254,8 @@ export default function SkillManager() {
                                   <span className="skill-cell-name">{it.name}</span>
                                   {it.description && <span className="skill-cell-sub">{it.description}</span>}
                                   <span className="pill">{topicLabel(skillTopic(it))}</span>
+                                  {it.parse_error && <span className="pill danger" title={it.parse_error}>{t("skills.col.parseError")}</span>}
+                                  {it.has_skill_md === false && <span className="pill stale">{t("skills.col.noSkillMd")}</span>}
                                 </td>
                                 <td data-label={t("skills.col.source")}>
                                   <span className="pill">{it.source_id}</span>
@@ -331,6 +333,17 @@ export default function SkillManager() {
           )}
         </div>
       </section>
+
+      <details className="panel">
+        <summary>{t("skills.limits.title")}</summary>
+        <ul>
+          <li>{t("skills.limits.async")}</li>
+          <li>{t("skills.limits.scan")}</li>
+          <li>{t("skills.limits.korean")}</li>
+          <li>{t("skills.limits.recovery")}</li>
+          <li>{t("skills.limits.disabled")}</li>
+        </ul>
+      </details>
 
       {dialog === "install" && (
         <InstallDialog sources={sources} onClose={() => setDialog(null)} onOp={runOp} onDone={bump} />

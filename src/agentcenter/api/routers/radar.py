@@ -378,6 +378,10 @@ def register(app: FastAPI, ctx: Any) -> None:
                 "related_topics": related,
                 "collected_date": row.get("collected_date"),
                 "snapshot_platform": row.get("platform"),
+                "content_hash": row.get("content_hash"),
+                "duplicates": store.radar_same_content(
+                    row.get("content_hash") or "", full_name
+                ),
             }
         )
         return JSONResponse(content={"item": payload})

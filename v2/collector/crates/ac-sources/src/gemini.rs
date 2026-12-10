@@ -84,9 +84,10 @@ fn base_status(m: f64, now: f64) -> RunStatus {
 // protobuf best-effort 디코드 (Python _pb_varint/_pb_fields/_pb_time 포팅)
 // ---------------------------------------------------------------------------
 
-enum PbVal {
+enum PbVal<'a> {
     Varint(u64),
-    Bytes(Vec<u8>),
+    /// 원본 버퍼의 슬라이스 — 복사 없이 빌린다.
+    Bytes(&'a [u8]),
 }
 
 fn pb_varint(data: &[u8], mut i: usize) -> Option<(u64, usize)> {
@@ -107,8 +108,9 @@ fn pb_varint(data: &[u8], mut i: usize) -> Option<(u64, usize)> {
 }
 
 /// 스키마 없이 protobuf wire의 최상위 필드만 디코드. 첫 등장만 유지(setdefault).
-fn pb_fields(data: &[u8]) -> HashMap<u32, PbVal> {
-    let mut out = HashMap::new();
+fn pb_fields<'a>(data: &'a [u8]) -> HashMap<u32, PbVal<'a>> {
+    // protobuf 메시지의 필드 수는 보통 한 자릿수 — 소규모 사전으로 시작한다.
+    let mut out = HashMap::with_capacity(8);
     let mut i = 0usize;
     while i < data.len() {
         let Some((key, ni)) = pb_varint(data, i) else {
@@ -139,8 +141,7 @@ fn pb_fields(data: &[u8]) -> HashMap<u32, PbVal> {
                 if end > data.len() {
                     break;
                 }
-                out.entry(field_no)
-                    .or_insert(PbVal::Bytes(data[i..end].to_vec()));
+                out.entry(field_no).or_insert(PbVal::Bytes(&data[i..end]));
                 i = end;
             }
             1 => i += 8,
@@ -152,7 +153,7 @@ fn pb_fields(data: &[u8]) -> HashMap<u32, PbVal> {
 }
 
 /// google.protobuf.Timestamp 유사 필드 {1: seconds, 2: nanos} → epoch 초.
-fn pb_time(value: Option<&PbVal>) -> Option<f64> {
+fn pb_time(value: Option<&PbVal<'_>>) -> Option<f64> {
     let PbVal::Bytes(data) = value? else {
         return None;
     };
@@ -168,14 +169,14 @@ fn pb_time(value: Option<&PbVal>) -> Option<f64> {
     Some(seconds + nanos / 1e9)
 }
 
-fn pb_bytes(fields: &HashMap<u32, PbVal>, no: u32) -> Option<&[u8]> {
+fn pb_bytes<'a>(fields: &HashMap<u32, PbVal<'a>>, no: u32) -> Option<&'a [u8]> {
     match fields.get(&no) {
-        Some(PbVal::Bytes(b)) => Some(b),
+        Some(PbVal::Bytes(b)) => Some(*b),
         _ => None,
     }
 }
 
-fn pb_text(fields: &HashMap<u32, PbVal>, no: u32) -> String {
+fn pb_text(fields: &HashMap<u32, PbVal<'_>>, no: u32) -> String {
     pb_bytes(fields, no)
         .map(|b| String::from_utf8_lossy(b).into_owned())
         .unwrap_or_default()
@@ -194,7 +195,11 @@ fn blob_snippet(blob: &SqlValue, limit: usize) -> String {
         return String::new();
     }
     let text = String::from_utf8_lossy(bytes);
-    let re = regex::Regex::new(r#"[\w가-힣][\w가-힣 .,:;_\-/()\[\]{}<>#%'"+=!?]{7,}"#).unwrap();
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r#"[\w가-힣][\w가-힣 .,:;_\-/()\[\]{}<>#%'"+=!?]{7,}"#)
+            .expect("valid regex")
+    });
     let best = re
         .find_iter(&text)
         .max_by_key(|m| m.len())
@@ -664,12 +669,13 @@ mod tests {
     #[test]
     fn pb_time_reads_timestamp_message() {
         // Timestamp{field1: seconds} 를 Bytes 값으로 감싼 경우
-        let val = PbVal::Bytes(pv(1, 1_700_000_000));
+        let ts_bytes = pv(1, 1_700_000_000);
+        let val = PbVal::Bytes(&ts_bytes);
         let t = pb_time(Some(&val)).unwrap();
         assert!((t - 1_700_000_000.0).abs() < 1e-6);
         // varint나 빈 메시지는 None
         assert!(pb_time(Some(&PbVal::Varint(5))).is_none());
-        assert!(pb_time(Some(&PbVal::Bytes(vec![]))).is_none());
+        assert!(pb_time(Some(&PbVal::Bytes(&[]))).is_none());
         assert!(pb_time(None).is_none());
     }
 }

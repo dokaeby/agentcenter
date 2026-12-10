@@ -81,37 +81,46 @@ def _active_connector_for_machine(
 ) -> dict[str, Any] | None:
     """머신의 활성 커넥터 1건 — revoked_at IS NULL 중 최신.
 
-    connectors 목록 전용 store 메서드가 아직 없으므로(foundation 범위)
-    machine_id+org 인덱스로 직접 조회한다. 연결 철회는 revoked_at으로
-    판정 — credential 조회 경로와 동일 기준."""
-    rows = store._conn.execute(
-        "SELECT * FROM connectors WHERE organization_id=? AND machine_id=?"
-        " AND revoked_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 1",
-        (organization_id, machine_id),
-    ).fetchall()
-    if not rows:
-        return None
-    row = rows[0]
-    return dict(row) if not isinstance(row, dict) else row
+    store.list_connectors_for_machine은 created_at DESC 정렬로 반환하므로
+    첫 비철회 행이 최신 활성 커넥터다. 연결 철회는 revoked_at으로 판정 —
+    credential 조회 경로와 동일 기준."""
+    for row in store.list_connectors_for_machine(organization_id, machine_id):
+        if not row.get("revoked_at"):
+            return row
+    return None
 
 
 def _target_scope_rows(
-    store: Store, organization_id: str, target: dict[str, Any]
+    store: Store,
+    organization_id: str,
+    target: dict[str, Any],
+    cache: dict[tuple[str, str], Any] | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None]:
     """대상 scope 재검증 — (machine, client_installation, project) 조회.
 
     반환값의 None은 '행 없음'이 아니라 호출부가 org·귀속·활성을 판정한다.
     machine/client/project가 계획 시점과 다른 조직·귀속으로 바뀌었으면
-    scope_changed로 차단한다(승인 후 재할당 edge case)."""
-    machine = store.get_machine(str(target.get("machine_id") or ""))
-    client = None
-    client_id = str(target.get("client_id") or "")
-    if client_id:
-        client = store.get_client_installation(client_id)
-    project = None
-    project_id = str(target.get("project_id") or "")
-    if project_id:
-        project = store.get_project(project_id)
+    scope_changed로 차단한다(승인 후 재할당 edge case).
+
+    cache를 넘기면 (kind, id) 키로 조회 결과를 apply_operation 전체에서
+    공유한다 — 대상이 같은 machine/client/project를 공유할 때 target당
+    반복되던 N+1 조회를 제거한다."""
+
+    def _cached(kind: str, key: str, fn: Any) -> Any:
+        if cache is None or not key:
+            return fn(key) if key else None
+        ck = (kind, key)
+        if ck not in cache:
+            cache[ck] = fn(key)
+        return cache[ck]
+
+    machine = _cached(
+        "machine", str(target.get("machine_id") or ""), store.get_machine
+    )
+    client = _cached(
+        "client", str(target.get("client_id") or ""), store.get_client_installation
+    )
+    project = _cached("project", str(target.get("project_id") or ""), store.get_project)
     return machine, client, project
 
 
@@ -120,8 +129,9 @@ def _recheck_scope_full(
     settings: Settings,
     organization_id: str,
     target: dict[str, Any],
+    cache: dict[tuple[str, str], Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any] | None, dict[str, Any]]:
-    machine, client, project = _target_scope_rows(store, organization_id, target)
+    machine, client, project = _target_scope_rows(store, organization_id, target, cache)
     machine_id = str(target.get("machine_id") or "")
     if machine is None or str(machine.get("organization_id") or "") != organization_id:
         raise DispatchError("scope_changed", "target machine no longer in scope")
@@ -139,7 +149,13 @@ def _recheck_scope_full(
             or str(project.get("status") or "") != "active"
         ):
             raise DispatchError("scope_changed", "target project no longer active")
-    connector = _active_connector_for_machine(store, organization_id, machine_id)
+    if cache is not None:
+        ck = ("connector", machine_id)
+        if ck not in cache:
+            cache[ck] = _active_connector_for_machine(store, organization_id, machine_id)
+        connector = cache[ck]
+    else:
+        connector = _active_connector_for_machine(store, organization_id, machine_id)
     if connector is None:
         raise DispatchError(
             "connector_revoked",
@@ -409,9 +425,10 @@ def apply_operation(
     # drift·scope·capability·connector 재검증 — 모두 쓰기 전 read-only.
     _recheck_snapshot_and_plan(store, op, targets)
     scope_rows: dict[str, tuple[Any, Any, Any, Any]] = {}
+    scope_cache: dict[tuple[str, str], Any] = {}
     for t in targets:
         scope_rows[str(t.get("id") or "")] = _recheck_scope_full(
-            store, settings, organization_id, t
+            store, settings, organization_id, t, scope_cache
         )
     _recheck_capability(store, organization_id, op, targets, scope_rows)
 

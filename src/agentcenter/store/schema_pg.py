@@ -673,6 +673,9 @@ CREATE TABLE IF NOT EXISTS runs (
   last_source_epoch TEXT NOT NULL DEFAULT '',
   last_source_sequence BIGINT,
   last_observed_at TEXT NOT NULL DEFAULT '',
+  -- origin — run 생성 경로: ''(기존/미상), 'collector', 'manual',
+  -- 'runtime'(spec 012). 기존 행은 ''로 남겨 unknown을 정직하게 유지한다.
+  origin TEXT NOT NULL DEFAULT '',
   version INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
@@ -976,6 +979,167 @@ CREATE TABLE IF NOT EXISTS usage_service_health (
   fetched_at TEXT,
   error TEXT NOT NULL DEFAULT ''
 );
+
+-- ---- Agent Runtime (spec 012, schema_sqlite.py와 동일 정의) ----
+-- agent_definitions — 런타임 에이전트 정의. version은 정의 변경 시 +1로
+-- run이 참조하는 스냅샷 버전이다. tools는 tool id JSON 배열 allowlist,
+-- graph는 StateGraph JSON(선택 — 없으면 선형 tool-loop).
+CREATE TABLE IF NOT EXISTS agent_definitions (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  system_prompt TEXT NOT NULL,
+  model TEXT NOT NULL,
+  tools TEXT NOT NULL DEFAULT '[]',
+  step_budget INTEGER NOT NULL DEFAULT 10,
+  memory_policy TEXT NOT NULL DEFAULT 'session',
+  graph TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_definitions_org_name
+  ON agent_definitions(organization_id, name);
+
+-- runtime_tools — LLM에 노출되는 도구 정의. executor:
+-- 'builtin:<fn>'/'http'/'mcp:<capability_id>'. permission_scope는
+-- deny-by-default 실행 권한, side_effect='write'는 approval 강제.
+-- UNIQUE(org,name)으로 org 내 도구 이름 중복을 차단한다.
+CREATE TABLE IF NOT EXISTS runtime_tools (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL,
+  input_schema TEXT NOT NULL,
+  executor TEXT NOT NULL,
+  executor_config TEXT NOT NULL DEFAULT '{}',
+  permission_scope TEXT NOT NULL,
+  requires_approval INTEGER NOT NULL DEFAULT 0,
+  side_effect TEXT NOT NULL DEFAULT 'read',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(organization_id, name)
+);
+
+-- runtime_sessions — 런타임 대화 세션(메모리). agent_sessions(외부 세션
+-- 관측)와 별개 — runs 행은 create_runtime_run이 agent_sessions 미러 행을
+-- 함께 만들어 관제 목록 JOIN에 노출한다.
+CREATE TABLE IF NOT EXISTS runtime_sessions (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_runtime_sessions_org_agent
+  ON runtime_sessions(organization_id, agent_id);
+
+-- runtime_messages — 세션 내 메시지. seq는 세션 단위 단조 증가,
+-- compacted=1이면 요약으로 대체된 턴이다. tool_calls는 assistant의 호출
+-- 목록 JSON, tool_call_id는 tool role 메시지의 대응 id.
+CREATE TABLE IF NOT EXISTS runtime_messages (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  run_id TEXT NOT NULL DEFAULT '',
+  seq INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL DEFAULT '',
+  tool_calls TEXT NOT NULL DEFAULT '[]',
+  tool_call_id TEXT NOT NULL DEFAULT '',
+  compacted INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_runtime_messages_session_seq
+  ON runtime_messages(session_id, seq);
+
+-- corpus_documents — RAG 코퍼스 문서. content_hash(sha256)는 드리프트
+-- 탐지용 — source_ref가 같고 hash가 다르면 재수집 대상이다.
+-- source_ref='' 문서는 UNIQUE 대상이 아니다(partial index).
+CREATE TABLE IF NOT EXISTS corpus_documents (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  source_ref TEXT NOT NULL DEFAULT '',
+  content_hash TEXT NOT NULL,
+  chunk_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_corpus_documents_source
+  ON corpus_documents(organization_id, source_ref)
+  WHERE source_ref <> '';
+
+-- corpus_chunks — 문서의 청크. embedding은 '{"model","vector"}' JSON
+-- (미임베딩은 ''). org 중복 색인을 위해 organization_id를 비정규화한다.
+CREATE TABLE IF NOT EXISTS corpus_chunks (
+  id TEXT PRIMARY KEY,
+  document_id TEXT NOT NULL,
+  organization_id TEXT NOT NULL,
+  chunk_index INTEGER NOT NULL,
+  content TEXT NOT NULL,
+  embedding TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_corpus_chunks_doc
+  ON corpus_chunks(document_id, chunk_index);
+CREATE INDEX IF NOT EXISTS idx_corpus_chunks_org
+  ON corpus_chunks(organization_id);
+
+-- runtime_checkpoints — LangGraph 체크포인트 영속(migration 11)
+-- sqlite 스키마와 문자 단위 동일, BLOB만 BYTEA로 치환.
+CREATE TABLE IF NOT EXISTS runtime_checkpoints (
+  thread_id TEXT NOT NULL,
+  checkpoint_ns TEXT NOT NULL DEFAULT '',
+  checkpoint_id TEXT NOT NULL,
+  parent_checkpoint_id TEXT NOT NULL DEFAULT '',
+  organization_id TEXT NOT NULL DEFAULT '',
+  run_id TEXT NOT NULL DEFAULT '',
+  step INTEGER NOT NULL DEFAULT 0,
+  metadata TEXT NOT NULL DEFAULT '{}',
+  checkpoint_type TEXT NOT NULL DEFAULT '',
+  checkpoint_data BYTEA NOT NULL,
+  channel_versions TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id)
+);
+CREATE INDEX IF NOT EXISTS idx_runtime_checkpoints_run_step
+  ON runtime_checkpoints(run_id, step);
+
+CREATE TABLE IF NOT EXISTS runtime_checkpoint_writes (
+  thread_id TEXT NOT NULL,
+  checkpoint_ns TEXT NOT NULL DEFAULT '',
+  checkpoint_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  idx INTEGER NOT NULL,
+  channel TEXT NOT NULL,
+  value_type TEXT NOT NULL DEFAULT '',
+  value_data BYTEA NOT NULL,
+  task_path TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id, task_id, idx)
+);
+
+-- runtime_feedback — 메시지 단위 thumbs(사용자 피드백, migration 12)
+CREATE TABLE IF NOT EXISTS runtime_feedback (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  run_id TEXT NOT NULL DEFAULT '',
+  session_id TEXT NOT NULL DEFAULT '',
+  message_id TEXT NOT NULL DEFAULT '',
+  rating INTEGER NOT NULL DEFAULT 0,
+  reason TEXT NOT NULL DEFAULT '',
+  comment TEXT NOT NULL DEFAULT '',
+  latency_ms INTEGER NOT NULL DEFAULT 0,
+  actor TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(organization_id, run_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_runtime_feedback_org_created
+  ON runtime_feedback(organization_id, created_at);
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,
