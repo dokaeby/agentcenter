@@ -55,6 +55,7 @@ WSL Ubuntu Claude Code CLI에는 도구 없는 `OK` 새 턴을 만들었다. 현
 - `test_observability.py` + `test_claude_code_collector.py`: **51 passed, 1 skipped**. Ruff 통과. 새 서버 검사가 포함되어 있다.
 - 웹 `src/features/usage`, `src/components`의 4개 파일: **49 passed**. 전체 웹 검사는 이번에 다시 돌리지 않았다.
 - `tsc --noEmit`에서는 `three` 모듈을 찾지 못하는 오류만 보였다(`cylmatrix.tsx`, `graph3d.tsx`). 이 작업의 파일에서는 오류가 없다. 해당 의존성 미설치 문제인지는 확인하지 않았다.
+- 2026-12-10 현재 기준: 원통 행렬(`cylmatrix.tsx`)은 스킬 매니저 UI와 코드에서 제거됐다. 위 `tsc` 기록은 2026-12-07 당시 이력으로만 읽는다.
 - Windows에서는 시스템 임시 폴더 권한 때문에 `TEMP`·`TMP`를 `data/test-runs`로 지정하고 `--basetemp`를 새 경로로 줘야 한다.
 
 **당시 확인하지 못했던 것(이후 해결):** 데모 API(8000)·WSL 게이트웨이(8001) 재시작과 웹 재빌드 → 아래 "배포·실측 확인"에서 수행하고 `#usage` 값까지 대조했다. Codex 등 다른 수집기의 `input_tokens`가 캐시를 포함하는지는 아래 "배포·실측 확인"의 계약 확인으로 코드 수준에서 확인했다(각 수집기의 실제 전송값 필드별 대조는 Codex 실측 기록이 이미 있다). 일별 제공자 차트에서 캐시만 담은 행은 합계에 기여하지 않는다. 비용 표시는 이번 수정 대상이 아니다.

@@ -23,6 +23,12 @@ describe("review regressions", () => {
     expect(inventory?.[1]).toBe(10_000);
   });
 
+  it("offers only list, topic chart, and 3D graph views", () => {
+    const html = renderToStaticMarkup(<SkillManager />);
+    expect(html.match(/role="tab"/g)).toHaveLength(3);
+    expect(html).not.toContain("원통 그래프");
+  });
+
   it("renders topic choices beyond the first twelve", () => {
     const html = renderToStaticMarkup(<SkillRadar />);
     expect(html).toContain("# topic-13");

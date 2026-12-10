@@ -21,9 +21,6 @@ import { SkillsBarChart } from "./barchart";
 const SkillsGraph3D = lazy(() =>
   import("./graph3d").then((m) => ({ default: m.SkillsGraph3D })),
 );
-const SkillsCylMatrix = lazy(() =>
-  import("./cylmatrix").then((m) => ({ default: m.SkillsCylMatrix })),
-);
 import {
   applyFilters,
   fmtMtimeShort,
@@ -49,7 +46,7 @@ import { parseDeleteConfirmation, resolveDeleteTarget, type LocalSkillTarget } f
 
 const ENABLED_FILTERS = ["all", "true", "false"] as const;
 type EnabledFilter = (typeof ENABLED_FILTERS)[number];
-type Tab = "list" | "chart" | "graph" | "cyl";
+type Tab = "list" | "chart" | "graph";
 type DialogKind = "install" | "upload" | null;
 
 /** 해시 진입 판정 — 서버/테스트(Node) 렌더에는 location이 없다. */
@@ -212,7 +209,6 @@ export default function SkillManager() {
     { key: "list", label: t("skills.tab.list") },
     { key: "chart", label: t("skills.tab.chart") },
     { key: "graph", label: t("skills.tab.graph") },
-    { key: "cyl", label: t("skills.tab.cyl") },
   ];
 
   return (
@@ -422,11 +418,7 @@ export default function SkillManager() {
               : error ? <p className="empty" role="status">{t("skills.listFail")}</p>
               : (
                 <div className="skills-chart-col">
-                  {tab === "chart" ? <SkillsBarChart items={items} /> : tab === "cyl" ? (
-                    <Suspense fallback={<p className="empty">{t("common.loading")}</p>}>
-                      <SkillsCylMatrix items={items} />
-                    </Suspense>
-                  ) : (
+                  {tab === "chart" ? <SkillsBarChart items={items} /> : (
                     <Suspense fallback={<p className="empty">{t("common.loading")}</p>}>
                       <SkillsGraph3D
                         items={items}
