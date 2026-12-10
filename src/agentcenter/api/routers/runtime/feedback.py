@@ -33,7 +33,14 @@ def register(app: FastAPI, ctx: Any) -> None:
             return denied
         assert scope is not None
         run = store.get_run(run_id)
-        if run is None or str(run.get("organization_id") or "") != scope.org_id:
+        # D11: viewer/approver는 본인이 만든 run에만 피드백을 남긴다(존재 여부도 숨김).
+        if (
+            run is None
+            or str(run.get("organization_id") or "") != scope.org_id
+            or (
+                scope.role != "operator" and str(run.get("created_by") or "") != principal_id(scope)
+            )
+        ):
             return ctx.err(404, "not_found", "run not found", request)
         body = await request.body()
         try:

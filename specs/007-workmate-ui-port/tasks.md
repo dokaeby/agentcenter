@@ -1,10 +1,12 @@
 # Tasks: workmateboard UI 이식
 
-## Stage A — P1 (Runs + 승인)
+2026-12-10 현재 A3의 승인 센터 전용 화면은 제거됐다. A3 체크는 당시 구현 완료 이력이며 현재 요구사항이 아니다.
+
+## Stage A — P1 (Runs; 승인 센터 기록은 폐기)
 
 - [x] A1. `api/types`에 Run/RunDetail/Event/AuditLog/Machine/Project 타입 정리 (`web/src/api/types.ts` 또는 기존 metrics 타입 확장)
 - [x] A2. `RunsPage.tsx`: run 목록(상태 뱃지·필터·cursor 페이지네이션) + run 선택 상세(세션/모델/이벤트 타임라인/usage) — `#runs`
-- [x] A3. `ApprovalsPage.tsx`: `waiting_approval` run 목록 + `POST /approvals/{id}/decisions` 승인/거절(사유 입력) — `#approvals`
+- [x] A3. `ApprovalsPage.tsx`: `waiting_approval` run 목록 + `POST /approvals/{id}/decisions` 승인/거절(사유 입력) — `#approvals` (당시 구현; 2026-12-10 제거)
 - [x] A4. App.tsx 라우트·사이드바 배선 + `tsc`/vite 빌드 검증
 - [x] A5. Stage A 커밋 전 적대적 리뷰(codex) → 커밋·푸시·배포
 

@@ -18,6 +18,23 @@ _EMBED_TIMEOUT = 30.0
 _MAX_BATCH = 256  # 제공자별 입력 수 상한 대비 보수적 값
 
 
+def embedding_settings(settings: object) -> tuple[str, str, str] | None:
+    """(base_url, api_key, model) — 임베딩 전용 설정(D24). 채팅 LLM_* 설정은 쓰지 않는다.
+
+    모델이 없으면 기능 꺼짐(None). 모델은 있는데 주소가 없으면 설정 오류이므로
+    조용히 채팅 설정으로 대체하지 않고 경고만 남기고 None."""
+    model = str(getattr(settings, "llm_embedding_model", "") or "")
+    if not model:
+        return None
+    base_url = str(getattr(settings, "embedding_base_url", "") or "")
+    if not base_url:
+        logger.warning(
+            "embedding model set but AGENTCENTER_EMBEDDING_BASE_URL is empty — embedding disabled"
+        )
+        return None
+    return base_url, str(getattr(settings, "embedding_api_key", "") or ""), model
+
+
 def embed_texts(
     *,
     base_url: str,

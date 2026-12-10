@@ -46,10 +46,50 @@
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
   margin-top: auto; padding-top: 10px; border-top: 1px solid var(--outline-variant);
 }
-.skills-card-meta { font-size: 11px; color: var(--on-surface-variant); font-variant-numeric: tabular-nums; }
-.skills-card-actions { display: inline-flex; align-items: center; gap: 10px; }
-.skills-card-foot button:not(.skill-switch) { min-height: 44px; padding-inline: 12px; }
-.skills-card-foot .panel-link { min-height: 44px; display: inline-flex; align-items: center; }
+/* 레이더 카드와 동일한 푸터: [상세보기][토글][삭제] 좌측 정렬 */
+.skills-card-foot { justify-content: space-between; padding-top: 12px; }
+.skills-local-grid .skills-card-foot > .skills-card-actions { width: 100%; }
+.skills-local-grid .skills-card-foot > .skills-card-actions > button:first-child { margin-right: auto; }
+.skills-local-grid { grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr)); gap: 14px; }
+.skills-local-grid > .skills-card { padding: 18px 18px 14px; gap: 10px; }
+.skills-page-heading { display: flex; align-items: center; gap: 12px; }
+.skill-trash-modal { width: min(880px, calc(100vw - 32px)); max-height: 85dvh; }
+.skill-trash-content { display: grid; gap: 20px; padding-top: 8px; }
+.skill-trash-content > p { margin: 0; font-size: 13px; line-height: 1.65; }
+.skill-trash-content > .notice { padding: 12px 16px; border-radius: 8px; }
+.skill-trash-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.skill-trash-list { display: grid; gap: 16px; }
+.skill-trash-list:empty { display: none; }
+.skill-trash-empty { padding: 28px 20px; text-align: center; background: var(--surface-container); border: 1px dashed var(--outline-variant); border-radius: 10px; color: var(--on-surface-variant); }
+.skill-trash-content .skill-trash-pagination { margin: 0; padding: 16px 0 0; border-top: 1px solid var(--outline-variant); gap: 12px; }
+.skill-trash-info p { margin: 8px 0; line-height: 1.6; }
+.skill-trash-metadata { margin-top: 12px; }
+.skill-trash-metadata code { display: block; margin-top: 8px; }
+.skill-trash-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; padding: 16px; border: 1px solid var(--outline-variant); border-radius: 10px; background: var(--surface-container); overflow-wrap: anywhere; }
+.skill-trash-info { flex: 1 1 260px; min-width: 0; }
+.skill-trash-info h3 { margin: 0 0 8px; font-size: 15px; }
+.skill-trash-card > .skills-card-actions { flex: 0 1 240px; justify-content: flex-end; }
+.skill-trash-card > .skills-card-actions p { flex-basis: 100%; }
+.skills-card-actions { display: inline-flex; align-items: center; gap: 8px; }
+.skills-card-foot button:not(.skill-switch) { min-height: 44px; padding-inline: 12px; border-radius: 6px; }
+.skills-card-foot .panel-link {
+  min-height: 44px; display: inline-flex; align-items: center;
+  border: 1px solid var(--outline-variant); background: var(--surface-high); color: var(--on-surface);
+  font-size: 13px; font-weight: 600; text-decoration: none;
+}
+.skills-card-foot .panel-link:hover { border-color: var(--primary); }
+
+/* 삭제 확인 팝업 — 화면 정중앙 */
+dialog.skill-confirm-modal {
+  width: min(420px, calc(100% - 32px)); padding: 22px 24px 18px;
+  border: 1px solid var(--outline-variant); border-radius: 12px;
+  background: var(--surface-low); color: var(--on-surface);
+}
+dialog.skill-confirm-modal::backdrop { background: rgba(0, 0, 0, .72); }
+dialog.skill-confirm-modal h2 { margin: 0 0 10px; font-size: 16px; line-height: 1.4; overflow-wrap: anywhere; }
+dialog.skill-confirm-modal p { margin: 0 0 8px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.skill-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.skill-confirm-actions button { min-height: 44px; padding-inline: 16px; border-radius: 6px; }
 
 /* Skill 상세 모달 — Stitch 중앙 팝업(헤더 고정 + 본문 스크롤) */
 dialog.skill-modal[open] { display: flex; flex-direction: column; }
@@ -82,7 +122,7 @@ dialog.skill-modal .panel-body { flex: 1; min-height: 0; overflow-y: auto; paddi
 }
 dialog.skill-modal .skill-detail-foot { position: sticky; bottom: 0; padding: 12px 20px 16px; }
 
-.skills-chart-col { min-width: 0; display: flex; flex-direction: column; }
+.skills-graph-col { min-width: 0; display: flex; flex-direction: column; }
 .skill-switch {
   position: relative; width: 44px; height: 44px; flex: none; padding: 10px 0;
   border: 0; background: transparent; cursor: pointer;
@@ -147,37 +187,6 @@ dialog.skill-modal .skill-detail-foot { position: sticky; bottom: 0; padding: 12
 }
 .graph3d-tip-name { font-weight: 600; }
 .graph3d-tip-sub { color: var(--muted); font-size: 11px; }
-.cyl-row-label { font-weight: 600; }
-.cyl-cell-label { font-size: 10px; padding: 0 5px; opacity: .85; }
-
-/* 원통 행렬 — 밝은 리포트 차트 스타일 */
-.cylmatrix .graph3d-mount {
-  background: linear-gradient(180deg, #f8fafc 0%, #eef2f6 100%);
-}
-.cylmatrix .graph3d-label {
-  color: #1f2937; background: rgba(255, 255, 255, 0.88);
-  border-color: #cbd5e1; box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
-}
-.cylmatrix .graph3d-label-count { color: #64748b; }
-.cylmatrix .cyl-cell-label {
-  font-weight: 800; font-size: 13px; padding: 0;
-  background: transparent; border-color: transparent; box-shadow: none;
-  color: #111827; text-shadow: 0 1px 2px rgba(255,255,255,.9);
-}
-.cylmatrix .cyl-row-label { font-weight: 700; }
-.cylmatrix .cyl-col-label { font-weight: 600; }
-.cylmatrix .graph3d-legend {
-  background: rgba(255, 255, 255, 0.88); color: #334155;
-}
-.cylmatrix .graph3d-hint { color: #64748b; }
-.cyl-tip {
-  position: absolute; z-index: 5; max-width: 220px; padding: 5px 9px;
-  border: 1px solid #cbd5e1; border-radius: 7px; background: #ffffff; font-size: 12px;
-  color: #1f2937; box-shadow: 0 4px 14px rgba(15, 23, 42, 0.15); pointer-events: none;
-}
-.cyl-tip-name { font-weight: 600; }
-.cyl-tip-sub { color: #64748b; font-size: 11px; }
-
 /* 상세 패널 / 다이얼로그 폼 */
 .skill-detail-name { font-family: ui-monospace, monospace; margin-right: 8px; }
 .skill-detail-meta { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
@@ -276,3 +285,4 @@ dialog .dialog-content .panel-body { padding: 0 18px 16px; }
 dialog.skill-publication-modal .dialog-content .panel-head .dialog-close {
   min-height: 44px; min-width: 44px;
 }
+.skills-topic-filter { margin: 0 0 16px; }

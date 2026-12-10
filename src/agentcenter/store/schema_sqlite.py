@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS users (
   oidc_subject TEXT NOT NULL DEFAULT '',
   display_name TEXT NOT NULL DEFAULT '',
   email TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL DEFAULT 'member',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   UNIQUE(oidc_issuer, oidc_subject)
@@ -66,6 +67,7 @@ CREATE INDEX IF NOT EXISTS idx_projects_org ON projects(organization_id);
 CREATE TABLE IF NOT EXISTS machines (
   id TEXT PRIMARY KEY,
   organization_id TEXT NOT NULL,
+  owner_user_id TEXT NOT NULL DEFAULT '',
   name TEXT NOT NULL,
   os TEXT NOT NULL DEFAULT '',
   os_version TEXT NOT NULL DEFAULT '',
@@ -722,6 +724,7 @@ CREATE TABLE IF NOT EXISTS runs (
   -- origin — run 생성 경로: ''(기존/미상), 'collector', 'manual',
   -- 'runtime'(spec 012). 기존 행은 ''로 남겨 unknown을 정직하게 유지한다.
   origin TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '',
   version INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
@@ -1162,6 +1165,7 @@ CREATE TABLE IF NOT EXISTS runtime_sessions (
   organization_id TEXT NOT NULL,
   agent_id TEXT NOT NULL,
   title TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );

@@ -16,7 +16,7 @@
 
 **Storage**: PostgreSQL — `change_operations`, `operation_targets`, `approvals`, `commands`, `command_write_authorizations`, `audit_logs`, `jobs`, `outbox`, `idempotency_records` (07_DB_설계서 §6·§8)
 
-**Testing**: pytest(단위·통합), fake connector/model adapter, 가짜 시계. UI는 Playwright(후속 M6 파일럿 전 별도 결정, 03 §6). 대응 테스트 ID: UT-017~024·030, IT-009~016·020~023, UI-009~011·018.
+**Testing**: pytest(단위·통합), fake connector/model adapter, 가짜 시계. UI는 Playwright(후속 M6 파일럿 전 별도 결정, 03 §6). 대응 테스트 ID: UT-017~024·030, IT-009~016·020~023, UI-010~011·018. UI-009는 2026-12-10 승인 센터 제거로 폐기됐다.
 
 **Target Platform**: Linux 서버 컨테이너(api/worker/postgres) + Windows 검증 머신의 로컬 커넥터
 
@@ -93,7 +93,7 @@ tests/
 └── contract/                  # 06_API 계약 대조
 ```
 
-**Structure Decision**: 단일 백엔드 패키지 `src/agentcenter/` + `tests/`. jobMate의 `store/db.py` 믹스인·tx 패턴과 FastAPI 앱 조립 방식을 참고하되, agentcenter 고유의 승인·fence·write_grant 도메인을 `services/`에 분리한다. 프런트엔드 화면(UI-009~011·018)은 M6 파일럿 전 별도 spec에서 다루며 본 spec 범위는 API 계약까지다.
+**Structure Decision**: 단일 백엔드 패키지 `src/agentcenter/` + `tests/`. jobMate의 `store/db.py` 믹스인·tx 패턴과 FastAPI 앱 조립 방식을 참고하되, agentcenter 고유의 승인·fence·write_grant 도메인을 `services/`에 분리한다. 프런트엔드 화면(UI-010~011·018)은 M6 파일럿 전 별도 spec에서 다루며 본 spec 범위는 API 계약까지다.
 
 ## Critical Design Points (상세 계약은 docs 참조)
 
@@ -140,7 +140,7 @@ tests/
 
 | Spec 영역 | WBS | 요구 AC | 단위 | 통합 | UI |
 |---|---|---|---|---|---|
-| 계획·승인 수명주기 | M3.1, M3.2 | AC-SM-01, AC-AUDIT-01 | UT-017~021 | IT-009, IT-010 | UI-009, UI-010 |
+| 계획·승인 수명주기 | M3.1, M3.2 | AC-SM-01, AC-AUDIT-01 | UT-017~021 | IT-009, IT-010 | UI-010 |
 | dispatch·fence·write_grant | M3.3 | AC-AUDIT-01 | UT-019, UT-020, UT-024 | IT-011, IT-012, IT-013 | UI-010 |
 | Windows Skill 어댑터 | M3.4 | AC-SM-01 | UT-004, UT-005 | IT-009, IT-020, IT-022 | UI-002, UI-003 |
 | MCP·플러그인 실험 | M3.5 | AC-SM-01 | UT-004, UT-005 | IT-020, IT-022 | UI-003 |

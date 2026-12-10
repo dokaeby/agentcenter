@@ -22,7 +22,6 @@ import {
   decisionPillClass,
   findApprovedApply,
   OPERATION_STATUSES,
-  pendingApprovals,
   RETRYABLE,
   STATUS_LABELS,
   statusPillClass,
@@ -257,7 +256,6 @@ function OperationDetailPanel({
     setArmed(null);
   }, [status]);
   const approvals = d?.approvals ?? [];
-  const pending = pendingApprovals(approvals);
   const approvedApply = findApprovedApply(approvals);
   const canApply = canApplyOperation(status, approvals, d?.version);
   const authBlocked = detail.status === 401 || detail.status === 403;
@@ -288,7 +286,7 @@ function OperationDetailPanel({
     if (status === "awaiting_approval") {
       actionDefs.push({
         key: "approval-request",
-        label: t("approvals.requestCreate"),
+        label: t("ops.act.approvalReq"),
         run: () =>
           void runAction(
             "approval-request",
@@ -542,14 +540,6 @@ function OperationDetailPanel({
                 </tbody>
               </table>
             )}
-            {pending.length > 0 ? (
-              <p className="empty" style={{ paddingTop: 4 }}>
-                {t("ops.pendingPre", { n: pending.length })}
-                <a href="#approvals">{t("ops.pendingLink")}</a>
-                {t("ops.pendingPost")}
-              </p>
-            ) : null}
-
             <h3 style={{ fontSize: 14, margin: "12px 0 4px" }}>{t("ops.recoveryTitle")}</h3>
             <p className="empty" style={{ paddingTop: 0 }}>
               {d.recovery?.supported

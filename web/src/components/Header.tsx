@@ -152,10 +152,18 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
   };
   const health = useApi<{ status: string }>("/api/v1/health", live ? 10000 : false);
   const account = useApi<{
-    user: { display_name: string; email: string };
+    user: { display_name: string; email: string; role: "admin" | "lead" | "member" };
     current_org_id: string;
     organizations: { id: string; role: string }[];
   }>("/api/v1/me", false);
+  const onLogout = async () => {
+    try {
+      // 302 → '/' 를 fetch가 따라간 뒤 최종 화면으로 이동한다.
+      await fetch("/api/v1/auth/logout", { method: "POST", credentials: "same-origin" });
+    } finally {
+      window.location.assign("/");
+    }
+  };
   // 설치 스크립트는 조직 install key를 내장하므로 로그인+operator만 발급 가능.
   // /api/v1/me는 세션 전용 — 비로그인·API 키 컨텍스트에서는 버튼을 숨긴다.
   const installRole = account.data?.organizations.find(
@@ -218,7 +226,15 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
       <details className="profile">
         <summary className="icon-btn" aria-label={t("header.account")}><Icon name="user" /></summary>
         <div className="profile-menu">
-          {account.data ? <span>{account.data.user.display_name || account.data.user.email}</span> : <a href="/api/v1/auth/oidc/login">{t("common.login")}</a>}
+          {account.data ? (
+            <span style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+              <span>{account.data.user.display_name || account.data.user.email}</span>
+              <small style={{ opacity: 0.7 }}>{t(`role.${account.data.user.role}`)}</small>
+            </span>
+          ) : <a href="/api/v1/auth/oidc/login">{t("common.login")}</a>}
+          {account.data && (
+            <button type="button" onClick={onLogout}>{t("header.logout")}</button>
+          )}
         </div>
       </details>
     </div>

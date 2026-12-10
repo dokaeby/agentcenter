@@ -90,6 +90,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 store,
                 scope.org_id,
                 agent_id=agent_id or None,
+                created_by=None if scope.role == "operator" else principal_id(scope),
                 limit=limit + 1,
                 cursor=cursor,
             )
@@ -111,7 +112,10 @@ def register(app: FastAPI, ctx: Any) -> None:
         try:
             svc = _runtime_service()
             session = svc.get_session(store, scope.org_id, session_id)
-            if session is None:
+            if session is None or (
+                scope.role != "operator"
+                and str(session.get("created_by") or "") != principal_id(scope)
+            ):
                 return ctx.err(404, "not_found", "session not found", request)
             rows = svc.list_session_messages(
                 store,

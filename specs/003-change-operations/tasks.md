@@ -2,7 +2,7 @@
 
 **Input**: Design documents from `/specs/003-change-operations/`
 
-**Prerequisites**: plan.md, spec.md. 선행 마일스톤 완료 전제: M1(인증·커넥터·멱등·outbox 기반, M1.1~M1.5), M2(불변 AssetVersion·scan_reports·inventory_snapshots·capability_records, M2.1~M2.5). 계약 정본: `docs/v1.0.0/04` §1.1·§11, `06` §1~§4, `07` §6·§8, `10` IT-009~016·020~023, `08` UT-017~024·030, `13` UI-009~011·018.
+**Prerequisites**: plan.md, spec.md. 선행 마일스톤 완료 전제: M1(인증·커넥터·멱등·outbox 기반, M1.1~M1.5), M2(불변 AssetVersion·scan_reports·inventory_snapshots·capability_records, M2.1~M2.5). 계약 정본: `docs/v1.0.0/04` §1.1·§11, `06` §1~§4, `07` §6·§8, `10` IT-009~016·020~023, `08` UT-017~024·030, `13` UI-010~011·018.
 
 **Tests**: pytest 단위·통합 포함 — docs의 UT/IT ID를 테스트 함수명·마커에 연결한다. UI 자동화(Playwright)는 M6 전 별도 결정이므로 본 tasks 범위에서 제외(UI 케이스는 계약 fixture 수준에서만 참조).
 

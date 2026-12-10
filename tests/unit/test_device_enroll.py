@@ -92,9 +92,7 @@ def _force_expired(store: Store, enrollment_id: str) -> None:
 
 
 def _audits(store: Store, action: str) -> list:
-    return store._conn.execute(
-        "SELECT * FROM audit_logs WHERE action=?", (action,)
-    ).fetchall()
+    return store._conn.execute("SELECT * FROM audit_logs WHERE action=?", (action,)).fetchall()
 
 
 # ---------- start ----------
@@ -111,9 +109,7 @@ def test_start_issues_device_and_user_codes(store: Store, tmp_path) -> None:
         assert _USER_CODE_RE.match(body["user_code"])
         # 사람이 오독하는 문자 제외
         assert not set(body["user_code"]) & set("0O1I")
-        assert body["verification_uri"].endswith(
-            f"/app/#device?code={body['user_code']}"
-        )
+        assert body["verification_uri"].endswith(f"/app/#device?code={body['user_code']}")
         assert body["interval"] == 5
         assert body["expires_at"]
 
@@ -227,6 +223,7 @@ def test_start_verify_approve_token_happy_path(store: Store, tmp_path) -> None:
     assert row["connector_id"] == issued["connector_id"]
     # 머신/커넥터는 각 1개 — 소비 tx가 한 번만 실행됐다
     assert len(store.list_machines(str(org["id"]))) == 1
+    assert store.get_machine(str(issued["machine_id"]))["owner_user_id"] == str(user["id"])
     assert _audits(store, "device_enroll_approved"), "approve audit missing"
     assert _audits(store, "device_enroll_consumed"), "consume audit missing"
 
@@ -264,10 +261,7 @@ def test_token_with_client_credential_replays_same_ids(store: Store, tmp_path) -
     with TestClient(app) as c:
         started = _start(c).json()
         c.cookies.set(SESSION_COOKIE, sess)
-        assert (
-            c.post(_VERIFY_PATH, json={"user_code": started["user_code"]}).status_code
-            == 200
-        )
+        assert c.post(_VERIFY_PATH, json={"user_code": started["user_code"]}).status_code == 200
         c.cookies.clear()
 
         r = _token(c, started["device_code"], client_cred)
@@ -297,9 +291,7 @@ def test_token_with_client_credential_replays_same_ids(store: Store, tmp_path) -
         assert _audits(store, "device_enroll_replayed"), "replay audit missing"
 
         # 다른 credential은 400 — 소비된 코드는 credential 소지 증명이 필요
-        wrong = _token(
-            c, started["device_code"], "ac_" + secrets.token_urlsafe(24)
-        )
+        wrong = _token(c, started["device_code"], "ac_" + secrets.token_urlsafe(24))
         assert wrong.status_code == 400
         assert wrong.json()["error"]["code"] == "device_invalid"
 
@@ -367,9 +359,7 @@ def test_expired_verify_410_and_token_400(store: Store, tmp_path) -> None:
 def test_approved_but_expired_token_is_invalid(store: Store, tmp_path) -> None:
     org, _user, _sess = _operator(store, org_name="OrgExp2", sub="op-exp2")
     started = svc.start_device_enrollment(store, "pc", "linux")
-    svc.approve_device_enrollment(
-        store, started["user_code"], str(org["id"]), "user:approver"
-    )
+    svc.approve_device_enrollment(store, started["user_code"], str(org["id"]), "user:approver")
     row = store.get_device_enrollment_by_user_code(started["user_code"])
     assert row is not None
     _force_expired(store, str(row["id"]))
@@ -391,9 +381,7 @@ def test_approved_but_expired_verify_lookup_reports_expired(store: Store) -> Non
     """승인 후 소비 전에 만료된 코드도 운영자 조회에서 expired로 보여야 한다."""
     org, _user, _sess = _operator(store, org_name="OrgExp3", sub="op-exp3")
     started = svc.start_device_enrollment(store, "pc", "linux")
-    svc.approve_device_enrollment(
-        store, started["user_code"], str(org["id"]), "user:approver"
-    )
+    svc.approve_device_enrollment(store, started["user_code"], str(org["id"]), "user:approver")
     row = store.get_device_enrollment_by_user_code(started["user_code"])
     assert row is not None
     _force_expired(store, str(row["id"]))
@@ -453,9 +441,7 @@ def test_wrong_org_approval_binds_approver_org(store: Store, tmp_path) -> None:
         # A는 이 등록에서 아무 것도 얻지 못한다 — 결합된 B 조직이 아니면
         # 조회/재승인 모두 404 (존재 여부 비노출).
         c.cookies.set(SESSION_COOKIE, sess_a)
-        r = c.get(
-            _VERIFY_PATH, params={"code": started["user_code"]}
-        )
+        r = c.get(_VERIFY_PATH, params={"code": started["user_code"]})
         assert r.status_code == 404
         r = c.post(_VERIFY_PATH, json={"user_code": started["user_code"]})
         assert r.status_code == 404
@@ -470,9 +456,7 @@ def test_wrong_org_approval_binds_approver_org(store: Store, tmp_path) -> None:
 
 
 def test_verify_requires_operator(store: Store, tmp_path) -> None:
-    _org, _user, sess = _operator(
-        store, org_name="OrgViewer", sub="op-viewer", role="viewer"
-    )
+    _org, _user, sess = _operator(store, org_name="OrgViewer", sub="op-viewer", role="viewer")
     app = _make_app(store, tmp_path)
     with TestClient(app) as c:
         started = _start(c).json()
@@ -498,16 +482,12 @@ def test_consume_cas_is_single_use(store: Store) -> None:
     started = svc.start_device_enrollment(store, "cas-pc", "linux")
     row = store.get_device_enrollment_by_user_code(started["user_code"])
     assert row is not None
-    approved = store.approve_device_enrollment(
-        str(row["id"]), str(org["id"]), "user:cas"
-    )
+    approved = store.approve_device_enrollment(str(row["id"]), str(org["id"]), "user:cas")
     assert approved is not None
     assert store.consume_device_enrollment(str(row["id"])) is True
     assert store.consume_device_enrollment(str(row["id"])) is False
     # 승인 CAS도 한 번만 성공한다
-    assert store.approve_device_enrollment(
-        str(row["id"]), str(org["id"]), "user:cas"
-    ) is None
+    assert store.approve_device_enrollment(str(row["id"]), str(org["id"]), "user:cas") is None
 
 
 def test_token_without_device_code_is_422(store: Store, tmp_path) -> None:
@@ -558,10 +538,7 @@ def test_existing_db_reopen_adds_connector_id(tmp_path) -> None:
 
     store2 = Store(path)
     try:
-        cols = {
-            str(r[1])
-            for r in store2._conn.execute("PRAGMA table_info(device_enrollments)")
-        }
+        cols = {str(r[1]) for r in store2._conn.execute("PRAGMA table_info(device_enrollments)")}
         assert "connector_id" in cols
         row = store2.get_device_enrollment_by_user_code(started["user_code"])
         assert row is not None

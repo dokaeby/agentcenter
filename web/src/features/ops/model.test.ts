@@ -9,7 +9,6 @@ import {
   decisionPillClass,
   findApprovedApply,
   OPERATION_STATUSES,
-  pendingApprovals,
   RETRYABLE,
   STATUS_LABELS,
   statusPillClass,
@@ -115,22 +114,6 @@ describe("decisionPillClass", () => {
   });
 });
 
-describe("pendingApprovals", () => {
-  it("returns only decision === 'pending'", () => {
-    const approvals = [
-      makeApproval({ id: "p1", decision: "pending" }),
-      makeApproval({ id: "a1", decision: "approved" }),
-      makeApproval({ id: "r1", decision: "rejected" }),
-      makeApproval({ id: "p2", decision: "pending" }),
-    ];
-    expect(pendingApprovals(approvals).map((a) => a.id)).toEqual(["p1", "p2"]);
-  });
-
-  it("empty list -> empty", () => {
-    expect(pendingApprovals([])).toEqual([]);
-  });
-});
-
 describe("findApprovedApply", () => {
   it("finds approval with purpose=apply and decision=approved", () => {
     const approvals = [
@@ -206,6 +189,14 @@ describe("actionErrorMessage", () => {
     expect(actionErrorMessage(new ApiError(422, "x")).text).toContain("422");
     expect(actionErrorMessage(new ApiError(404, "x")).text).toContain("404");
     expect(actionErrorMessage(new ApiError(500, "x")).text).toContain("처리하지 못했습니다");
+  });
+
+  it("maps conflict codes to specific invalid/expired/drift reasons", () => {
+    expect(actionErrorMessage(new ApiError(409, "x", "approval_expired")).text).toContain("만료");
+    expect(actionErrorMessage(new ApiError(409, "x", "approval_invalid")).text).toContain("무효");
+    expect(actionErrorMessage(new ApiError(409, "x", "plan_hash_mismatch")).text).toContain("계획이 변경");
+    expect(actionErrorMessage(new ApiError(409, "x", "configuration_drift")).text).toContain("drift");
+    expect(actionErrorMessage(new ApiError(409, "x", "shared_dependency")).text).toContain("대상에 포함되지 않은 다른 머신");
   });
 
   it("non-ApiError -> fallback", () => {
