@@ -158,8 +158,7 @@ def test_search_uses_batched_iter_when_available() -> None:
                 c for c in self._chunks
                 if c.get("organization_id") == organization_id
             ]
-            for r in rows[:limit]:
-                yield r
+            yield from rows[:limit]
 
     store = IterStore(
         [
