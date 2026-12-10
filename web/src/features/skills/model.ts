@@ -113,6 +113,7 @@ export function groupLabel(key: string): string {
 /* ---------------- 필터 ---------------- */
 
 export interface SkillFilters {
+  topic?: string;
   q?: string;
   source?: string;
   /** "all" | "true" | "false" */
@@ -124,6 +125,7 @@ export interface SkillFilters {
 export function applyFilters(items: SkillItem[], f: SkillFilters): SkillItem[] {
   const needle = (f.q ?? "").trim().toLowerCase();
   return items.filter((it) => {
+    if (f.topic && skillTopic(it) !== f.topic) return false;
     if (f.source && it.source_id !== f.source) return false;
     if (f.enabled === "true" && !skillEnabled(it)) return false;
     if (f.enabled === "false" && skillEnabled(it)) return false;
@@ -136,6 +138,17 @@ export function applyFilters(items: SkillItem[], f: SkillFilters): SkillItem[] {
 }
 
 /* ---------------- KPI ---------------- */
+
+/** Topic chips count the currently reported, otherwise-filtered inventory; selection is applied afterwards. */
+export function skillTopicChoices(items: SkillItem[]): { topic: string; count: number }[] {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const topic = skillTopic(item);
+    counts.set(topic, (counts.get(topic) ?? 0) + 1);
+  }
+  return [...counts].map(([topic, count]) => ({ topic, count }))
+    .sort((a, b) => b.count - a.count || a.topic.localeCompare(b.topic));
+}
 
 export interface SkillKpis {
   total: number;

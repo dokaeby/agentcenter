@@ -22,6 +22,8 @@ import {
   type SkillActionsResponse,
 } from "./api";
 import { SkillActionButtons } from "./SkillActions";
+import { RadarTopics } from "./RadarTopics";
+import { RadarActionHistory } from "./RadarActionHistory";
 import { t } from "../../i18n";
 import {
   FALLBACK_PLATFORMS,
@@ -173,7 +175,7 @@ export default function SkillRadar() {
     .some((q) => q.status === 401 || q.status === 403);
 
   return (
-    <>
+    <div className="skill-ui">
       <div className="page-head">
         <h1>{t("nav.radar")}</h1>
         <p>{t("radar.desc")}</p>
@@ -196,10 +198,15 @@ export default function SkillRadar() {
         </div></section>
       ) : (
         <>
-          <section className="radar-filters">
+          <div className="radar-target-status">
             <p className="panel-sub" role="status">{targetsQ.loading ? t("common.loading") : targetsQ.error
               ? t("skills.connectionUnknown") : noMachine ? t("radar.noMachine") : t("skills.targetAvailable")}</p>
-            <label className="radar-field"><span>{t("skills.searchBtn")}</span>
+            {actionMachineId && <p className="radar-selected-machine">{t("radarUi.selectedDevice")}: <strong>
+              {targets.find((target) => target.machine_id === actionMachineId)?.name || actionMachineId}</strong> · <code>{actionMachineId}</code></p>}
+            <p className="panel-sub">{t("radarUi.targetScope")}</p>
+          </div>
+          <section className="radar-filters" aria-label={t("radarUi.filters")}>
+            <label className="radar-field radar-field-search"><span>{t("skills.searchBtn")}</span>
               <input type="search" value={search} onChange={(e) => setSearch(e.target.value)}
                 placeholder={t("skills.searchPh")} aria-label={t("skills.searchPh")} />
             </label>
@@ -239,7 +246,7 @@ export default function SkillRadar() {
               </select>
             </label>
             {targets.length > 0 && (
-              <label className="radar-field">
+              <label className="radar-field radar-field-machine">
                 <span>{t("radar.machine")}</span>
                 <select value={machineId} onChange={(e) => setMachineId(e.target.value)} aria-label={t("radar.machineAria")}>
                   {targets.map((tg) => (
@@ -250,7 +257,7 @@ export default function SkillRadar() {
                 </select>
               </label>
             )}
-            <label className="radar-field">
+            <label className="radar-field radar-field-stars">
               <span>{t("radar.minStars")} · {fmtStars(minStars)}</span>
               <input type="range" min={0} max={50000} step={500} value={minStars}
                 onChange={(e) => setMinStars(Number(e.target.value))} aria-label={t("radar.minStarsAria")} />
@@ -263,19 +270,8 @@ export default function SkillRadar() {
 
           <div className="radar-layout">
             <div className="radar-main">
-              <section className="radar-topics-bar" aria-label={t("radar.topicsTitle")}>
-                <span className="radar-topics-label">{t("radar.topicsTitle")}</span>
-                {topicsQ.loading ? <span className="empty">{t("radar.loading")}</span>
-                  : topicsQ.error ? <span className="empty">{t("radar.topicsFail")}</span>
-                  : allTopics.length === 0 ? <span className="empty">{t("radar.topicsEmpty")}</span>
-                  : allTopics.map((tp) => (
-                    <button key={tp.topic} className={`topic-item${topic === tp.topic ? " selected" : ""}`}
-                      onClick={() => selectTopic(tp.topic)}>
-                      <span className="topic-name"># {tp.topic}</span>
-                      <span className="topic-count num">{tp.count}</span>
-                    </button>
-                  ))}
-              </section>
+              <RadarTopics topics={allTopics} selected={topic} loading={topicsQ.loading} error={topicsQ.error} onSelect={selectTopic}
+                note={t("radarUi.topicOrderScope", { n: allTopics.length })} />
               {topic && !repoName && (
                 <div className="work-controls">
                   <button onClick={clearTopic}>{t("radar.backToTrending")}</button>
@@ -299,17 +295,17 @@ export default function SkillRadar() {
 
               {repoName && <Modal title={repoName} close={() => setRepoName(null)} className="radar-detail-modal">
               {
-                repoQ.loading ? <section className="panel"><div className="panel-body"><p className="empty">{t("radar.loading")}</p></div></section>
+                repoQ.loading ? <div className="radar-detail-state"><p role="status">{t("radar.loading")}</p></div>
                   : repoQ.error ? (
-                    <section className="panel"><div className="panel-body">
+                    <div className="radar-detail-state">
                       <p className="empty">{t("radar.repoFail")}</p>
                       <button onClick={() => setRepoName(null)}>{t("radar.backToTrending")}</button>
-                    </div></section>
+                    </div>
                   ) : !repoQ.data?.item ? (
-                    <section className="panel"><div className="panel-body">
+                    <div className="radar-detail-state">
                       <p className="empty">{t("radar.repoNotCollected")}</p>
                       <button onClick={() => setRepoName(null)}>{t("radar.backToTrending")}</button>
-                    </div></section>
+                    </div>
                   ) : (
                     <RepoDetail key={`${repoName}:${lang}`} item={repoQ.data.item} lang={lang}
                       machineId={actionMachineId} noMachine={noMachine}
@@ -346,19 +342,14 @@ export default function SkillRadar() {
                         </header>
                         <div className="radar-meta-row">
                           {it.platform && <span className="pill online">{it.platform}</span>}
-                          {it.taxonomy && <span className="pill stale">{taxLabel(it.taxonomy)}</span>}
-                          {it.language && <span className="pill stale">{it.language}</span>}
+                          {it.taxonomy && <span className="pill">{taxLabel(it.taxonomy)}</span>}
+                          {it.language && <span className="pill">{it.language}</span>}
                           {it.license
-                            ? <span className="pill stale" title={t("radar.licenseTitle", { license: it.license })}>{licenseShort(it.license)}</span>
-                            : <span className="pill stale">{t("radar.noLicense")}</span>}
+                            ? <span className="pill" title={t("radarUi.licenseScope")}>{t("radarUi.declaredLicense", { license: licenseShort(it.license) })}</span>
+                            : <span className="pill">{t("radar.noLicense")}</span>}
                           {(it.appearances ?? 1) > 1 && <span className="pill stale">{t("radar.appearances", { n: it.appearances ?? 0 })}</span>}
                         </div>
-                        {it.description && <p className="radar-desc">{it.description}</p>}
-                        {(it.summary ?? []).length > 0 && (
-                          <ul className="radar-summary">
-                            {(it.summary ?? []).map((l, j) => <li key={j}>{l}</li>)}
-                          </ul>
-                        )}
+                        <p className="radar-card-excerpt">{(it.summary ?? []).filter((line) => line.trim()).slice(0, 2).join(" ") || it.description || t("radarUi.descriptionMissing")}</p>
                         {(it.topics ?? []).length > 0 && (
                           <div className="radar-card-topics">
                             {(it.topics ?? []).slice(0, 4).map((tp) => (
@@ -366,12 +357,12 @@ export default function SkillRadar() {
                             ))}
                           </div>
                         )}
-                        <SkillInspectionTags duplicates={it.duplicates} basis={it.duplicate_basis} />
+                        <SkillInspectionTags duplicates={it.duplicates} basis={it.duplicate_basis} neutral />
                         <footer className="radar-card-foot">
                           <button className="radar-detail-btn" onClick={() => n && setRepoName(n)}>{t("radar.detail")}</button>
                           <div className="radar-card-actions">
-                            {n && <SkillActionButtons repo={n} machineId={actionMachineId} noMachine={noMachine} />}
-                            {u && <a className="panel-link" href={u} target="_blank" rel="noopener noreferrer">GitHub ↗</a>}
+                            {n && <SkillActionButtons repo={n} machineId={actionMachineId} noMachine={noMachine} compact />}
+                            {u &&<a className="panel-link" href={u} target="_blank" rel="noopener noreferrer">GitHub ↗</a>}
                           </div>
                         </footer>
                       </article>
@@ -383,7 +374,7 @@ export default function SkillRadar() {
           </div>
         </>
       )}
-    </>
+    </div>
   );
 }
 
@@ -416,7 +407,7 @@ function JobStatus({ jobId, onSettled }: { jobId: string; onSettled?: () => void
   );
 }
 
-export function RepoDetail({ item, lang, machineId, noMachine, onBack, onTopic }: {
+export function RepoDetail({ item, lang, machineId, noMachine, onTopic }: {
   item: RadarRepoDetail; lang: Lang; machineId: string; noMachine: boolean;
   onBack: () => void; onTopic: (tp: string) => void;
 }) {
@@ -431,91 +422,80 @@ export function RepoDetail({ item, lang, machineId, noMachine, onBack, onTopic }
   const history = useApi<SkillActionsResponse>(tab === "history" ? radarApi.skillActions({ refreshTick: 0,
     repo: repoName_, machineId }) : null, 10_000);
   return (
-    <section className="panel">
-      <header className="panel-head">
-        <button className="panel-link" onClick={onBack}>{t("radar.backToTrending")}</button>
-        <h2>{repoName_}</h2>
-        <span className="spacer" />
-        {repoUrl && <a className="panel-link" href={repoUrl} target="_blank" rel="noopener noreferrer">GitHub ↗</a>}
-      </header>
+    <section className="radar-repo-detail" aria-label={repoName_}>
+      <div className="radar-detail-toolbar">
       <div className="skill-tabs" role="tablist" aria-label={t("skills.detail.title")}>
         {["overview", "inspection", "history", "usage"].map((key) => <button key={key} type="button" role="tab"
           aria-selected={tab === key} aria-controls={`radar-pane-${key}`} id={`radar-tab-${key}`}
-          onClick={() => setTab(key)}>{t(`skills.detail.tab.${key}`)}</button>)}
+          onClick={() => setTab(key)}>{t(`radarDetail.tab.${key}`)}</button>)}
       </div>
-      <div role="tabpanel" id={`radar-pane-${tab}`} aria-labelledby={`radar-tab-${tab}`}>
-      {tab === "inspection" && <div className="panel-body">
+        {repoUrl && <a className="panel-link" href={repoUrl} target="_blank" rel="noopener noreferrer">GitHub ↗</a>}
+      </div>
+      <div className="radar-detail-pane" role="tabpanel" id={`radar-pane-${tab}`} aria-labelledby={`radar-tab-${tab}`} tabIndex={0}>
+      {tab === "inspection" && <div className="radar-detail-sections">
         <RadarReviewLinks repo={repoName_} />
-        <p>{t("skills.detail.inspectionNote")}</p>
-      {repoName_ && (
-        <div className="panel-body" style={{ paddingTop: 0 }}>
-          <SkillActionButtons repo={repoName_} machineId={machineId} noMachine={noMachine} />
-        </div>
-      )}
+        <section className="radar-detail-section">
+          <h3>{t("radarDetail.machineInspection")}</h3>
+          <p className="panel-sub">{t("radarDetail.inspectionScope")}</p>
+          {repoName_ && <details className="radar-detail-disclosure">
+            <summary>{t("radarDetail.machineActions")}</summary>
+            <p className="panel-sub">{t("skills.detail.inspectionNote")}</p>
+            <SkillActionButtons repo={repoName_} machineId={machineId} noMachine={noMachine} />
+          </details>}
+        </section>
       </div>}
-      {tab === "history" && <div className="panel-body">
-        {history.loading ? <p>{t("common.loading")}</p> : history.error ? <p>{t("skills.historyFail")}</p> :
-          <ul>{(history.data?.items ?? []).filter((op) => op.repo_full_name === repoName_ && (!machineId || op.machine_id === machineId))
-            .map((op) => <li key={op.id}>{op.action} · {op.status} · {op.created_at}{op.error && <p>{op.error}</p>}</li>)}</ul>}
-        <p className="panel-sub">{t("skills.historyStored")} {t("skills.historyRecent")}</p>
-      </div>}
-      {tab === "usage" && <div className="panel-body"><KoreanContent content={korean.data} loading={korean.loading} error={korean.error} /></div>}
-      {tab === "overview" && <div className="panel-body">
-        {item.description && <p>{item.description}</p>}
-        <div className="work-controls">
+      {tab === "history" && <RadarActionHistory items={history.data?.items ?? []} repo={repoName_} machineId={machineId}
+        loading={history.loading} error={history.error} status={history.status} />}
+      {tab === "usage" && <section className="radar-detail-section">
+        <h3>{t("radarDetail.tab.usage")}</h3>
+        <KoreanContent content={korean.data} loading={korean.loading} error={korean.error} section="usage" compactNotice />
+      </section>}
+      {tab === "overview" && <div className="radar-detail-sections radar-overview">
+        <section className="radar-detail-section">
+          <h3>{t("radar.summaryTitle")}</h3>
+          {langs.length > 1 && <div className="radar-summary-languages" role="group" aria-label={t("radar.lang")}>
+            {langs.map((lg) => <button type="button" key={lg} aria-pressed={pane === lg} onClick={() => setPane(lg as Lang)}>
+              {LANGS.find((option) => option.value === lg)?.label || lg}</button>)}
+          </div>}
+          {pane === "ko" ? <KoreanContent content={korean.data} loading={korean.loading} error={korean.error} section="summary" compactNotice />
+            : lines.length ? <ul className="radar-summary">{lines.map((line, index) => <li key={index}>{line}</li>)}</ul>
+              : <p className="radar-content-empty">{t("radarUi.descriptionMissing")}</p>}
+        </section>
+        <section className="radar-detail-section">
+        <h3>{t("radarDetail.repositoryInfo")}</h3>
+        <div className="radar-meta-row">
           {item.snapshot_platform && <span className="pill online">{item.snapshot_platform}</span>}
           {item.collected_date && <span className="panel-sub">{t("radar.collectedDate", { date: item.collected_date })}</span>}
-          {item.taxonomy && <span className="pill stale">{taxLabel(item.taxonomy)}</span>}
-          {item.language && <span className="pill stale">{item.language}</span>}
+          {item.taxonomy && <span className="pill">{taxLabel(item.taxonomy)}</span>}
+          {item.language && <span className="pill">{item.language}</span>}
           <span className="num">★ {fmtStars(item.stars)}</span>
           {item.license
-            ? <span className="pill stale" title={t("radar.licenseTitle", { license: item.license })}>{licenseShort(item.license)}</span>
-            : <span className="pill stale">{t("radar.noLicense")}</span>}
-          {(item.appearances ?? 1) > 1 && <span className="pill stale">{t("radar.appearances", { n: item.appearances ?? 0 })}</span>}
-          {item.summary_status && <span className="pill stale" title={t("radar.summaryStatus")}>{item.summary_status}</span>}
-          {(item.duplicates ?? []).length > 0 && (
-            <span className="pill stale" title={(item.duplicates ?? []).join("\n")}>
-              {t("radar.duplicates", { n: (item.duplicates ?? []).length })}
-            </span>
-          )}
+            ? <span className="pill" title={t("radarUi.licenseScope")}>{t("radarUi.declaredLicense", { license: licenseShort(item.license) })}</span>
+            : <span className="pill">{t("radar.noLicense")}</span>}
         </div>
-        {item.content_hash && (
-          <p className="panel-sub" title={item.content_hash}>
-            {t("radar.contentHash")}: {item.content_hash.slice(0, 12)}…
-          </p>
-        )}
-
-        <h3 className="radar-h">{t("radar.summaryTitle")}</h3>
-        {langs.length > 1 && (
-          <div className="work-controls">
-            {langs.map((lg) => (
-              <button key={lg} aria-pressed={pane === lg} onClick={() => setPane(lg as Lang)}>
-                {lg === "ko" ? "한국어" : lg === "en" ? "English" : "中文"}
-              </button>
-            ))}
-          </div>
-        )}
-        {pane === "ko" ? <KoreanContent content={korean.data} loading={korean.loading} error={korean.error} /> : <ul className="radar-summary">
-          {lines.length === 0 ? <li>–</li> : lines.map((l, i) => <li key={i}>· {l}</li>)}
-        </ul>}
-
-        {item.readme_excerpt && (
-          <details className="radar-readme">
-            <summary>README</summary>
-            <pre>{item.readme_excerpt}</pre>
-          </details>
-        )}
-
-        {(item.related_topics ?? []).length > 0 && (
-          <>
-            <h3 className="radar-h">{t("radar.relatedTopics")}</h3>
-            <div className="work-controls">
+        </section>
+        <details className="radar-detail-disclosure">
+          <summary>{t("radarDetail.sourceDetails")}</summary>
+          {item.description && <p>{item.description}</p>}
+          {item.readme_excerpt && <pre className="skill-md-view">{item.readme_excerpt}</pre>}
+          {item.content_hash && <p className="panel-sub">{t("radar.contentHash")}: <code>{item.content_hash}</code></p>}
+          {item.summary_status && <p className="panel-sub">{t("radar.summaryStatus")}: <code>{item.summary_status}</code></p>}
+          {(item.appearances ?? 1) > 1 && <p>{t("radar.appearances", { n: item.appearances ?? 0 })}</p>}
+          {!!item.duplicates?.length && <>
+            <p>{t("radar.duplicates", { n: item.duplicates.length })}</p>
+            <ul>{item.duplicates.map((repo) => <li key={repo}><code>{repo}</code></li>)}</ul>
+            {item.duplicate_basis && <p className="panel-sub"><code>{item.duplicate_basis}</code></p>}
+            {item.duplicate_basis === "summary-cache-sha256" && <p className="panel-sub">{t("skills.duplicateBasis")}</p>}
+          </>}
+        </details>
+        {(item.related_topics ?? []).length > 0 && <details className="radar-detail-disclosure">
+            <summary>{t("radar.relatedTopics")}</summary>
+            <div className="radar-card-topics">
               {(item.related_topics ?? []).map((tp) => (
                 <button key={tp} className="topic-chip" onClick={() => onTopic(tp)}>#{tp}</button>
               ))}
             </div>
-          </>
-        )}
+          </details>}
       </div>}
       </div>
     </section>

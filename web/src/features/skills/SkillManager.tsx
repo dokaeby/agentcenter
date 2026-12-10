@@ -16,7 +16,7 @@ import {
   type SkillOpRecord,
   type SkillsResponse,
 } from "./api";
-import { SkillsBarChart } from "./barchart";
+import { RadarTopics } from "../radar/RadarTopics";
 // three.js는 무거우므로 3D 탭을 열 때만 로드한다.
 const SkillsGraph3D = lazy(() =>
   import("./graph3d").then((m) => ({ default: m.SkillsGraph3D })),
@@ -26,14 +26,13 @@ const SkillsCylMatrix = lazy(() =>
 );
 import {
   applyFilters,
-  fmtMtimeShort,
-  fmtSize,
   skillEnabled,
   skillKey,
   resolveSkillDetail,
   skillKpis,
   skillTopic,
   topicLabel,
+  skillTopicChoices,
 } from "./model";
 import { EnabledSwitch } from "./components/EnabledSwitch";
 import { InstallDialog } from "./components/InstallDialog";
@@ -45,11 +44,12 @@ import { SkillHistory } from "./components/SkillHistory";
 import { SkillInspectionTags } from "./components/SkillInspectionTags";
 import { SkillLibrary } from "./components/SkillLibrary";
 import { SkillCollectorStatus } from "./components/SkillCollectorStatus";
+import { SkillTrash } from "./components/SkillTrash";
 import { parseDeleteConfirmation, resolveDeleteTarget, type LocalSkillTarget } from "./installConflict";
 
 const ENABLED_FILTERS = ["all", "true", "false"] as const;
 type EnabledFilter = (typeof ENABLED_FILTERS)[number];
-type Tab = "list" | "chart" | "graph" | "cyl";
+type Tab = "list" | "graph" | "cyl";
 type DialogKind = "install" | "upload" | null;
 
 /** 해시 진입 판정 — 서버/테스트(Node) 렌더에는 location이 없다. */
@@ -68,13 +68,17 @@ export default function SkillManager() {
   const [q, setQ] = useState("");
   const [source, setSource] = useState("");
   const [machineId, setMachineId] = useState("");
+  const [selectedTopic, setSelectedTopic] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
+  const [showTrash, setShowTrash] = useState(false);
   const [operations, setOperations] = useState<Record<string, SkillOpRecord>>({});
   const controllers = useRef(new Map<string, AbortController>());
   useEffect(() => () => { controllers.current.forEach((ctrl) => ctrl.abort()); }, []);
   const [enabledFilter, setEnabledFilter] = useState<EnabledFilter>("all");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [deleteRequested, setDeleteRequested] = useState(false);
+  const [confirmKey, setConfirmKey] = useState<string | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
   const [visibleCount, setVisibleCount] = useState(100);
   const [notice, setNotice] = useState("");
   const [dialog, setDialog] = useState<DialogKind>(null);
@@ -86,6 +90,7 @@ export default function SkillManager() {
       setDeleteTarget(target);
       if (target) {
         setQ(""); setQDraft(""); setSource(""); setEnabledFilter("all"); setMachineId(target.machineId);
+        setSelectedTopic(null);
         setLibraryOpen(false); setSelectedKey(null); setDialog(null); setTab("list");
       }
     };
@@ -102,11 +107,13 @@ export default function SkillManager() {
   const opsPending = data?.ops_pending ?? 0;
 
   // 서버 필터 결과에 동일 규칙을 한 번 더 적용(방어적 이중 필터).
-  const items = useMemo(
+  const baseItems = useMemo(
     () => applyFilters(rawItems, { q, source, enabled: enabledFilter })
       .filter((item) => !machineId || item.machine_id === machineId),
     [rawItems, q, source, enabledFilter, machineId],
   );
+  const topicChoices = useMemo(() => skillTopicChoices(baseItems), [baseItems]);
+  const items = useMemo(() => applyFilters(baseItems, { topic: selectedTopic ?? undefined }), [baseItems, selectedTopic]);
   const kpis = useMemo(() => skillKpis(items, sources, opsPending), [items, sources, opsPending]);
   // 재조회 중에는 items가 잠시 비어 상세 모달이 언마운트된다. 그러면 모달 내부 상태
   // (삭제 확인 단계 등)가 초기화되므로, 선택 항목을 ref로 유지해 재사용한다.
@@ -115,6 +122,9 @@ export default function SkillManager() {
   if (foundSelected && !error) lastSelected.current = foundSelected;
   const selected = resolveSkillDetail(selectedKey, foundSelected, lastSelected.current, loading, error);
   const detailDialogRef = useDialogFocus(selected !== null);
+  // 카드의 삭제 버튼 → 화면 중앙 삭제 확인 팝업(상세 모달과 별개).
+  const confirmItem = confirmKey ? items.find((i) => skillKey(i) === confirmKey) ?? null : null;
+  const confirmDialogRef = useDialogFocus(confirmItem !== null);
   useEffect(() => {
     if (error || (!loading && !foundSelected)) {
       lastSelected.current = null;
@@ -124,7 +134,7 @@ export default function SkillManager() {
 
   // Resolve navigation after stale selection cleanup, so a settled lookup keeps its new selection.
   useEffect(() => {
-    if (!deleteTarget || loading || q || source || enabledFilter !== "all" || machineId !== deleteTarget.machineId) return;
+    if (!deleteTarget || loading || q || source || selectedTopic || enabledFilter !== "all" || machineId !== deleteTarget.machineId) return;
     const target = !error ? resolveDeleteTarget(rawItems, deleteTarget) : null;
     if (target) { setDeleteRequested(true); setSelectedKey(skillKey(target)); }
     else setNotice(t("skillFlow.deleteTargetUnavailable"));
@@ -132,10 +142,10 @@ export default function SkillManager() {
     // Consume navigation intent only. No uninstall or retry request is issued here.
     if (typeof window !== "undefined" && parseDeleteConfirmation(window.location.hash))
       window.history.replaceState(window.history.state, "", "#skills");
-  }, [deleteTarget, loading, error, rawItems, q, source, enabledFilter, machineId]);
+  }, [deleteTarget, loading, error, rawItems, q, source, enabledFilter, machineId, selectedTopic]);
 
   // 필터가 바뀌면 표시 개수를 초기화한다.
-  useEffect(() => { setVisibleCount(100); }, [q, source, enabledFilter, machineId]);
+  useEffect(() => { setVisibleCount(100); }, [q, source, enabledFilter, machineId, selectedTopic]);
   const visibleItems = items.slice(0, visibleCount);
 
   const bump = () => setRefreshTick((v) => v + 1);
@@ -206,19 +216,56 @@ export default function SkillManager() {
     </dialog>
   ) : null;
 
+  const confirmDelete = async () => {
+    if (!confirmItem || confirmBusy) return;
+    setConfirmBusy(true);
+    try {
+      const rec = await runOp("uninstall", {
+        source_id: confirmItem.source_id, name: confirmItem.name, machine_id: confirmItem.machine_id,
+      });
+      if (rec) { setNotice(t("skills.operation.completed")); setConfirmKey(null); bump(); }
+    } catch (e) {
+      setNotice(e instanceof ApiError ? `HTTP ${e.status}` : String(e));
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+  const confirmModal = confirmItem ? (
+    <dialog
+      className="skill-confirm-modal"
+      aria-labelledby="skill-confirm-title"
+      ref={confirmDialogRef}
+      onCancel={() => { if (!confirmBusy) setConfirmKey(null); }}
+      onClick={(e) => { if (e.target === e.currentTarget && !confirmBusy) setConfirmKey(null); }}
+    >
+      <h2 id="skill-confirm-title">{t("skills.deleteDialog.title", { name: confirmItem.name })}</h2>
+      <p>{t("skills.delete.body", { name: confirmItem.name })}</p>
+      <p className="panel-sub">{t("skills.delete.pendingNote")}</p>
+      <div className="skill-confirm-actions">
+        <button type="button" disabled={confirmBusy} onClick={() => setConfirmKey(null)}>{t("skills.delete.cancel")}</button>
+        <button type="button" className="skill-danger" disabled={confirmBusy} onClick={() => void confirmDelete()}>
+          {confirmBusy ? t("skills.detail.saving") : t("skills.delete.confirm")}
+        </button>
+      </div>
+    </dialog>
+  ) : null;
+
   const selectSkill = (key: string, confirmDelete = false) => { setDeleteRequested(confirmDelete); setSelectedKey(key); };
 
   const tabs: { key: Tab; label: string }[] = [
     { key: "list", label: t("skills.tab.list") },
-    { key: "chart", label: t("skills.tab.chart") },
     { key: "graph", label: t("skills.tab.graph") },
     { key: "cyl", label: t("skills.tab.cyl") },
   ];
 
   return (
-    <>
+    <div className="skill-ui">
       <div className="page-head">
-        <h1>{t("skills.title")}</h1>
+        <div className="skills-page-heading"><h1>{t("skills.title")}</h1>
+          <button type="button" aria-label={t("skills.trash.title")} title={t("skills.trash.title")} onClick={() => setShowTrash(true)}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7" /></svg>
+          </button>
+        </div>
         <p>{t("skills.desc")}</p>
       </div>
 
@@ -319,23 +366,25 @@ export default function SkillManager() {
                 </span>
               </form>
 
+              <div className="skills-topic-filter">
+                <RadarTopics topics={topicChoices} selected={selectedTopic} loading={loading} error={error}
+                  title={t("skills.topicFilter")} labelTopic={topicLabel} emptyLabel={t("skills.topicsEmpty")}
+                  note={t("skills.topicFilterScope")} onClear={() => setSelectedTopic(null)}
+                  onSelect={(value) => setSelectedTopic((current) => current === value ? null : value)} />
+              </div>
+
               {loading ? <p className="empty" role="status">{t("skills.loading")}</p>
                 : status === 401 ? <p className="notice" role="status"><a href="/api/v1/auth/oidc/login">{t("common.login")}</a>{t("skills.loginPost")}</p>
                 : error ? <p className="empty" role="status">{t("skills.listFail")}</p>
                 : !items.length ? <p className="empty">{t("skills.empty")}</p>
                 : (
-                  <div className="skills-card-grid">
+                  <div className="skills-card-grid skills-local-grid">
                     {visibleItems.map((it) => {
                       const key = skillKey(it);
                       const enabled = skillEnabled(it);
                       const operation = operations[key];
                       const pending = !!operation && !skillOpSettled(operation);
                       const available = sources.some((s) => s.id === it.source_id && s.machine_id === it.machine_id && s.reachable === true);
-                      const meta = [
-                        it.file_count != null ? t("skills.detail.files", { n: it.file_count }) : null,
-                        it.size_bytes != null ? `${t("skills.detail.size")} ${fmtSize(it.size_bytes)}` : null,
-                        it.mtime ? `${t("skills.detail.updated")} ${fmtMtimeShort(it.mtime)}` : null,
-                      ].filter(Boolean).join(" · ");
                       return (
                         <article className="skills-card" key={key}>
                           <header className="skills-card-head">
@@ -361,11 +410,11 @@ export default function SkillManager() {
                             </span>
                             {it.parse_error && <span className="pill danger" title={it.parse_error}>{t("skills.col.parseError")}</span>}
                             {it.has_skill_md === false && <span className="pill stale">{t("skills.col.noSkillMd")}</span>}
+                            {(it.file_count ?? 0) > 1 && <span className="pill">{t("skills.detail.files", { n: it.file_count ?? 0 })}</span>}
                             {it.machine_name && <span className="pill">{it.machine_name}</span>}
                           </div>
                           <SkillInspectionTags />
                           <footer className="skills-card-foot">
-                            <span className="skills-card-meta">{meta}</span>
                             <span className="skills-card-actions">
                               <button
                                 type="button"
@@ -395,7 +444,7 @@ export default function SkillManager() {
                                 }}
                               />
                               <button type="button" className="skill-danger" disabled={pending || !available}
-                                onClick={() => selectSkill(key, true)}>{t("skills.detail.delete")}</button>
+                                onClick={() => setConfirmKey(key)}>{t("skills.detail.delete")}</button>
                             </span>
                           </footer>
                           {!available && <p className="panel-sub">{t("skills.sourceUnavailable")}</p>}
@@ -422,7 +471,7 @@ export default function SkillManager() {
               : error ? <p className="empty" role="status">{t("skills.listFail")}</p>
               : (
                 <div className="skills-chart-col">
-                  {tab === "chart" ? <SkillsBarChart items={items} /> : tab === "cyl" ? (
+                  {tab === "cyl" ? (
                     <Suspense fallback={<p className="empty">{t("common.loading")}</p>}>
                       <SkillsCylMatrix items={items} />
                     </Suspense>
@@ -459,10 +508,12 @@ export default function SkillManager() {
         <UploadDialog sources={sources} onClose={() => setDialog(null)} onOp={runOp} onDone={bump} />
       )}
       {detailModal}
+      {showTrash && <SkillTrash machineId={machineId} close={() => setShowTrash(false)} />}
+      {confirmModal}
       <details className="panel" onToggle={(e) => setShowHistory(e.currentTarget.open)}>
         <summary>{t("skills.serverHistory")}</summary>
         {showHistory && <SkillHistory key={machineId} machineId={machineId} />}
       </details>
-    </>
+    </div>
   );
 }

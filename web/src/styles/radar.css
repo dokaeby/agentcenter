@@ -1,14 +1,46 @@
 /* ---------- Skill Radar ---------- */
-.radar-detail-modal { width: min(780px, calc(100vw - 32px)); max-height: 85dvh; overflow: hidden; }
-.radar-detail-modal .dialog-content { display: flex; flex-direction: column; max-height: 85dvh; }
+.radar-detail-modal { width: min(880px, calc(100vw - 32px)); height: min(760px, 85dvh); max-height: 85dvh; overflow: hidden; }
+.radar-detail-modal .dialog-content { display: flex; flex-direction: column; height: 100%; max-height: 100%; }
 .radar-detail-modal .dialog-content > .panel-head { flex: none; }
-.radar-detail-modal .dialog-content > .panel-body { min-height: 0; overflow-y: auto; }
-.radar-detail-modal .skill-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
-.radar-detail-modal .skill-tabs button { min-height: 44px; }
+.radar-detail-modal .dialog-content > .panel-body { flex: 1; display: flex; flex-direction: column; min-height: 0; padding: 0; overflow: hidden; }
+.radar-repo-detail { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+.radar-detail-toolbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 20px 0; border-bottom: 1px solid var(--outline-variant); }
+.radar-detail-modal .skill-tabs { flex: 1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin: 0; }
+.radar-detail-modal .skill-tabs button { min-height: 44px; padding: 8px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--on-surface-variant); font-size: 13px; }
+.radar-detail-modal .skill-tabs button[aria-selected="true"] { color: var(--primary); border-bottom-color: var(--primary); }
+.radar-detail-toolbar > a { display: inline-flex; align-items: center; min-height: 44px; padding: 8px; }
+.radar-detail-modal .dialog-close { min-width: 44px; min-height: 44px; }
+.radar-detail-pane { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; padding: 20px; font-size: 14px; overflow-wrap: anywhere; }
+.radar-detail-pane .radar-summary { margin: 0; padding-left: 20px; font-size: 14px; }
+.radar-detail-state { padding: 24px; }
+.radar-detail-sections { display: grid; gap: 24px; }
+.radar-overview { gap: 16px; }
+.radar-overview > .radar-detail-section, .radar-overview > .radar-detail-disclosure {
+  padding: 16px; border: 1px solid var(--outline-variant); border-radius: 10px; background: var(--surface-container);
+}
+.radar-overview > .radar-detail-disclosure > summary { font-weight: 600; color: var(--on-surface); }
+.radar-detail-section h3, .radar-detail-pane > .radar-detail-sections > .skill-review-form > h3, .radar-history h3 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
+.radar-detail-pane p, .radar-detail-pane li { line-height: 1.65; }
+.radar-detail-pane li + li { margin-top: 6px; }
+.radar-detail-pane > .radar-detail-sections > .skill-review-form { margin: 0; padding: 0; border: 0; border-radius: 0; }
+.radar-detail-disclosure { padding-top: 12px; border-top: 1px solid var(--outline-variant); }
+.radar-detail-disclosure summary, .radar-content-note summary, .radar-history-list summary { cursor: pointer; min-height: 44px; align-content: center; font-size: 13px; color: var(--on-surface-variant); }
+.radar-summary-languages { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.radar-summary-languages button { min-height: 44px; padding: 8px 12px; }
+.radar-summary-languages button[aria-pressed="true"] { background: var(--primary); color: var(--on-primary); }
+.radar-detail-modal .radar-content-empty { padding: 20px; margin: 16px 0; background: var(--surface-container); border: 1px solid var(--outline-variant); border-radius: 8px; color: var(--on-surface-variant); }
+.radar-history-list { list-style: none; margin: 16px 0 0; padding: 0; }
+.radar-history-list > li { padding: 16px 0; border-bottom: 1px solid var(--outline-variant); }
+.radar-history-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.radar-history-row time { margin-left: auto; font-size: 12px; color: var(--on-surface-variant); }
 .radar-field input[type="search"] { min-height: 44px; width: 100%; min-width: 0; border: 1px solid var(--outline-variant); border-radius: 8px; padding: 0 12px; background: var(--surface-container); }
 @media (max-width: 767px) {
-  .radar-detail-modal { width: calc(100vw - 16px); max-height: calc(100dvh - 16px); }
-  .radar-detail-modal .dialog-content { max-height: calc(100dvh - 16px); }
+  .radar-detail-modal { width: calc(100vw - 16px); height: calc(100dvh - 16px); max-height: calc(100dvh - 16px); }
+  .radar-detail-toolbar { padding: 8px 12px 0; }
+  .radar-detail-pane { padding: 16px; }
+  .radar-detail-modal .skill-tabs { flex-basis: 100%; order: 1; }
+  .radar-detail-toolbar > a { margin-left: auto; }
+  .radar-history-row time { flex-basis: 100%; margin-left: 0; }
 }
 .radar-controls { margin-bottom: 10px; flex-wrap: wrap; gap: 8px; }
 .radar-controls > * { display: flex; align-items: center; gap: 6px; }
@@ -19,9 +51,13 @@
 
 /* 필터 그리드 — Stitch 레이아웃(라벨 + 44px 입력) */
 .radar-filters {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 10px; margin-bottom: 12px;
 }
+.radar-field-search, .radar-field-machine, .radar-field-stars { grid-column: span 2; }
+.radar-target-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin-bottom: 12px; overflow-wrap: anywhere; }
+.radar-target-status p { margin: 4px 0; }
+.radar-selected-machine { font-size: 13px; }
 .radar-field { display: grid; gap: 4px; min-width: 0; }
 .radar-field > span { font-size: 11px; color: var(--on-surface-variant); }
 .radar-field select, .radar-field button {
@@ -37,13 +73,22 @@
 
 /* 관심 주제 — 가로 칩 스트립 */
 .radar-topics-bar {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  position: relative; min-width: 0;
   padding: 12px 14px; border: 1px solid var(--outline-variant); border-radius: 10px;
   background: var(--surface-container);
 }
-.radar-topics-label { font-size: 12px; color: var(--on-surface-variant); margin-right: 4px; }
+.radar-topics-label { grid-column: 1 / -1; font-size: 13px; font-weight: 600; color: var(--on-surface-variant); margin: 0; }
+.radar-topics-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding-right: 96px; margin-bottom: 6px; }
+.radar-topics-note { margin: 0 96px 12px 0; }
+.radar-topics-more[open] { margin-top: 8px; }
+.radar-topics-preview { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.radar-topics-more > summary { position: absolute; right: 14px; top: 12px; width: 80px; min-height: 44px; display: flex; align-items: center; justify-content: center; box-sizing: border-box; padding: 8px; cursor: pointer; color: var(--primary); font-size: 13px; border: 1px solid var(--outline-variant); border-radius: 8px; list-style: none; }
+.radar-topics-more > summary::-webkit-details-marker { display: none; }
+.radar-topics-more > summary::marker { content: ""; }
+.radar-topics-collapse, .radar-topics-more[open] > summary .radar-topics-expand { display: none; }
+.radar-topics-more[open] > summary .radar-topics-collapse { display: inline; }
 .radar-topics-bar .topic-item {
-  padding: 6px 12px; border: 1px solid var(--outline-variant); border-radius: 999px; font-size: 12px;
+  min-height: 44px; max-width: 100%; padding: 6px 12px; border: 1px solid var(--outline-variant); border-radius: 999px; font-size: 12px;
 }
 .radar-topics-bar .topic-item.selected { border-color: var(--primary); background: var(--primary-container); color: var(--on-primary-container); }
 .radar-topics .panel-body { display: flex; flex-direction: column; gap: 2px; }
@@ -58,8 +103,13 @@
 .radar-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr)); gap: 14px; }
 .radar-card {
   display: flex; flex-direction: column; gap: 10px;
-  padding: 18px 18px 14px; border-radius: 10px;
+  padding: 18px 18px 14px; border-radius: 10px; min-width: 0;
 }
+.radar-card-excerpt { margin: 0; font-size: 14px; line-height: 1.6; color: var(--on-surface); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.radar-card .topic-chip { min-height: 44px; max-width: 100%; overflow-wrap: anywhere; font-size: 12px; }
+.radar-card .skills-card-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.radar-card .skills-card-chips .pill { white-space: normal; }
+.radar-card [class="pill"] { color: var(--on-surface-variant); background: var(--surface-container); border-color: var(--outline-variant); }
 .radar-card .radar-repo-name { margin: 0; min-width: 0; font-size: 16px; font-weight: 600; line-height: 24px; }
 .radar-card .radar-stars { margin-left: auto; font-size: 12px; color: var(--on-surface-variant); white-space: nowrap; }
 .radar-meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -74,9 +124,26 @@
 .radar-card-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 .radar-card-foot {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
-  margin-top: 6px; padding-top: 12px; border-top: 1px solid var(--outline-variant);
+  margin-top: auto; padding-top: 12px; border-top: 1px solid var(--outline-variant);
 }
-.radar-card-foot button, .radar-card-foot a { min-height: 40px; display: inline-flex; align-items: center; padding-inline: 12px; border-radius: 6px; }
+.radar-card-foot button, .radar-card-foot a { min-height: 44px; display: inline-flex; align-items: center; padding-inline: 12px; border-radius: 6px; }
+/* 카드 푸터: 1행 [상세보기][설치][검사][삭제] … GitHub, 2행 안내 문구 */
+.radar-card-foot { justify-content: flex-start; }
+.radar-card-foot .radar-card-actions, .radar-card-foot .skill-actions { display: contents; }
+.radar-card-foot .radar-detail-btn { order: 1; }
+.radar-card-foot .skill-actions > button { order: 2; }
+.radar-card-foot .radar-card-actions > a { order: 3; margin-left: auto; }
+.radar-card-foot .skill-actions > :not(button) { order: 4; flex-basis: 100%; }
+.radar-action-context { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
+.radar-action-context .panel-sub { display: block; margin-top: 6px; }
+.radar-detail-modal .skill-actions button { min-height: 44px; }
+@media (max-width: 1100px) { .radar-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 600px) {
+  .radar-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .radar-field-stars { grid-column: span 1; }
+  .radar-card-head { flex-wrap: wrap; }
+  .radar-card .radar-stars { margin-left: 0; }
+}
 .radar-card-foot .work-controls, .radar-card-foot .skill-actions { padding: 0; }
 .radar-card .skill-actions { padding: 0; min-width: 0; }
 .radar-card-head { display: flex; align-items: baseline; gap: 8px; }
