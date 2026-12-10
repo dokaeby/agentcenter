@@ -215,3 +215,23 @@ def test_inventory_retry_does_not_need_another_filesystem_operation(world):
     assert runner.poll_once() == {"done": 0, "failed": 0}
     assert not runner._pending_sources
     assert len(http.results) == 1
+
+
+def test_atomic_json_temp_name_is_short(tmp_path, monkeypatch):
+    # Windows MAX_PATH regression (QA 2026-12-10): temp must not lengthen the target path.
+    root = tmp_path / "skills"
+    root.mkdir()
+    target = root / (uuid.uuid4().hex + ".json")
+    seen = []
+    real_replace = os.replace
+
+    def spy(src, dst):
+        seen.append(Path(src))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(recovery.os, "replace", spy)
+    recovery.atomic_json(root, target, {"ok": True})
+    assert len(seen) == 1 and seen[0].parent == target.parent
+    assert len(seen[0].name) <= len(target.name)
+    assert recovery.read_json(root, target) == {"ok": True}
+    assert sorted(p.name for p in root.iterdir()) == [target.name]
