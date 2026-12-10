@@ -140,13 +140,15 @@ export function SkillActionButtons({ repo, machineId, noMachine = false }: {
       {ACTION_KINDS.map((kind) => (
         <button
           key={kind}
-          disabled={!machineId || busy != null}
+          disabled={kind === "install" || !machineId || busy != null || (!!shown && ACTIVE.has(shown.status))}
+          title={kind === "install" ? t("skills.installApprovalRequired") : undefined}
           onClick={() => void submit(kind)}
         >
           {busy === kind ? "…" : kind === "install" ? t("radar.install") : kind === "scan" ? t("radar.scan") : t("radar.delete")}
         </button>
       ))}
       {msg && <span className="panel-sub">{msg}</span>}
+      <span className="panel-sub">{t("skills.installApprovalRequired")}</span>
       {noMachine && <span className="panel-sub">{t("radar.noMachine")}</span>}
       {shown && (
         <div className="skill-action-status">

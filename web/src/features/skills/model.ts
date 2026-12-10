@@ -12,6 +12,16 @@ export function skillKey(it: SkillItem): string {
   return `${it.machine_id ?? ""}${it.source_id} ${it.name}`;
 }
 
+/** 상세 데이터 캐시는 동일 항목을 재조회하는 동안에만 사용한다. */
+export function resolveSkillDetail(
+  selectedKey: string | null, current: SkillItem | null, cached: SkillItem | null,
+  loading: boolean, error: boolean,
+): SkillItem | null {
+  if (!selectedKey || error) return null;
+  if (current) return current;
+  return loading && cached && skillKey(cached) === selectedKey ? cached : null;
+}
+
 /** enabled는 서버가 생략할 수 있으므로 undefined를 활성으로 본다(jobMate 규약 동일). */
 export function skillEnabled(it: SkillItem): boolean {
   return it.enabled !== false;
