@@ -399,10 +399,32 @@ def process_event(
     item: dict[str, Any],
     max_payload_bytes: int,
 ) -> dict[str, Any]:
+    """이벤트 하나의 해석·저장·투영을 함께 커밋하거나 함께 취소한다.
+
+    배치 전체가 아니라 항목 단위 트랜잭션이다. 예외는 process_batch가
+    트랜잭션 취소 후 항목 오류로 변환한다. 기존 중복 이벤트는 재투영하지
+    않는다. 과거 누락분은 후속 집계와 대조한 별도 차액 보정이 필요하다.
+    """
+    with store.tx(immediate=True):
+        return _process_event_in_transaction(
+            store, organization_id=organization_id, machine_id=machine_id,
+            connector_id=connector_id, item=item, max_payload_bytes=max_payload_bytes,
+        )
+
+
+def _process_event_in_transaction(
+    store: Any,
+    *,
+    organization_id: str,
+    machine_id: str,
+    connector_id: str,
+    item: dict[str, Any],
+    max_payload_bytes: int,
+) -> dict[str, Any]:
     """단일 이벤트 처리 — 반환: {event_id, status, receive_cursor?, reason?}.
 
     status: accepted | duplicate | conflict | rejected | unresolved.
-    예외를 던지지 않고 항목 단위 결과로 돌려준다(부분 수용)."""
+    저장 예외는 바깥 트랜잭션으로 전파해 부분 저장을 취소한다."""
     err = validate_event_item(item, max_payload_bytes=max_payload_bytes)
     if err:
         return {"event_id": str(item.get("id") or ""), "status": "rejected",

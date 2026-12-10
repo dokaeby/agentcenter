@@ -110,10 +110,15 @@ export function useEventStream(
       const qs = new URLSearchParams(path.includes("?") ? path.slice(path.indexOf("?") + 1) : "");
       qs.delete("cursor");
       const filterQs = qs.toString();
-      const collected: ObservabilityEvent[] = [];
+      // 페이지는 각각 receive_cursor DESC(최신→과거)로 내려온다. 적용은
+      // 커서가 단조 증가해야 하므로 가장 오래된 페이지부터 순서대로 넣어야
+      // 한다 — 페이지 단위로 모아 두고 역순으로 병합한다.
+      const pages: ObservabilityEvent[][] = [];
       let before: string | null = null;
+      let total = 0;
       // 페이지 상한 10 × 200건 = 화면 버퍼(2,000건)와 같은 범위.
-      // 그보다 오래된 갭은 화면에 담을 수 없으므로 최신 구간만 복원한다.
+      // maxEvents만큼 모으면 이후 페이지는 전부 더 오래된 이벤트라 최종
+      // 버퍼(최신 maxEvents만 유지)에는 반영되지 않으므로 수집을 멈춘다.
       for (let page = 0; page < 10; page++) {
         const params = new URLSearchParams({ limit: "200" });
         if (before) params.set("cursor", before);
@@ -131,6 +136,7 @@ export function useEventStream(
           items?: Array<Record<string, unknown>>;
           next_cursor?: string | null;
         };
+        const pageEvents: ObservabilityEvent[] = [];
         for (const r of body.items ?? []) {
           const ev: ObservabilityEvent = {
             id: String(r.id ?? ""),
@@ -145,24 +151,48 @@ export function useEventStream(
             resolved_run_id: String(r.resolved_run_id ?? ""),
             payload: (r.payload ?? {}) as Record<string, unknown>,
           };
-          if (ev.receive_cursor > 0) collected.push(ev);
+          if (ev.receive_cursor > 0) pageEvents.push(ev);
         }
+        // 페이지 내 이벤트를 receive_cursor ASC로 정렬해 두고,
+        // 페이지 간 역순 적용 시 전체가 단조 증가하도록 한다.
+        pageEvents.sort((a, b) => a.receive_cursor - b.receive_cursor);
+        pages.push(pageEvents);
+        total += pageEvents.length;
         before =
           typeof body.next_cursor === "string" && body.next_cursor
             ? body.next_cursor
             : null;
-        if (!before) break;
+        if (!before || total >= maxEvents) break;
       }
-      // 페이지는 각각 DESC — 수집분을 receive_cursor ASC로 정렬해 순서대로 반영.
       if (signal.aborted) return;
-      collected.sort((a, b) => a.receive_cursor - b.receive_cursor);
-      for (const ev of collected) pushEvent(ev);
+      // 가장 오래된 페이지부터 페이지당 1회 setState로 병합한다 —
+      // 이벤트 수만큼 pushEvent를 호출하면 그만큼 리렌더가 발생한다.
+      // lastCursorRef 이하는 이미 반영된 이벤트(만료 커서 이전 구간)라 건너뛴다.
+      for (let i = pages.length - 1; i >= 0; i--) {
+        if (signal.aborted) return;
+        const fresh: ObservabilityEvent[] = [];
+        for (const ev of pages[i]) {
+          if (ev.receive_cursor <= lastCursorRef.current) continue;
+          lastCursorRef.current = ev.receive_cursor;
+          fresh.push(ev);
+        }
+        if (!fresh.length) continue;
+        const cursor = lastCursorRef.current;
+        setState((prev) => {
+          const next = [...prev.events, ...fresh];
+          return {
+            ...prev,
+            events: next.length > maxEvents ? next.slice(next.length - maxEvents) : next,
+            lastCursor: cursor,
+          };
+        });
+      }
     } finally {
       if (!signal.aborted) {
         setState((prev) => ({ ...prev, resyncing: false }));
       }
     }
-  }, [pushEvent, path]);
+  }, [path, maxEvents]);
 
   useEffect(() => {
     // 필터(path)가 바뀐 경우에만 버퍼를 비운다 — 다른 머신의 이벤트가

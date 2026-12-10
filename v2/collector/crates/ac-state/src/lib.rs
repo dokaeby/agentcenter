@@ -159,7 +159,9 @@ impl StateStore {
 fn backup(path: &Path) {
     let stamp = Utc::now().format("%Y%m%dT%H%M%SZ");
     let target = path.with_extension(format!("corrupt-{stamp}"));
-    let _ = fs::rename(path, target);
+    if let Err(err) = fs::rename(path, &target) {
+        tracing::warn!(path = %path.display(), error = %err, "state backup rename failed");
+    }
 }
 
 #[cfg(not(windows))]
@@ -170,7 +172,12 @@ fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(windows)]
 fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
     // Windows rename은 대상이 있으면 실패한다 — 원자성은 포기하고 교체한다.
-    let _ = fs::remove_file(to);
+    // 삭제 실패(NotFound 제외)는 전파 — credential.rs의 replace와 동일 규칙.
+    match fs::remove_file(to) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
     fs::rename(from, to)
 }
 

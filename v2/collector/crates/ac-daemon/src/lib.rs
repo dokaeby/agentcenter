@@ -5,7 +5,7 @@ mod health;
 mod skills;
 mod ticks;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -38,11 +38,8 @@ pub struct Daemon {
     epoch: String,
     local: LocalConfig,
     config: Arc<RwLock<EffectiveConfig>>,
-    claude_error: Arc<Mutex<Option<String>>>,
-    codex_error: Arc<Mutex<Option<String>>>,
-    devin_error: Arc<Mutex<Option<String>>>,
-    gemini_error: Arc<Mutex<Option<String>>>,
-    opencode_error: Arc<Mutex<Option<String>>>,
+    /// 소스별 마지막 스캔 에러 — status 리포트용. 키는 store source id.
+    errors: RwLock<BTreeMap<&'static str, Option<String>>>,
     skill_pending: Arc<Mutex<usize>>,
     /// local_agent 소스 공용 장기 실행 트래커 — Python `_LocalRunTracker`.
     run_tracker: Mutex<LocalRunTracker>,
@@ -86,11 +83,7 @@ impl Daemon {
             epoch,
             local,
             config,
-            claude_error: Arc::new(Mutex::new(None)),
-            codex_error: Arc::new(Mutex::new(None)),
-            devin_error: Arc::new(Mutex::new(None)),
-            gemini_error: Arc::new(Mutex::new(None)),
-            opencode_error: Arc::new(Mutex::new(None)),
+            errors: RwLock::new(BTreeMap::new()),
             skill_pending: Arc::new(Mutex::new(0)),
             run_tracker: Mutex::new(LocalRunTracker::new(
                 state_dir.join("local_runs.json"),
@@ -252,8 +245,11 @@ impl Daemon {
         Ok(())
     }
 
-    fn set_error(slot: &Arc<Mutex<Option<String>>>, error: Option<String>) {
-        *slot.lock().expect("error lock") = error;
+    fn set_error(&self, source: &'static str, error: Option<String>) {
+        self.errors
+            .write()
+            .expect("errors lock")
+            .insert(source, error);
     }
 }
 

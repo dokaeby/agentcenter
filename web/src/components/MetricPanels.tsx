@@ -34,8 +34,9 @@ function dayTotalTokens(d: { input_tokens?: number | null; output_tokens?: numbe
   return d.cached_tokens ?? null;
 }
 
-export function ThroughputPanel({ days = 7 }: { days?: number }) {
-  const { data } = useApi<UsageSummary>(usageApi.summary(days), USAGE_POLL);
+export function ThroughputPanel({ days = 7, usageData }: { days?: number; usageData?: UsageSummary | null }) {
+  const { data: fetched } = useApi<UsageSummary>(usageData === undefined ? usageApi.summary(days) : null, USAGE_POLL);
+  const data = usageData !== undefined ? usageData : fetched;
   const daily = data?.daily ?? [];
   const hasData = daily.some((d) => (d.records ?? 0) > 0 || dayTotalTokens(d) != null);
   const tokenM = daily.map((d) => {
@@ -71,8 +72,17 @@ export function ThroughputPanel({ days = 7 }: { days?: number }) {
 
 const MODEL_TOP = 5;
 
-export function ModelPanel({ days = 30 }: { days?: number }) {
-  const { data } = useApi<UsageSummary>(usageApi.summary(days), USAGE_POLL);
+const MODEL_DISPLAY_NAMES: Record<string, string> = {
+  "codex-auto-review": "Codex 자동 리뷰",
+};
+
+function formatModelName(model: string): string {
+  return MODEL_DISPLAY_NAMES[model] ?? model;
+}
+
+export function ModelPanel({ days = 30, usageData }: { days?: number; usageData?: UsageSummary | null }) {
+  const { data: fetched } = useApi<UsageSummary>(usageData === undefined ? usageApi.summary(days) : null, USAGE_POLL);
+  const data = usageData !== undefined ? usageData : fetched;
   // 서버 share는 토큰 비중 — 이 패널은 실제 호출 수가 아닌 수집 기록 기준이다.
   const byModel = [...(data?.by_model ?? [])].sort((a, b) => b.records - a.records);
   const totalRecords = byModel.reduce((acc, m) => acc + m.records, 0);
@@ -85,7 +95,7 @@ export function ModelPanel({ days = 30 }: { days?: number }) {
     ...(restRecords > 0 ? [{ name: t("common.other"), pct: shareOf(restRecords), color: DASH_CHART_COLORS[MODEL_TOP % DASH_CHART_COLORS.length] }] : []),
   ];
   const legend = [
-    ...top.map((m, i) => ({ key: m.key, name: m.key, pct: shareOf(m.records), color: DASH_CHART_COLORS[i % DASH_CHART_COLORS.length], count: m.records })),
+    ...top.map((m, i) => ({ key: m.key, name: formatModelName(m.key), pct: shareOf(m.records), color: DASH_CHART_COLORS[i % DASH_CHART_COLORS.length], count: m.records })),
     ...(restRecords > 0 ? [{ key: "__other__", name: t("common.other"), pct: shareOf(restRecords), color: DASH_CHART_COLORS[MODEL_TOP % DASH_CHART_COLORS.length], count: restRecords }] : []),
   ];
   return <article className="panel metric-panel">
@@ -100,9 +110,10 @@ export function ModelPanel({ days = 30 }: { days?: number }) {
   </article>;
 }
 
-export function CostPanel({ days: windowDays = 14 }: { days?: number }) {
+export function CostPanel({ days: windowDays = 14, usageData: sharedUsage }: { days?: number; usageData?: UsageSummary | null }) {
   const { data } = useApi<HudTokensResponse>(hudApi.tokens(windowDays), USAGE_POLL * 2);
-  const { data: usageData } = useApi<UsageSummary>(usageApi.summary(windowDays), USAGE_POLL);
+  const { data: fetchedUsage } = useApi<UsageSummary>(sharedUsage === undefined ? usageApi.summary(windowDays) : null, USAGE_POLL);
+  const usageData = sharedUsage !== undefined ? sharedUsage : fetchedUsage;
   const byDay = new Map<string, number>();
   let pricedDays = 0;
   for (const d of data?.daily ?? []) {

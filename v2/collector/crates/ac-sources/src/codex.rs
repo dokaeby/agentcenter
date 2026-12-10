@@ -1,17 +1,17 @@
 //! Codex rollout JSONL scanner (core fields).
 
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::Duration;
 
 use crate::claude::Snapshot;
-use crate::localdb::clip;
+use crate::localdb::{clip, read_tail};
 use serde_json::Value;
 
 pub const CODEX_PREFIX: &str = "codex-";
 pub const CODEX_CLIENT: &str = "codex";
 const ACTIVE_WINDOW: Duration = Duration::from_secs(600);
+const TAIL_BYTES: u64 = 512 * 1024;
 /// Python `_DECISION_TOOLS` — 마지막 신호가 이 도구 call이면 waiting_input.
 const DECISION_TOOLS: [&str; 2] = ["ask_user_question", "request_user_input"];
 
@@ -22,22 +22,6 @@ fn is_decision_tool(name: &str) -> bool {
 
 fn payload(entry: &Value) -> &Value {
     entry.get("payload").unwrap_or(&Value::Null)
-}
-
-fn read_tail(path: &Path) -> std::io::Result<String> {
-    let mut file = fs::File::open(path)?;
-    let len = file.metadata()?.len();
-    let start = len.saturating_sub(512 * 1024);
-    file.seek(SeekFrom::Start(start))?;
-    let mut bytes = Vec::new();
-    file.take(512 * 1024).read_to_end(&mut bytes)?;
-    let mut text = String::from_utf8_lossy(&bytes).into_owned();
-    if start > 0 {
-        if let Some(pos) = text.find('\n') {
-            text = text[pos + 1..].to_string();
-        }
-    }
-    Ok(text)
 }
 
 fn parse_codex_text(path: &Path, text: &str) -> Option<Snapshot> {
@@ -275,7 +259,9 @@ pub fn scan_codex_dir(root: &Path) -> Vec<Snapshot> {
         if now.duration_since(modified).unwrap_or_default() > ACTIVE_WINDOW {
             continue;
         }
-        let Ok(text) = read_tail(&path) else { continue };
+        let Ok(text) = read_tail(&path, TAIL_BYTES) else {
+            continue;
+        };
         let Some(snap) = parse_codex_text(&path, &text) else {
             continue;
         };

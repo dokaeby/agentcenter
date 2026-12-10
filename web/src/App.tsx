@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Header from "./components/Header";
 import KpiCards from "./components/KpiCards";
 import { ThroughputPanel, ModelPanel, CostPanel } from "./components/MetricPanels";
@@ -7,10 +7,13 @@ import WorkTable, { toWorkRow } from "./components/WorkTable";
 import SkillManager from "./features/skills/SkillManager";
 import SkillRadar from "./features/radar/SkillRadar";
 import UsagePage from "./features/usage/UsagePage";
+import { usageApi, type UsageSummary } from "./features/usage/api";
+import { useApi } from "./api/hooks";
 import ApprovalsPage from "./features/approvals/ApprovalsPage";
 import DevicePage from "./features/device/DevicePage";
 import MonitorPage from "./features/monitor/MonitorPage";
 import SessionsPage from "./features/sessions/SessionsPage";
+import RuntimePage from "./features/runtime/RuntimePage";
 import OperationsPage from "./features/ops/OperationsPage";
 import AuditPage from "./features/audit/AuditPage";
 import InfraPage from "./features/infra/InfraPage";
@@ -18,9 +21,9 @@ import { MachineDirectoryProvider, useMachineDirectory } from "./features/infra/
 import { Icon } from "./components/icons";
 import { active, successStats, useDashboardMetrics, type Run } from "./api/metrics";
 import { Modal } from "./components/common";
-import { getLang, setLang, t, type Lang } from "./i18n";
+import { ensureLang, getLang, setLang, t, type Lang } from "./i18n";
 
-type View = "dashboard" | "approvals" | "device" | "monitor" | "sessions" | "ops" | "audit" | "infra" | "skills" | "radar" | "usage";
+type View = "dashboard" | "approvals" | "device" | "monitor" | "sessions" | "runtime" | "ops" | "audit" | "infra" | "skills" | "radar" | "usage";
 
 const viewFromHash = (): View =>
   location.hash === "#radar" ? "radar"
@@ -30,6 +33,7 @@ const viewFromHash = (): View =>
     : location.hash === "#approvals" ? "approvals"
     : (location.hash === "#device" || location.hash.startsWith("#device?")) ? "device"
     : location.hash === "#monitor" ? "monitor"
+    : location.hash === "#runtime" ? "runtime"
     : location.hash === "#ops" ? "ops"
     : location.hash === "#audit" ? "audit"
     : location.hash === "#infra" ? "infra"
@@ -53,9 +57,12 @@ function AppShell() {
   const [live, setLive] = useState(true);
   const [hours, setHours] = useState(24);
   const [metricDays, setMetricDays] = useState<7 | 30>(7);
+  const metricUsage = useApi<UsageSummary>(view === "dashboard" ? usageApi.summary(metricDays) : null, 60000);
   const [machineId, setMachineId] = useState("");
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [lang, setLangState] = useState<Lang>(getLang);
+  // 빠른 연속 언어 전환 시 마지막 요청만 적용한다(이전 로드가 늦게 끝나 덮어쓰는 것 방지).
+  const langReq = useRef(0);
   const { byId: machinesById, ready: machinesReady } = useMachineDirectory();
 
   // 디렉터리 로드 후 선택 머신이 사라졌으면 필터를 해제한다 — 삭제된
@@ -81,7 +88,13 @@ function AppShell() {
   const alerts = events.filter((event) => event.level === "WARN" || event.level === "ERROR");
   const dataError = data.agents.error || data.runs.error || data.history.error;
   const work = runs
-    .filter((run) => run.client_name !== "local-agent" && !run.session_external_id?.startsWith("host:"))
+    .filter(
+      (run) =>
+        run.client_name !== "local-agent" &&
+        !run.session_external_id?.startsWith("host:") &&
+        run.response_model !== "codex-auto-review" &&
+        run.requested_model !== "codex-auto-review",
+    )
     .map((run) =>
       toWorkRow(run, run.machine_id ? machinesById.get(run.machine_id)?.name : undefined),
     );
@@ -113,23 +126,42 @@ function AppShell() {
   }, []);
 
   useEffect(() => {
+    // 앱이 렌더하는 컨테이너(#root) 안만 관찰한다 — body 전체 subtree를
+    // 보면 앱 외부 DOM 변경에도 mark()가 불필요하게 실행된다.
+    const root = document.getElementById("root");
+    if (!root) return;
     const mark = () => {
-      document.querySelectorAll<HTMLElement>(".panel-body:has(.usage-table)")
+      root.querySelectorAll<HTMLElement>(".panel-body:has(.usage-table)")
         .forEach((el) => { if (!el.hasAttribute("tabindex")) el.tabIndex = 0; });
     };
     mark();
     const mo = new MutationObserver(mark);
-    mo.observe(document.body, { childList: true, subtree: true });
+    mo.observe(root, { childList: true, subtree: true });
     return () => mo.disconnect();
   }, []);
 
+  const rawRuns = data.runs.data?.items ?? [];
+  const lastRun = rawRuns[rawRuns.length - 1];
+  const lastRunMs = lastRun ? Date.parse(lastRun.last_observed_at || lastRun.updated_at || lastRun.created_at) : NaN;
+  const hasMoreInWindow =
+    Boolean(data.runs.data?.next_cursor) &&
+    Number.isFinite(lastRunMs) &&
+    lastRunMs >= Date.now() - hours * 3600_000;
   return (
     <>
       <Header {...{ live, hours, lang }}
         section={t(`section.${view === "radar" ? "radar" : view}`)}
         setLive={setLive} setHours={setHours}
         alertCount={alerts.length} onAlerts={() => setAlertsOpen(true)}
-        onLang={(next) => { setLang(next); setLangState(next); }}
+        onLang={(next) => {
+          // 사전 청크를 먼저 받은 뒤 언어를 바꿔 키 노출 없이 전환한다.
+          const req = ++langReq.current;
+          void ensureLang(next).then(() => {
+            if (req !== langReq.current) return;
+            setLang(next);
+            setLangState(next);
+          });
+        }}
         machineId={view === "dashboard" ? machineId : ""}
         onMachine={view === "dashboard" ? setMachineId : undefined}
         showHours={view === "dashboard"}
@@ -139,6 +171,7 @@ function AppShell() {
           <a href="#" className={view === "dashboard" ? "selected" : ""} aria-current={view === "dashboard" ? "page" : undefined}><Icon name="layers" size={18} />{t("nav.dashboard")}</a>
           <p className="nav-group">{t("nav.groupObserve")}</p>
           <a href="#sessions" className={`nav-sub${view === "sessions" ? " selected" : ""}`} aria-current={view === "sessions" ? "page" : undefined}><Icon name="message" size={18} />{t("nav.sessions")}</a>
+          <a href="#runtime" className={`nav-sub${view === "runtime" ? " selected" : ""}`} aria-current={view === "runtime" ? "page" : undefined}><Icon name="spark" size={18} />{t("nav.runtime")}</a>
           <a href="#monitor" className={`nav-sub${view === "monitor" ? " selected" : ""}`} aria-current={view === "monitor" ? "page" : undefined}><Icon name="latency" size={18} />{t("nav.monitor")}</a>
           <p className="nav-group">{t("nav.groupOps")}</p>
           <a href="#approvals" className={`nav-sub${view === "approvals" ? " selected" : ""}`} aria-current={view === "approvals" ? "page" : undefined}><Icon name="check" size={18} />{t("nav.approvals")}</a>
@@ -153,7 +186,7 @@ function AppShell() {
         </nav>
       </aside>
       <main className="page">
-        {view === "skills" ? <SkillManager /> : view === "radar" ? <SkillRadar /> : view === "usage" ? <UsagePage /> : view === "approvals" ? <ApprovalsPage /> : view === "device" ? <DevicePage /> : view === "monitor" ? <MonitorPage /> : view === "sessions" ? <SessionsPage /> : view === "ops" ? <OperationsPage /> : view === "audit" ? <AuditPage /> : view === "infra" ? <InfraPage /> : <>
+        {view === "skills" ? <SkillManager /> : view === "radar" ? <SkillRadar /> : view === "usage" ? <UsagePage /> : view === "approvals" ? <ApprovalsPage /> : view === "device" ? <DevicePage /> : view === "monitor" ? <MonitorPage /> : view === "sessions" ? <SessionsPage /> : view === "runtime" ? <RuntimePage /> : view === "ops" ? <OperationsPage /> : view === "audit" ? <AuditPage /> : view === "infra" ? <InfraPage /> : <>
           <div className="page-head">
             <div className="page-head-main">
               <h1>{t("section.dashboard")}</h1>
@@ -164,22 +197,22 @@ function AppShell() {
           {dataError && !accessError && <p className="notice" role="status">{t("dash.loadFail")}</p>}
           <KpiCards success={success} successCoverage={completeRuns ? runStats : null}
             agentCount={agentCount == null ? null : `${agentCount}${data.agents.data?.next_cursor ? "+" : ""}`}
-            sessionCount={sessionCount == null ? null : `${sessionCount}${data.runs.data?.next_cursor ? "+" : ""}`} />
-          <WorkTable rows={work} hasMore={Boolean(data.runs.data?.next_cursor)} />
+            sessionCount={sessionCount == null ? null : String(sessionCount)} />
+          <WorkTable rows={work} hasMore={hasMoreInWindow} />
           <section className="panel-section" aria-label={t("mp.sectionTitle")}>
             <div className="panel-section-head">
               <div className="panel-section-title">
                 <h2>{t("mp.sectionTitle")}</h2>
               </div>
               <div className="view-switch" role="group" aria-label={t("mp.sectionTitle")}>
-                <button type="button" aria-pressed={metricDays === 7} onClick={() => setMetricDays(7)}>1주일</button>
-                <button type="button" aria-pressed={metricDays === 30} onClick={() => setMetricDays(30)}>1달</button>
+                <button type="button" aria-pressed={metricDays === 7} onClick={() => setMetricDays(7)}>{t("mp.days7")}</button>
+                <button type="button" aria-pressed={metricDays === 30} onClick={() => setMetricDays(30)}>{t("mp.days30")}</button>
               </div>
             </div>
             <div className="metrics-grid">
-              <ThroughputPanel days={metricDays} />
-              <ModelPanel days={metricDays} />
-              <CostPanel days={metricDays} />
+              <ThroughputPanel days={metricDays} usageData={metricUsage.data} />
+              <ModelPanel days={metricDays} usageData={metricUsage.data} />
+              <CostPanel days={metricDays} usageData={metricUsage.data} />
             </div>
           </section>
         </>}

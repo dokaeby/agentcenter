@@ -57,6 +57,7 @@ _DOMAIN_MODULES = (
     "agentcenter.services.operations",
     "agentcenter.services.conflict_check",
     "agentcenter.services.merge_proposals",
+    "agentcenter.runtime.worker",
 )
 
 _ensured = False

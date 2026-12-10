@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useApi } from "../api/hooks";
 import { useMachineDirectory } from "../features/infra/MachineDirectory";
 import { t } from "../i18n";
@@ -54,7 +54,7 @@ async function collectorArch(target: CollectorTarget): Promise<"x64" | "arm" | "
   return "";
 }
 
-function saveBlob(blob: Blob, filename: string) {
+function saveBlob(blob: Blob, filename: string): string {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -62,7 +62,7 @@ function saveBlob(blob: Blob, filename: string) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  return url;
 }
 
 /** 운영자 권한이 있으면 설치 키가 포함된 원클릭 스크립트를 받는다. */
@@ -96,6 +96,29 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
   const [installOpen, setInstallOpen] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [installFailed, setInstallFailed] = useState(false);
+  // 다운로드 blob URL의 지연 revoke — 언마운트 시 타이머를 지우고 즉시
+  // revoke해 객체 URL이 새지 않게 한다.
+  const pendingRevoke = useRef<{ url: string; timer: ReturnType<typeof setTimeout> } | null>(null);
+  useEffect(() => () => {
+    if (pendingRevoke.current) {
+      clearTimeout(pendingRevoke.current.timer);
+      URL.revokeObjectURL(pendingRevoke.current.url);
+      pendingRevoke.current = null;
+    }
+  }, []);
+  const scheduleRevoke = (url: string) => {
+    if (pendingRevoke.current) {
+      clearTimeout(pendingRevoke.current.timer);
+      URL.revokeObjectURL(pendingRevoke.current.url);
+    }
+    pendingRevoke.current = {
+      url,
+      timer: setTimeout(() => {
+        URL.revokeObjectURL(url);
+        pendingRevoke.current = null;
+      }, 10_000),
+    };
+  };
   const installTarget = installOpen ? collectorTarget() : null;
 
   const onCollectorDownload = async () => {
@@ -117,7 +140,7 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
       const res = await fetchInstaller(installTarget, arch);
       if (res.ok) {
         const name = res.headers.get("X-AgentCenter-Filename") || "install-agentcenter-collector";
-        saveBlob(await res.blob(), name);
+        scheduleRevoke(saveBlob(await res.blob(), name));
         return;
       }
       setInstallFailed(true);

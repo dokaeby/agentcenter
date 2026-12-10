@@ -176,17 +176,10 @@ pub fn parse_rfc3339_epoch(value: &str) -> Option<i64> {
     if idx != bytes.len() {
         return None;
     }
-    Some(days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second - offset)
-}
-
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    Some(
+        ac_core::days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second
+            - offset,
+    )
 }
 
 /// API 오류 본문을 NetError로 바꾼다 — device_invalid는 별도 변형으로 구분.

@@ -150,7 +150,10 @@ fn open_approval_page(url: &str) {
     let (program, args): (PathBuf, Vec<&str>) = if cfg!(target_os = "macos") {
         (PathBuf::from("open"), vec![url])
     } else if cfg!(target_os = "windows") {
-        (system32("rundll32.exe"), vec!["url.dll,FileProtocolHandler", url])
+        (
+            system32("rundll32.exe"),
+            vec!["url.dll,FileProtocolHandler", url],
+        )
     } else {
         (PathBuf::from("xdg-open"), vec![url])
     };
@@ -692,9 +695,7 @@ fn install_service(_config: &LocalConfig, config_file: &Path) -> Result<()> {
     let path = startup_dir.join("AgentCenter Collector.cmd");
     let exe_arg = batch_quote(&exe)?;
     let cfg_arg = batch_quote(config_file)?;
-    let line = format!(
-        "@echo off\r\n\"{exe_arg}\" --config \"{cfg_arg}\" run\r\n"
-    );
+    let line = format!("@echo off\r\n\"{exe_arg}\" --config \"{cfg_arg}\" run\r\n");
     std::fs::write(&path, line)?;
     // 관리자 권한 없이 동작하도록 시작프로그램을 쓰고, 설치 직후에도 한 번 띄운다.
     let cfg = config_file.display().to_string();

@@ -46,14 +46,17 @@ const MAX_FILE_BYTES: usize = 512 * 1024;
 // Python connector/skill_actions.py와 동일한 트리 상한.
 const MAX_TREE_FILES: usize = 20_000;
 const MAX_TREE_BYTES: u64 = 256 * 1024 * 1024;
+/// 디렉터리 중첩 깊이 상한 — 비정상적으로 깊은 트리에서 스택/메모리 고갈 방지.
+const MAX_TREE_DEPTH: u32 = 64;
 
 /// 클론된 스킬 트리를 검사한다. 심볼릭 링크(따라가지 않음)와 파일 수·총 바이트
 /// 상한 초과를 거부한다. `.git` 메타데이터 디렉터리는 제외한다.
+/// 깊이 상한을 넘는 디렉터리는 검사 없이 설치되므로 거부한다.
 fn check_tree(root: &Path, max_files: usize, max_bytes: u64) -> Result<(), String> {
-    let mut stack = vec![root.to_path_buf()];
+    let mut stack = vec![(root.to_path_buf(), 0u32)];
     let mut files = 0usize;
     let mut bytes = 0u64;
-    while let Some(dir) = stack.pop() {
+    while let Some((dir, depth)) = stack.pop() {
         let entries = fs::read_dir(&dir).map_err(|e| format!("read dir failed: {e}"))?;
         for entry in entries {
             let entry = entry.map_err(|e| format!("read dir failed: {e}"))?;
@@ -67,7 +70,13 @@ fn check_tree(root: &Path, max_files: usize, max_bytes: u64) -> Result<(), Strin
                 if entry.file_name() == ".git" {
                     continue;
                 }
-                stack.push(path);
+                if depth >= MAX_TREE_DEPTH {
+                    return Err(format!(
+                        "tree exceeds max depth {MAX_TREE_DEPTH}: {}",
+                        path.display()
+                    ));
+                }
+                stack.push((path, depth + 1));
                 continue;
             }
             files += 1;
@@ -588,5 +597,19 @@ mod more_tests {
         std::fs::write(dir.path().join(".git/objects/a"), "x").unwrap();
         std::fs::write(dir.path().join(".git/objects/b"), "x").unwrap();
         assert!(check_tree(dir.path(), 2, 256 * 1024 * 1024).is_ok());
+    }
+
+    #[test]
+    fn check_tree_rejects_beyond_depth_limit() {
+        let dir = TempDir::new().unwrap();
+        // 깊이 상한을 넘는 트리는 검사 없이 설치될 수 있으므로 거부한다.
+        let mut deep = dir.path().to_path_buf();
+        for _ in 0..(MAX_TREE_DEPTH as usize + 2) {
+            deep = deep.join("d");
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("hidden.md"), "x").unwrap();
+        std::fs::write(dir.path().join("top.md"), "x").unwrap();
+        assert!(check_tree(dir.path(), 10, 256 * 1024 * 1024).is_err());
     }
 }

@@ -119,6 +119,9 @@ class Settings(BaseSettings):
     observability_batch_per_minute: int = 600  # 커넥터당 batch 요청/분 상한
     observability_event_payload_max_bytes: int = 32768  # 이벤트 payload 상한
     observability_event_retention_days: int = 30  # 정규화 이벤트 보존(07 §10)
+    conversation_retention_days: int = 30  # 대화 턴 보존(마지막 갱신 기준, 1209-SV02)
+    conversation_batch_max_turns: int = 50  # /conversations/turns 단일 요청 턴 상한
+    conversation_text_max_chars: int = 100000  # 턴 본문 필드 하나의 글자 수 상한
     sse_poll_seconds: float = 1.0  # /events/stream 폴링 간격
     sse_keepalive_seconds: float = 15.0  # SSE keep-alive 주석 간격
 

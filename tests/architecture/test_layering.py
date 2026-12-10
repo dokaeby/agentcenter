@@ -31,7 +31,7 @@ def _resolve(module: str | None, level: int, pkg: str) -> str:
 
 def _imports(path: Path) -> set[str]:
     pkg = ".".join(path.relative_to(SRC).with_suffix("").parts[:-1])
-    tree = ast.parse(path.read_text())
+    tree = ast.parse(path.read_text(encoding="utf-8"))
     out: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):

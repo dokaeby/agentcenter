@@ -159,21 +159,42 @@ def build_app_context(store: Store, settings: Settings) -> SimpleNamespace:
     _rl_lock = threading.Lock()
     _rl_hits: dict[tuple[str, str], list[float]] = {}
 
+    _RL_MAX_KEYS = 1000
+    # 관측한 최대 윈도우 — 키마다 window_s가 다르므로 만료 판정은
+    # 가장 긴 윈도우 기준으로만 한다(짧은 윈도우 요청이 유효 기록을 지우지 못하게).
+    _rl_max_window = 0.0
+
     def _rate_hit(scope: str, key: str, window_s: float, max_hits: int) -> bool:
-        """슬라이딩 윈도우 레이트리밋 — True면 한도 초과."""
+        """슬라이딩 윈도우 레이트리밋 — True면 한도 초과.
+
+        _rl_hits는 LRU 순서(dict 삽입 순서=최근 사용)를 유지한다 — 매 hit마다
+        pop 후 재삽입해 최신으로 보내고, 상한 초과 시 가장 오래된 키부터
+        제거한다. 고유 key를 계속 찍는 공격자도 메모리가 상한을 넘지 못한다
+        (이전 정리 조건은 1시간 idle 엔트리만 지워 fresh-key 공격에 무력했다)."""
+        nonlocal _rl_max_window
         now = time.monotonic()
         k = (scope, key)
         with _rl_lock:
-            hits = [t for t in _rl_hits.get(k, []) if now - t < window_s]
+            _rl_max_window = max(_rl_max_window, window_s)
+            hits = [t for t in _rl_hits.pop(k, []) if now - t < window_s]
             if len(hits) >= max_hits:
                 _rl_hits[k] = hits
                 return True
             hits.append(now)
             _rl_hits[k] = hits
-            # 주기적 정리 — 윈도우 지난 엔트리 제거(메모리 누수 방지)
-            if len(_rl_hits) > 1000:
-                for kk in [kk for kk, v in _rl_hits.items() if not v or now - v[-1] > 3600]:
+            if len(_rl_hits) > _RL_MAX_KEYS:
+                # 1) 관측 최대 윈도우 기준으로 만료된 키부터 제거 — 유효 기록은 지킨다.
+                for kk in [
+                    kk
+                    for kk, v in _rl_hits.items()
+                    if not v or now - v[-1] >= _rl_max_window
+                ]:
                     _rl_hits.pop(kk, None)
+                # 2) 그래도 넘치면 LRU(삽입 순서 앞쪽) 제거.
+                # shortcut: 유효 키가 1000개를 넘어 공격받으면 가장 오래된 유효 키도
+                # eviction될 수 있다 — 완전한 공정성은 per-key 상태가 필요해 보류.
+                while len(_rl_hits) > _RL_MAX_KEYS:
+                    _rl_hits.pop(next(iter(_rl_hits)), None)
             return False
 
     def _set_session(response: Any, request: Request, user_id: str) -> None:

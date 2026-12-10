@@ -107,8 +107,9 @@ export async function createSkillOp(
   return res.op ?? res;
 }
 
-/** op 상태 1회 조회 — 폴링 루프는 호출부(pollSkillOp)가 담당. */
-export async function getSkillOp(opId: number | string): Promise<SkillOpRecord> {
-  const res = await apiGet<{ op?: SkillOpRecord } & SkillOpRecord>(skillsApi.op(opId));
+/** op 상태 1회 조회 — 폴링 루프는 호출부(pollSkillOp)가 담당.
+ *  signal은 언마운트/취소 시 진행 중 요청을 끊는 데 쓴다. */
+export async function getSkillOp(opId: number | string, signal?: AbortSignal): Promise<SkillOpRecord> {
+  const res = await apiGet<{ op?: SkillOpRecord } & SkillOpRecord>(skillsApi.op(opId), undefined, signal);
   return res.op ?? res;
 }

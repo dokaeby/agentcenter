@@ -604,9 +604,202 @@ class MigrationStoreMixin:
             return True
         # ALTER 실패 시 False — '적용됨'으로 기록해 영구 스킵되는 것을 막고
         # 다음 기동에 재시도한다(컬럼 없으면 임베딩 캐시가 매번 재생성됨).
-        return self._ensure_columns(
-            "asset_versions", {"embedding": "TEXT NOT NULL DEFAULT ''"}
-        )
+        return self._ensure_columns("asset_versions", {"embedding": "TEXT NOT NULL DEFAULT ''"})
+
+    # spec 012 — Agent Runtime 6종 테이블 DDL + runs.origin 컬럼.
+    # SCHEMA/SCHEMA_PG의 CREATE TABLE IF NOT EXISTS와 동일 정의를 방언
+    # 공통 문장으로 둔다(TEXT/INTEGER·partial UNIQUE 인덱스는 양쪽에서
+    # 그대로 동작). 신규 테이블이라 기존 행 충돌 위험이 없어 인덱스까지
+    # 여기서 멱등 생성한다 — bookkeeping 겸 안전망.
+    _AGENT_RUNTIME_DDL: tuple[str, ...] = (
+        """CREATE TABLE IF NOT EXISTS agent_definitions (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  system_prompt TEXT NOT NULL,
+  model TEXT NOT NULL,
+  tools TEXT NOT NULL DEFAULT '[]',
+  step_budget INTEGER NOT NULL DEFAULT 10,
+  memory_policy TEXT NOT NULL DEFAULT 'session',
+  graph TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+)""",
+        "CREATE INDEX IF NOT EXISTS idx_agent_definitions_org_name"
+        " ON agent_definitions(organization_id, name)",
+        """CREATE TABLE IF NOT EXISTS runtime_tools (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL,
+  input_schema TEXT NOT NULL,
+  executor TEXT NOT NULL,
+  executor_config TEXT NOT NULL DEFAULT '{}',
+  permission_scope TEXT NOT NULL,
+  requires_approval INTEGER NOT NULL DEFAULT 0,
+  side_effect TEXT NOT NULL DEFAULT 'read',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(organization_id, name)
+)""",
+        """CREATE TABLE IF NOT EXISTS runtime_sessions (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+)""",
+        "CREATE INDEX IF NOT EXISTS idx_runtime_sessions_org_agent"
+        " ON runtime_sessions(organization_id, agent_id)",
+        """CREATE TABLE IF NOT EXISTS runtime_messages (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  run_id TEXT NOT NULL DEFAULT '',
+  seq INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL DEFAULT '',
+  tool_calls TEXT NOT NULL DEFAULT '[]',
+  tool_call_id TEXT NOT NULL DEFAULT '',
+  compacted INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+)""",
+        "CREATE INDEX IF NOT EXISTS idx_runtime_messages_session_seq"
+        " ON runtime_messages(session_id, seq)",
+        """CREATE TABLE IF NOT EXISTS corpus_documents (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  source_ref TEXT NOT NULL DEFAULT '',
+  content_hash TEXT NOT NULL,
+  chunk_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+)""",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_corpus_documents_source"
+        " ON corpus_documents(organization_id, source_ref)"
+        " WHERE source_ref <> ''",
+        """CREATE TABLE IF NOT EXISTS corpus_chunks (
+  id TEXT PRIMARY KEY,
+  document_id TEXT NOT NULL,
+  organization_id TEXT NOT NULL,
+  chunk_index INTEGER NOT NULL,
+  content TEXT NOT NULL,
+  embedding TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+)""",
+        "CREATE INDEX IF NOT EXISTS idx_corpus_chunks_doc"
+        " ON corpus_chunks(document_id, chunk_index)",
+        "CREATE INDEX IF NOT EXISTS idx_corpus_chunks_org ON corpus_chunks(organization_id)",
+    )
+
+    # migration 11 — LangGraph 체크포인트 영속. sqlite/pg 문자 단위 동일
+    # DDL에서 바이트 타입 토큰만 치환한다(BLOB↔BYTEA).
+    _RUNTIME_CHECKPOINT_DDL: tuple[str, ...] = (
+        """CREATE TABLE IF NOT EXISTS runtime_checkpoints (
+  thread_id TEXT NOT NULL,
+  checkpoint_ns TEXT NOT NULL DEFAULT '',
+  checkpoint_id TEXT NOT NULL,
+  parent_checkpoint_id TEXT NOT NULL DEFAULT '',
+  organization_id TEXT NOT NULL DEFAULT '',
+  run_id TEXT NOT NULL DEFAULT '',
+  step INTEGER NOT NULL DEFAULT 0,
+  metadata TEXT NOT NULL DEFAULT '{}',
+  checkpoint_type TEXT NOT NULL DEFAULT '',
+  checkpoint_data __BLOB__ NOT NULL,
+  channel_versions TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id)
+)""",
+        "CREATE INDEX IF NOT EXISTS idx_runtime_checkpoints_run_step"
+        " ON runtime_checkpoints(run_id, step)",
+        """CREATE TABLE IF NOT EXISTS runtime_checkpoint_writes (
+  thread_id TEXT NOT NULL,
+  checkpoint_ns TEXT NOT NULL DEFAULT '',
+  checkpoint_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  idx INTEGER NOT NULL,
+  channel TEXT NOT NULL,
+  value_type TEXT NOT NULL DEFAULT '',
+  value_data __BLOB__ NOT NULL,
+  task_path TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id, task_id, idx)
+)""",
+    )
+
+    def _migrate_runtime_checkpoints(self) -> bool:
+        """migration 11 — LangGraph 체크포인트 2종 테이블 보장.
+
+        SCHEMA/SCHEMA_PG가 CREATE IF NOT EXISTS로 만들지만, 마이그레이션
+        이전에 부팅된 기존 DB를 위해 동일 DDL을 멱등 실행한다. 한계:
+        checkpoint 컬럼 DDL은 _ensure_columns로 보강하지 않는다(테이블이
+        없으면 통째로 생성, 있으면 그대로 — 컬럼 추가 계약은 없음)."""
+        blob = "BYTEA" if self._pg else "BLOB"
+        try:
+            for stmt in self._RUNTIME_CHECKPOINT_DDL:
+                self._conn.execute(stmt.replace("__BLOB__", blob))
+        except Exception as e:
+            logger.warning("runtime checkpoint tables ensure failed: %s", e)
+            return False
+        return True
+
+    # migration 12 — 사용자 피드백 로그(runtime_feedback). sqlite/pg DDL 동일.
+    _RUNTIME_FEEDBACK_DDL: tuple[str, ...] = (
+        """CREATE TABLE IF NOT EXISTS runtime_feedback (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  run_id TEXT NOT NULL DEFAULT '',
+  session_id TEXT NOT NULL DEFAULT '',
+  message_id TEXT NOT NULL DEFAULT '',
+  rating INTEGER NOT NULL DEFAULT 0,
+  reason TEXT NOT NULL DEFAULT '',
+  comment TEXT NOT NULL DEFAULT '',
+  latency_ms INTEGER NOT NULL DEFAULT 0,
+  actor TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(organization_id, run_id, message_id)
+)""",
+        "CREATE INDEX IF NOT EXISTS idx_runtime_feedback_org_created"
+        " ON runtime_feedback(organization_id, created_at)",
+    )
+
+    def _migrate_runtime_feedback(self) -> bool:
+        """migration 12 — 런타임 사용자 피드백 테이블 보장(멱등)."""
+        try:
+            for stmt in self._RUNTIME_FEEDBACK_DDL:
+                self._conn.execute(stmt)
+        except Exception as e:
+            logger.warning("runtime feedback table ensure failed: %s", e)
+            return False
+        return True
+
+    def _migrate_agent_runtime(self) -> bool:
+        """spec 012 — agent runtime 6종 테이블 보장 + runs.origin 보강.
+
+        SCHEMA가 이미 CREATE IF NOT EXISTS로 만들지만, 기존 DB에서
+        스키마 스크립트 이전에 다른 경로로 부팅된 경우를 대비해 동일
+        DDL을 여기서도 멱등 실행한다. runs.origin은 _ensure_columns로
+        보강한다(기존 행은 ''=unknown 유지 — destructive migration
+        불필요). 실패 시 False — 다음 기동 재시도."""
+        tables = self._existing_tables()
+        try:
+            for stmt in self._AGENT_RUNTIME_DDL:
+                self._conn.execute(stmt)
+        except Exception as e:
+            logger.warning("agent_runtime tables ensure failed: %s", e)
+            return False
+        if "runs" in tables:
+            # _ensure_columns 실패(컬럼 부재)를 '적용됨'으로 기록하면
+            # create_runtime_run의 origin UPDATE가 영구 실패하므로
+            # False를 전파해 다음 기동에 재시도한다.
+            if not self._ensure_columns("runs", {"origin": "TEXT NOT NULL DEFAULT ''"}):
+                return False
+        return True
 
     def _migrate_runtime_observations(self) -> bool:
         return self._ensure_columns(
@@ -620,6 +813,76 @@ class MigrationStoreMixin:
 
     def _migrate_usage_response_model(self) -> bool:
         return self._ensure_columns("usage_records", {"response_model": "TEXT"})
+
+    # 1209-SV02 — 대화 턴 원문 저장. 방언 공통 DDL(TEXT/INTEGER)이라 SQLite·PG 모두
+    # 이 스텝으로 만든다. 도구 실행 결과는 저장하지 않는다.
+    _CONVERSATION_DDL: tuple[str, ...] = (
+        """CREATE TABLE IF NOT EXISTS conversation_turns (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  agent_session_id TEXT NOT NULL,
+  connector_id TEXT NOT NULL,
+  turn_key TEXT NOT NULL,
+  turn_no INTEGER NOT NULL,
+  user_text TEXT NOT NULL DEFAULT '',
+  commentary_text TEXT NOT NULL DEFAULT '',
+  final_answer_text TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'complete',
+  content_hash TEXT NOT NULL,
+  extractor_version TEXT NOT NULL DEFAULT '',
+  occurred_at TEXT NOT NULL DEFAULT '',
+  parent_external_session_id TEXT NOT NULL DEFAULT '',
+  branch_turn_no INTEGER,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  UNIQUE(agent_session_id, turn_key)
+)""",
+        "CREATE INDEX IF NOT EXISTS idx_conv_turns_org"
+        " ON conversation_turns(organization_id, updated_at)",
+        "CREATE INDEX IF NOT EXISTS idx_conv_turns_session"
+        " ON conversation_turns(agent_session_id, turn_no)",
+        "CREATE INDEX IF NOT EXISTS idx_conv_turns_expires"
+        " ON conversation_turns(expires_at)",
+    )
+
+    def _migrate_conversation_turns(self) -> bool:
+        try:
+            for stmt in self._CONVERSATION_DDL:
+                self._conn.execute(stmt)
+        except Exception as e:
+            logger.warning("conversation_turns ensure failed: %s", e)
+            return False
+        return True
+
+    def _migrate_conversation_vectors(self) -> bool:
+        """PostgreSQL 전용 — pgvector 확장과 벡터 파생 테이블.
+
+        원문 테이블이 기준이고 벡터는 파생이다. 확장이 없는 PG(기본 이미지)나
+        권한 부족이면 경고만 남기고 False — 원문 저장은 영향받지 않으며
+        다음 기동에 재시도한다. SQLite는 벡터 검색을 지원하지 않는다."""
+        if not self._pg:
+            return True
+        try:
+            self._conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
+            self._conn.execute(
+                "CREATE TABLE IF NOT EXISTS conversation_turn_vectors ("
+                " turn_id TEXT NOT NULL,"
+                " model TEXT NOT NULL,"
+                " dimensions INTEGER NOT NULL,"
+                " embedding vector(1536) NOT NULL,"
+                " created_at TEXT NOT NULL,"
+                " PRIMARY KEY (turn_id, model))"
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_conv_vectors_hnsw"
+                " ON conversation_turn_vectors USING hnsw (embedding vector_cosine_ops)"
+            )
+        except Exception as e:
+            logger.warning("conversation vector tables ensure failed: %s", e)
+            return False
+        return True
 
     # ---- schema_migrations 버전 bookkeeping ----
     # 실제 업그레이드 메커니즘은 여전히 각 _migrate_*의 멱등 ALTER이다.
