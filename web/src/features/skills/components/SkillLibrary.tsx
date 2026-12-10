@@ -7,6 +7,7 @@ import { publicationApi, type SkillAsset, type SkillAssetPage } from "../publica
 import { SkillRequestState } from "./SkillRequestState";
 import { SkillVersionReview, type SkillReviewTarget } from "./SkillVersionReview";
 import { SkillCollectorStatus } from "./SkillCollectorStatus";
+import { InstallNameComparison } from "./InstallConflictNotice";
 
 export function SkillLibrary() {
   const [catalog, setCatalog] = useState(() =>
@@ -65,6 +66,7 @@ function InstallTarget() {
       {(targets.data?.items ?? []).map((item) => <option key={`${item.machine_id}:${item.connector_id}`} value={item.machine_id}>{item.name} · {item.machine_id}</option>)}
     </select></label>
     <SkillCollectorStatus machineId={machine} />
+    <InstallNameComparison machineId={machine} />
     <p className="notice">{t("skillFlow.installDisconnected")}</p>
     <button type="button" disabled>{t("skillFlow.requestInstall")}</button>
   </section>;
