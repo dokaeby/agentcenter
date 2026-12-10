@@ -4,27 +4,35 @@
 
 - 서버: develop 브랜치 로컬 기동 (`uv run uvicorn agentcenter.api.app:app`) 또는 테스트 픽스처
 - 개인PC(또는 같은 맥의 격리 HOME): python3.12+, git
-- 조직 operator 계정 1개, 테스트용 미바인딩 enrollment 토큰 1개
+- 조직 operator 계정 1개. 수동 무인 설치를 검증할 때만 테스트용 미바인딩 enrollment 토큰 1개
 
 ## 시나리오 1 — 원클릭 등록 (US1)
 
 ```bash
-# 1) 관리자가 미바인딩 토큰 발급 (machine_id 생략)
-curl -X POST $BASE/api/v1/connector-enrollments -H "Authorization: Bearer $SESSION" \
-  -H "Content-Type: application/json" -d '{}'
-# → {"enrollment_id":"...","machine_id":null,"token":"<tok>","expires_at":"..."}
+# 1) operator가 플랫폼별 설치 스크립트를 받는다
+curl -fsS -X POST $BASE/api/v1/collector/installer \
+  -H "Authorization: Bearer $SESSION" -H "Content-Type: application/json" \
+  -d '{"os":"macos"}' -o install-agentcenter-collector.command
 
-# 2) 개인PC에서 설치 스크립트 1회 실행
-AGENTCENTER_SERVER_URL=$BASE scripts/install-collector.sh --token <tok>
+# 2) 개인PC에서 설치 스크립트 1회 실행 — 화면에 verification URL과 user code 출력
+sh install-agentcenter-collector.command
+# 예시 출력: user code: ABCD-EFGH
 
-# 3) 검증
+# 3) operator가 같은 코드를 승인한다(웹 #device 화면 또는 API)
+curl -X POST $BASE/api/v1/collector/device/verify \
+  -H "Authorization: Bearer $SESSION" -H "Content-Type: application/json" \
+  -d '{"user_code":"ABCD-EFGH"}'
+
+# 4) 검증
 curl $BASE/api/v1/machines -H "Authorization: Bearer $SESSION"
 # → 신규 머신 행(name=호스트명) + connector 연결 확인
 curl $BASE/api/v1/connectors/self/config -H "Authorization: Bearer <발급된 credential>"
 # → {"version":1,"config":{...전부 enabled...}}
 ```
 
-**기대**: 별도 credential/env 수동 작성 없이 머신 목록에 PC 표시, 수집기 데몬 기동(launchd/systemd), 첫 heartbeat 후 connection_state online.
+**기대**: 스크립트에 장기 install key가 없고, 화면의 user code 승인 후에만 머신 목록에 PC 표시, 수집기 데몬 기동(launchd/systemd/Windows Startup 폴더), 첫 heartbeat 후 connection_state online.
+
+무인 배포를 검증할 때는 위 1~3번 대신 미바인딩 enrollment token을 발급해 `scripts/install-collector.sh --token <tok>` 또는 Rust 수집기의 `enroll --token`을 사용한다.
 
 ## 시나리오 2 — config hot-reload (US2)
 

@@ -39,9 +39,9 @@
 
 ## Phase 3: User Story 1 — 원클릭 설치·자동 등록 (P1) 🎯 MVP
 
-**Goal**: 관리자가 미바인딩 토큰 발급 → 개인PC 설치 스크립트 1회 → enroll+머신 자동 생성+데몬 기동
+**Goal**: 관리자가 설치 스크립트를 전달 → 개인PC 1회 실행 → device user code 승인 → enroll+머신 자동 생성+데몬 기동. 수동 무인 배포는 미바인딩 토큰 경로를 유지한다.
 
-**Independent Test**: 토큰 발급 → 클린 환경에서 `install-collector.sh` 1회 → 머신 목록에 PC 표시 + credential 발급 확인
+**Independent Test**: 설치 스크립트 실행 → 출력된 user code 승인 → 머신 목록에 PC 표시 + credential 발급 확인
 
 - [x] T008 [US1] `issue_enrollment` machine_id optional 지원 — `src/agentcenter/services/connectors.py` (machine_id=None 허용, 바인딩 검증은 제공 시에만)
 - [x] T009 [US1] enroll 라우터 machine 자동 생성 — `src/agentcenter/api/routers/enrollments.py`: 미바인딩 토큰 + `machine{name,os}` 필수 검증(1~128자/≤64자, 제어문자 제거), `enroll_with_token`에 머신 생성 경로 추가 — `src/agentcenter/services/connectors.py` (name 충돌 시 `<name>-<random6>` 접미, org는 토큰 org_id만 사용)

@@ -6,7 +6,7 @@
 
 ## Summary
 
-개인PC에 설치하는 통합 로컬 수집기. 기존 `CollectorEngine` 서브클래스 5종(claude/codex/gemini/devin/local-agent)을 단일 `pc_collector` 데몬이 소스별 스레드로 내장 실행한다(event_prefix가 도구별 고유라 전용 수집기와 event_id 동일 → 서버 멱등으로 공존 안전). 서버에는 3개 신규 계약을 추가한다: ① org 단위 `collector_config` 문서 + `GET /connectors/self/config`(수집기 주기 조회·hot-reload) + 운영자 PUT, ② enrollment 토큰의 machine_id optional화 → `POST /connectors/enroll`이 머신 자동 생성(설치 스크립트 원클릭 등록), ③ `POST /connectors/self/status` 상태 스냅샷 → 머신 상세 API/UI 표시. skill-actions는 기존 별도 큐 유지.
+개인PC에 설치하는 통합 로컬 수집기. 기존 `CollectorEngine` 서브클래스 5종(claude/codex/gemini/devin/local-agent)을 단일 `pc_collector` 데몬이 소스별 스레드로 내장 실행한다(event_prefix가 도구별 고유라 전용 수집기와 event_id 동일 → 서버 멱등으로 공존 안전). 서버에는 3개 신규 계약을 추가한다: ① org 단위 `collector_config` 문서 + `GET /connectors/self/config`(수집기 주기 조회·hot-reload) + 운영자 PUT, ② enrollment 토큰의 machine_id optional화 → `POST /connectors/enroll`이 머신 자동 생성(수동 무인 설치 등록). 현재 웹 원클릭 설치는 키를 내장하지 않고 device-code 승인을 사용한다, ③ `POST /connectors/self/status` 상태 스냅샷 → 머신 상세 API/UI 표시. skill-actions는 기존 별도 큐 유지.
 
 ## Technical Context
 

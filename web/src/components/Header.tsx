@@ -65,7 +65,7 @@ function saveBlob(blob: Blob, filename: string): string {
   return url;
 }
 
-/** 운영자 권한이 있으면 설치 키가 포함된 원클릭 스크립트를 받는다. */
+/** 운영자 권한이 있으면 device-code 등록용 원클릭 스크립트를 받는다. */
 async function fetchInstaller(target: CollectorTarget, arch: "x64" | "arm" | ""): Promise<Response> {
   return fetch("/api/v1/collector/installer", {
     method: "POST",
@@ -164,7 +164,7 @@ export default function Header({ live, hours, section, alertCount, lang, setLive
       window.location.assign("/");
     }
   };
-  // 설치 스크립트는 조직 install key를 내장하므로 로그인+operator만 발급 가능.
+  // 설치 스크립트 다운로드는 로그인+operator만 허용한다. 실제 머신 등록은 실행 후 device code 승인으로 완료된다.
   // /api/v1/me는 세션 전용 — 비로그인·API 키 컨텍스트에서는 버튼을 숨긴다.
   const installRole = account.data?.organizations.find(
     (o) => o.id === account.data?.current_org_id
