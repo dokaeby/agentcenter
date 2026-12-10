@@ -1,0 +1,88 @@
+{
+  "contract_version": "skill-inspection-v1",
+  "status": "approved_by_user_2026-12-10",
+  "scope": "Static inspection of local Skill folders by the collector, metadata-only sync, server storage, review queue and dismiss decisions. No Skill execution, no automatic file changes.",
+  "invariants": [
+    "Collected Skill instructions, scripts and hooks are never executed; inspection is deterministic regex/structure analysis only",
+    "service_catalog_eligible stays false; inspection results never grant service or catalog approval",
+    "Inspection failure, timeout or missing data is fail closed: shown as uninspected, never as no findings",
+    "No file move, delete or disable happens before an explicit user choice; choices reuse the existing async ops queue",
+    "Mock/Replay data is never written to production"
+  ],
+  "rules": {
+    "engine": "src/agentcenter/services/rules (static.py, version.py) is the single source of truth",
+    "collector_copy": "connector/rules/ holds a byte-identical copy of static.py and version.py; a unit test asserts byte equality and equal RULE_SET_VERSION",
+    "versioning": "RULE_SET_VERSION must be bumped on any rule change (existing UT-014 rule)",
+    "stale": "Server treats an inspection whose rule_set_version differs from the server RULE_SET_VERSION as stale; stale is never displayed as no findings"
+  },
+  "inspection_trigger": {
+    "key": "(package_sha256, rule_set_version) per Skill",
+    "first": "No stored inspection for the Skill",
+    "reinspect": "Stored key differs from the current key",
+    "no_digest": "package_sha256 empty (digest unavailable) => security.status=unavailable, reason digest_unavailable"
+  },
+  "sync_payload": {
+    "field": "inspection (optional per Skill row in the existing inventory sync)",
+    "shape": {
+      "rule_set_version": "string",
+      "package_sha256": "string, the digest the inspection ran on",
+      "security": {
+        "status": "inspected | unavailable",
+        "unavailable_reason": "digest_unavailable | timeout | read_failed | size_limit | internal_error (only when unavailable)",
+        "risk": "low | medium | high | critical (risk_from_findings; only when inspected)",
+        "completeness": "complete | partial (completeness_from_uninspected; only when inspected)",
+        "finding_count": "int, total before truncation",
+        "findings": "list of {rule_id, category, severity, file, start_line, end_line}, at most 50",
+        "findings_truncated": "bool",
+        "uninspected_reasons": "sorted unique UNINSPECTED_REASONS values"
+      }
+    },
+    "excluded": "File bodies, evidence snippets, review_note and absolute paths are never sent; file is a POSIX path relative to the Skill folder",
+    "inspected_at": "Server receive time; client clock is not trusted"
+  },
+  "duplicates": {
+    "computed_by": "Server, from stored package_sha256 within the same organization inventory",
+    "basis": "package-sha256-exact only (v1); similarity candidates are out of scope",
+    "group_id": "full package_sha256",
+    "exclusions": "Empty package_sha256 never forms a group; a group needs at least 2 members"
+  },
+  "display": {
+    "uninspected": "inspection missing, security.status=unavailable, or stale",
+    "no_findings": "inspected, complete, finding_count=0; wording must say static inspection found nothing, never that the Skill is safe",
+    "partial": "inspected with completeness=partial; shown as partially uninspected",
+    "risk": "inspected with finding_count>0; shows highest severity and count",
+    "duplicate": "member of a duplicate group; shows group size"
+  },
+  "review_queue": {
+    "includes": [
+      "risk medium or higher",
+      "member of a duplicate group",
+      "security.status=unavailable (reason: inspection unavailable)",
+      "stale (reason: rules changed)"
+    ],
+    "excludes": "Items with an active dismiss decision",
+    "read_only": true
+  },
+  "decisions": {
+    "keep": "Stored as a dismiss decision (same binding); no file change",
+    "disable": "Existing POST /api/v1/skills/ops set_enabled",
+    "delete": "Existing POST /api/v1/skills/ops uninstall with the existing confirmation dialog",
+    "dismiss": {
+      "binding": "(source_id, package_sha256, rule_set_version)",
+      "expiry": "None by time; becomes inactive when any bound value changes, so the Skill reappears",
+      "audit": "actor and server time recorded through the existing audit log"
+    },
+    "request_semantics": "Accepted is not completed; existing async queue, idempotency and CAS contracts apply"
+  },
+  "trash_link": {
+    "policy_source": "User decision 2026-12-10 (trash, up to 30 days retention, explicit restore or permanent delete); trash API itself is a separate contract",
+    "delete_choice": "Review-queue delete = move to trash via existing uninstall; permanent delete only by a separate explicit request from the trash",
+    "records_kept": "Inspection results and dismiss decisions are kept while the Skill is in trash; on restore the Skill is re-evaluated by (source_id, package_sha256, rule_set_version)",
+    "retention_cleanup": "30-day cleanup removes trash files only; inspection results, audit log and execution receipts are not deleted",
+    "duplicates": "Trashed Skills are excluded from duplicate group computation; showing 'same Skill in trash' is a UI decision",
+    "wording": "User-facing text says trash (휴지통), not .trash"
+  },
+  "deferred": {
+    "server_api_shape": "Endpoint paths, storage migration and dismiss endpoint are fixed in a later revision of this contract before Codex builds against them"
+  }
+}
