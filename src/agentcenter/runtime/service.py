@@ -100,8 +100,10 @@ def create_agent_definition(
         enabled=bool(fields.get("enabled", True)),
     )
     storeio.record_audit(
-        store, "runtime_agent_definition_created",
-        organization_id=organization_id, actor_id=actor,
+        store,
+        "runtime_agent_definition_created",
+        organization_id=organization_id,
+        actor_id=actor,
         details={"agent_id": str((row or {}).get("id") or "")},
     )
     return dict(row)
@@ -119,9 +121,7 @@ def list_agent_definitions(
     return _page(_enabled_filter(rows, enabled), limit=limit, cursor=cursor)
 
 
-def get_agent_definition(
-    store: Any, organization_id: str, agent_id: str
-) -> dict[str, Any] | None:
+def get_agent_definition(store: Any, organization_id: str, agent_id: str) -> dict[str, Any] | None:
     row = storeio.get_agent_definition(store, agent_id)
     if row is None or _org_of(row) != organization_id:
         return None
@@ -141,14 +141,23 @@ def update_agent_definition(
     fn = storeio._require(store, "update_agent_definition")
     # definition 스키마 컬럼만 전달 — id/org/created_at 등은 도메인이 거부.
     allowed = {
-        "name", "description", "system_prompt", "model", "tools",
-        "step_budget", "memory_policy", "graph", "enabled",
+        "name",
+        "description",
+        "system_prompt",
+        "model",
+        "tools",
+        "step_budget",
+        "memory_policy",
+        "graph",
+        "enabled",
     }
     upd = {k: v for k, v in fields.items() if k in allowed}
     row = fn(agent_id, fields=upd)
     storeio.record_audit(
-        store, "runtime_agent_definition_updated",
-        organization_id=organization_id, actor_id=actor,
+        store,
+        "runtime_agent_definition_updated",
+        organization_id=organization_id,
+        actor_id=actor,
         details={"agent_id": agent_id, "fields": sorted(upd)},
     )
     return dict(row) if row else None
@@ -163,8 +172,10 @@ def delete_agent_definition(
     fn = storeio._require(store, "set_agent_definition_enabled")
     row = fn(agent_id, False)
     storeio.record_audit(
-        store, "runtime_agent_definition_deleted",
-        organization_id=organization_id, actor_id=actor,
+        store,
+        "runtime_agent_definition_deleted",
+        organization_id=organization_id,
+        actor_id=actor,
         details={"agent_id": agent_id},
     )
     return row is not None
@@ -194,8 +205,10 @@ def create_tool(
         enabled=bool(fields.get("enabled", True)),
     )
     storeio.record_audit(
-        store, "runtime_tool_created",
-        organization_id=organization_id, actor_id=actor,
+        store,
+        "runtime_tool_created",
+        organization_id=organization_id,
+        actor_id=actor,
         details={"tool_id": str((row or {}).get("id") or "")},
     )
     return dict(row)
@@ -213,9 +226,7 @@ def list_tools(
     return _page(_enabled_filter(rows, enabled), limit=limit, cursor=cursor)
 
 
-def get_tool(
-    store: Any, organization_id: str, tool_id: str
-) -> dict[str, Any] | None:
+def get_tool(store: Any, organization_id: str, tool_id: str) -> dict[str, Any] | None:
     row = storeio.get_runtime_tool(store, tool_id)
     if row is None or _org_of(row) != organization_id:
         return None
@@ -234,15 +245,23 @@ def update_tool(
         return None
     fn = storeio._require(store, "update_runtime_tool")
     allowed = {
-        "name", "description", "input_schema", "executor",
-        "executor_config", "permission_scope", "requires_approval",
-        "side_effect", "enabled",
+        "name",
+        "description",
+        "input_schema",
+        "executor",
+        "executor_config",
+        "permission_scope",
+        "requires_approval",
+        "side_effect",
+        "enabled",
     }
     upd = {k: v for k, v in fields.items() if k in allowed}
     row = fn(tool_id, fields=upd)
     storeio.record_audit(
-        store, "runtime_tool_updated",
-        organization_id=organization_id, actor_id=actor,
+        store,
+        "runtime_tool_updated",
+        organization_id=organization_id,
+        actor_id=actor,
         details={"tool_id": tool_id, "fields": sorted(upd)},
     )
     return dict(row) if row else None
@@ -263,11 +282,13 @@ def create_session(
     if get_agent_definition(store, organization_id, agent_id) is None:
         raise RuntimeServiceError("not_found", "agent definition not found")
     row = storeio.create_runtime_session(
-        store, organization_id=organization_id, agent_id=agent_id, title=title
+        store, organization_id=organization_id, agent_id=agent_id, title=title, created_by=actor
     )
     storeio.record_audit(
-        store, "runtime_session_created",
-        organization_id=organization_id, actor_id=actor,
+        store,
+        "runtime_session_created",
+        organization_id=organization_id,
+        actor_id=actor,
         details={"session_id": str((row or {}).get("id") or "")},
     )
     return dict(row)
@@ -278,6 +299,7 @@ def list_sessions(
     organization_id: str,
     *,
     agent_id: str | None = None,
+    created_by: str | None = None,
     limit: int = 50,
     cursor: tuple[str, str] | None = None,
 ) -> list[dict[str, Any]]:
@@ -285,16 +307,17 @@ def list_sessions(
     rows = fn(
         organization_id,
         agent_id=str(agent_id or ""),
+        created_by=created_by,
         limit=1000,
     )
     if agent_id:
         rows = [r for r in rows if str(r.get("agent_id") or "") == str(agent_id)]
+    if created_by is not None:
+        rows = [r for r in rows if str(r.get("created_by") or "") == created_by]
     return _page([dict(r) for r in rows], limit=limit, cursor=cursor)
 
 
-def get_session(
-    store: Any, organization_id: str, session_id: str
-) -> dict[str, Any] | None:
+def get_session(store: Any, organization_id: str, session_id: str) -> dict[str, Any] | None:
     row = storeio.get_runtime_session(store, session_id)
     if row is None or _org_of(row) != organization_id:
         return None
@@ -343,8 +366,10 @@ def _chunk_text(text: str) -> list[str]:
         if end < n:
             # start 이후·패턴이 end 안에 들어가는 가장 가까운 경계를 고른다.
             i = bisect.bisect_right(bounds, (end, 2)) - 1
-            while i >= 0 and (bounds[i][0] + bounds[i][1] > end + 1
-                              or bounds[i][0] - 1 <= start + _CHUNK_SIZE // 2):
+            while i >= 0 and (
+                bounds[i][0] + bounds[i][1] > end + 1
+                or bounds[i][0] - 1 <= start + _CHUNK_SIZE // 2
+            ):
                 i -= 1
             if i >= 0:
                 end = bounds[i][0]
@@ -363,18 +388,13 @@ def _embed_texts(texts: list[str]) -> list[dict[str, Any] | None]:
         return []
     try:
         from ..config import get_settings
-        from ..llm.embed import embed_texts
+        from ..llm.embed import embed_texts, embedding_settings
 
-        s = get_settings()
-        model = str(getattr(s, "llm_embedding_model", "") or "")
-        if not model:
+        cfg = embedding_settings(get_settings())
+        if cfg is None:
             return [None] * len(texts)
-        vecs = embed_texts(
-            base_url=str(getattr(s, "llm_base_url", "") or ""),
-            api_key=str(getattr(s, "llm_api_key", "") or ""),
-            model=model,
-            texts=texts,
-        )
+        base_url, api_key, model = cfg
+        vecs = embed_texts(base_url=base_url, api_key=api_key, model=model, texts=texts)
         if vecs is None or len(vecs) != len(texts):
             return [None] * len(texts)
         return [{"model": model, "vector": v} for v in vecs]
@@ -415,10 +435,11 @@ def create_corpus_document(
     ins = storeio._require(store, "insert_corpus_chunks")
     ins(doc_id, organization_id, chunks)
     storeio.record_audit(
-        store, "runtime_corpus_document_created",
-        organization_id=organization_id, actor_id=actor,
-        details={"document_id": doc_id, "chunks": len(chunks),
-                 "source_ref": str(source_ref or "")},
+        store,
+        "runtime_corpus_document_created",
+        organization_id=organization_id,
+        actor_id=actor,
+        details={"document_id": doc_id, "chunks": len(chunks), "source_ref": str(source_ref or "")},
     )
     fresh = storeio._first(store, "get_corpus_document")
     return dict(fresh(doc_id) or doc) if fresh else dict(doc)
@@ -451,8 +472,10 @@ def delete_corpus_document(
     ok = bool(fn(document_id))
     if ok:
         storeio.record_audit(
-            store, "runtime_corpus_document_deleted",
-            organization_id=organization_id, actor_id=actor,
+            store,
+            "runtime_corpus_document_deleted",
+            organization_id=organization_id,
+            actor_id=actor,
             details={"document_id": document_id},
         )
     return ok
@@ -489,6 +512,7 @@ def start_run(
             organization_id=org_id,
             agent_id=agent_id,
             title=str(task or "")[:80],
+            created_by=actor,
         )
         sid = str(sess.get("id") or "")
 
@@ -511,10 +535,14 @@ def start_run(
         actor_type=actor_type,
         actor_id=actor,
         details={"run_id": run_id, "agent_id": agent_id, "session_id": sid},
+        operation_id=run_id,
     )
     logger.info(
         "runtime run enqueued run=%s agent=%s session=%s org=%s",
-        run_id, agent_id, sid, org_id,
+        run_id,
+        agent_id,
+        sid,
+        org_id,
     )
     return {
         "run_id": run_id,
@@ -524,9 +552,7 @@ def start_run(
     }
 
 
-def get_run(
-    store: Any, organization_id: str, run_id: str
-) -> dict[str, Any] | None:
+def get_run(store: Any, organization_id: str, run_id: str) -> dict[str, Any] | None:
     row = storeio.get_run(store, run_id)
     if row is None or _org_of(row) != organization_id:
         return None
@@ -597,9 +623,7 @@ def resume_run(
         raise RuntimeServiceError("conflict", "run state changed, resume rejected")
     # run.session_id는 관측 agent_sessions.id — job의 session_id 자리는
     # runtime_sessions.id를 기대하므로 역참조해 넘긴다.
-    runtime_sid = storeio.resolve_runtime_session_id(
-        store, str(run.get("session_id") or "")
-    )
+    runtime_sid = storeio.resolve_runtime_session_id(store, str(run.get("session_id") or ""))
     storeio.enqueue_runtime_job(
         store,
         organization_id=organization_id,

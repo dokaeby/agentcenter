@@ -449,14 +449,12 @@ def _ensure_embeddings(
     API 실패·미설정 제공자도 조용히 건너뛴다(임베딩은 보조 신호 —
     conflict-check 본연의 분류를 막지 않는다). 캐시는 asset_versions.
     embedding 컬럼에 남아 다음 검사가 재사용한다."""
-    model = str(getattr(settings, "llm_embedding_model", "") or "")
-    if not model:
+    from ..llm.embed import embed_texts, embedding_settings
+
+    cfg = embedding_settings(settings)
+    if cfg is None:
         return
-    base_url = str(getattr(settings, "llm_base_url", "") or "")
-    api_key = str(getattr(settings, "llm_api_key", "") or "")
-    if not base_url:
-        return
-    from ..llm.embed import embed_texts
+    base_url, api_key, model = cfg
 
     pending: list[tuple[str, str]] = []  # (version_id, text)
     for version, asset in pairs:

@@ -151,7 +151,12 @@ def _unique_machine_name(store: Store, organization_id: str, name: str) -> str:
 
 
 def _create_self_enrolled_machine(
-    store: Store, organization_id: str, name: str, os_name: str, fingerprint: str = ""
+    store: Store,
+    organization_id: str,
+    name: str,
+    os_name: str,
+    fingerprint: str = "",
+    owner_user_id: str = "",
 ) -> dict[str, Any]:
     """미바인딩 enroll의 머신 자동 생성 — org는 토큰의 organization_id만
     사용한다(클라이언트가 보낸 org 주장은 받지 않는다 — 계약 보안 불변식).
@@ -159,19 +164,26 @@ def _create_self_enrolled_machine(
 
     fingerprint가 있고 같은 fingerprint의 머신이 이미 있으면 그 행을
     재사용한다 — 재설치·재등록 시 머신 이력(이벤트·runs 연결)이 유지된다.
+    기존 머신을 재사용할 때 소유자는 바꾸지 않는다. 소유자 재지정은 관리자 경로에서 한다.
     fingerprint는 클라이언트 주장값이다 — enroll 토큰 소지자가 곧 신뢰
     경계이며, API는 fingerprint를 외부에 반환하지 않는다(수확 경로 차단)."""
     if fingerprint:
         existing = store.get_machine_by_fingerprint(organization_id, fingerprint)
         if existing is not None:
-            logger.info(
-                "enroll reusing machine %s via fingerprint", existing.get("id")
-            )
+            if str(existing.get("owner_user_id") or "") != owner_user_id:
+                raise EnrollMachineError(
+                    "machine.fingerprint", "machine owner differs from enrollment owner"
+                )
+            logger.info("enroll reusing machine %s via fingerprint", existing.get("id"))
             return existing
     unique_name = _unique_machine_name(store, organization_id, name)
     try:
         return store.create_machine(
-            organization_id, unique_name, os=os_name, fingerprint=fingerprint
+            organization_id,
+            unique_name,
+            os=os_name,
+            fingerprint=fingerprint,
+            owner_user_id=owner_user_id,
         )
     except store._integrity_errors:
         # PG 동시 enroll — 조회~삽입 사이에 같은 fingerprint의 행이 생겼다.
@@ -179,6 +191,10 @@ def _create_self_enrolled_machine(
         if fingerprint:
             existing = store.get_machine_by_fingerprint(organization_id, fingerprint)
             if existing is not None:
+                if str(existing.get("owner_user_id") or "") != owner_user_id:
+                    raise EnrollMachineError(
+                        "machine.fingerprint", "machine owner differs from enrollment owner"
+                    ) from None
                 logger.info(
                     "enroll reusing machine %s via fingerprint (insert race)",
                     existing.get("id"),
@@ -229,6 +245,14 @@ def enroll_with_token(
         else:
             org_id = str(enrollment["organization_id"])
             bound_machine_id = enrollment.get("machine_id")
+        owner_user_id = ""
+        if install_key is not None:
+            creator = str(install_key.get("created_by") or "")
+            if creator.startswith("user:") and creator[5:]:
+                candidate = creator[5:]
+                member = store.get_membership(org_id, candidate)
+                if store.get_user_by_id(candidate) and member and member.get("status") == "active":
+                    owner_user_id = candidate
         if bound_machine_id:
             machine_id = str(bound_machine_id)
         else:
@@ -236,7 +260,7 @@ def enroll_with_token(
             # 토큰 행의 organization_id만 신뢰한다.
             name, os_name, fingerprint = _machine_meta(machine)
             created = _create_self_enrolled_machine(
-                store, org_id, name, os_name, fingerprint
+                store, org_id, name, os_name, fingerprint, owner_user_id
             )
             machine_id = str(created["id"])
         credential_plain, _prefix, credential_hash = new_api_key()
@@ -287,21 +311,15 @@ def issue_install_key(
     return token, row
 
 
-def list_install_keys(
-    store: Store, organization_id: str
-) -> list[dict[str, Any]]:
+def list_install_keys(store: Store, organization_id: str) -> list[dict[str, Any]]:
     """조직 스코프 설치 키 목록 — key_hash는 제거해 반환한다."""
     rows = store.list_install_keys(organization_id)
     return [{k: v for k, v in r.items() if k != "key_hash"} for r in rows]
 
 
-def revoke_install_key(
-    store: Store, organization_id: str, key_id: str
-) -> dict[str, Any] | None:
+def revoke_install_key(store: Store, organization_id: str, key_id: str) -> dict[str, Any] | None:
     """조직 스코프 설치 키 폐기 — revoke_connector와 같은 404 의미."""
-    rows = {
-        str(r.get("id")): r for r in store.list_install_keys(organization_id)
-    }
+    rows = {str(r.get("id")): r for r in store.list_install_keys(organization_id)}
     row = rows.get(str(key_id))
     if row is None:
         return None
@@ -360,10 +378,7 @@ _CLIENT_CREDENTIAL_RE = re.compile(r"ac_[A-Za-z0-9_-]{20,64}")
 
 def is_client_credential(value: Any) -> bool:
     """클라이언트 credential 형식 검사 — `ac_` + URL-safe 20~64자."""
-    return (
-        isinstance(value, str)
-        and _CLIENT_CREDENTIAL_RE.fullmatch(value) is not None
-    )
+    return isinstance(value, str) and _CLIENT_CREDENTIAL_RE.fullmatch(value) is not None
 
 
 class DeviceEnrollmentError(ValueError):
@@ -466,54 +481,32 @@ def approve_device_enrollment(
     canonical = normalize_user_code(user_code)
     row = store.get_device_enrollment_by_user_code(canonical) if canonical else None
     if row is None:
-        raise DeviceEnrollmentError(
-            "not_found", "device enrollment not found", status=404
-        )
+        raise DeviceEnrollmentError("not_found", "device enrollment not found", status=404)
     bound_org = str(row.get("organization_id") or "")
     if bound_org and bound_org != str(organization_id or ""):
         # 이미 다른 조직에 결합된 코드 — 존재 여부를 드러내지 않는다.
-        raise DeviceEnrollmentError(
-            "not_found", "device enrollment not found", status=404
-        )
-    if row.get("status") == "expired" or (
-        row.get("status") == "pending" and _device_expired(row)
-    ):
+        raise DeviceEnrollmentError("not_found", "device enrollment not found", status=404)
+    if row.get("status") == "expired" or (row.get("status") == "pending" and _device_expired(row)):
         store.expire_device_enrollment(str(row["id"]))
-        raise DeviceEnrollmentError(
-            "expired", "device enrollment has expired", status=410
-        )
+        raise DeviceEnrollmentError("expired", "device enrollment has expired", status=410)
     if row.get("status") != "pending":
-        raise DeviceEnrollmentError(
-            "conflict", "device enrollment is not pending", status=409
-        )
-    updated = store.approve_device_enrollment(
-        str(row["id"]), organization_id, approved_by
-    )
+        raise DeviceEnrollmentError("conflict", "device enrollment is not pending", status=409)
+    updated = store.approve_device_enrollment(str(row["id"]), organization_id, approved_by)
     if updated is None:
         # CAS 실패 — 동시 승인/만료 경합. 최신 상태로 원인을 구분한다.
         fresh = store.get_device_enrollment_by_user_code(canonical)
         if fresh is None:
-            raise DeviceEnrollmentError(
-                "not_found", "device enrollment not found", status=404
-            )
+            raise DeviceEnrollmentError("not_found", "device enrollment not found", status=404)
         fresh_org = str(fresh.get("organization_id") or "")
         if fresh_org and fresh_org != str(organization_id or ""):
-            raise DeviceEnrollmentError(
-                "not_found", "device enrollment not found", status=404
-            )
+            raise DeviceEnrollmentError("not_found", "device enrollment not found", status=404)
         if fresh.get("status") == "expired" or _device_expired(fresh):
-            raise DeviceEnrollmentError(
-                "expired", "device enrollment has expired", status=410
-            )
-        raise DeviceEnrollmentError(
-            "conflict", "device enrollment is not pending", status=409
-        )
+            raise DeviceEnrollmentError("expired", "device enrollment has expired", status=410)
+        raise DeviceEnrollmentError("conflict", "device enrollment is not pending", status=409)
     return updated
 
 
-def _device_replay(
-    store: Store, row: Mapping[str, Any], credential_hash: str
-) -> dict[str, Any]:
+def _device_replay(store: Store, row: Mapping[str, Any], credential_hash: str) -> dict[str, Any]:
     """소비된 등록의 멱등 재폴링 — credential 해시가 일치할 때만 ids 반환.
 
     응답 유실 복구 경로다. credential 원문은 다시 반환하지 않는다.
@@ -595,6 +588,9 @@ def poll_device_enrollment(
                         str(row.get("machine_name") or ""),
                         str(row.get("machine_os") or ""),
                         str(row.get("fingerprint") or ""),
+                        str(row.get("approved_by") or "").removeprefix("user:")
+                        if str(row.get("approved_by") or "").startswith("user:")
+                        else "",
                     )
                     machine_id = str(machine["id"])
                     credential_plain: str | None
@@ -608,9 +604,7 @@ def poll_device_enrollment(
                         credential_hash,
                         recovery_epoch=str(epoch_ctl.current_epoch(settings) or 1),
                     )
-                    if not store.consume_device_enrollment(
-                        str(row["id"]), str(connector["id"])
-                    ):
+                    if not store.consume_device_enrollment(str(row["id"]), str(connector["id"])):
                         # 경합 — 다른 폴링이 먼저 소비했다. 롤백으로 방금
                         # 만든 머신/커넥터도 취소된다.
                         raise DeviceEnrollmentError(

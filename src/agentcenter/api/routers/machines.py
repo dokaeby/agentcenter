@@ -117,6 +117,7 @@ def _machine_json(
         "os": row.get("os") or "",
         "os_version": row.get("os_version") or "",
         "device_type": row.get("device_type") or "",
+        "owner_user_id": row.get("owner_user_id") or "",
         "project_scope": list(scope) if isinstance(scope, list) else [],
         "version": row.get("version"),
         "created_at": row.get("created_at"),
@@ -128,6 +129,20 @@ def _machine_json(
     if collector_status is not None:
         out["collector_status"] = collector_status
     return out
+
+
+def _owner_input(store: Any, organization_id: str, value: Any, request: Request, ctx: Any):
+    """관리자가 지정한 사용자 ID가 현재 조직의 활성 사용자면 허용한다."""
+    if not isinstance(value, str) or len(value) > 128:
+        return None, ctx.err(
+            422, "validation_failed", "owner_user_id must be a user ID or empty", request
+        )
+    if not value:
+        return "", None
+    member = store.get_membership(organization_id, value)
+    if not store.get_user_by_id(value) or not member or member.get("status") != "active":
+        return None, ctx.err(404, "not_found", "owner user not found in organization", request)
+    return value, None
 
 
 def _parse_body(
@@ -309,6 +324,14 @@ def register(app: FastAPI, ctx: Any) -> None:
                 return err
             assert validated is not None
             project_ids = validated
+        owner_user_id = ""
+        if "owner_user_id" in payload:
+            owner_user_id, err = _owner_input(
+                store, scope.org_id, payload["owner_user_id"], request, ctx
+            )
+            if err is not None:
+                guard.release()
+                return err
         row = store.create_machine(
             scope.org_id,
             name or "",
@@ -316,6 +339,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             os_version=os_ver or "",
             device_type=device_type or "desktop",
             project_scope=project_ids,
+            owner_user_id=owner_user_id or "",
         )
         resp = _machine_json(row)
         ctx._audit(
@@ -447,6 +471,15 @@ def register(app: FastAPI, ctx: Any) -> None:
             assert ids is not None
             kwargs["project_scope"] = ids
             changed.append("project_scope")
+        if "owner_user_id" in payload:
+            owner_user_id, err = _owner_input(
+                store, scope.org_id, payload["owner_user_id"], request, ctx
+            )
+            if err is not None:
+                guard.release()
+                return err
+            kwargs["owner_user_id"] = owner_user_id
+            changed.append("owner_user_id")
         row = store.update_machine(machine_id, expected_version=expected, **kwargs)
         if row is None:
             # 존재는 위에서 확인 — CAS 실패는 version 충돌.

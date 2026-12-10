@@ -205,6 +205,11 @@ class Store(
         self._renumber_legacy_user_role_migration()
         self._run_migration(17, "skill_package_identity", self._migrate_skill_package_identity)
         self._run_migration(18, "user_role", self._migrate_user_role)
+        self._run_migration(19, "runtime_creator", self._migrate_runtime_creator)
+        self._run_migration(20, "machine_owner", self._migrate_machine_owner)
+        self._run_migration(
+            21, "conversation_vector_hash", self._migrate_conversation_vector_hash
+        )
 
     @property
     def _conn(self) -> Any:
