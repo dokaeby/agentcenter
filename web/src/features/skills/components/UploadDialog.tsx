@@ -47,6 +47,8 @@ export function UploadDialog({ sources, onClose, onOp, onDone }: {
 
   return (
     <Modal title={t("skills.upload.title")} close={onClose}>
+      <p className="notice">{t("skillFlow.legacyBlocked")}</p>
+      <a href="#skills?section=catalog" onClick={onClose}>{t("skillFlow.openLibrary")}</a>
       <div className="skill-form">
         <label>
           {t("skills.install.source")}
@@ -70,7 +72,7 @@ export function UploadDialog({ sources, onClose, onOp, onDone }: {
         {err && <p className="notice" role="status">{err}</p>}
         <div className="work-controls" style={{ justifyContent: "flex-end" }}>
           <button disabled={busy} onClick={onClose}>{t("common.close")}</button>
-          <button disabled={busy || !sourceId || !name.trim() || !skillMd.trim()} onClick={() => void submit()}>
+          <button disabled title={t("skillFlow.legacyBlocked")} onClick={() => void submit()}>
             {t("skills.upload.submit")}
           </button>
         </div>

@@ -12,6 +12,7 @@ import { auditApi } from "../audit/api";
 import type { AuditItem } from "../audit/api";
 import { detailsJson, pillClass, truncate } from "../audit/model";
 import { opsApi, OPS_POLL_MS } from "./api";
+import { InstallFailureNotice } from "../skills/components/InstallConflictNotice";
 import {
   ACTION_LABELS,
   ACTIONS,
@@ -459,7 +460,10 @@ function OperationDetailPanel({
                       <td title={target.client_id}>{dash(target.client_id)}</td>
                       <td title={target.project_id}>{dash(target.project_id)}</td>
                       <td>{dash(target.scope)}</td>
-                      <td>{STATUS_LABELS[target.status] ?? dash(target.status)}</td>
+                      <td>{STATUS_LABELS[target.status] ?? dash(target.status)}
+                        {d.action === "install" && target.status === "failed" &&
+                          <InstallFailureNotice result={target.result} machineId={target.machine_id} />}
+                      </td>
                       <td
                         title={`${target.before_ref || "–"} → ${target.after_ref || "–"}`}
                         style={{ overflowWrap: "anywhere" }}

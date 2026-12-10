@@ -14,7 +14,7 @@ export function EnabledSwitch({ enabled, disabled, onToggle, label }: {
       onClick={(e) => { e.stopPropagation(); onToggle(); }}
       className={`skill-switch${enabled ? " on" : ""}`}
     >
-      <span className="skill-switch-knob" />
+      <span className="skill-switch-track" aria-hidden="true"><span className="skill-switch-knob" /></span>
     </button>
   );
 }

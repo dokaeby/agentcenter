@@ -12,7 +12,7 @@ from .rules import RULE_SET_VERSION
 from .scanner import is_auto_apply_safe, scan_report_matches
 from .similarity import SIMILARITY_THRESHOLD, score_profiles, similarity_profile
 from .skill_package import PACKAGE_POLICY, valid_package_metadata
-from .skill_registration import registration_status
+from .skill_registration import evaluate_version
 from .skill_search_math import BM25F, CONFIG, cosine, normalize, rankings, tokens
 
 CONTRACT = "skill-candidates-v1"
@@ -294,7 +294,8 @@ def recommend_representative(
                 "scan_report_id": report.get("id") if report else None,
                 "license_status": "declared" if asset.get("license") else "unknown",
                 **recommendation_evidence(store, organization_id, version),
-                **registration_status(version),
+                # v2: derived from current version-bound evidence (2026-12-10 decision).
+                **evaluate_version(store, organization_id, version),
             }
         )
     policy = [

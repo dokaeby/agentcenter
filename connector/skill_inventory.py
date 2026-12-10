@@ -25,6 +25,8 @@ import json
 import logging
 import os
 import re
+import stat
+import unicodedata
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -34,7 +36,24 @@ logger = logging.getLogger("agentcenter.skill_inventory")
 SKILL_MD_MAX_BYTES = 200 * 1024
 SKILL_DIRS_ENV = "AGENTCENTER_SKILL_DIRS"
 # 변경 감지용 스캔 해시 — 매 주기 sync POST를 막는 스로틀.
-_HASH_FIELDS = ("name", "enabled", "mtime", "size_bytes", "file_count", "has_skill_md")
+_HASH_FIELDS = (
+    "name",
+    "enabled",
+    "mtime",
+    "size_bytes",
+    "file_count",
+    "has_skill_md",
+    "package_sha256",
+)
+
+# skill-package-content-v1 — must stay byte-compatible with
+# agentcenter.services.skill_package.inventory_digest (server-side exact matching).
+PACKAGE_POLICY = "skill-package-content-v1"
+PACKAGE_MAX_FILES = 2000
+PACKAGE_MAX_BYTES = 64 * 1024 * 1024
+PACKAGE_MAX_FILE_BYTES = 200 * 1024 * 1024
+# (abs path, size, mtime_ns) -> sha256; avoids re-reading unchanged files every scan.
+_FILE_DIGEST_CACHE: dict[tuple[str, int, int], str] = {}
 
 _FRONTMATTER_RE = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---\s*\r?\n?", re.DOTALL)
 _FM_LINE_RE = re.compile(r"^([A-Za-z0-9_-]+):\s*(.*)$")
@@ -198,6 +217,92 @@ def _read_skill_md(skill_dir: Path) -> tuple[str | None, str | None, str | None]
     return text, "; ".join(errors) if errors else None, mtime_iso
 
 
+def _file_sha256(path: Path, st: os.stat_result) -> str:
+    key = (str(path), st.st_size, st.st_mtime_ns)
+    cached = _FILE_DIGEST_CACHE.get(key)
+    if cached is not None:
+        return cached
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    after = path.stat()
+    if (after.st_size, after.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
+        raise ValueError("file changed while hashing")
+    if len(_FILE_DIGEST_CACHE) > 20000:
+        _FILE_DIGEST_CACHE.clear()
+    _FILE_DIGEST_CACHE[key] = digest.hexdigest()
+    return _FILE_DIGEST_CACHE[key]
+
+
+def package_digest(skill_dir: Path) -> str | None:
+    """Exact package identity of a local Skill directory, or None when unavailable.
+
+    Hashes file bytes only (never executes or parses them). Returns None for links,
+    special files, unsafe/ambiguous paths, a missing root SKILL.md or size limits, so the
+    server never matches an Asset on partial or uncertain content."""
+    inventory: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    total = 0
+    try:
+        for dirpath, dirnames, filenames in os.walk(skill_dir, followlinks=False):
+            base = Path(dirpath)
+            for d in dirnames:
+                if (base / d).is_symlink():
+                    return None
+            for fn in filenames:
+                path = base / fn
+                st = path.lstat()
+                if not stat.S_ISREG(st.st_mode) or getattr(st, "st_nlink", 1) > 1:
+                    return None
+                rel = path.relative_to(skill_dir).as_posix()
+                parts = rel.split("/")
+                if (
+                    unicodedata.normalize("NFC", rel) != rel
+                    or any(
+                        not p
+                        or p in (".", "..")
+                        or ":" in p
+                        or p.endswith((".", " "))
+                        or any(ord(c) < 32 for c in p)
+                        for p in parts
+                    )
+                    or len(parts) > 32
+                ):
+                    return None
+                key = rel.casefold()
+                if key in seen:
+                    return None
+                seen.add(key)
+                total += st.st_size
+                if (
+                    len(inventory) >= PACKAGE_MAX_FILES
+                    or st.st_size > PACKAGE_MAX_FILE_BYTES
+                    or total > PACKAGE_MAX_BYTES
+                ):
+                    return None
+                inventory.append(
+                    {"path": rel, "size": st.st_size, "sha256": _file_sha256(path, st)}
+                )
+    except (OSError, ValueError):
+        return None
+    if not any(item["path"] == "SKILL.md" for item in inventory):
+        return None
+    if any(
+        "/".join(key.split("/")[:i]) in seen for key in seen for i in range(1, key.count("/") + 1)
+    ):
+        return None
+    inventory.sort(key=lambda item: item["path"].encode("utf-8"))
+    digest = hashlib.sha256(PACKAGE_POLICY.encode() + b"\x00")
+    for item in inventory:
+        name = item["path"].encode("utf-8")
+        digest.update(len(name).to_bytes(8, "big"))
+        digest.update(name)
+        digest.update(item["size"].to_bytes(8, "big"))
+        digest.update(bytes.fromhex(item["sha256"]))
+    return digest.hexdigest()
+
+
 def scan_skill_dir(skill_dir: Path, *, enabled: bool, relpath: str) -> dict[str, Any]:
     """스킬 디렉터리 1개 → sync payload 행(skill_md 원문 제외)."""
     name = skill_dir.name
@@ -225,6 +330,8 @@ def scan_skill_dir(skill_dir: Path, *, enabled: bool, relpath: str) -> dict[str,
         "mtime": (datetime.fromtimestamp(max_mtime, UTC).isoformat() if max_mtime > 0 else None),
         "has_skill_md": md_text is not None or (skill_dir / "SKILL.md").is_file(),
         "parse_error": parse_error,
+        # "" = identity unavailable; the server never infers a match from names.
+        "package_sha256": package_digest(skill_dir) or "",
     }
 
 

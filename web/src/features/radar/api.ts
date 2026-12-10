@@ -20,6 +20,10 @@ export interface RadarItem {
   summary_status?: string;
   content_hash?: string;
   duplicates?: string[];
+  duplicate_basis?: string;
+  korean_content_state?: string;
+  service_catalog_eligible?: boolean;
+  registration_state?: string;
 }
 export interface RadarRepoDetail extends RadarItem {
   readme_excerpt?: string;
@@ -36,6 +40,14 @@ export interface DatesResponse { dates?: string[] }
 export interface RelatedResponse { related?: Related[] }
 export interface RepoResponse { item?: RadarRepoDetail }
 export interface StatusResponse { platforms?: string[] }
+export interface KoreanContentResponse {
+  content_state?: string;
+  summary_ko?: string[];
+  description_ko?: string | null;
+  usage_ko?: string | null;
+  field_states?: Record<string, string>;
+  review_status?: string;
+}
 export interface RunResponse { job_ids?: string[]; platforms?: string[] }
 
 /** GET /api/v1/jobs/{id} — 비동기 작업 상태. state는
@@ -131,6 +143,9 @@ export const radarApi = {
   repo(repoName: string, lang: string): string {
     return `/api/v1/radar/repo/${encodeURIComponent(repoName)}?${qs({ lang })}`;
   },
+  koreanContent(repo: string): string {
+    return `/api/v1/radar/korean-content?${qs({ repo })}`;
+  },
   run(): string {
     return "/api/v1/radar/run";
   },
@@ -140,8 +155,10 @@ export const radarApi = {
   skillTargets(): string {
     return "/api/v1/radar/skill-targets";
   },
-  skillActions(params: { refreshTick: number }): string {
-    return `/api/v1/radar/skill-actions?_r=${params.refreshTick}`;
+  skillActions(params: { refreshTick: number; repo?: string; machineId?: string }): string {
+    return `/api/v1/radar/skill-actions?${qs({ _r: String(params.refreshTick),
+      ...(params.repo ? { repo_full_name: params.repo } : {}),
+      ...(params.machineId ? { machine_id: params.machineId } : {}), limit: "50" })}`;
   },
   skillAction(id: string, refreshTick: number): string {
     return `/api/v1/radar/skill-actions/${encodeURIComponent(id)}?_r=${refreshTick}`;

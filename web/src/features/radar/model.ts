@@ -14,6 +14,11 @@ import type {
 export const FALLBACK_PLATFORMS = ["claude", "chatgpt", "gemini"];
 
 export const name = (it: RadarItem | RadarRepoDetail): string => it.repo_full_name || it.repo || "";
+export function searchRadarItems(items: RadarItem[], search: string): RadarItem[] {
+  const needle = search.trim().toLowerCase();
+  return items.filter((item) => `${name(item)} ${item.description ?? ""} ${(item.summary ?? []).join(" ")}`
+    .toLowerCase().includes(needle));
+}
 export const link = (it: RadarItem | RadarRepoDetail): string => it.repo_url || it.url || "";
 export const safeHttp = (u: string) => (/^https?:\/\//.test(u) ? u : "");
 export const fmtStars = (n?: number | null) => {

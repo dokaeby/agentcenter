@@ -93,7 +93,9 @@ def test_publication_policy_is_off_by_default_even_with_v2_approval(env, monkeyp
     asset, version, package, report = prepared(store, org, app, headers)
     reviewer = approver(store, org)
     with TestClient(app) as client:
-        approve_prerequisites(client, store, org, asset, version, package, report, headers, reviewer)
+        approve_prerequisites(
+            client, store, org, asset, version, package, report, headers, reviewer
+        )
         response = post_evidence(client, asset, reviewer, approval_body(version, package))
         assert response.status_code == 201
         assert response.json()["service_catalog_eligible"] is False
@@ -107,7 +109,9 @@ def test_legacy_approval_records_are_never_converted_or_published(env, monkeypat
     asset, version, package, report = prepared(store, org, app, headers)
     reviewer = approver(store, org)
     with TestClient(app) as client:
-        approve_prerequisites(client, store, org, asset, version, package, report, headers, reviewer)
+        approve_prerequisites(
+            client, store, org, asset, version, package, report, headers, reviewer
+        )
         # Pre-v2 shaped approval written directly (no v2 contract marker): must not publish.
         for legacy in ({}, {"scope": "catalog"}):
             store.append_skill_evidence(
@@ -232,7 +236,9 @@ def test_catalog_lists_only_currently_approved_versions_and_revocation_removes(e
         )
 
 
-def test_review_records_complete_publishes_only_with_scoped_approval_and_rejection_revokes(env, monkeypatch):
+def test_review_records_complete_publishes_only_with_scoped_approval_and_rejection_revokes(
+    env, monkeypatch
+):
     enable_publication(monkeypatch)
     store, org, _foreign, app, headers, machine, _cred, _tmp = env
     asset, version, package = skill(store, org)

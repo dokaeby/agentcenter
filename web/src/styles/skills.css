@@ -1,4 +1,10 @@
 /* ---------- Skill Manager (로컬 스킬, spec 010) ---------- */
+.skill-operation-status { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; overflow-wrap: anywhere; font-size: 12px; }
+.skill-history-list { padding-left: 20px; }
+.skill-history-list li { padding: 8px 0; overflow-wrap: anywhere; border-bottom: 1px solid var(--outline-variant); }
+.skill-history-list time { font-size: 12px; color: var(--on-surface-variant); }
+.skills-card-actions { flex-wrap: wrap; }
+.skills-card-actions .skill-danger { min-height: 44px; }
 .skills-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 14px; }
 .skills-tabs button {
   min-height: 30px; padding: 4px 14px; border: 1px solid var(--outline-variant); border-radius: 8px;
@@ -78,10 +84,14 @@ dialog.skill-modal .skill-detail-foot { position: sticky; bottom: 0; padding: 12
 
 .skills-chart-col { min-width: 0; display: flex; flex-direction: column; }
 .skill-switch {
-  position: relative; width: 44px; height: 24px; flex: none; padding: 0;
+  position: relative; width: 44px; height: 44px; flex: none; padding: 10px 0;
+  border: 0; background: transparent; cursor: pointer;
+}
+.skill-switch-track {
+  position: relative; display: block; width: 44px; height: 24px;
   border: 1px solid var(--outline); border-radius: 999px; background: var(--surface-highest); cursor: pointer;
 }
-.skill-switch.on { background: var(--primary); border-color: var(--primary); }
+.skill-switch.on .skill-switch-track { background: var(--primary); border-color: var(--primary); }
 .skill-switch-knob {
   position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%;
   background: var(--on-surface-variant); transition: left .15s;
@@ -207,7 +217,7 @@ dialog .dialog-content .panel-body { padding: 0 18px 16px; }
 
 .skill-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 20px; margin: 12px 0 4px; border-bottom: 1px solid var(--outline-variant); }
 .skill-tabs button {
-  min-height: 40px; padding: 0 2px; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  min-height: 44px; padding: 0 2px; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
   background: transparent; color: var(--on-surface-variant); font-size: 13px; font-weight: 500;
 }
 .skill-tabs button[aria-selected="true"] { border-bottom-color: var(--primary); color: var(--primary); }
@@ -221,7 +231,10 @@ dialog .dialog-content .panel-body { padding: 0 18px 16px; }
 .skill-confirm { background: var(--surface-container); border-top-color: #8a3030; }
 .skill-confirm-body { margin: 0; flex: 1 1 220px; min-width: 0; font-size: 12px; color: var(--on-surface); overflow-wrap: anywhere; }
 .skill-detail-actions { display: inline-flex; align-items: center; gap: 8px; }
-.skill-detail-actions button { min-height: 40px; padding: 0 14px; border-radius: 6px; }
+.skill-detail-actions button, .skill-detail-empty button {
+  min-height: 44px; padding: 0 14px; border-radius: 6px;
+  border: 1px solid var(--outline-variant); background: var(--surface-container); color: var(--on-surface);
+}
 .skill-danger { border-color: #8a3030 !important; color: #ff9d9d !important; }
 .skill-form { display: grid; gap: 10px; }
 .skill-form label { display: grid; gap: 4px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .4px; color: var(--muted); }
@@ -232,4 +245,34 @@ dialog .dialog-content .panel-body { padding: 0 18px 16px; }
 .skill-form input:focus, .skill-form select:focus { border-color: var(--cyan); outline: none; }
 @media (min-width: 761px) {
   .radar-card .skill-actions button { min-height: 40px; padding: 0 12px; font-size: 12px; }
+}
+/* Publication and recovery extend the existing A layout and shared tokens. */
+.skill-library { margin-bottom: 20px; }
+.skill-review { min-width: 0; overflow-wrap: anywhere; }
+.skill-review-form { margin-top: 16px; padding: 16px; border: 1px solid var(--outline-variant); border-radius: 10px; }
+.skill-review-form fieldset { border: 0; padding: 0; min-width: 0; }
+.skill-publication-modal { width: min(960px, calc(100vw - 32px)); }
+.skill-publication-modal select { max-width: 100%; }
+.skill-review .skill-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 16px; }
+.skill-review button, .skill-library button, .skill-review-form button { min-height: 44px; }
+.skill-collector-status { margin-block: 12px; }
+.skill-review-form input:not([type="checkbox"]), .skill-review-form textarea, .skill-review-form select { max-width: 100%; box-sizing: border-box; }
+.skill-review-form textarea { min-height: 88px; }
+@media (max-width: 600px) {
+  .skill-publication-modal { width: calc(100vw - 16px); max-height: calc(100dvh - 16px); }
+  .skill-review-form { padding: 12px; }
+  .skill-review .skill-tabs > button { flex: 1 1 42%; }
+}
+/* 검토 모달 입력·닫기 버튼의 터치 영역 — 기존 30px/36px 규칙을 이 모달에서만 넓힌다. */
+.skill-publication-modal select,
+.skill-review-form select,
+.skill-review-form input:not([type="checkbox"]) { min-height: 44px; }
+.skill-review-form .skill-confirm-label {
+  min-height: 44px; display: flex; align-items: center; gap: 8px;
+}
+.skill-review-form .skill-confirm-label input[type="checkbox"] {
+  width: 20px; height: 20px; margin: 0; flex: none;
+}
+dialog.skill-publication-modal .dialog-content .panel-head .dialog-close {
+  min-height: 44px; min-width: 44px;
 }

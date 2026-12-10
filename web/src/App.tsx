@@ -27,7 +27,7 @@ type View = "dashboard" | "approvals" | "device" | "monitor" | "sessions" | "run
 
 const viewFromHash = (): View =>
   location.hash === "#radar" ? "radar"
-    : location.hash === "#skills" ? "skills"
+    : (location.hash === "#skills" || location.hash.startsWith("#skills?")) ? "skills"
     : location.hash === "#usage" ? "usage"
     : (location.hash === "#sessions" || location.hash === "#runs" || location.hash.startsWith("#runs?")) ? "sessions"
     : location.hash === "#approvals" ? "approvals"

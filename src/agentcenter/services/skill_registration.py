@@ -234,3 +234,42 @@ def evaluate_version(store: Any, organization_id: str, version: dict[str, Any]) 
         source_link=links[0] if links else None,
         evidence_records=latest_records(store, organization_id, version_id),
     )
+
+
+# Connector package delivery for approved change-operation installs.
+# Base64 JSON must stay under the connector's 4 MiB response cap.
+MAX_INSTALL_PACKAGE_BYTES = 3 * 1024 * 1024
+_INSTALL_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+
+def install_package(store: Any, organization_id: str, command: dict[str, Any]) -> dict[str, Any]:
+    """Canonical package for a claimed install command, or InstallBlocked (fail closed).
+
+    Re-derives approval first (same check as claim/authorize-write), then requires the
+    version's canonical content to match the version's recorded package identity."""
+    verify_install_authorization(store, organization_id, command)
+    target = store.get_operation_target(str(command.get("operation_target_id") or "")) or {}
+    op = store.get_change_operation(str(target.get("operation_id") or "")) or {}
+    version = store.get_asset_version(str(op.get("asset_version_id") or "")) or {}
+    asset = store.get_asset(str(version.get("asset_id") or "")) or {}
+    if str(asset.get("asset_type") or "").lower() != "skill":
+        raise InstallBlocked(409, "not_a_skill_install", "command does not install a Skill")
+    manifest = manifest_of(version)
+    package = manifest.get("skill_package")
+    expected = package.get("package_sha256") if isinstance(package, dict) else None
+    content = store.skill_content_for_version(organization_id, str(version.get("id") or ""))
+    if not content or not expected or content.get("package_sha256") != expected:
+        raise InstallBlocked(
+            409, "package_unavailable", "no canonical package content for this version"
+        )
+    ref = store.get_artifact_ref(str(content.get("artifact_ref_id") or ""))
+    if not ref or ref.get("deleted_at") or ref.get("organization_id") != organization_id:
+        raise InstallBlocked(409, "package_unavailable", "canonical package artifact missing")
+    if int(ref.get("size_bytes") or 0) > MAX_INSTALL_PACKAGE_BYTES:
+        raise InstallBlocked(409, "package_too_large", "package exceeds connector delivery limit")
+    provenance = manifest.get("provenance") if isinstance(manifest.get("provenance"), dict) else {}
+    selected = str(provenance.get("selected_skill_path") or "").rstrip("/").rsplit("/", 1)[-1]
+    name = selected or str(asset.get("name") or "")
+    if not _INSTALL_NAME_RE.fullmatch(name) or name.endswith("."):
+        raise InstallBlocked(409, "invalid_skill_name", "no safe Skill directory name")
+    return {"package_sha256": expected, "name": name, "artifact_ref": ref}
