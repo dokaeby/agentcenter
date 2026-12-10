@@ -235,3 +235,57 @@ def test_atomic_json_temp_name_is_short(tmp_path, monkeypatch):
     assert len(seen[0].name) <= len(target.name)
     assert recovery.read_json(root, target) == {"ok": True}
     assert sorted(p.name for p in root.iterdir()) == [target.name]
+
+
+def _unresolved_receipt(root, op_id="op-maxpath"):
+    (root / "demo").mkdir(parents=True)
+    (root / "demo" / "SKILL.md").write_bytes(b"fixture only")
+    receipt = recovery.receipt_path(root, op_id)
+    receipt.parent.mkdir()
+    data = {"state": "started", "fingerprint": "a" * 64, "subject": {"name": "demo"}}
+    recovery.atomic_json(root, receipt, data)
+    observation = recovery.observed_skill_state(root, "demo")
+    payload = {
+        "confirmed": True,
+        "operation_id": op_id,
+        "name": "demo",
+        "expected_receipt_sha256": recovery.metadata_sha256(data),
+        "expected_state": observation["state"],
+        "expected_tree_sha256": observation["tree_sha256"],
+        "note": "fixture acknowledged",
+    }
+    return receipt, data, payload
+
+
+def test_reconcile_record_uses_short_path_next_to_receipt(tmp_path):
+    # E-1 (QA 2026-12-10): reviews dir + record must stay short for deep roots on Windows.
+    root = tmp_path / "skills"
+    receipt, data, payload = _unresolved_receipt(root)
+    out = recovery.reconcile_receipt(root, payload, actor="operator", reconcile_id="r1")
+    current, legacy = recovery.review_folders(root, "op-maxpath")
+    [record] = list(current.iterdir())
+    assert not legacy.exists()
+    assert record.name == out["reconciliation"]["id"] + ".json"
+    # receipts dir + 42 chars at most (was 110: "<64hex>.reviews/<32hex>.json").
+    assert len(str(record.relative_to(receipt.parent))) <= 42
+    assert recovery.receipt_reconciliation(root, "op-maxpath", data)["id"] == out[
+        "reconciliation"
+    ]["id"]
+
+
+def test_legacy_reviews_folder_is_still_read_and_counted(tmp_path):
+    root = tmp_path / "skills"
+    receipt, data, payload = _unresolved_receipt(root)
+    out = recovery.reconcile_receipt(root, payload, actor="operator", reconcile_id="r1")
+    current, legacy = recovery.review_folders(root, "op-maxpath")
+    [record] = list(current.iterdir())
+    legacy.mkdir()
+    os.replace(record, legacy / (uuid.uuid4().hex + ".json"))
+    current.rmdir()
+    found = recovery.receipt_reconciliation(root, "op-maxpath", data)
+    assert found is not None and found["id"] == out["reconciliation"]["id"]
+    for _ in range(99):
+        (legacy / (uuid.uuid4().hex + ".tmp")).write_text("x")
+    with pytest.raises(ValueError, match="history limit"):
+        recovery.reconcile_receipt(root, payload, actor="operator", reconcile_id="r2")
+    assert not current.exists() or not list(current.iterdir())

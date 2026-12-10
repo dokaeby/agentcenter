@@ -278,6 +278,32 @@ def observed_skill_state(root: Path, name: str) -> dict:
     }
 
 
+_REVIEW_RECORD = re.compile(r"[0-9a-f]{16}(?:[0-9a-f]{16})?\.json")
+
+
+def review_folders(root: Path, operation_id: str) -> tuple[Path, Path]:
+    """(current, legacy) reconciliation folders for one receipt.
+
+    Current: ``.rv-<16hex>`` next to the receipt (short, Windows MAX_PATH safe).
+    Legacy ``<64hex>.reviews`` (before 2026-12-10) is read only, never written.
+    """
+    receipt = receipt_path(root, operation_id)
+    current = checked(root, receipt.parent / (".rv-" + receipt.stem[:16]))
+    return current, receipt.with_suffix(".reviews")
+
+
+def _review_entries(root: Path, operation_id: str) -> list[Path]:
+    current, legacy = review_folders(root, operation_id)
+    entries = list(current.iterdir()) if current.exists() else []
+    try:
+        if checked(root, legacy).exists():
+            entries += list(legacy.iterdir())
+    except OSError:
+        # Legacy path may itself exceed MAX_PATH on deep roots: nothing readable there.
+        pass
+    return entries
+
+
 def reconcile_receipt(root: Path, payload: dict, *, actor: str, reconcile_id: str) -> dict:
     if payload.get("confirmed") is not True:
         raise ValueError("manual reconciliation confirmation required")
@@ -303,12 +329,12 @@ def reconcile_receipt(root: Path, payload: dict, *, actor: str, reconcile_id: st
     note = payload.get("note")
     if not isinstance(note, str) or not 1 <= len(note.strip()) <= 1000:
         raise ValueError("manual review note required")
-    folder = checked(root, receipt_path(root, operation_id).with_suffix(".reviews"))
-    folder.mkdir(exist_ok=True)
-    if sum(1 for _ in folder.iterdir()) >= 100:
+    folder = review_folders(root, operation_id)[0]
+    if len(_review_entries(root, operation_id)) >= 100:
         raise ValueError("reconciliation history limit")
+    folder.mkdir(exist_ok=True)
     record = {
-        "id": uuid.uuid4().hex,
+        "id": uuid.uuid4().hex[:16],
         "operation_id": operation_id,
         "reconcile_operation_id": reconcile_id,
         "receipt_sha256": metadata_sha256(data),
@@ -337,17 +363,10 @@ def reconcile_receipt(root: Path, payload: dict, *, actor: str, reconcile_id: st
 
 
 def receipt_reconciliation(root: Path, operation_id: str, data: dict) -> dict | None:
-    folder = checked(root, receipt_path(root, operation_id).with_suffix(".reviews"))
-    if not folder.exists():
-        return None
-    entries = list(folder.iterdir())
+    entries = _review_entries(root, operation_id)
     if len(entries) > 100:
         raise ValueError("reconciliation history limit")
-    rows = [
-        read_json(root, entry)
-        for entry in entries
-        if re.fullmatch(r"[0-9a-f]{32}\.json", entry.name)
-    ]
+    rows = [read_json(root, entry) for entry in entries if _REVIEW_RECORD.fullmatch(entry.name)]
     if not rows:
         return None
     latest = max(rows, key=lambda r: (r.get("created_at", ""), r.get("id", "")))
