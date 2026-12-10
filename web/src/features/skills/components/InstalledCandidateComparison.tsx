@@ -5,6 +5,7 @@ import { useMachineDirectory } from "../../infra/MachineDirectory";
 import { skillsApi, type SkillsResponse } from "../api";
 import { SHA256, type SkillCandidate } from "../publication";
 import { SkillRequestState } from "./SkillRequestState";
+import { InstallNameComparison } from "./InstallConflictNotice";
 
 export function InstalledCandidateComparison({ candidates }: { candidates: SkillCandidate[] }) {
   const directory = useMachineDirectory();
@@ -18,6 +19,7 @@ export function InstalledCandidateComparison({ candidates }: { candidates: Skill
       {directory.items.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}
     </select></label>
     <p className="panel-sub">{t("skillFlow.localComparisonScope")}</p>
+    <InstallNameComparison machineId={machine} />
     <SkillRequestState loading={query.loading} error={query.error} status={query.status} retry={() => setTick((v) => v + 1)} />
     {machine && !query.error && !query.loading && <ul>{candidates.map((candidate) => {
       const matches = (query.data?.items ?? []).filter((local) => local.machine_id === machine && local.package_identity === "computed"

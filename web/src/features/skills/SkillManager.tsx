@@ -45,6 +45,7 @@ import { SkillHistory } from "./components/SkillHistory";
 import { SkillInspectionTags } from "./components/SkillInspectionTags";
 import { SkillLibrary } from "./components/SkillLibrary";
 import { SkillCollectorStatus } from "./components/SkillCollectorStatus";
+import { parseDeleteConfirmation, resolveDeleteTarget, type LocalSkillTarget } from "./installConflict";
 
 const ENABLED_FILTERS = ["all", "true", "false"] as const;
 type EnabledFilter = (typeof ENABLED_FILTERS)[number];
@@ -78,6 +79,20 @@ export default function SkillManager() {
   const [notice, setNotice] = useState("");
   const [dialog, setDialog] = useState<DialogKind>(null);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [deleteTarget, setDeleteTarget] = useState<LocalSkillTarget | null>(null);
+  useEffect(() => {
+    const readIntent = () => {
+      const target = parseDeleteConfirmation(window.location.hash);
+      setDeleteTarget(target);
+      if (target) {
+        setQ(""); setQDraft(""); setSource(""); setEnabledFilter("all"); setMachineId(target.machineId);
+        setLibraryOpen(false); setSelectedKey(null); setDialog(null); setTab("list");
+      }
+    };
+    readIntent();
+    window.addEventListener("hashchange", readIntent);
+    return () => window.removeEventListener("hashchange", readIntent);
+  }, []);
 
   const listPath = skillsApi.list({ q, source, enabled: enabledFilter, refreshTick });
   const { data, loading, error, status } = useApi<SkillsResponse>(listPath, 10_000);
@@ -106,6 +121,18 @@ export default function SkillManager() {
       setSelectedKey(null);
     }
   }, [error, loading, foundSelected]);
+
+  // Resolve navigation after stale selection cleanup, so a settled lookup keeps its new selection.
+  useEffect(() => {
+    if (!deleteTarget || loading || q || source || enabledFilter !== "all" || machineId !== deleteTarget.machineId) return;
+    const target = !error ? resolveDeleteTarget(rawItems, deleteTarget) : null;
+    if (target) { setDeleteRequested(true); setSelectedKey(skillKey(target)); }
+    else setNotice(t("skillFlow.deleteTargetUnavailable"));
+    setDeleteTarget(null);
+    // Consume navigation intent only. No uninstall or retry request is issued here.
+    if (typeof window !== "undefined" && parseDeleteConfirmation(window.location.hash))
+      window.history.replaceState(window.history.state, "", "#skills");
+  }, [deleteTarget, loading, error, rawItems, q, source, enabledFilter, machineId]);
 
   // 필터가 바뀌면 표시 개수를 초기화한다.
   useEffect(() => { setVisibleCount(100); }, [q, source, enabledFilter, machineId]);
@@ -165,7 +192,7 @@ export default function SkillManager() {
       onClick={(e) => { if (e.target === e.currentTarget) setSelectedKey(null); }}
     >
       <SkillDetail
-        key={skillKey(selected)}
+        key={`${skillKey(selected)}:${deleteRequested ? "delete" : "detail"}`}
         item={selected}
         disabledReason={!sources.some((s) => s.id === selected.source_id && s.machine_id === selected.machine_id && s.reachable === true)
           ? t("skills.sourceUnavailable") : undefined}
