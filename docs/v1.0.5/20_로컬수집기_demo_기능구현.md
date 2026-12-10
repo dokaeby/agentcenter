@@ -2197,7 +2197,7 @@ Supabase(PostgreSQL) 사용 시 direct/session pooler, `sslmode=require`, pgvect
 
 - 벡터·내부 DB를 **Supabase(PostgreSQL+pgvector)로 통합**. `corpus_chunks.embedding`(JSON TEXT)을 `vector(1536)`으로 전환 필요.
 - 관리자 = 기존 **`operator`**(admin 역할 신설 없음).
-- 소유자 매핑 = 웹 설치 시 발급되는 설치 키의 `created_by`(`user:<id>`)를 등록 머신의 `owner_user_id`로 기록. 구현 시 근거가 되는 현재 코드: 설치기 엔드포인트가 다운로드마다 설치 키를 발급하며 `created_by=principal_id(scope)`를 기록하고(`api/routers/enrollments.py`), `connectors.install_key_id`로 등록 키를 추적한다. 스크립트를 다른 사람에게 넘기면 소유자는 **다운로드한 사람**이 된다.
+- 소유자 매핑 = 수동 install key 등록에서는 키의 `created_by`(`user:<id>`)를 등록 머신의 `owner_user_id`로 기록한다. **2026-12-10 후속 정정:** 웹 원클릭 설치 스크립트는 더 이상 install key를 내장하지 않고 device-code 승인을 사용하므로, 웹 설치 머신의 소유자는 다운로드한 사람이 아니라 **기기 코드를 승인한 로그인 사용자**다.
 - 감사 = 대화 조회 도구마다 `ctx._audit` 1줄(누가·어떤 세션 id). 본문·질문 원문은 기록하지 않는다.
 - 에이전트 도구는 조회·변경 계획·승인 요청까지. 승인 결정·실행(apply·rollback·retry)은 이번 범위 제외(해석은 22번 D8, 사용자 확인 대기).
 
@@ -2219,7 +2219,7 @@ Supabase(PostgreSQL) 사용 시 direct/session pooler, `sslmode=require`, pgvect
 
 ### 2026-12-10 SV04-P 구현 갱신
 
-위의 "SV04-P 스키마가 없어"는 작성 당시 상태다. 이후 `machines.owner_user_id`와 기존 DB용 migration 18을 추가했다. 웹 설치 키의 `created_by=user:<id>`가 현재 조직의 활성 사용자일 때 새 머신의 소유자로 기록한다. API 키 발급분과 기존 머신의 소유자 미지정 값은 빈 문자열이다. 같은 fingerprint로 기존 머신을 재등록할 때 소유자가 같으면 재사용하고 다르면 거부한다. 디바이스 코드 승인으로 새로 등록한 머신은 승인 로그인 사용자를 소유자로 기록한다. 관리자는 `POST/PATCH /api/v1/machines`의 `owner_user_id`로 수동 지정·해제할 수 있다.
+위의 "SV04-P 스키마가 없어"는 작성 당시 상태다. 이후 `machines.owner_user_id`와 기존 DB용 migration 18을 추가했다. 수동 install key의 `created_by=user:<id>`가 현재 조직의 활성 사용자일 때 새 머신의 소유자로 기록한다. API 키 발급분과 기존 머신의 소유자 미지정 값은 빈 문자열이다. 같은 fingerprint로 기존 머신을 재등록할 때 소유자가 같으면 재사용하고, 소유자가 아직 비어 있으면 이번 등록 주체를 소유자로 이어받는다. 이미 다른 사용자 소유면 거부한다. 디바이스 코드 승인으로 새로 등록한 머신은 승인 로그인 사용자를 소유자로 기록하며, **현재 웹 원클릭 설치는 이 device-code 경로를 사용한다**. 관리자는 `POST/PATCH /api/v1/machines`의 `owner_user_id`로 수동 지정·해제할 수 있다.
 
 대화 조회는 `connector → machine → owner_user_id`를 확인한다. 연결 정보가 없거나 소유자가 삭제된 대화는 일반 사용자에게 숨기고, 관리자는 조회할 수 있다. SQLite·API 단위 시험으로 확인했으며 실제 PostgreSQL·운영 데이터 적용은 하지 않았다.
 
@@ -2350,3 +2350,8 @@ SV05-V07(내용 변경 시 재임베딩), V08(5초 이내), V09(실패 재시도
 4. `agent` 필터가 가리키는 값(수집 도구 종류)이 `conversation_turns`의 어느 컬럼인지 — 현재 컬럼은 `agent_id`(서버 에이전트 id)이므로 **도구 종류로 바꾸려면 `agents` 조인이 필요**하다. 착수 때 확인.
 5. 프롬프트 주입 방어(위 4번)의 평가 질문 추가 여부.
 6. 점수 임계값(D22 보류)이 정해지기 전까지 "관련 없음" 판단은 모델에 맡긴다 — 평가 후 서버 쪽 임계값으로 보강할지 결정.
+
+
+### 2026-12-10 원클릭 설치 등록 방식 정정 — device code 출력
+
+`/collector/installer`가 만드는 macOS/Linux/Windows 스크립트는 이제 `enroll --device`를 실행한다. 스크립트에는 install key가 없고, 실행 화면에 승인 URL과 `user code`가 출력된다. enrollment 성공 후에는 OS별 `collector.toml`의 최상위 루트 키로 서버 `base_url`을 생성·갱신한다 — 서비스 실행 경로는 `--config`만 넘기므로 이 파일이 없으면 수집기가 `base_url` 미설정으로 종료한다. 승인 실패 시에는 기존 서버 설정을 바꾸지 않는다. operator가 관제센터 `#device` 화면에서 승인하면 수집기의 `/collector/device/token` 폴링이 credential을 받는다. 승인 만료·소유자 충돌 후 재실행할 수 있도록 스크립트는 성공 후에도 자기 삭제하지 않는다. 같은 fingerprint의 기존 머신 소유자와 승인자가 다르면 `/collector/device/token`은 422 `validation_failed`(`details.field=machine.fingerprint`)를 반환하고 소비 트랜잭션을 롤백한다. owner 도입 전 머신처럼 소유자가 비어 있으면 거부하지 않고 승인자를 소유자로 기록한 뒤 재사용한다. `collector.toml` 병합은 설치기가 생성하는 일반적인 단일 행 루트 키와 테이블을 기준으로 한다 — 유니코드 이스케이프로 쓴 키나 루트 여러 줄 배열 같은 수동 작성 형태는 현재 collector 설정 스키마에 없는 예외 형태로 병합을 보장하지 않는다.

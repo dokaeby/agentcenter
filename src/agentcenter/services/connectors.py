@@ -56,7 +56,7 @@ class EnrollMachineError(ValueError):
     """미바인딩 등록 토큰의 machine 페이로드 검증 실패.
 
     field는 라우터가 422 details.field로 매핑하는 요청 필드 경로
-    (machine / machine.name / machine.os)."""
+    (machine / machine.name / machine.os / machine.fingerprint)."""
 
     def __init__(self, field: str, message: str) -> None:
         super().__init__(message)
@@ -150,6 +150,40 @@ def _unique_machine_name(store: Store, organization_id: str, name: str) -> str:
     return candidate
 
 
+def _reuse_machine_for_owner(
+    store: Store, existing: dict[str, Any], owner_user_id: str
+) -> dict[str, Any]:
+    """fingerprint가 같은 기존 머신을 소유자 규칙에 맞게 재사용한다.
+
+    owner 도입 전 레거시 행(owner='')은 이번 등록 주체를 소유자로 이어받는다.
+    이미 다른 사용자 소유면 덮어쓰지 않고 거부한다. CAS 실패 뒤에는 최신
+    owner를 다시 읽는다 — 동시 요청이 같은 owner를 먼저 기록한 경우는
+    충돌이 아니다."""
+    machine = existing
+    for _ in range(3):
+        machine_id = str(machine["id"])
+        machine_owner = str(machine.get("owner_user_id") or "")
+        if machine_owner == owner_user_id:
+            return machine
+        if machine_owner or not owner_user_id:
+            break
+        updated = store.update_machine(
+            machine_id,
+            expected_version=int(machine.get("version") or 0),
+            owner_user_id=owner_user_id,
+        )
+        if updated is not None:
+            logger.info("enroll claimed ownerless machine %s", machine_id)
+            return updated
+        latest = store.get_machine(machine_id)
+        if latest is None:
+            break
+        machine = latest
+    raise EnrollMachineError(
+        "machine.fingerprint", "machine owner differs from enrollment owner"
+    )
+
+
 def _create_self_enrolled_machine(
     store: Store,
     organization_id: str,
@@ -164,18 +198,16 @@ def _create_self_enrolled_machine(
 
     fingerprint가 있고 같은 fingerprint의 머신이 이미 있으면 그 행을
     재사용한다 — 재설치·재등록 시 머신 이력(이벤트·runs 연결)이 유지된다.
-    기존 머신을 재사용할 때 소유자는 바꾸지 않는다. 소유자 재지정은 관리자 경로에서 한다.
+    기존 머신이 아직 소유자 없음이면 이번 등록 주체를 소유자로 이어받고,
+    이미 다른 소유자가 있으면 덮어쓰지 않고 거부한다.
     fingerprint는 클라이언트 주장값이다 — enroll 토큰 소지자가 곧 신뢰
     경계이며, API는 fingerprint를 외부에 반환하지 않는다(수확 경로 차단)."""
     if fingerprint:
         existing = store.get_machine_by_fingerprint(organization_id, fingerprint)
         if existing is not None:
-            if str(existing.get("owner_user_id") or "") != owner_user_id:
-                raise EnrollMachineError(
-                    "machine.fingerprint", "machine owner differs from enrollment owner"
-                )
+            reused = _reuse_machine_for_owner(store, existing, owner_user_id)
             logger.info("enroll reusing machine %s via fingerprint", existing.get("id"))
-            return existing
+            return reused
     unique_name = _unique_machine_name(store, organization_id, name)
     try:
         return store.create_machine(
@@ -191,15 +223,12 @@ def _create_self_enrolled_machine(
         if fingerprint:
             existing = store.get_machine_by_fingerprint(organization_id, fingerprint)
             if existing is not None:
-                if str(existing.get("owner_user_id") or "") != owner_user_id:
-                    raise EnrollMachineError(
-                        "machine.fingerprint", "machine owner differs from enrollment owner"
-                    ) from None
+                reused = _reuse_machine_for_owner(store, existing, owner_user_id)
                 logger.info(
                     "enroll reusing machine %s via fingerprint (insert race)",
                     existing.get("id"),
                 )
-                return existing
+                return reused
         raise
 
 

@@ -33,7 +33,7 @@ Devin·OpenCode의 실행 흐름, 스킬, 비용, 승인, 감사 이벤트를 �
 | 사용량 | LLM 모델별 토큰·비용·사용 비중, 30일 요약, 공급자 계정 상태 |
 | 감사·운영 | 접근/인증/관리자 감사 로그, 백업·복구, 릴리스·복구 epoch |
 | 멀티테넌시 | 조직 격리, 역할 `viewer < approver < operator`, 멱등 키 기반 상태 변경 |
-| 수집기 설치 | 웹에서 원클릭 설치(operator+, 조직 install key 내장), SHA-256 검증, launchd/systemd/작업 스케줄러 등록. 수동 등록은 디바이스 코드 승인 |
+| 수집기 설치 | 웹에서 원클릭 설치(operator+), 실행 화면의 기기 코드를 관제센터에서 승인, SHA-256 검증, launchd/systemd/Windows Startup 폴더 등록. 수동 무인 배포는 enrollment token/install key 지원 |
 
 ## 구조
 
@@ -82,8 +82,9 @@ uv run uvicorn agentcenter.api.app:app --host 0.0.0.0 --port 8000
 ## 수집기 설치
 
 웹 헤더의 설치 버튼을 누르거나 설치 API를 직접 호출한다(operator 권한 필요).
-스크립트에는 조직 install key(TTL 1년)가 1회 포함되며, 실행하면 조직에 바로
-결합된다 — 키는 스크립트 외부로 유출되지 않게 관리한다.
+스크립트에는 조직 install key를 넣지 않는다. 실행하면 수집기가 승인 URL과
+`user code`를 화면에 출력하고 승인을 기다린다 — 관제센터의 기기 코드 화면에서
+같은 코드를 승인해야 등록이 완료된다. 코드는 10분간만 유효하다.
 
 ```bash
 curl -fsS -X POST http://localhost:8000/api/v1/collector/installer \
@@ -95,7 +96,9 @@ curl -fsS -X POST http://localhost:8000/api/v1/collector/installer \
 - 지원: macOS universal, Windows x86_64, Linux x86_64/aarch64
 - 설치 스크립트는 릴리스 에셋의 SHA-256을 대조하고 불일치 시 중단한다.
 - 원격 서버는 HTTPS만 허용한다(HTTP는 loopback 개발용).
-- macOS launchd, Linux systemd user, Windows 작업 스케줄러에 로그온 서비스를 등록한다.
+- macOS launchd, Linux systemd user, Windows Startup 폴더에 로그온 서비스를 등록한다.
+- 스크립트는 수집기 `collector.toml`에 서버 `base_url`을 기록하거나 기존 값을 갱신한다. 이 값이 없으면 로그인 서비스로 실행된 수집기는 서버에 연결하지 못한다.
+- 승인 없이 자동 등록해야 하는 무인 배포는 별도로 발급한 enrollment token 또는 조직 install key를 `enroll --token`에 사용한다.
 
 ## 검증
 
