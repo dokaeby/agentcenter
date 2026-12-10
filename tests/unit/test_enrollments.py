@@ -450,6 +450,48 @@ def test_install_key_owner_and_fingerprint_reuse(store: Store) -> None:
     assert store.get_machine(str(unowned[0]["machine_id"]))["owner_user_id"] == ""
 
 
+def test_install_key_claims_ownerless_legacy_fingerprint(store: Store) -> None:
+    """owner 도입 전 등록된 fingerprint는 첫 사용자 키 재등록에서 소유자를
+    이어받는다 — 운영 중이던 머신이 422로 재설치 불가가 되지 않게 한다."""
+    org = _org(store)
+    legacy = store.create_machine(
+        str(org["id"]), "legacy-pc", os="windows", fingerprint="fp-legacy", owner_user_id=""
+    )
+    user = store.upsert_oidc_user("https://idp.test", "legacy-owner")
+    store.ensure_membership(str(org["id"]), str(user["id"]), role="operator")
+    key, _ = connector_svc.issue_install_key(store, str(org["id"]), created_by=f"user:{user['id']}")
+
+    result = connector_svc.enroll_with_token(
+        store, key, machine={"name": "legacy-pc", "os": "windows", "fingerprint": "fp-legacy"}
+    )
+
+    assert result is not None
+    assert str(result[0]["machine_id"]) == str(legacy["id"])
+    assert store.get_machine(str(legacy["id"]))["owner_user_id"] == str(user["id"])
+
+
+def test_owner_claim_tolerates_same_owner_claim_race(store: Store) -> None:
+    """동시 재등록에서 다른 요청이 같은 소유자를 먼저 기록해도 충돌이 아니다."""
+    org = _org(store)
+    legacy = store.create_machine(
+        str(org["id"]), "legacy-pc", os="windows", fingerprint="fp-race", owner_user_id=""
+    )
+    user = store.upsert_oidc_user("https://idp.test", "race-owner")
+    stale = store.get_machine(str(legacy["id"]))
+    assert stale is not None
+
+    # 선행 요청이 같은 owner로 claim을 커밋해 stale version의 CAS를 실패시킨다.
+    won = store.update_machine(
+        str(legacy["id"]),
+        expected_version=int(stale["version"]),
+        owner_user_id=str(user["id"]),
+    )
+    assert won is not None
+
+    reused = connector_svc._reuse_machine_for_owner(store, stale, str(user["id"]))
+    assert reused["owner_user_id"] == str(user["id"])
+
+
 def test_install_key_missing_machine_keeps_key_usable(store: Store) -> None:
     """machine 페이로드 검증 실패 → EnrollMachineError, 키는 폐기되지 않는다."""
     org = _org(store)

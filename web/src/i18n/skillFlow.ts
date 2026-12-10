@@ -60,7 +60,7 @@ const messages: [string, string, string][] = [
   ["noLocalMatch", "현재 보고 범위에서 명시적 일치 매핑 없음", "No explicit matching mapping in the current report scope"],
   ["truncated", "전체 결과가 아닌 제한된 조회 범위입니다.", "Results are limited and may be truncated."],
   ["recordEvidence", "검토 결정 기록", "Record review decision"],
-  ["publicationNotExecution", "스킬 게시를 위한 검토입니다. 작업 실행·롤백 승인은 별도 화면에서 처리합니다. 서버가 현재 로그인 권한을 확인합니다.", "This review concerns skill publication. Execution and rollback approvals are separate. The server enforces the signed-in user's permissions."],
+  ["publicationNotExecution", "스킬 게시를 위한 검토입니다. 작업 실행·롤백 승인은 이 검토 화면에서 처리하지 않습니다. 서버가 현재 로그인 권한을 확인합니다.", "This review concerns skill publication. Execution and rollback approvals are not handled in this review screen. The server enforces the signed-in user's permissions."],
   ["evidenceKind", "검토 종류", "Review kind"], ["decision", "결정", "Decision"],
   ["approvalScope", "대상: 위 Asset 버전 · 범위: 서비스 카탈로그 · 계약: skill-registration-v2", "Target: Asset version above · Scope: service catalog · Contract: skill-registration-v2"],
   ["reference", "검토 근거 ID", "Evidence reference ID"], ["licenseId", "확인한 라이선스", "Reviewed license"],

@@ -1,12 +1,11 @@
 """수집기 원클릭 설치 스크립트 생성.
 
 브라우저에서 내려받은 파일을 더블클릭(또는 실행)하면 수집기 바이너리를
-GitHub Releases에서 받아 enroll하고 로그인 서비스로 등록한다. 발급
-시점에 조직 install key(`acik_`, TTL 1년)가 스크립트에 1회 포함되며
-설치 성공 후 스크립트가 스스로 삭제된다(POSIX·Windows 모두 시도 —
-Windows는 삭제 실패 시 파일에 키가 남을 수 있으니 수동 폐기 권장).
+GitHub Releases에서 받아 device-code enrollment를 시작하고 로그인 서비스로
+등록한다. 스크립트에는 조직 install key를 넣지 않는다 — 수집기가 화면에
+승인 URL과 user code를 출력하고 운영자 승인 후 등록이 완료된다.
 
-토큰·URL은 셸/배치 메타문자를 포함하지 않는 형식만 허용해 주입을 막고,
+URL은 셸/배치 메타문자를 포함하지 않는 형식만 허용해 주입을 막고,
 허용 후에도 각 언어의 인용 규칙으로 한 번 더 감싼다.
 """
 
@@ -34,7 +33,7 @@ _ASSETS = {
 # shortcut: 새 릴리스마다 이 맵을 갱신해야 한다; 미등록 에셋은 설치를 거부한다.
 _ASSET_SHA256 = {
     "agentcenter-collector-macos-universal":
-        "3c93e6395a2a1206834908fd8572a9310eabb2cff64346e261b5f9b35d6e6d6b",
+        "b6e2cf77bf8508206daa9b8fa29df2fd82c8e1b797bc03c5f074ffc87f2ba97d",
     "agentcenter-collector-windows-x86_64.exe":
         "348f4e9c873439f0606287cef565f731166d869a87c0ed7f6f66ca5c39721c2d",
     "agentcenter-collector-linux-x86_64":
@@ -49,8 +48,6 @@ _ARCHES = {"x64", "arm"}
 # 문자만 허용한다. base URL에는 쿼리·프래그먼트가 필요 없다.
 _URL_RE = re.compile(r"https?://[A-Za-z0-9._:/-]+")
 _RELEASE_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
-# install key 평문 형식 — 셸/배치 주입을 막기 위해 token_urlsafe 문자만 허용.
-_KEY_RE = re.compile(r"acik_[A-Za-z0-9_-]{20,}")
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -92,42 +89,171 @@ def _sh_quote(value: str) -> str:
     return "'" + value.replace("'", "'\\''") + "'"
 
 
-def _posix_script(base: str, asset: str, sha256: str, key: str) -> str:
+def _posix_script(base: str, asset: str, sha256: str) -> str:
     return f"""#!/bin/sh
 # AgentCenter 수집기 — 더블클릭하면 서버 등록과 로그인 서비스 등록까지 끝난다.
 set -eu
-trap 'rm -f -- "$0"' EXIT HUP INT TERM
 BASE={_sh_quote(base)}
-KEY={_sh_quote(key)}
 EXPECTED_SHA256={_sh_quote(sha256)}
 BIN_DIR="$HOME/.agentcenter/bin"
 BIN="$BIN_DIR/agentcenter-collector"
+NEWBIN="$BIN.new"
 mkdir -p "$BIN_DIR"
 echo "==> 수집기 다운로드 ($(uname -s) $(uname -m))"
-curl -fsSL --retry 3 -o "$BIN.part" {_sh_quote(asset)}
+curl -fsSL --retry 3 -o "$NEWBIN.part" {_sh_quote(asset)}
 if command -v sha256sum >/dev/null 2>&1; then
-  HASH=$(sha256sum "$BIN.part" | awk '{{print $1}}')
+  HASH=$(sha256sum "$NEWBIN.part" | awk '{{print $1}}')
 else
-  HASH=$(shasum -a 256 "$BIN.part" | awk '{{print $1}}')
+  HASH=$(shasum -a 256 "$NEWBIN.part" | awk '{{print $1}}')
 fi
 if [ "$HASH" != "$EXPECTED_SHA256" ]; then
   echo "수집기 체크섬이 일치하지 않습니다 — 설치를 중단합니다." >&2
-  rm -f "$BIN.part"
+  rm -f "$NEWBIN.part"
   exit 1
 fi
-mv "$BIN.part" "$BIN"
-chmod +x "$BIN"
-xattr -d com.apple.quarantine "$BIN" 2>/dev/null || true
-echo "==> 관제센터 등록"
-# 조직 install key로 등록 — 이 파일에만 존재하고 성공 후 스크립트가 삭제된다.
-"$BIN" enroll --url "$BASE" --token "$KEY"
+mv "$NEWBIN.part" "$NEWBIN"
+chmod +x "$NEWBIN"
+xattr -d com.apple.quarantine "$NEWBIN" 2>/dev/null || true
+
+set_config_paths() {{
+  if [ "$(uname -s)" = "Darwin" ]; then
+    CONFIG_DIR="$HOME/Library/Application Support/agentcenter"
+  else
+    CONFIG_DIR="${{XDG_CONFIG_HOME:-$HOME/.config}}/agentcenter"
+  fi
+  CONFIG_FILE="$CONFIG_DIR/collector.toml"
+  CONFIG_TMP="$CONFIG_FILE.tmp"
+  CONFIG_BACKUP="$CONFIG_FILE.installer-backup"
+  CREDENTIAL_FILE="$CONFIG_DIR/credential.json"
+  CREDENTIAL_BACKUP="$CREDENTIAL_FILE.installer-backup"
+  HAD_CONFIG_FILE="$CONFIG_DIR/.installer-had-config"
+  HAD_CREDENTIAL_FILE="$CONFIG_DIR/.installer-had-credential"
+  CONFIG_RESTORED_FILE="$CONFIG_DIR/.installer-config-restored"
+  CREDENTIAL_RESTORED_FILE="$CONFIG_DIR/.installer-credential-restored"
+  INSTALL_STATE_FILE="$CONFIG_DIR/.installer-in-progress"
+}}
+
+write_base_url_config() {{
+  set_config_paths
+  mkdir -p "$CONFIG_DIR"
+  if [ -f "$CONFIG_FILE" ]; then
+    awk -v base="$BASE" -v q="'" -v dq='"' '
+      BEGIN {{
+        print "base_url = " q base q
+        in_table=0
+        keyre = "^[[:space:]]*(base_url|" dq "base_url" dq "|" q "base_url" q ")[[:space:]]*="
+      }}
+      /^[[:space:]]*\\[/ {{ in_table=1 }}
+      !in_table && $0 ~ keyre {{ next }}
+      {{ print }}
+    ' "$CONFIG_FILE" > "$CONFIG_TMP"
+  else
+    printf "base_url = '%s'\\n" "$BASE" > "$CONFIG_TMP"
+  fi
+  mv "$CONFIG_TMP" "$CONFIG_FILE"
+  chmod 600 "$CONFIG_FILE" 2>/dev/null || true
+}}
+
+backup_enrollment_state() {{
+  set_config_paths
+  mkdir -p "$CONFIG_DIR"
+  rm -f "$CONFIG_BACKUP" "$CREDENTIAL_BACKUP" \
+    "$HAD_CONFIG_FILE" "$HAD_CREDENTIAL_FILE" \
+    "$CONFIG_RESTORED_FILE" "$CREDENTIAL_RESTORED_FILE" \
+    "$INSTALL_STATE_FILE"
+  if [ -f "$CONFIG_FILE" ]; then
+    cp "$CONFIG_FILE" "$CONFIG_BACKUP"
+    : >"$HAD_CONFIG_FILE"
+  fi
+  if [ -f "$CREDENTIAL_FILE" ]; then
+    cp "$CREDENTIAL_FILE" "$CREDENTIAL_BACKUP"
+    chmod 600 "$CREDENTIAL_BACKUP"
+    : >"$HAD_CREDENTIAL_FILE"
+  fi
+  : >"$INSTALL_STATE_FILE"
+}}
+
+restore_enrollment_state() {{
+  if [ -f "$CONFIG_BACKUP" ]; then
+    cp "$CONFIG_BACKUP" "$CONFIG_FILE" || return 1
+    : >"$CONFIG_RESTORED_FILE" || return 1
+    rm -f "$CONFIG_BACKUP" || return 1
+  elif [ ! -f "$CONFIG_RESTORED_FILE" ]; then
+    if [ -f "$HAD_CONFIG_FILE" ]; then
+      return 1
+    fi
+    rm -f "$CONFIG_FILE" || return 1
+    : >"$CONFIG_RESTORED_FILE" || return 1
+  fi
+  if [ -f "$CREDENTIAL_BACKUP" ]; then
+    cp "$CREDENTIAL_BACKUP" "$CREDENTIAL_FILE" || return 1
+    : >"$CREDENTIAL_RESTORED_FILE" || return 1
+    rm -f "$CREDENTIAL_BACKUP" || return 1
+  elif [ ! -f "$CREDENTIAL_RESTORED_FILE" ]; then
+    if [ -f "$HAD_CREDENTIAL_FILE" ]; then
+      return 1
+    fi
+    rm -f "$CREDENTIAL_FILE" || return 1
+    : >"$CREDENTIAL_RESTORED_FILE" || return 1
+  fi
+  rm -f "$INSTALL_STATE_FILE" || return 1
+  rm -f "$HAD_CONFIG_FILE" "$HAD_CREDENTIAL_FILE" \
+    "$CONFIG_RESTORED_FILE" "$CREDENTIAL_RESTORED_FILE"
+}}
+
+recover_interrupted_install() {{
+  set_config_paths
+  if [ -f "$INSTALL_STATE_FILE" ]; then
+    echo "==> 중단된 설치의 수집기 설정 복원"
+    if ! restore_enrollment_state; then
+      echo "중단된 설치를 복원하지 못했습니다. 수집기를 종료하고 다시 실행하세요." >&2
+      exit 1
+    fi
+  fi
+}}
+
+ENROLL_SUCCEEDED=0
+ENROLL_STATE_COMMITTED=0
+rollback_incomplete_enrollment() {{
+  if [ "$ENROLL_SUCCEEDED" = 1 ] && [ "$ENROLL_STATE_COMMITTED" != 1 ]; then
+    restore_enrollment_state || true
+  fi
+}}
+trap rollback_incomplete_enrollment EXIT
+
+recover_interrupted_install
+backup_enrollment_state
+echo "==> 관제센터 기기 코드 등록"
+echo "아래에 표시되는 user code를 관제센터 기기 승인 화면에서 승인하세요."
+if ! "$NEWBIN" enroll --url "$BASE" --device; then
+  echo "기기 등록에 실패해 기존 수집기 설정을 복원합니다." >&2
+  if ! restore_enrollment_state; then
+    echo "기존 수집기 설정 복원에 실패했습니다. 수집기를 종료하고 다시 실행하세요." >&2
+  fi
+  rm -f "$NEWBIN"
+  exit 1
+fi
+ENROLL_SUCCEEDED=1
+echo "==> 수집기 서버 주소 기록"
+write_base_url_config
+mv "$NEWBIN" "$BIN"
 echo "==> 로그인 서비스 등록"
 "$BIN" install-service
+rm -f "$INSTALL_STATE_FILE"
+ENROLL_STATE_COMMITTED=1
+if [ -f "$CREDENTIAL_BACKUP" ]; then
+  : >"$CREDENTIAL_BACKUP" 2>/dev/null || true
+fi
+if ! rm -f "$CONFIG_BACKUP" "$CREDENTIAL_BACKUP" \
+  "$HAD_CONFIG_FILE" "$HAD_CREDENTIAL_FILE" \
+  "$CONFIG_RESTORED_FILE" "$CREDENTIAL_RESTORED_FILE" 2>/dev/null; then
+  echo "설치는 완료됐지만 installer 백업 파일을 삭제하지 못했습니다." >&2
+fi
 echo "==> 설치 완료. 관제센터 인프라 화면에서 새 머신을 확인하세요."
 """
 
 
-def _windows_script(base: str, asset: str, sha256: str, key: str) -> str:
+def _windows_script(base: str, asset: str, sha256: str) -> str:
     fallback = (
         'if errorlevel 1 "%SYS%\\WindowsPowerShell\\v1.0\\powershell.exe" '
         '-NoProfile -ExecutionPolicy Bypass -Command "'
@@ -142,38 +268,173 @@ def _windows_script(base: str, asset: str, sha256: str, key: str) -> str:
         'if not defined HASH set "HASH=%%H"\n'
         'if defined HASH set "HASH=%HASH: =%"\n'
     )
+    config_ps = (
+        "$p=$env:CFG_PS; $b=$env:BASE_PS; "
+        "$lines=New-Object System.Collections.Generic.List[string]; "
+        "$inTable=$false; "
+        "if (Test-Path -LiteralPath $p) { "
+        "foreach ($line in [IO.File]::ReadAllLines($p)) { "
+        "if ($line -match '^\\s*\\[') { $inTable=$true }; "
+        "if (-not $inTable -and $line -match '^\\s*(base_url|\\x22base_url\\x22|"
+        "''base_url'')\\s*=') { continue }; "
+        "[void]$lines.Add($line) "
+        "} "
+        "}; "
+        "$lines.Insert(0,'base_url = '+[char]39+$b+[char]39); "
+        "$tmp=$p+'.tmp'; [IO.File]::WriteAllLines("
+        "$tmp,$lines,[System.Text.UTF8Encoding]::new($false)); "
+        "if (Test-Path -LiteralPath $p) { "
+        "[IO.File]::Replace($tmp,$p,[NullString]::Value) "
+        "} else { [IO.File]::Move($tmp,$p) }"
+    )
+    config_line = (
+        '"%SYS%\\WindowsPowerShell\\v1.0\\powershell.exe" '
+        '-NoProfile -ExecutionPolicy Bypass -Command "' + config_ps + '"'
+    )
     body = f"""@echo off
 chcp 65001 >nul
 setlocal
 rem AgentCenter collector - double-click to enroll and register startup.
 set "BASE={base}"
-set "KEY={key}"
 set "SYS=%SystemRoot%\\System32"
 set "DIR=%LOCALAPPDATA%\\agentcenter\\bin"
 set "EXE=%DIR%\\agentcenter-collector.exe"
-set "PART=%EXE%.part"
+set "PART=%EXE%.new.exe"
 if not exist "%DIR%" mkdir "%DIR%"
 echo ==^> Downloading collector
 "%SYS%\\curl.exe" -fsSL --retry 3 -o "%PART%" "{asset}"
 {fallback}if errorlevel 1 goto fail
 {hash_line}if /I not "%HASH%"=="{sha256}" goto fail
-rem Stop the running old collector before replacing its locked exe.
+echo ==^> Preparing enrollment backup
+set "CFGDIR=%APPDATA%\\agentcenter"
+set "CFG=%CFGDIR%\\collector.toml"
+set "CRED=%CFGDIR%\\credential.json"
+set "CFGBAK=%CFG%.installer-backup"
+set "CREDBAK=%CRED%.installer-backup"
+set "HADCFG=%CFGDIR%\\.installer-had-config"
+set "HADCRED=%CFGDIR%\\.installer-had-credential"
+set "CFGDONE=%CFGDIR%\\.installer-config-restored"
+set "CREDDONE=%CFGDIR%\\.installer-credential-restored"
+set "STATE=%CFGDIR%\\.installer-in-progress"
+set "STATECOMMIT=%CFGDIR%\\.installer-committed"
+if not exist "%CFGDIR%" mkdir "%CFGDIR%"
+if not exist "%STATE%" goto recovery_done
+echo ==^> Recovering interrupted install
+call :restore_enrollment_state
+if errorlevel 1 goto fail
+:recovery_done
+if exist "%STATECOMMIT%" del /f /q "%STATECOMMIT%" >nul 2>&1
+if exist "%CFGBAK%" del /f /q "%CFGBAK%" >nul 2>&1
+if exist "%CREDBAK%" del /f /q "%CREDBAK%" >nul 2>&1
+if exist "%HADCFG%" del /f /q "%HADCFG%" >nul 2>&1
+if exist "%HADCRED%" del /f /q "%HADCRED%" >nul 2>&1
+if exist "%CFGDONE%" del /f /q "%CFGDONE%" >nul 2>&1
+if exist "%CREDDONE%" del /f /q "%CREDDONE%" >nul 2>&1
+if not exist "%CFG%" goto config_backup_done
+copy /Y "%CFG%" "%CFGBAK%" >nul
+if errorlevel 1 goto fail
+echo 1>"%HADCFG%"
+if not exist "%HADCFG%" goto fail
+:config_backup_done
+if not exist "%CRED%" goto credential_backup_done
+copy /Y "%CRED%" "%CREDBAK%" >nul
+if errorlevel 1 goto fail
+echo 1>"%HADCRED%"
+if not exist "%HADCRED%" goto fail
+:credential_backup_done
+echo in-progress>"%STATE%"
+if not exist "%STATE%" goto fail
+
+echo ==^> Approve this device in AgentCenter using the user code below
+"%PART%" enroll --url "%BASE%" --device
+if errorlevel 1 goto restore_enrollment
+
+echo ==^> Writing collector config
+set "CFG_PS=%CFG%"
+set "BASE_PS=%BASE%"
+{config_line}
+if errorlevel 1 goto restore_enrollment
 "%SYS%\\taskkill.exe" /F /IM agentcenter-collector.exe >nul 2>&1
+if not errorlevel 1 set "KILLED=1"
 move /Y "%PART%" "%EXE%" >nul
-if errorlevel 1 goto fail
-echo ==^> Enrolling with AgentCenter
-rem Org install key enrollment - the key lives only in this file.
-"%EXE%" enroll --url "%BASE%" --token "%KEY%"
-if errorlevel 1 goto fail
+if errorlevel 1 goto restore_enrollment
+move /Y "%STATE%" "%STATECOMMIT%" >nul 2>&1
+if errorlevel 1 del /f /q "%STATE%" >nul 2>&1
+if exist "%STATE%" goto restore_enrollment
+if exist "%STATECOMMIT%" del /f /q "%STATECOMMIT%" >nul 2>&1
+if exist "%CFGBAK%" del /f /q "%CFGBAK%" >nul 2>&1
+if exist "%CREDBAK%" type nul>"%CREDBAK%" 2>nul
+if exist "%CREDBAK%" del /f /q "%CREDBAK%" >nul 2>&1
+if exist "%CREDBAK%" echo Sensitive installer credential backup could not be removed.>&2
+if exist "%HADCFG%" del /f /q "%HADCFG%" >nul 2>&1
+if exist "%HADCRED%" del /f /q "%HADCRED%" >nul 2>&1
+if exist "%CFGDONE%" del /f /q "%CFGDONE%" >nul 2>&1
+if exist "%CREDDONE%" del /f /q "%CREDDONE%" >nul 2>&1
+
 echo ==^> Registering startup entry
 "%EXE%" install-service
 if errorlevel 1 goto fail
 echo ==^> Install complete. Check the dashboard for this machine.
 pause
-rem Self-delete - the embedded install key must not linger in Downloads.
-(goto) 2>nul & del /f /q "%~f0" >nul 2>&1
 exit /b 0
+:restore_enrollment
+call :restore_enrollment_state
+if errorlevel 1 echo Rollback failed - close the collector and run this installer again.>&2
+goto fail
+
+:restore_enrollment_state
+set "RESTORE_FAILED="
+if exist "%CFGBAK%" goto restore_config_backup
+if exist "%CFGDONE%" goto restore_credential_state
+if exist "%HADCFG%" goto missing_config_backup
+if exist "%CFG%" del /f /q "%CFG%" >nul 2>&1
+if exist "%CFG%" set "RESTORE_FAILED=1"
+if not exist "%CFG%" echo 1>"%CFGDONE%"
+if not exist "%CFGDONE%" set "RESTORE_FAILED=1"
+goto restore_credential_state
+:restore_config_backup
+copy /Y "%CFGBAK%" "%CFG%" >nul
+if errorlevel 1 set "RESTORE_FAILED=1"
+if not defined RESTORE_FAILED echo 1>"%CFGDONE%"
+if not exist "%CFGDONE%" set "RESTORE_FAILED=1"
+if not defined RESTORE_FAILED del /f /q "%CFGBAK%" >nul 2>&1
+if exist "%CFGBAK%" set "RESTORE_FAILED=1"
+goto restore_credential_state
+:missing_config_backup
+set "RESTORE_FAILED=1"
+:restore_credential_state
+if exist "%CREDBAK%" goto restore_credential_backup
+if exist "%CREDDONE%" goto restore_state_cleanup
+if exist "%HADCRED%" goto missing_credential_backup
+if exist "%CRED%" del /f /q "%CRED%" >nul 2>&1
+if exist "%CRED%" set "RESTORE_FAILED=1"
+if not exist "%CRED%" echo 1>"%CREDDONE%"
+if not exist "%CREDDONE%" set "RESTORE_FAILED=1"
+goto restore_state_cleanup
+:restore_credential_backup
+copy /Y "%CREDBAK%" "%CRED%" >nul
+if errorlevel 1 set "RESTORE_FAILED=1"
+if not defined RESTORE_FAILED echo 1>"%CREDDONE%"
+if not exist "%CREDDONE%" set "RESTORE_FAILED=1"
+if not defined RESTORE_FAILED del /f /q "%CREDBAK%" >nul 2>&1
+if exist "%CREDBAK%" set "RESTORE_FAILED=1"
+goto restore_state_cleanup
+:missing_credential_backup
+set "RESTORE_FAILED=1"
+:restore_state_cleanup
+if defined RESTORE_FAILED exit /b 1
+if exist "%STATE%" move /Y "%STATE%" "%STATE%.recovered" >nul 2>&1
+if exist "%STATE%" exit /b 1
+if exist "%STATE%.recovered" del /f /q "%STATE%.recovered" >nul 2>&1
+if exist "%HADCFG%" del /f /q "%HADCFG%" >nul 2>&1
+if exist "%HADCRED%" del /f /q "%HADCRED%" >nul 2>&1
+if exist "%CFGDONE%" del /f /q "%CFGDONE%" >nul 2>&1
+if exist "%CREDDONE%" del /f /q "%CREDDONE%" >nul 2>&1
+exit /b 0
+
 :fail
+if exist "%PART%" del /f /q "%PART%" >nul 2>&1
+if defined KILLED if exist "%EXE%" start "" "%EXE%" run
 echo Install failed - send the error above to your administrator.
 pause
 exit /b 1
@@ -185,14 +446,8 @@ def build_installer(
     os_name: str,
     base_url: str,
     arch: str = "",
-    install_key: str = "",
 ) -> tuple[str, str, str]:
-    """(파일명, MIME, 스크립트 본문) — 지원하지 않는 플랫폼은 ValueError.
-
-    install_key는 `acik_` 조직 설치 키 평문 — 스크립트에 내장돼 enroll에
-    사용된다. 형식이 맞지 않으면 ValueError(주입 방지)."""
-    if not _KEY_RE.fullmatch(install_key):
-        raise ValueError("install_key must be an acik_ install key")
+    """(파일명, MIME, 스크립트 본문) — 지원하지 않는 플랫폼은 ValueError."""
     if os_name not in _OSES:
         raise ValueError("unsupported os")
     asset = asset_url(os_name, arch)
@@ -212,11 +467,11 @@ def build_installer(
         return (
             "install-agentcenter-collector.cmd",
             "text/plain; charset=utf-8",
-            _windows_script(base, asset, sha256, install_key),
+            _windows_script(base, asset, sha256),
         )
     suffix = "command" if os_name == "macos" else "sh"
     return (
         f"install-agentcenter-collector.{suffix}",
         "text/x-shellscript; charset=utf-8",
-        _posix_script(base, asset, sha256, install_key),
+        _posix_script(base, asset, sha256),
     )

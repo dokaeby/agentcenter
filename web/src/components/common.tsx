@@ -94,7 +94,7 @@ export const RUN_STATUSES = [
 /** run 상태 → 표시 라벨. getter 기반이라 언어 토글에 반응한다. */
 export const RUN_STATUS_LABELS: Record<string, string> = labelMap(RUN_STATUSES, "runStatus");
 
-/** 승인 결정 상태 라벨 — ApprovalsPage/OperationsPage 공용. */
+/** 승인 결정 상태 라벨 — OperationsPage 표시용. */
 export const DECISION_LABELS: Record<string, string> = labelMap(
   ["pending", "approved", "rejected", "expired", "invalidated"] as const,
   "decision",

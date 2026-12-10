@@ -230,6 +230,14 @@ def register(app: FastAPI, ctx: Any) -> None:
             result = poll_device_enrollment(
                 store, device_code, settings=settings, credential=credential
             )
+        except EnrollMachineError as exc:
+            return ctx.err(
+                422,
+                "validation_failed",
+                exc.message,
+                request,
+                details={"field": exc.field},
+            )
         except DeviceEnrollmentError as exc:
             # 실패한 폴링만 레이트리밋한다 — 정상 pending 폴링은 카운트하지
             # 않는다(interval 5s로 정상 대기는 잦다).

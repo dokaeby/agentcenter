@@ -10,7 +10,6 @@ import SkillRadar from "./features/radar/SkillRadar";
 import UsagePage from "./features/usage/UsagePage";
 import { usageApi, type UsageSummary } from "./features/usage/api";
 import { useApi } from "./api/hooks";
-import ApprovalsPage from "./features/approvals/ApprovalsPage";
 import DevicePage from "./features/device/DevicePage";
 import MonitorPage from "./features/monitor/MonitorPage";
 import SessionsPage from "./features/sessions/SessionsPage";
@@ -25,14 +24,13 @@ import { active, successStats, useDashboardMetrics, type Run } from "./api/metri
 import { Modal } from "./components/common";
 import { ensureLang, getLang, setLang, t, type Lang } from "./i18n";
 
-type View = "dashboard" | "approvals" | "device" | "monitor" | "sessions" | "runtime" | "assistant" | "ops" | "audit" | "infra" | "skills" | "radar" | "usage";
+type View = "dashboard" | "device" | "monitor" | "sessions" | "runtime" | "assistant" | "ops" | "audit" | "infra" | "skills" | "radar" | "usage";
 
 const viewFromHash = (): View =>
   location.hash === "#radar" ? "radar"
     : (location.hash === "#skills" || location.hash.startsWith("#skills?")) ? "skills"
     : location.hash === "#usage" ? "usage"
     : (location.hash === "#sessions" || location.hash === "#runs" || location.hash.startsWith("#runs?")) ? "sessions"
-    : location.hash === "#approvals" ? "approvals"
     : (location.hash === "#device" || location.hash.startsWith("#device?")) ? "device"
     : location.hash === "#monitor" ? "monitor"
     : location.hash === "#runtime" ? "runtime"
@@ -178,7 +176,6 @@ function AppShell() {
           <a href="#runtime" className={`nav-sub${view === "runtime" ? " selected" : ""}`} aria-current={view === "runtime" ? "page" : undefined}><Icon name="spark" size={18} />{t("nav.runtime")}</a>
           <a href="#monitor" className={`nav-sub${view === "monitor" ? " selected" : ""}`} aria-current={view === "monitor" ? "page" : undefined}><Icon name="latency" size={18} />{t("nav.monitor")}</a>
           <p className="nav-group">{t("nav.groupOps")}</p>
-          <a href="#approvals" className={`nav-sub${view === "approvals" ? " selected" : ""}`} aria-current={view === "approvals" ? "page" : undefined}><Icon name="check" size={18} />{t("nav.approvals")}</a>
           <a href="#device" className={`nav-sub${view === "device" ? " selected" : ""}`} aria-current={view === "device" ? "page" : undefined}><Icon name="robot" size={18} />{t("nav.device")}</a>
           <a href="#ops" className={`nav-sub${view === "ops" ? " selected" : ""}`} aria-current={view === "ops" ? "page" : undefined}><Icon name="refresh" size={18} />{t("nav.ops")}</a>
           <a href="#infra" className={`nav-sub${view === "infra" ? " selected" : ""}`} aria-current={view === "infra" ? "page" : undefined}><Icon name="robot" size={18} />{t("nav.infra")}</a>
@@ -190,7 +187,7 @@ function AppShell() {
         </nav>
       </aside>
       <main className="page">
-        {view === "skills" ? <SkillManager /> : view === "radar" ? <SkillRadar /> : view === "usage" ? <UsagePage /> : view === "approvals" ? <ApprovalsPage /> : view === "device" ? <DevicePage /> : view === "monitor" ? <MonitorPage /> : view === "sessions" ? <SessionsPage /> : view === "runtime" ? <RuntimePage /> : view === "assistant" ? <AssistantPage /> : view === "ops" ? <OperationsPage /> : view === "audit" ? <AuditPage /> : view === "infra" ? <InfraPage /> : <>
+        {view === "skills" ? <SkillManager /> : view === "radar" ? <SkillRadar /> : view === "usage" ? <UsagePage /> : view === "device" ? <DevicePage /> : view === "monitor" ? <MonitorPage /> : view === "sessions" ? <SessionsPage /> : view === "runtime" ? <RuntimePage /> : view === "assistant" ? <AssistantPage /> : view === "ops" ? <OperationsPage /> : view === "audit" ? <AuditPage /> : view === "infra" ? <InfraPage /> : <>
           <div className="page-head">
             <div className="page-head-main">
               <h1>{t("section.dashboard")}</h1>
