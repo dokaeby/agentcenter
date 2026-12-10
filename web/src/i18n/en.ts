@@ -70,6 +70,10 @@ export const en: Record<string, string> = {
   "section.radar": "Skill Radar",
 
   "header.online": "System OK (ONLINE)",
+  "header.logout": "Sign out",
+  "role.admin": "Admin",
+  "role.lead": "Team lead",
+  "role.member": "Member",
   "header.checking": "Checking system status",
   "header.offline": "System connection required",
   "header.latency": "Latency",

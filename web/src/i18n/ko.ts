@@ -71,6 +71,10 @@ export const ko: Record<string, string> = {
   "section.radar": "스킬 레이더",
 
   "header.online": "시스템 정상 (ONLINE)",
+  "header.logout": "로그아웃",
+  "role.admin": "관리자",
+  "role.lead": "팀장",
+  "role.member": "팀원",
   "header.checking": "시스템 상태 확인 중",
   "header.offline": "시스템 연결 확인 필요",
   "header.latency": "지연",

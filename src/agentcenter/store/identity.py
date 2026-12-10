@@ -18,6 +18,12 @@ from .util import _dt, _iso, _loads_list, _now
 # 멤버십 역할 — 06_API §1 "운영자·설치 승인자·조회자"
 MEMBER_ROLES = ("operator", "approver", "viewer")
 
+# 전역 관리자 계정 — 이 이메일로 '최초 생성'된 사용자만 role='admin'을 받는다.
+# 정책: 역할은 불변 OIDC subject에 귀속된다. IdP에서 이메일이 바뀌어도 admin은
+# 유지하고, 반대로 member가 이 주소로 이메일을 바꿔 admin이 되는 승격 경로는 없다.
+# upsert_oidc_user는 role을 갱신하지 않는다(아래 주석).
+ADMIN_EMAIL = "dokaeby@gmail.com"
+
 # 세션 last_seen_at 갱신 최소 간격 — 요청마다 쓰지 않도록 스로틀
 _SESSION_TOUCH_INTERVAL_SEC = 300
 
@@ -98,6 +104,7 @@ class IdentityStoreMixin:
             "oidc_subject": r["oidc_subject"],
             "display_name": r["display_name"],
             "email": r["email"],
+            "role": r["role"] if "role" in r.keys() else "member",
             "created_at": r["created_at"],
         }
 
@@ -123,12 +130,13 @@ class IdentityStoreMixin:
         """OIDC 신원으로 신규 사용자 생성. (issuer,sub) 중복 시 None."""
         uid = _new_id()
         now = _iso(_now())
+        role = "admin" if email.lower() == ADMIN_EMAIL else "member"
         try:
             with self.tx() as c:
                 c.execute(
-                    "INSERT INTO users(id,oidc_issuer,oidc_subject,display_name,email,"
-                    "created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
-                    (uid, issuer, subject, display_name, email.lower(), now, now),
+                    "INSERT INTO users(id,oidc_issuer,oidc_subject,display_name,email,role,"
+                    "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                    (uid, issuer, subject, display_name, email.lower(), role, now, now),
                 )
         except self._integrity_errors:
             return None
@@ -141,6 +149,8 @@ class IdentityStoreMixin:
         user = self.get_user_by_oidc(issuer, subject)
         if user is not None:
             # IdP 측 이름/이메일 변경을 반영하되 빈 값으로 기존 값을 지우지 않는다.
+            # 역할은 subject에 귀속 — 이메일 변경으로 role을 재계산하지 않는다.
+            # (admin 유지, member→admin 승격 경로 없음 — ADMIN_EMAIL 주석 참조)
             name = display_name or user["display_name"]
             mail = (email or user["email"]).lower()
             if name != user["display_name"] or mail != user["email"]:
@@ -783,7 +793,7 @@ class IdentityStoreMixin:
         갱신해 요청당 쓰기를 제한한다."""
         r = self._conn.execute(
             "SELECT u.id, u.oidc_issuer, u.oidc_subject, u.display_name, u.email,"
-            " u.created_at AS user_created_at,"
+            " u.role, u.created_at AS user_created_at,"
             " s.expires_at, s.created_at AS sess_created_at, s.last_seen_at,"
             " s.current_org_id"
             " FROM auth_sessions s JOIN users u ON u.id = s.user_id"
@@ -813,6 +823,7 @@ class IdentityStoreMixin:
             "oidc_subject": r["oidc_subject"],
             "display_name": r["display_name"],
             "email": r["email"],
+            "role": r["role"] if "role" in r.keys() else "member",
             "created_at": r["user_created_at"],
             "current_org_id": r["current_org_id"],
         }
