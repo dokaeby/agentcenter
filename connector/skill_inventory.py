@@ -110,7 +110,11 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str | None]:
     fm: dict[str, Any] = {}
     current_key: str | None = None
     try:
-        for raw in m.group(1).splitlines():
+        lines = m.group(1).splitlines()
+        idx = 0
+        while idx < len(lines):
+            raw = lines[idx]
+            idx += 1
             line = raw.rstrip()
             if not line.strip() or line.strip().startswith("#"):
                 continue
@@ -126,7 +130,17 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str | None]:
                 # 들여쓰기된 continuation 라인은 무시(관대 파싱)
                 continue
             key, val = km.group(1).strip(), km.group(2).strip()
-            if val.startswith("[") and val.endswith("]"):
+            if val[:1] in (">", "|") and val.lstrip(">|+-").strip() == "":
+                # YAML block scalar (`description: >` / `|`) — 들여쓰기된 후속 줄을 모은다.
+                # `>`는 줄을 공백으로 접고 `|`는 줄바꿈을 유지한다.
+                block: list[str] = []
+                while idx < len(lines) and (not lines[idx].strip() or lines[idx][:1] in (" ", "\t")):
+                    if lines[idx].strip():
+                        block.append(lines[idx].strip())
+                    idx += 1
+                fm[key] = ("\n" if val[0] == "|" else " ").join(block)
+                current_key = None
+            elif val.startswith("[") and val.endswith("]"):
                 inner = val[1:-1].strip()
                 fm[key] = (
                     [x.strip().strip('"').strip("'") for x in inner.split(",") if x.strip()]

@@ -120,6 +120,19 @@ def test_parse_frontmatter_variants():
     assert fm["empty"] == []
 
 
+def test_parse_frontmatter_block_scalars():
+    fm, err = si._parse_frontmatter(
+        "---\nname: ponytail\ndescription: >\n  first line\n  second line\n\n  third\n"
+        "notes: |\n  keep\n  lines\nversion: 1.0.0\ntags:\n- a\n---\nbody"
+    )
+    assert err is None
+    assert fm["description"] == "first line second line third"
+    assert fm["notes"] == "keep\nlines"
+    assert fm["version"] == "1.0.0"
+    assert fm["tags"] == ["a"]
+    assert si._fm_str(fm, "description") == "first line second line third"
+
+
 def test_parse_frontmatter_no_block():
     fm, err = si._parse_frontmatter("# just markdown\n")
     assert fm == {} and err is None
