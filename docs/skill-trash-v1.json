@@ -1,0 +1,86 @@
+{
+  "contract_version": "skill-trash-v1",
+  "status": "implemented_unverified",
+  "scope": "Deleted Skill trash on the collector machine: list, explicit restore (existing), explicit permanent delete, 30-day retention cleanup (opt-in). No Skill execution; service_catalog_eligible stays false.",
+  "policy": {
+    "delete": "Existing uninstall moves the Skill to the source's trash (.trash/<name>-<backup_id>) and writes .backups/<backup_id>/manifest.json",
+    "retention": "Up to 30 days from the recorded deletion time, then eligible for automatic permanent delete",
+    "explicit_actions": "While retained, the user may restore (existing recovery_status -> confirm -> restore, restored disabled) or permanently delete",
+    "unchanged": "target_exists refusal kept; no automatic overwrite, reinstall, delete or disable"
+  },
+  "identity": {
+    "item": "(machine_id, source_id, backup_id); trash_id equals backup_id",
+    "trash_vs_backup": "Only manifests whose content is .trash/<name>-<backup_id> are trash items; plain backups (.backups/<id>/content) are never listed or purged",
+    "no_name_matching": "Purge targets exactly one backup_id and requires the stored name to match"
+  },
+  "api": {
+    "list": {
+      "request": "POST /api/v1/skills/ops {op: list_trash, machine_id, payload: {source_id}}; operator+",
+      "result": "GET /api/v1/skills/op/{op_id} -> op.result when status=done",
+      "semantics": "Read-only on the collector; accepted != completed; result is a snapshot at observed_at, not live",
+      "result_fields": {
+        "items": "<= 200, newest deleted_at first, unknown deleted_at last",
+        "truncated": "bool",
+        "unreadable_records": "count of manifests that could not be read",
+        "retention_days": 30,
+        "observed_at": "collector UTC time of the snapshot",
+        "source_id": "string",
+        "service_catalog_eligible": false
+      },
+      "item_fields": {
+        "trash_id": "= backup_id (32 hex)",
+        "backup_id": "32 hex",
+        "source_id": "string",
+        "name": "Skill folder name",
+        "description": "from the trashed SKILL.md frontmatter (<= 1000 chars) or null",
+        "description_state": "available | unavailable",
+        "deleted_at": "recorded UTC ISO-8601 or null",
+        "deleted_at_state": "recorded | unavailable_legacy (never estimated from mtime or folder name)",
+        "expires_at": "deleted_at + 30 days or null",
+        "retention_days": 30,
+        "expired": "now >= expires_at (false when unknown)",
+        "state": "ready | integrity_unverified | content_missing | purge_incomplete | incomplete",
+        "original_enabled": "bool",
+        "file_count": "int",
+        "restore_available": "bool",
+        "restore_block_reasons": "subset of target_exists, backup_integrity_unverified, purge_in_progress",
+        "restore_requires_confirmation": true,
+        "restore_enabled": false,
+        "purge_available": "bool",
+        "purge_block_reasons": "operation_incomplete when the original delete did not finish (manual review)",
+        "purge_requires_confirmation": true
+      }
+    },
+    "purge": {
+      "request": "POST /api/v1/skills/ops {op: purge_trash, machine_id, payload: {source_id, backup_id, name, confirmed: true}}; operator+; audited as skill_op_created / skill_op_finished",
+      "validation_422": "missing/invalid source_id, backup_id (32 hex) or name; confirmed !== true",
+      "result_done": "{purged: name, backup_id, purge_reason: user_request} or {purged, backup_id, already_purged: true}",
+      "result_failed": "error text; with execution_receipt.state=outcome_unknown and manual_review_required=true when the collector stopped mid-purge",
+      "idempotency": "Same op id replays the stored receipt; a new op on an already purged item returns already_purged; an interrupted purge leaves state purge_incomplete and a new purge request resumes it",
+      "inventory": "Not required (trash is outside the Skill inventory); completion_state=completed when status=done"
+    },
+    "restore": "Unchanged existing op restore {source_id, backup_id, confirmed: true}; restore copies content to .disabled/<name>, so the trash item stays listed with restore_block_reasons=[target_exists] until purged or expired",
+    "errors": {
+      "401/403": "existing auth; operator+ for all ops",
+      "404": "op not found or other organization",
+      "409": "existing claim/fencing conflicts",
+      "422": "validation as above",
+      "collector_offline": "op stays queued; UI shows accepted, not done",
+      "not_a_trash_item / name_mismatch / incomplete": "op status failed with error text"
+    }
+  },
+  "retention_cleanup": {
+    "owner": "Collector SkillOpsRunner, at most once per 6 hours inside the poll loop; never the browser",
+    "activation": "Off by default; enabled only with AGENTCENTER_SKILL_TRASH_AUTO_PURGE=1 (production activation needs separate approval)",
+    "eligible": "deleted_at_state=recorded and now >= deleted_at + 30 days (UTC) and state in ready, purge_incomplete, content_missing",
+    "never": "Items without a recorded deletion time; items whose delete did not complete",
+    "offline": "Runs late when the collector comes back; repeated runs are safe",
+    "kept": "Manifest tombstone (state purged, purged_at, purge_reason), execution receipts, server audit log, inspection results; only trashed Skill files are removed",
+    "server_audit_gap": "Automatic cleanup is logged locally only (counts); no server audit event yet"
+  },
+  "safety": {
+    "paths": "All paths pass skill_backup.checked (root containment, links and reparse points refused); purge inventories the tree first (no links, special files, hardlinks, size limits) and refuses on violation",
+    "atomicity": "Content is renamed to .trash/.p-<16hex> after the manifest records state purging; a crash leaves a resumable purge_incomplete item and never a partially deleted restore candidate",
+    "concurrency": "Ops run sequentially in one collector runner; restore requires state ready, so a purging or purged item cannot be restored"
+  }
+}
