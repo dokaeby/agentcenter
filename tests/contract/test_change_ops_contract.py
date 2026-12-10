@@ -173,7 +173,7 @@ def _make_world(store: Store, *, n_machines: int = 1) -> dict[str, Any]:
         organization_id=org_id,
         source_id=str(source["id"]),
         name="contract-tool",
-        asset_type="skill",
+        asset_type="plugin",
         provider="acme",
         license="MIT",
     )

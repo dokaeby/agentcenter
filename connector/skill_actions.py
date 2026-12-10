@@ -16,6 +16,7 @@ credential로 폴링해 이 머신에서 실행하고 결과를 보고한다.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import logging
@@ -483,22 +484,36 @@ def install_skill(action: dict[str, Any]) -> dict[str, Any]:
 
 
 def delete_skill(action: dict[str, Any]) -> dict[str, Any]:
-    """skills_dir/<leaf> 제거 — 직계 자식·심볼릭 링크 안전 처리."""
+    """Reuse recoverable local uninstall; never recursively delete installed content."""
+    import uuid
+
+    from connector import skill_backup as recovery
+    from connector.skill_ops import SkillOpsEngine
+
     repo = sanitize_repo_name(str(action.get("repo_full_name") or ""))
+    try:
+        recovery.checked(default_skills_dir(), default_skills_dir())
+    except (OSError, ValueError) as e:
+        raise SkillActionError(str(e)) from e
     skills_dir = resolve_skills_dir(action)
-    target = _skills_target(skills_dir, repo)
-    # 최종 경로가 skills_dir 직계 자식인지 재검증 — 심볼릭 링크로
-    # skills_dir 밖을 가리키는 경우 resolve() 결과 parent가 달라진다.
-    resolved_target = target.resolve() if target.exists() else target.absolute()
-    if resolved_target.parent != skills_dir:
-        raise SkillActionError("delete target escapes skills_dir")
-    if not target.exists() and not target.is_symlink():
-        return {"repo": repo, "deleted": False, "path": target.name}
-    if target.is_symlink() or target.is_file():
-        target.unlink()
-    else:
-        shutil.rmtree(target)
-    return {"repo": repo, "deleted": True, "path": target.name}
+    name = repo_leaf_name(repo)
+    engine = SkillOpsEngine({"radar": skills_dir})
+    # Stable server action IDs allow the existing receipt to survive result loss.
+    op_id = str(action.get("id") or uuid.uuid4().hex)
+    receipt = skills_dir / ".skill-op-receipts" / (
+        hashlib.sha256(op_id.encode()).hexdigest() + ".json"
+    )
+    try:
+        if engine._find_skill_dir("radar", name) is None and not receipt.exists():
+            return {"repo": repo, "deleted": False, "path": name}
+        status, result, error = engine.run_op({
+            "id": op_id, "op": "uninstall", "payload": {"source_id": "radar", "name": name},
+        })
+        if status != "done":
+            raise SkillActionError(error or "uninstall failed")
+    except (OSError, ValueError) as e:
+        raise SkillActionError(str(e)) from e
+    return {"repo": repo, "deleted": True, "path": name, **(result or {})}
 
 
 # ---------------------------------------------------------------------------
