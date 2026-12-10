@@ -12,12 +12,16 @@ local install -> results.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
+import io
 import os
 import re
 import shutil
 import stat
 import tempfile
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -152,6 +156,82 @@ def _occupied(skills_dir: Path, name: str) -> bool:
     return False
 
 
+MAX_PACKAGE_BYTES = 3 * 1024 * 1024
+
+
+class ServerPackageStager:
+    """Stage the approved package from ``GET /api/v1/commands/{id}/package``.
+
+    Extracts the server's canonical zip into a private temp dir without executing
+    anything. Rejects absolute/parent paths, links, duplicate (case-folded) names and
+    size limits. The runner re-hashes the staged tree and the server re-checks that
+    hash at authorize-write, so a tampered download cannot be installed.
+    """
+
+    def __init__(self, http: Any, *, workdir: str | os.PathLike[str] | None = None) -> None:
+        self._http = http
+        self._workdir = Path(workdir) if workdir else None
+        self._temps: list[Path] = []
+
+    def __call__(self, command: dict[str, Any]) -> tuple[Path, str]:
+        command_id = str(command.get("id") or "")
+        get = getattr(self._http, "get_json", None)
+        data = get(f"/api/v1/commands/{command_id}/package") if get else None
+        if not isinstance(data, dict) or not isinstance(data.get("archive_b64"), str):
+            raise InstallCommandError("package unavailable from server")
+        try:
+            raw = base64.b64decode(data["archive_b64"], validate=True)
+        except (binascii.Error, ValueError) as e:
+            raise InstallCommandError("package encoding invalid") from e
+        if len(raw) > MAX_PACKAGE_BYTES:
+            raise InstallCommandError("package exceeds the size limit")
+        root = Path(tempfile.mkdtemp(prefix="skill-stage-", dir=self._workdir))
+        self._temps.append(root)
+        self._extract(raw, root)
+        return root, _resolve_name(str(data.get("name") or ""))
+
+    @staticmethod
+    def _extract(raw: bytes, root: Path) -> None:
+        seen: set[str] = set()
+        total = 0
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                infos = archive.infolist()
+                if len(infos) > MAX_FILES:
+                    raise InstallCommandError("package has too many files")
+                for info in infos:
+                    name = info.filename
+                    parts = name.rstrip("/").split("/")
+                    mode = (info.external_attr >> 16) & 0o170000
+                    if (
+                        not name
+                        or name.startswith("/")
+                        or "\\" in name
+                        or any(p in ("", ".", "..") or ":" in p for p in parts)
+                        or mode == 0o120000  # symlink entry
+                    ):
+                        raise InstallCommandError("unsafe package path")
+                    if info.is_dir():
+                        continue
+                    key = name.casefold()
+                    if key in seen:
+                        raise InstallCommandError("duplicate package path")
+                    seen.add(key)
+                    total += info.file_size
+                    if total > MAX_TOTAL_BYTES:
+                        raise InstallCommandError("package exceeds the size limit")
+                    dest = root.joinpath(*parts)
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    with archive.open(info) as src, dest.open("xb") as out:
+                        shutil.copyfileobj(src, out)
+        except (zipfile.BadZipFile, OSError) as e:
+            raise InstallCommandError(f"package archive invalid: {e}") from e
+
+    def cleanup(self) -> None:
+        while self._temps:
+            shutil.rmtree(self._temps.pop(), ignore_errors=True)
+
+
 class SkillInstallCommandRunner:
     """Poll the connector command queue and install approved Skills.
 
@@ -219,7 +299,12 @@ class SkillInstallCommandRunner:
             if not command_id:
                 continue
             handled += 1
-            outcome = self.run_command(row)
+            try:
+                outcome = self.run_command(row)
+            finally:
+                cleanup = getattr(self._stage, "cleanup", None)
+                if callable(cleanup):
+                    cleanup()
             details.append(outcome)
             key = str(outcome.get("status") or "blocked")
             if key in counts:

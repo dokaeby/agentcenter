@@ -162,7 +162,8 @@ from connector.collector_common import (
 )
 from connector.local_session_sources import scan_crush, scan_goose, scan_omp, scan_opencode
 from connector.skill_actions import SkillActionRunner
-from connector.skill_inventory import SkillInventorySync
+from connector.skill_install_commands import ServerPackageStager, SkillInstallCommandRunner
+from connector.skill_inventory import SkillInventorySync, parse_skill_dirs_env
 from connector.skill_ops import SkillOpsRunner
 from connector.source_registry import TOOL_SPECS
 
@@ -1510,6 +1511,25 @@ class LocalAgentCollector(CollectorEngine):
         self._skill_ops_interval = _env_float("AGENTCENTER_SKILL_OPS_SECONDS", 60.0)
         self._last_skill_ops_poll = 0.0
         self._skill_ops_lock = threading.Lock()
+        # 변경 운영(approved v2) Skill 설치 실행기 — 기본 비활성(opt-in).
+        # AGENTCENTER_SKILL_INSTALL_SECONDS>0 그리고 AGENTCENTER_SKILL_INSTALL_SOURCE가
+        # AGENTCENTER_SKILL_DIRS의 소스 키일 때만 켠다. 패키지는 서버가 승인 재검증 후
+        # 전달하고, authorize-write가 해시를 다시 대조한다. 기존 Skill은 덮어쓰지 않는다.
+        self._skill_install_interval = _env_float("AGENTCENTER_SKILL_INSTALL_SECONDS", 0.0)
+        self._last_skill_install_poll = 0.0
+        self._skill_install_lock = threading.Lock()
+        self._skill_install_runner: SkillInstallCommandRunner | None = None
+        install_source = os.environ.get("AGENTCENTER_SKILL_INSTALL_SOURCE", "").strip()
+        install_dir = parse_skill_dirs_env().get(install_source) if install_source else None
+        if self._skill_install_interval > 0 and install_dir is not None:
+            self._skill_install_runner = SkillInstallCommandRunner(
+                self.http, "self", install_dir, stage=ServerPackageStager(self.http)
+            )
+        elif self._skill_install_interval > 0:
+            self._log.warning(
+                "skill install executor disabled: AGENTCENTER_SKILL_INSTALL_SOURCE not set "
+                "to a configured skill source"
+            )
 
     # -- 스킬 인벤토리 sync ------------------------------------------------
 
@@ -1549,6 +1569,29 @@ class LocalAgentCollector(CollectorEngine):
             self._log.warning("skill ops poll failed: %s", e)
         finally:
             self._skill_ops_lock.release()
+
+    # -- 변경 운영 Skill 설치 ----------------------------------------------
+
+    def _maybe_poll_skill_install(self) -> None:
+        """승인된 Skill 설치 명령 폴링 — opt-in, 실패해도 수집 루프는 계속."""
+        runner = self._skill_install_runner
+        if runner is None:
+            return
+        now = self._clock()
+        if (now - self._last_skill_install_poll) < self._skill_install_interval:
+            return
+        self._last_skill_install_poll = now
+        if not self._skill_install_lock.acquire(blocking=False):
+            return
+        threading.Thread(target=self._run_skill_install, args=(runner,), daemon=True).start()
+
+    def _run_skill_install(self, runner: SkillInstallCommandRunner) -> None:
+        try:
+            runner.poll_once()
+        except Exception as e:  # noqa: BLE001 — 설치 폴링 실패가 수집을 죽이지 않게
+            self._log.warning("skill install poll failed: %s", e)
+        finally:
+            self._skill_install_lock.release()
 
     # -- 스킬 액션 폴링 ---------------------------------------------------
 
@@ -1812,6 +1855,7 @@ class LocalAgentCollector(CollectorEngine):
         self._maybe_poll_skill_actions()
         self._maybe_poll_skill_sync()
         self._maybe_poll_skill_ops()
+        self._maybe_poll_skill_install()
         return counts
 
     def _maybe_emit_health(self) -> None:
