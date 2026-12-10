@@ -285,6 +285,28 @@ class ToolRegistry:
             return {"echo": args}
         if executor == "builtin:rag_search":
             return self._rag_search(args, run_ctx)
+        if executor in {"builtin:conversation_read_own", "builtin:conversation_read_admin"}:
+            from .conversation.queries import read_conversation
+
+            return read_conversation(
+                self._store,
+                self._org,
+                str(run_ctx.get("actor") or ""),
+                str(args.get("session_id") or ""),
+                admin=executor.endswith("_admin"),
+            )
+        if executor in {"builtin:conversation_search_own", "builtin:conversation_search_admin"}:
+            from ..config import get_settings
+            from .conversation.search import search_conversations
+
+            return search_conversations(
+                self._store,
+                get_settings(),
+                self._org,
+                str(run_ctx.get("actor") or ""),
+                args,
+                admin=executor.endswith("_admin"),
+            )
         if executor.startswith("builtin:"):
             raise ValueError(f"unknown builtin executor: {executor}")
         if executor == "http" or executor.startswith("mcp:"):

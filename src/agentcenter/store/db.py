@@ -202,6 +202,11 @@ class Store(
         self._run_migration(14, "runtime_feedback", self._migrate_runtime_feedback)
         self._run_migration(15, "conversation_turns", self._migrate_conversation_turns)
         self._run_migration(16, "conversation_vectors", self._migrate_conversation_vectors)
+        self._run_migration(17, "runtime_creator", self._migrate_runtime_creator)
+        self._run_migration(18, "machine_owner", self._migrate_machine_owner)
+        self._run_migration(
+            19, "conversation_vector_hash", self._migrate_conversation_vector_hash
+        )
 
     @property
     def _conn(self) -> Any:

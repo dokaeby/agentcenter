@@ -293,6 +293,7 @@ class IdentityStoreMixin:
         device_type: str = "desktop",
         project_scope: list[str] | None = None,
         fingerprint: str = "",
+        owner_user_id: str = "",
     ) -> dict[str, Any]:
         mid = _new_id()
         now = _iso(_now())
@@ -301,8 +302,8 @@ class IdentityStoreMixin:
         with self.tx() as c:
             c.execute(
                 "INSERT INTO machines(id,organization_id,name,os,os_version,device_type,"
-                "project_scope,fingerprint,version,created_at,updated_at)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                "project_scope,fingerprint,owner_user_id,version,created_at,updated_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     mid,
                     organization_id,
@@ -312,6 +313,7 @@ class IdentityStoreMixin:
                     device_type,
                     json.dumps(project_scope or []),
                     fingerprint,
+                    owner_user_id,
                     1,
                     now,
                     now,
@@ -413,6 +415,7 @@ class IdentityStoreMixin:
         os_version: str | None = None,
         device_type: str | None = None,
         project_scope: list[str] | None = None,
+        owner_user_id: str | None = None,
     ) -> dict[str, Any] | None:
         """머신 갱신 — version CAS. 충돌·미존재 시 None(호출부가 구분)."""
         import json
@@ -432,6 +435,9 @@ class IdentityStoreMixin:
         if project_scope is not None:
             sets.append("project_scope=?")
             params.append(json.dumps(project_scope))
+        if owner_user_id is not None:
+            sets.append("owner_user_id=?")
+            params.append(owner_user_id)
         params += [machine_id, expected_version]
         with self.tx() as c:
             cur = c.execute(
@@ -531,9 +537,7 @@ class IdentityStoreMixin:
                     max_uses,
                 ),
             )
-        row = self._conn.execute(
-            "SELECT * FROM install_keys WHERE id=?", (kid,)
-        ).fetchone()
+        row = self._conn.execute("SELECT * FROM install_keys WHERE id=?", (kid,)).fetchone()
         assert row is not None
         return dict(row)
 
@@ -606,15 +610,11 @@ class IdentityStoreMixin:
                     _iso(now),
                 ),
             )
-        row = self._conn.execute(
-            "SELECT * FROM device_enrollments WHERE id=?", (did,)
-        ).fetchone()
+        row = self._conn.execute("SELECT * FROM device_enrollments WHERE id=?", (did,)).fetchone()
         assert row is not None
         return dict(row)
 
-    def get_device_enrollment_by_device_code(
-        self, device_code_hash: str
-    ) -> dict[str, Any] | None:
+    def get_device_enrollment_by_device_code(self, device_code_hash: str) -> dict[str, Any] | None:
         """device_code 해시 → 등록 행. 만료 전이는 호출부가 판단한다."""
         r = self._conn.execute(
             "SELECT * FROM device_enrollments WHERE device_code_hash=?",

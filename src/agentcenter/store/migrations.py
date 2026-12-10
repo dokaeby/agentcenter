@@ -651,6 +651,7 @@ class MigrationStoreMixin:
   organization_id TEXT NOT NULL,
   agent_id TEXT NOT NULL,
   title TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 )""",
@@ -797,9 +798,35 @@ class MigrationStoreMixin:
             # _ensure_columns 실패(컬럼 부재)를 '적용됨'으로 기록하면
             # create_runtime_run의 origin UPDATE가 영구 실패하므로
             # False를 전파해 다음 기동에 재시도한다.
-            if not self._ensure_columns("runs", {"origin": "TEXT NOT NULL DEFAULT ''"}):
+            if not self._ensure_columns(
+                "runs",
+                {"origin": "TEXT NOT NULL DEFAULT ''", "created_by": "TEXT NOT NULL DEFAULT ''"},
+            ):
                 return False
+        if not self._ensure_columns("runtime_sessions", {"created_by": "TEXT NOT NULL DEFAULT ''"}):
+            return False
         return True
+
+    def _migrate_runtime_creator(self) -> bool:
+        """기존 런타임 행의 생성자는 알 수 없으므로 빈 값으로 유지한다."""
+        return self._ensure_columns(
+            "runs", {"created_by": "TEXT NOT NULL DEFAULT ''"}
+        ) and self._ensure_columns("runtime_sessions", {"created_by": "TEXT NOT NULL DEFAULT ''"})
+
+    def _migrate_machine_owner(self) -> bool:
+        """기존 머신은 소유자를 추정하지 않고 미지정으로 유지한다."""
+        return self._ensure_columns("machines", {"owner_user_id": "TEXT NOT NULL DEFAULT ''"})
+
+    def _migrate_conversation_vector_hash(self) -> bool:
+        """벡터가 만들어진 시점의 턴 content_hash — 턴이 바뀌면 재임베딩 대상이 된다.
+
+        PostgreSQL 전용(SQLite는 벡터 테이블이 없다). 기존 행은 빈 값이라
+        다음 스캔에서 한 번 재임베딩된다."""
+        if not self._pg:
+            return True
+        return self._ensure_columns(
+            "conversation_turn_vectors", {"content_hash": "TEXT NOT NULL DEFAULT ''"}
+        )
 
     def _migrate_runtime_observations(self) -> bool:
         return self._ensure_columns(
@@ -807,9 +834,7 @@ class MigrationStoreMixin:
         )
 
     def _migrate_agent_session_title(self) -> bool:
-        return self._ensure_columns(
-            "agent_sessions", {"title": "TEXT NOT NULL DEFAULT ''"}
-        )
+        return self._ensure_columns("agent_sessions", {"title": "TEXT NOT NULL DEFAULT ''"})
 
     def _migrate_usage_response_model(self) -> bool:
         return self._ensure_columns("usage_records", {"response_model": "TEXT"})
@@ -843,8 +868,7 @@ class MigrationStoreMixin:
         " ON conversation_turns(organization_id, updated_at)",
         "CREATE INDEX IF NOT EXISTS idx_conv_turns_session"
         " ON conversation_turns(agent_session_id, turn_no)",
-        "CREATE INDEX IF NOT EXISTS idx_conv_turns_expires"
-        " ON conversation_turns(expires_at)",
+        "CREATE INDEX IF NOT EXISTS idx_conv_turns_expires ON conversation_turns(expires_at)",
     )
 
     def _migrate_conversation_turns(self) -> bool:
