@@ -3,16 +3,18 @@
 | 항목 | 값 |
 |---|---|
 | 문서 버전 | 1.0.5 |
-| 기준일 | 2026-12-09 |
+| 기준일 | 2026-12-10 |
 | 기준 | [기본기획서](../v1.0.4/01_기본기획서_v1.0.4.md), [시스템 상세설계서](../v1.0.4/02_시스템상세설계서_v1.0.4.md), `src/agentcenter/api/`, `specs/012-agent-runtime/contracts/runtime-api.md` |
-| 상태 | AS-BUILT — `app.py` 라우터 등록과 `routers/*.py`·`routers/{observability,operations}/`·`routers/runtime.py` 구현 기준. Swagger는 `AGENTCENTER_MODE=release`에서 비활성화 |
+| 상태 | AS-BUILT — `app.py` 라우터 등록과 `routers/*.py`·`routers/{observability,operations,runtime}/` 구현 기준. Swagger는 `AGENTCENTER_MODE=release`에서 비활성화 |
 
 v1.0.1 문서는 spec 006까지의 API 기준이었다. 이 문서는 현재 코드에 존재하는 엔드포인트만 기술한다. spec 007·008 이후 관측 라우터는 `routers/observability/` 패키지(agents·events·manual_agents·runs·sessions·usage), 변경 라우터는 `routers/operations/` 패키지(operations·actions·common)로 분할됐고, 커서·limit 파싱은 `api/pagination.py`의 정규 헬퍼로 통일됐다. `app.py`의 idempotency release middleware는 핸들러 오류 경로에서 `request.state.idempotency_guards`의 pending 멱등 claim을 자동 해제한다.
 
 spec 009 이후 §8에 로컬 PC 수집기 채널(`GET /connectors/self/config`, `GET`·`PUT /collector-config`, `POST /connectors/self/status`, self-enroll)이 추가됐다.
 v1.0.3에서 조직 설치 키(`/install-keys`, enroll 폴백)가 §2에 추가됐다.
 v1.0.4는 수집기 **원클릭 설치 스크립트** `/collector/installer`(operator+, 조직 install key 내장)와 **디바이스 코드 등록**(`/collector/device/start·verify·token`)을 추가했다(§2).
-v1.0.5는 **Agent Runtime**(spec 012) API를 §10에 추가했다 — 에이전트 정의·도구·세션 메모리·런(run)·RAG 코퍼스·faithfulness 평가·사용자 피드백까지 22개 엔드포인트(`routers/runtime.py`). 기존 §1~§9는 v1.0.4와 동일하다.
+v1.0.5는 **Agent Runtime**(spec 012) API를 §10에 추가했다 — 에이전트 정의·도구·세션 메모리·런(run)·RAG 코퍼스·faithfulness 평가·사용자 피드백(`routers/runtime/` 패키지).
+
+이번 개정(2026-12-10)에서 v1.0.4~v1.0.5 문서가 누락했던 기구현 표면을 코드 기준으로 보충했다: **스킬 액션 큐**(§11, `routers/skill_actions.py`), **로컬 스킬 매니저**(spec 010, §12, `routers/local_skills.py`), **토큰 사용량 HUD**(spec 011, §13, `routers/usage_hud.py`), **대화 턴 수집**(§6.1, `routers/conversation_ingest.py`), **스킬 리뷰·거버넌스 조회**(§3.1, `routers/assets.py`의 review-evidence·review·review-links·content·skill-candidates). 또한 스킬 install 계열의 현재 게이트(`skill-registration-v2` 승인 증거 + `AGENTCENTER_SKILL_PUBLICATION_V2` opt-in + 경로별 fail-closed 차단, §1.3)를 명시한다.
 
 `app.py`의 `security_middleware`가 `/api/*` 전체에 인증을 강제하고(예외: `/api/v1/health`, `/api/v1/auth/*`, `/api/v1/connectors/enroll`, `/api/v1/collector/device/start`, `/api/v1/collector/device/token`), 세션 인증 상태변경 요청에는 Origin/Referer CSRF 검증을 적용한다. 전역 요청 본문 상한은 1MiB, 초과 시 413 `payload_too_large`다.
 
@@ -22,7 +24,7 @@ v1.0.5는 **Agent Runtime**(spec 012) API를 §10에 추가했다 — 에이전�
 |---|---|
 | prefix | `/api/v1` (헬스는 `/health/live`, `/health/ready`, 공개 `/api/v1/health`) |
 | 인증 principal | `session`(OIDC 세션 쿠키) / `connector`(머신 Bearer credential) / `api_key` — `request.state.principal`에 기록 |
-| 조직·역할 | `deps.resolve_scope`가 `OrgScope{org_id, kind, role}`를 해석. 역할 순위 viewer(0) < approver(1) < operator(2). `api_key`는 operator 취급, `connector`는 조직 웹 엔드포인트에서 403 |
+| 조직·역할 | `deps.resolve_scope`가 `OrgScope{org_id, kind, role}`를 해석. 역할 순위 viewer(0) < approver(1) < operator(2). `api_key`는 첫 번째 active 조직에 operator로 귀속(active 조직이 없으면 스코프 해석 실패 → 403), `connector`는 조직 웹 엔드포인트에서 403. 세션은 current_org의 active 멤버십 역할을 쓰되 전역 `users.role`(admin→operator, lead→approver)이 더 높으면 승격한다(강등은 안 함 — deps.py `USER_ROLE_TO_RBAC`) |
 | 권한 게이트 | 각 라우터가 `require_org(request, ctx, store, min_role=...)`로 viewer/approver/operator를 강제. 조직 밖 자원은 404로 존재를 숨김 |
 | 목록 | `api/pagination.py`의 `?limit=`(기본 50·최대 200 클램프, 비정수·1 미만 422) + 불투명 `?cursor=` keyset(base64url JSON, 복합 정렬키+id) + 응답 `{items, next_cursor}`. 배열 응답은 `X-Next-Cursor` 헤더 경로 지원 |
 | 비동기 | 상태 생성 POST는 202 + `{resource_id, resource_type, status_url, job_id}` — `GET /api/v1/jobs/{job_id}`로 추적 |
@@ -32,11 +34,31 @@ v1.0.5는 **Agent Runtime**(spec 012) API를 §10에 추가했다 — 에이전�
 
 ### 1.1 오류 봉투
 
-모든 API 오류는 `{error:{code, message, request_id, details}}` 형태다. 상태 코드: 200/201 성공, 202 접수, 401 인증 실패, 403 금지·CSRF·origin 불일치, 404 조직 밖 자원, 409 버전·멱등·커넥터 철회 충돌, 410 SSE cursor 만료, 413 본문 상한, 422 검증 실패, 429 레이트 제한, 500/503 서버 오류. 대표 코드: `unauthorized`, `forbidden`, `origin_not_allowed`, `not_found`, `version_conflict`, `idempotency_conflict`, `connector_revoked`, `stale_fence`, `cursor_expired`, `payload_too_large`, `validation_failed`, `invalid_cursor`.
+모든 API 오류는 `{error:{code, message, request_id, details}}` 형태다. 상태 코드: 200/201 성공, 202 접수, 400 일부 레거시 검증(아래 참조), 401 인증 실패, 403 금지·CSRF·origin 불일치, 404 조직 밖 자원, 409 버전·멱등·커넥터 철회 충돌, 410 SSE cursor 만료, 413 본문 상한, 422 검증 실패, 429 레이트 제한, 500/502/503 서버 오류. 대표 코드: `unauthorized`, `forbidden`, `origin_not_allowed`, `not_found`, `version_conflict`, `idempotency_conflict`, `idempotency_in_progress`, `idempotency_key_required`, `connector_revoked`, `stale_fence`, `cursor_expired`, `payload_too_large`, `validation_failed`, `invalid_cursor`, `invalid_limit`, `skill_registration_blocked`, `no_connector`, `too_many_attempts`, `llm_not_configured`, `judge_failed`, `internal_error`.
+
+알려진 불일치(구현 사실): radar 라우터의 `lang`/`platform`/`period`/`topic` 검증 실패는 422 `validation_failed`가 아니라 **400 `validation`** 코드를 반환한다(routers/radar.py — jobMate 이식 시절 관례). 신규 클라이언트는 상태 코드와 코드 문자열을 모두 처리해야 한다.
 
 ### 1.2 멱등성 예외
 
-비밀 원문을 발급하는 경로는 `Idempotency-Key`를 요구하지 않고 응답을 멱등 캐시에 저장하지 않는다: `POST /connector-enrollments`(등록 토큰), `POST /connectors/enroll`(credential), `POST /commands/{id}/claim`(fence 정확성 우선 — 순수 CAS), `POST /commands/{id}/authorize-write`(write_grant 원문 보호, `(command_id,step_key)` UNIQUE가 도메인 멱등), `POST /collector/installer`(스크립트에 install key 원문을 내장 — 재시도는 새 키 발급). `POST /heartbeats`도 선택 적용(멱등·재연결 폭주 허용). `POST /events/batch`는 Idempotency-Key 필수다.
+비밀 원문을 발급하는 경로는 `Idempotency-Key`를 요구하지 않고 응답을 멱등 캐시에 저장하지 않는다: `POST /connector-enrollments`(등록 토큰), `POST /install-keys`(키 원문), `POST /connectors/enroll`(credential), `POST /commands/{id}/claim`(fence 정확성 우선 — 순수 CAS), `POST /commands/{id}/authorize-write`(write_grant 원문 보호, `(command_id,step_key)` UNIQUE가 도메인 멱등), `POST /collector/installer`(스크립트에 install key 원문을 내장 — 재시도는 새 키 발급), `POST /collector/device/start·token`(공개 무인증 — 코드 자체가 인증 수단이고 소비는 원자). `POST /heartbeats`도 선택 적용(멱등·재연결 폭주 허용). `POST /events/batch`·`POST /conversations/turns`는 Idempotency-Key 필수다.
+
+그 외 구현상 guard를 쓰지 않는 상태변경 경로(설계 의도라기보다 도메인 멱등·claim-token fencing에 의존): `POST /skills/ops`(op 생성 — 커넥터 claim→finish CAS가 도메인 멱등), `POST /connectors/self/skill-actions/{id}/claim·result`와 `POST /connectors/self/skill-ops/{id}/claim·result`(claim_token fencing — 재보고는 현재 상태로 수렴), `POST /connectors/self/skills/sync`(소스 단위 통째 교체라 본질적으로 멱등), `POST /connectors/self/usage/report`·`POST /connectors/self/status`(최신 스냅샷 덮어쓰기), `PUT /usage/hud/prefs`(org+user 단일 행 upsert), `POST /runtime/runs/{id}/feedback`((org,run,message) upsert).
+
+멱등 키가 필요한 경로에서 헤더가 없거나 공백이면 422 `idempotency_key_required`, 동시 동일 키가 아직 처리 중이면 409 `idempotency_in_progress`다. 완료 응답은 기본 24시간 캐시돼 동일 키+동일 본문 재전송 시 핸들러 재실행 없이 재생된다.
+
+### 1.3 스킬 install의 fail-closed 차단 (현재 동작 — 중요)
+
+`services/skill_registration.py`의 등록 계약은 `skill-registration-v2`다. 서비스 카탈로그 적격(`service_catalog_eligible=true`)은 저장된 플래그가 아니라 매 읽기·실행 시점에 재계산되며, ① 유효한 패키지 해시, ② full 40자 commit, ③ 정확한 버전·해시에 바인딩된 현재 승인 source/security/license/approval 증거, ④ `approval` 증거의 `scope=catalog`·`contract=skill-registration-v2`, ⑤ 배포 opt-in `AGENTCENTER_SKILL_PUBLICATION_V2=1`을 모두 만족해야 한다. 하나라도 빠지거나 stale/expired/rejected면 fail-closed로 막힌다. 기본값은 opt-in off이므로 승인 증거가 완비돼도 publish/install은 비활성이다.
+
+경로별 결과는 다르다:
+
+- `POST /radar/repos/{repo}/skill-actions`의 `action="install"` — repo/commit 기반이라 version-bound package 해시를 증명할 수 없어 **항상 생성 거부**(403 `skill_registration_blocked`). delete/scan만 생성 가능.
+- `POST /connectors/self/skill-actions/{id}/claim`의 install 행 — 같은 이유로 403.
+- `POST /skills/ops`의 `install_git`/`upload` op — 임의 URL/업로드 설치는 승인 대상이 아니므로 생성 거부. 커넥터 claim 경로에서도 미종료 install 계열 op는 403.
+- 변경 작업(operations)의 skill install — apply·command claim·authorize-write·package 전달 시마다 현재 승인 상태를 재계산한다. 적격이 아니면 403 `skill_registration_blocked`, staged hash가 승인 패키지와 다르면 409 `package_hash_mismatch`다. 적격인 경우에만 커넥터가 정본 패키지를 받아 설치할 수 있다.
+- 커넥터 설치 실행기는 별도 opt-in(`AGENTCENTER_SKILL_INSTALL_SECONDS>0` 및 `AGENTCENTER_SKILL_INSTALL_SOURCE`)이며 기본 off다. 같은 이름의 활성/비활성 스킬이 이미 있으면 덮어쓰지 않고 `target_exists`로 종료한다.
+
+이미 설치된 스킬의 조회·삭제·스캔·복구·관리 op는 이 게이트와 분리된다.
 
 ## 2. 인증·조직·프로젝트·머신
 
@@ -44,8 +66,8 @@ v1.0.5는 **Agent Runtime**(spec 012) API를 §10에 추가했다 — 에이전�
 |---|---|---|---|
 | GET | `/auth/oidc/login` | 공개 | 302 → IdP authorize. OIDC 미설정 시 501 `not_configured` |
 | GET | `/auth/oidc/callback` | 공개(state 쿠키 검증) | OIDC code 교환 → JIT 사용자 프로비저닝(`oidc_issuer`+`oidc_subject` UNIQUE) → 세션 쿠키 발급 후 302 `/app/` |
-| POST | `/auth/logout` | 세션 | 세션 폐기 → 200 |
-| GET | `/me` | 세션 | `{user:{id,display_name,email}, current_org_id, organizations:[{id,name,role,status}]}` |
+| POST | `/auth/logout` | 세션(무세션도 허용) | 세션 폐기 + 쿠키 삭제 → **302 `/` 리다이렉트**(200 아님). 감사 `auth_logout`은 폐기 전 actor 해석. 쿠키가 없어도 동일하게 302 |
+| GET | `/me` | 세션 전용(커넥터·API 키는 401) | `{user:{id,display_name,email,role}, current_org_id, organizations:[{id,name,role,status}]}` — `user.role`은 전역 역할(admin/lead/member), `organizations[].role`은 멤버십 역할 |
 | GET | `/projects` | viewer+ | `?cursor&limit` → `{items:[{id,organization_id,name,status,version,created_at,updated_at}], next_cursor}` |
 | POST | `/projects` | operator+ + Idempotency-Key | `{name}` → 201 프로젝트. 조직은 scope에서 결정 |
 | GET | `/machines` | viewer+ | cursor 페이지 → `{items:[{id,organization_id,name,os,os_version,device_type,project_scope,version,...,collector_status_at,staleness}]}` — `collector_status_at`·`staleness`는 spec 009 수집기 상태 요약(§8) |
@@ -83,6 +105,24 @@ v1.0.5는 **Agent Runtime**(spec 012) API를 §10에 추가했다 — 에이전�
 | POST | `/scans` | operator+ + Idempotency-Key | `{asset_version_id}` → 202 `{scan_id, job_id, resource_id, resource_type:"scan_report", status_url}` |
 | GET | `/scans/{scan_id}` | viewer+ | `{id,status,risk,completeness,findings,uninspected,rule_version,job_id,...}`. status: queued/running/completed/failed/timed_out, risk: low/medium/high/critical/unknown |
 | GET | `/jobs/{job_id}` | viewer+ | `{id,kind,resource_id,state,attempts,error_code,...}`. state: queued/running/completed/failed/cancelled |
+| GET | `/artifacts/{artifact_id}` | viewer+ | artifact_refs 메타데이터 `{id,organization_id,sha256,size_bytes,media_type,retention_until,created_at,deleted}`. 타 조직·미존재·soft-delete 모두 404(존재 숨김) |
+| GET | `/artifacts/{artifact_id}/content` | viewer+ | blob 본문 다운로드 — storage_key↔sha256 대조·저장소 무결성 검증·최종 내용 해시 대조를 거쳐 반환. 무결성 불일치는 500 `internal_error`(감사/로그에 기록), 읽기 거부·미존재는 404. 공개 직접 URL은 없고 이 경로가 유일한 접근 경로. 감사 로그 기록(본문·해시 원문 제외) |
+
+### 3.1 스킬 리뷰·거버넌스 조회 (자산 라우터 확장)
+
+`routers/assets.py`에 같은 파일에 구현된 스킬 리뷰 표면. 스킬 자산의 리뷰 증거·정본 콘텐츠·radar 연결·유사 후보 검색을 다룬다. **현재 `registration_status()`의 fail-closed 게이트(§1.3) 때문에 `service_catalog_eligible`은 항상 false로 보고된다** — 응답에 포함된 적격 플래그를 신뢰해 install로 진행하면 안 된다.
+
+| Method | 경로 | 권한·멱등 | 요청 → 응답 |
+|---|---|---|---|
+| POST | `/assets/{asset_id}/review-evidence` | **approver+** + Idempotency-Key, 본문 ≤16KB | 증거 JSON(`services/korean_contract.decode` 스키마) → 201 `{record, service_catalog_eligible, registration_state}`. kind/decision/package_sha256/archive_sha256/source_ref/policy_version 등을 기록하고 version 적격을 재평가. 감사 `skill_review_evidence_recorded` |
+| GET | `/assets/{asset_id}/review-evidence` | viewer+ | `?version_id` → `{asset_version_id, policy_version, states, history[], service_catalog_eligible, registration_state}` |
+| GET | `/assets/{asset_id}/content` | viewer+ | `?version_id` → 정본 콘텐츠 `{status: materialized\|not_materialized, content:{id,package_sha256,policy,artifact_ref_id}\|null, origins[](최대 100, 초과 시 truncated), original_archives_preserved:true, service_catalog_eligible:false}` |
+| GET | `/assets/{asset_id}/review` | viewer+ | `?version_id&method(keyword 기본)&limit(숫자 2자리 이하, 기본 6)` → `skill_review.version_review` 응답(버전별 리뷰 패킷) |
+| POST | `/assets/{asset_id}/review-links` | operator+ + Idempotency-Key, 본문 ≤8KB | radar repo↔asset_version 연결 생성 → 201 `{link,...}`. 감사 `skill_review_linked` |
+| GET | `/radar/review-assets` | viewer+ | `?repo=owner/name`(필수, ≤201자) → `{repo, items[](최대 100, radar_snapshot_changed·review_url 포함), truncated, ...registration_status}`. radar 미수집 repo는 404 |
+| GET | `/assets/{asset_id}/korean-content` | viewer+ | `?version_id` → 한국어 설명 콘텐츠(없으면 404) |
+| GET | `/skill-candidates` | viewer+ | `?query&source_version_id&method&limit(기본 6)` → 유사 스킬 후보 검색. 검색 방법을 쓸 수 없으면 503 `search_method_unavailable` |
+| POST | `/skill-candidates/representative` | viewer+(읽기 전용 검색 — Idempotency-Key 없음), 본문 ≤16KB | `{version_ids[], group_kind?}` — 필드 화이트리스트 외 키는 422 → 대표 후보 추천 |
 
 ## 4. 중복·상충 검사·통합 후보 (spec 004)
 
@@ -115,7 +155,7 @@ v1.0.5는 **Agent Runtime**(spec 012) API를 §10에 추가했다 — 에이전�
 | POST | `/operations/{id}/apply` | operator+ + Idempotency-Key | `{approval_id?, plan_hash, expected_version 필수}` → 202 applying. 유효 승인·capability·snapshot 재검사 |
 | POST | `/operations/{id}/cancel` | operator+ + Idempotency-Key | → cancelled 또는 실제 상태 반환 |
 | POST | `/operations/{id}/rollback` | operator+ + Idempotency-Key | `{mode=prepare/execute, approval_id?, plan_hash?, expected_version?}`. prepare는 purpose=rollback 승인 생성(외부 쓰기 없음), execute는 별도 승인 검증 후 복원 command 발행 → 202 rollback_pending |
-| POST | `/operations/{id}/retry` | operator+ + Idempotency-Key | failed/partial 재시도 → 새 계획 또는 동일 계획 재개 |
+| POST | `/operations/{id}/retry` | operator+ + Idempotency-Key | failed/partial/cancelled/blocked 작업의 재시도 → `parent_operation_id`를 가진 **새 planned operation 201** — 원 작업·승인 기록은 불변 |
 | POST | `/approvals/{approval_id}/decisions` | **approver+** + Idempotency-Key | `{decision: approve/reject, plan_hash, expected_version}` → 200. 승인 CAS는 `decision='pending'` 조건 UPDATE |
 
 operation 상태: planned/scanning/awaiting_approval/applying/verifying/completed/blocked/failed/rollback_pending/rolled_back/partial/cancelled. 승인 상태: pending/approved/rejected/expired/invalidated — 계획 변경 시 승인 무효화 후 새 operation.
@@ -125,8 +165,9 @@ operation 상태: planned/scanning/awaiting_approval/applying/verifying/complete
 | Method | 경로 | 인증 | 계약 |
 |---|---|---|---|
 | GET | `/connectors/{connector_id}/commands` | connector(자기 것만)/조직 멤버 | `?status&cursor&limit` → queued/running 명령 폴링 `{items}` |
-| POST | `/commands/{command_id}/claim` | connector/조직 멤버 | 원자 claim CAS → `{fencing_token, lease_expires_at}`. Idempotency-Key 없음. 철회된 connector는 409 `connector_revoked` |
-| POST | `/commands/{command_id}/authorize-write` | connector/조직 멤버 | `{fencing_token, plan_hash, purpose, step_key, expected_configuration_hash, recovery_epoch}` → `{grant_id, write_grant, expires_at}`. grant 원문은 멱등 캐시에 저장하지 않음 |
+| POST | `/commands/{command_id}/claim` | connector/조직 멤버 | 원자 claim CAS → `{fencing_token, lease_expires_at}`. Idempotency-Key 없음. 철회된 connector는 409 `connector_revoked`. skill install은 현재 승인 상태를 재검증하고 응답에 `expected_configuration_hash`·`recovery_epoch`를 포함 |
+| GET | `/commands/{command_id}/package` | **connector 전용(자기 command)** | running install command의 승인 정본 패키지 다운로드 → `{name, package_sha256, media_type:"application/zip", archive_b64}`(≤3MiB). 다른 connector·조직은 404, 미claim/비install은 409, 승인 무효 403 `skill_registration_blocked`, 정본/무결성 문제는 409 `package_unavailable`, 크기 초과 `package_too_large`. artifact sha256을 재검증한 뒤 감사 `command_package_delivered` |
+| POST | `/commands/{command_id}/authorize-write` | connector/조직 멤버 | `{fencing_token, plan_hash, purpose, step_key, expected_configuration_hash, recovery_epoch, package_sha256?}` → `{grant_id, write_grant, expires_at}`. grant 원문은 멱등 캐시에 저장하지 않음. skill install은 grant 직전 승인을 재검증하고 staged `package_sha256`이 승인 패키지와 다르면 409 `package_hash_mismatch` |
 | POST | `/commands/{command_id}/results` | connector/조직 멤버 | + Idempotency-Key. `{fencing_token, 단계 결과, 전후 해시, artifact 참조, 재조회 증거}` → 대상 결과 저장·operation 최종 분류. stale fence는 409 |
 
 ## 6. 관제·이벤트·사용량·감사 (spec 005 + 007)
@@ -138,18 +179,21 @@ manual_agents·runs·sessions·usage), `routers/observability_ingest.py`.
 
 | Method | 경로 | 계약 |
 |---|---|---|
-| POST | `/heartbeats` | `{client_name?, ...}` — credential에서 connector/org/machine 도출, `connectors.last_seen_at` 갱신 + `store.touch_machine_agents_seen`으로 machine의 connector-mode agent 행에도 전파 + 감사 기록. Run·이벤트를 만들지 않음. Idempotency-Key 불요 |
-| POST | `/events/batch` | + Idempotency-Key. `{events:[{event_id, occurred_at, session_id?, run_id?, type, source_epoch?, source_sequence?, payload}]}`. 봉투 오류는 4xx, 항목 단위 위반은 200 + `results[].status`(accepted/duplicate/conflict/rejected/unresolved) 부분 수용. 본문의 organization_id/machine_id/connector_id 주장이 바인딩과 다르면 403 (`_CLAIMED_BINDING_FIELDS`) |
+| POST | `/heartbeats` | `{client_name?, runtime_observations?, ...}` — credential에서 connector/org/machine 도출, `connectors.last_seen_at` 갱신 + `store.touch_machine_agents_seen`으로 machine의 connector-mode agent 행에도 전파 + 감사 기록. Run·이벤트를 만들지 않음. Idempotency-Key 불요. 선택 필드 `runtime_observations`(객체, 키는 `codex`/`codex-desktop`/`claude-code`/`claude-desktop`/`antigravity`/`antigravity-desktop`, 값은 `running`/`stopped`/`unknown`)은 `connectors.runtime_observations`/`runtime_observed_at`에 저장 — 스키마 위반 시 422. 응답 `{ok, connector_id, machine_id, received_at, connection_state}` |
+| POST | `/events/batch` | + Idempotency-Key. `{events:[{event_id, occurred_at, session_id?, run_id?, type, source_epoch?, source_sequence?, payload}]}`. 봉투 오류는 4xx, 항목 단위 위반은 200 + `results[].status`(accepted/duplicate/conflict/rejected/unresolved) 부분 수용. 본문의 organization_id/machine_id/connector_id 주장이 바인딩과 다르면 403 (`_CLAIMED_BINDING_FIELDS`). 배치 상한·이벤트 payload 상한은 Settings(`observability_batch_max_events`/`observability_event_payload_max_bytes`). 결과 중 internal_error가 있으면 멱등 캐시에 응답을 저장하지 않고 claim을 해제해 재시도를 허용 |
+| POST | `/conversations/turns` | + Idempotency-Key (1209-SV02, `routers/conversation_ingest.py`) — 대화 턴 원문 수집. `{session_id, client_name, title?, surface?, provider_family?, display_name?, agent_id?, turns:[{turn_key, turn_no, user_text?, commentary_text?, final_answer_text?, status?, occurred_at?, extractor_version?, parent_external_session_id?, branch_turn_no?}]}` → 200 `{summary, results[](turn마다 inserted\|unchanged\|updated\|rejected), agent_session_id}`. 봉투 오류(필수 필드·배치 상한 `conversation_batch_max_turns`=50)는 422, 턴 단위 위반은 부분 수용. 텍스트 필드는 `conversation_text_max_chars`=100000자 상한, 서버가 `redact_secrets`로 한 번 더 마스킹하고 content_hash는 마스킹 후 서버가 계산. 도구 실행 결과 필드는 저장하지 않음. 보존 `conversation_retention_days`=30일 — 만료 행은 worker가 1시간 주기로 삭제(purge). 감사에는 건수만 기록(본문 텍스트 금지) |
+
+커넥터 수집 공통 정책: ingest 계열(heartbeats·events/batch·conversations/turns·skills/sync·skill-ops·usage/report·self/config·self/status)은 커넥터별 인메모리 슬라이딩 윈도우 레이트리밋 `observability_batch_per_minute`(기본 600회/분, 0 이하면 해제)을 공유한다 — 초과 시 429 `too_many_attempts`. 단일 프로세스 기준이라 다중 인스턴스 배포에서는 인스턴스별로 독립 집계된다(운영 한계 — 프록시 측 제한 병행 권장).
 
 ### 6.2 조회·수동 등록
 
 | Method | 경로 | 권한 | 계약 |
 |---|---|---|---|
 | GET | `/agents` | viewer+ | `?machine_id&client_name&provider_family&registration_mode&connection_state` → `{items,next_cursor}`. connection_state는 저장값이 아니라 `connectors.last_seen_at`으로 매 요청 재계산 — online <`conn_stale_after_seconds`(90s), stale 90–300s, offline ≥`conn_offline_after_seconds`(300s), 미등록은 `unregistered` |
-| GET | `/sessions` | viewer+ | `?agent_id&project_id&client_name&status(active|ended)&cursor&limit` → `{items,next_cursor}`. status는 `ended_at` 유무로 파생(저장 컬럼 아님), items는 agents 조인 `run_count`·`client_name`·`display_name`·`machine_id` 포함. 정렬 `(updated_at,id)` DESC, cursor는 2파트 복합 키. 잘못된 status 값 422, malformed cursor 422 `invalid_cursor` |
+| GET | `/sessions` | viewer+ | `?agent_id&project_id&client_name&status(active\|ended)&cursor&limit` → `{items,next_cursor}`. status는 `ended_at` 유무로 파생(저장 컬럼 아님), items는 agents 조인 `run_count`·`client_name`·`display_name`·`machine_id` 포함. 정렬 `(updated_at,id)` DESC, cursor는 2파트 복합 키. 잘못된 status 값 422, malformed cursor 422 `invalid_cursor` |
 | GET | `/runs` | viewer+ | `?session_id&project_id&machine_id&status&model&from&to` → `(last_observed_at,id)` DESC 커서 |
 | GET | `/runs/{run_id}` | viewer+ | run + session + agent + usage + 이벤트 이력 |
-| GET | `/events` | viewer+ | `?run_id&machine_id&type&session_id` → `receive_cursor` DESC 커서 |
+| GET | `/events` | viewer+ | `?run_id&machine_id&type&session_id` → `receive_cursor` DESC 커서(커서는 receive_cursor 정수). 응답은 `{items, next_cursor, meta:{total, shown, limit, last_received_at}}` — meta는 필터 전체 규모·마지막 수신 시각. `run_id`가 조직 내 내부 run id로 해석되면 `resolved_run_id`로, 아니면 커넥터 보고 외부 id 원문으로 필터한다 |
 | GET | `/events/stream` | viewer+ | SSE. `Last-Event-ID` 헤더 또는 `?cursor=` 이후 `receive_cursor` ASC 스트리밍, `id:`=cursor, `event:`=type, keep-alive 15s. 보존 기간 밖 커서는 410 `cursor_expired`, 형식 오류 422 |
 | POST | `/manual-agents` | operator+ + Idempotency-Key | `{machine_id, client_name, client_version?, provider_family?, surface?, model_label?, reported_work_status?}` → 201. `evidence`/`registration_mode`/`response_model`/`confirmed_by` 등 서버 소유 필드 주장은 422. 서버가 `registration_mode='manual'`·`evidence='manual'`·`confirmed_by`·`last_confirmed_at` 기록 |
 | PATCH | `/manual-agents/{agent_id}` | operator+ + Idempotency-Key | `{expected_version, ...수정 필드}` → 200 CAS |
@@ -188,14 +232,19 @@ radar 데이터는 전역 큐레이션 데이터로 조직별로 나누지 않�
 | Method | 경로 | 파라미터 → 응답 |
 |---|---|---|
 | GET | `/radar/status` | → `{llm_configured, github_token_configured, platforms[], latest_dates{}}` — 토큰 원문 미포함 |
-| GET | `/radar/trending` | `?platform&date&lang` → `{platform,date,lang,status?,items[{rank,repo,url,description,stars,stars_today,language,license,taxonomy,summary[]}]}` — slim 항목(repo_full_name/repo_url/topics/appearances/platform 없음, `repo`/`url` 사용). 스냅샷 없으면 최신으로 폴백, 전무 시 `status:"no_snapshot"` |
-| GET | `/radar/dates` | `?platform` → 수집 날짜 목록 |
-| GET | `/radar/topics` | → 주제(topic) 집계 목록 |
-| GET | `/radar/topic-repos` | `?topic(필수)&platform=all&lang&limit=10` → 해당 주제 레포 목록 |
-| GET | `/radar/related-topics` | `?topic(필수)` → 연관 주제 |
-| GET | `/radar/ranking` | `?period=week|month&platform=all&lang` → 기간별 순위(week=7일, month=30일) |
-| GET | `/radar/repo/{full_name:path}` | `?lang` → `{item}` — `_radar_item_json` 전체 필드 + `readme_excerpt,summaries{ko,en,zh},related_topics,collected_date,snapshot_platform`. 최신 스냅샷 1건만 반환(이력 없음) |
+| GET | `/radar/trending` | `?platform&date&lang` → `{platform,date,lang,status?,items[]}` — 항목은 `{rank,repo,url,description,stars,stars_today,language,license,topics[],taxonomy,platform,korean_content_state,summary[]}` + `registration_status()` 필드군(service_catalog_eligible 등). 스냅샷 없으면 최신으로 폴백, 전무 시 `status:"no_snapshot"`·`items:[]` |
+| GET | `/radar/dates` | `?platform` → `{platform, dates[]}` 수집 날짜 목록 |
+| GET | `/radar/topics` | → `{topics:[{topic,count}]}` — 최근 30일 윈도우 상위 50개 집계 |
+| GET | `/radar/topic-repos` | `?topic(필수)&platform=all&lang&limit=10(1~50 클램프)` → 해당 주제 레포 목록(`_radar_item_json` 전체 필드) |
+| GET | `/radar/related-topics` | `?topic(필수)` → `{topic, related:[{topic,score}]}` 최대 10개 |
+| GET | `/radar/ranking` | `?period=week\|month&platform=all&lang` → 기간별 순위(week=7일, month=30일, 최대 30개, appearances 포함) |
+| GET | `/radar/repo/{full_name:path}` | `?lang` → `{item}` — `_radar_item_json` 전체 필드 + `readme_excerpt,summaries{ko,en,zh},related_topics,collected_date,snapshot_platform,content_hash,duplicates[]`(동일 content_hash의 다른 repo). 최신 스냅샷 1건만 반환(이력 없음) |
+| GET | `/radar/korean-content` | `?repo=owner/name`(필수) → 해당 repo의 한국어 콘텐츠 상태·본문(`korean_content.get_radar_content`). 미수집 repo는 404 |
 | POST | `/radar/run` | operator+ + Idempotency-Key. `{platforms?[]}`(생략 시 설정 전체) → 202 `{job_ids[], platforms[]}`. 플랫폼당 `kind='radar_collect'` job 1건 |
+
+`_radar_item_json` 공통 필드: `rank,repo(=repo_full_name),url(=repo_url),repo_full_name,repo_url,appearances,description,stars,stars_today,language,license,topics[],taxonomy,rank_score,summary_status,korean_content_state,platform,summary[]` + `registration_status()` 전개(service_catalog_eligible·registration_state 등) + `duplicate_basis:"summary-cache-sha256"`. 요약 번역은 읽기 경로에서 온디맨드 호출하지 않는다 — 저장된 summary_ko/en/zh만 반환하고 요청 언어가 비어 있으면 ko로 폴백한다. `lang`/`platform`/`period` 검증 실패는 §1.1 메모대로 400 `validation`이다. 또한 worker 데몬이 KST 06:00 이후 첫 사이클에 플랫폼별 `radar_collect` job을 자동 큐잉한다(일일 수집 — 수동 `/radar/run`과 동일 job 경로).
+
+skillRadar에서 파생된 머신 측 스킬 액션 큐는 §11, radar↔자산 리뷰 연결은 §3.1을 참조한다.
 
 ## 8. 로컬 PC 수집기 채널 (spec 009)
 
@@ -209,7 +258,7 @@ radar 데이터는 전역 큐레이션 데이터로 조직별로 나누지 않�
 | GET | `/connectors/self/config` | connector Bearer(자기 조직) | org collector_config 문서 + version 반환. org 행이 없으면 기본 config(version=1, 전부 enabled)를 반환 — 404가 아님. `_rate_limit_ingest`와 동일 정책 |
 | GET | `/collector-config` | viewer+ | `{version, config, updated_by, updated_at}` — 조직 스코프 조회 |
 | PUT | `/collector-config` | operator+ + Idempotency-Key | `{config}` → 서버가 스키마 검증·정규화 후 저장, version 단조 +1. 범위 클램프(poll/heartbeat 10~3600초, 알 수 없는 소스 키 무시). 감사 `collector_config_updated`(version, changed_keys). 응답 `{version, config, updated_at}` |
-| POST | `/connectors/self/status` | connector Bearer | 상태 스냅샷 본문 ≤64KB → `connectors.collector_status`에 최신본 덮어쓰기(멱등, Idempotency-Key 불요). 응답 `{"ok":true,"received_at"}` |
+| POST | `/connectors/self/status` | connector Bearer | 상태 스냅샷 본문 ≤64KB → `connectors.collector_status`에 최신본 덮어쓰기(멱등, Idempotency-Key 불요). 선택 필드 `fingerprint`(≤128자)는 머신에 값이 없을 때만 백필(다른 머신에 이미 결합된 클론이면 백필만 건너뛰고 보고는 성공). 감사는 첫 보고 때만 `collector_status_reported`. 응답 `{"ok":true,"received_at"}` — 수신 시각은 서버 기준 |
 
 config 문서 스키마: `{min_agent_version, sources:{claude,codex,gemini,devin,local_agent}, poll_seconds, heartbeat_seconds, skill_actions:{enabled}}` — 알 수 없는 최상위·소스 키는 무시(전방 호환). `sources.<tool>=false`면 해당 소스 엔진 스레드 정지, `skill_actions.enabled=false`면 skill-actions 폴링 중단(큐는 서버에 유지).
 
@@ -220,20 +269,25 @@ status 본문 스키마: `{agent_version, sources:{<tool>:{state,sessions,last_e
 ## 9. 비기능·검수 메모
 
 - 권한·테넌트 필터는 목록·상세·SSE·artifact 다운로드·job 결과에 동일 적용. `GET /artifacts/{artifact_id}`와 `/artifacts/{artifact_id}/content`는 viewer+ 조직 scope 하에 sha256 검증된 blob만 반환(공개 직접 URL 없음).
-- 커넥터 credential은 `revoked_at IS NULL` 조건으로 조회 — revoke 즉시 인증 차단. 쓰기 경로(claim/authorize-write/results)는 철회 시 409 `connector_revoked`.
-- 본문 상한 1MiB(`_RequestBodyLimitMiddleware`, Content-Length 선검사+스트림 계수), 레이트 리밋·목록 상한은 `Settings`로 관리. 커서 디코드 상한은 `_MAX_CURSOR_LEN=4096`, 파트당 512자·최대 8파트.
+- 커넥터 credential은 `revoked_at IS NULL` 조건으로 조회 — revoke 즉시 인증 차단. 쓰기 경로(claim/authorize-write/results)는 철회 시 409 `connector_revoked`. 커넥터 전용 self 경로(§6.1·§8·§11·§12·§13)는 `_connector_caller`가 credential을 요구하며 철회된 credential은 401, 조직 멤버 세션은 인정하지 않는다.
+- 본문 상한 1MiB(`_RequestBodyLimitMiddleware`, Content-Length 선검사+스트림 계수 — 중복 Content-Length 값이 서로 다르면 smuggling 차단을 위해 거부), 레이트 리밋·목록 상한은 `Settings`로 관리. 커서 디코드 상한은 `_MAX_CURSOR_LEN=4096`, 파트당 512자·최대 8파트. 엔드포인트 전용으로 더 촘촘한 본문 상한이 있는 경로: collector self/status 64KB, usage/report·usage/prefs 256KB, review-evidence 16KB, review-links 8KB.
+- 인증 레이트리밋은 인메모리 버킷: enroll 실패 시도 IP당 30회/분, device/start IP당 30회/분, device/token 실패 폴링 IP당 60회/분, collector/installer 조직당 30회/시간, connector ingest 커넥터당 `observability_batch_per_minute`(기본 600/분). 모두 단일 프로세스 기준이다.
 - `/health/live`·`/health/ready`는 인증 예외 경로. ready는 DB/schema 준비만 최소 `{status, uptime_seconds}`로 반환하고 실패 시 503.
-- OpenAPI는 non-release 모드에서 `/docs`,`/openapi.json` 제공 — release에서는 비활성화.
-- 웹 UI는 `web/dist`가 존재할 때 `/app`에 마운트되고 `/`는 `app/`으로 307 리다이렉트.
+- OpenAPI는 non-release 모드에서 `/docs`,`/openapi.json` 제공 — release에서는 비활성화. release 모드는 PostgreSQL DSN이 필수이며(`AGENTCENTER_MODE=release`에서 SQLite면 기동 중단 fail-fast), `AGENTCENTER_ENV=production|prod|ops`인데 mode가 release가 아니어도 기동이 중단된다.
+- 모든 응답에 최소 보안 헤더(`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`)를 붙이고, 1KB 이상 응답은 gzip 압축한다(GZipMiddleware).
+- CSRF: 세션 쿠키 인증의 unsafe 메서드는 Origin(없으면 Referer)이 Host·`public_base_url`·`AGENTCENTER_PUBLIC_HOSTS`와 일치해야 한다. Origin/Referer가 아예 없는 요청은 release 모드에서 fail-closed로 거부하고 개발 모드에서만 허용한다(비브라우저 클라이언트). 머신 인증(Authorization/X-API-Key 헤더)·enroll 경로는 면제.
+- 웹 UI는 `web/dist`가 존재할 때 `/app`에 마운트되고 `/`는 `app/`으로 307 리다이렉트. 레거시 `/v2` 경로는 `/app/#infra`로 307 리다이렉트한다.
 - 계층 경계: `tests/architecture/test_layering.py`가 store→services/api/workers,
   services/workers/ops→api 역참조를 AST로 금지한다.
 - 민감 필드 판정은 `src/agentcenter/sensitive_fields.py`의
   `_SECRET_FIELD_RE` 단일 기준 — audit·관측 뷰 직렬화가 공용한다.
+- 사용하는 외부 네트워크 호출(온디맨드 번역·상태피드·가격표·로고)은 백그라운드/오프로드 경로로 제한된다 — API 프로세스 lifespan에서 상태피드(300s)·LiteLLM 가격표(24h 스로틀)·프로바이더 로고(1h 스로틀) 폴링 루프가 돌고, 첫 사이클은 한 주기 뒤에 시작해 기동을 막지 않는다.
 
 ## 10. Agent Runtime API (spec 012)
 
-구현 위치: `routers/runtime.py`, `src/agentcenter/runtime/`(service·engine·tools·
-rag·memory), 스토어는 `store/runtime_domain.py`. 계약 원문은
+구현 위치: `routers/runtime/` 패키지(`_common`·agents·tools·sessions·runs·
+corpus·feedback), `src/agentcenter/runtime/`(service·engine·tools·
+rag·memory), 스토어는 `store/runtime_domain/` 패키지. 계약 원문은
 `specs/012-agent-runtime/contracts/runtime-api.md`다.
 
 공통 규약(§1)이 그대로 적용된다 — GET은 viewer+, 변경는 operator+, 모든
@@ -282,7 +336,7 @@ JSON(선택 — 없으면 선형 tool-loop). 있으면 llm/tool/condition/approv
 
 | Method | 경로 | 권한·멱등 | 계약 |
 |---|---|---|---|
-| POST | `/runtime/runs` | operator+ + Idempotency-Key | `{agent_id, task(1~50000자), session_id?}` → **202** `{run_id, session_id, status}`. agent·session 존재·스코프 확인, 세션 미지정 시 새 세션 생성. job은 `kind='agent_runtime_run'`으로 워커에 접수. 감사 `runtime_run_started` |
+| POST | `/runtime/runs` | operator+ + Idempotency-Key | `{agent_id, task(1~50000자), session_id?}` → **202** `{run_id, session_id, status}`. agent·session 존재·스코프 확인, 세션 미지정 시 새 세션 생성. job은 `kind='runtime_run'`으로 워커에 접수. 감사 `runtime_run_started` |
 | GET | `/runtime/runs/{run_id}` | viewer+ | run 행(상태·usage·step 결과). 타 조직 404 |
 | GET | `/runtime/runs/{run_id}/events` | viewer+ | run의 step 이벤트 — 관측 `events` 테이블과 동일 스키마, `receive_cursor` DESC keyset(`?cursor=<receive_cursor 정수>`). 항목은 `_event_view` 직렬화 |
 | POST | `/runtime/runs/{run_id}/cancel` | operator+ + Idempotency-Key | → 200 run 행(상태 충돌은 service 예외 매핑). 감사 `runtime_run_cancelled` |
@@ -323,3 +377,92 @@ deleted`, `runtime_tool_created/updated`, `runtime_session_created`,
 `runtime_feedback_recorded`,
 `runtime_corpus_document_created/deleted`. details에는 비밀이 들어가지
 않는다(필드명·id 수준).
+
+## 11. 스킬 액션 큐 (radar skill-actions)
+
+구현 위치: `routers/skill_actions.py`, 스토어 `store/skill_actions.py`.
+SkillRadar GitHub repo의 머신 측 스킬 install/delete/scan을 위한 경량 큐다 —
+commands(§5.2)의 operation_target UNIQUE·fencing·write_grant가 필요한 무거운
+채널과 달리 전용 `skill_actions` 테이블을 쓴다. 실행·파일시스템 접근은 전부
+머신 측 책임이다.
+
+**현재 `action="install"`은 §1.3의 fail-closed 게이트로 생성 자체가 항상
+403 `skill_registration_blocked`다** — 실질적으로 delete/scan만 큐잉된다.
+
+### 11.1 조직 경로 (세션/api_key)
+
+| Method | 경로 | 권한·멱등 | 계약 |
+|---|---|---|---|
+| GET | `/radar/skill-targets` | viewer+ | 액션 수신 가능 머신(유효·미철회 커넥터 바인딩) → `{items:[{machine_id, connector_id, name, os, last_seen_at}]}` |
+| POST | `/radar/repos/{full_name:path}/skill-actions` | operator+ + Idempotency-Key | `{action: install\|delete\|scan, machine_id, commit_sha?}` → 201 액션 행. repo 이름은 세그먼트 규칙 검증(최대 3세그먼트, `.`/`..` 금지, ≤200자) + radar 수집 repo만 대상(아니면 404). `skills_dir`은 더 이상 받지 않음(비어있지 않은 값은 422 — 설치 경로는 커넥터 로컬 설정만 따른다). `commit_sha`는 install 전용 4~40자 hex 핀. 대상 머신에 유효 커넥터가 없으면 409 `no_connector`. 같은 (machine, repo, action)의 queued/running 행이 있으면 409(부분 UNIQUE 인덱스가 경합까지 원자 차단). install은 §1.3으로 항상 403. 감사 `skill_action_created` |
+| GET | `/radar/skill-actions` | viewer+ | `?repo_full_name&machine_id&status(queued/running/succeeded/failed/cancelled)&limit` → `{items[]}`. 잘못된 status는 422 |
+| GET | `/radar/skill-actions/{action_id}` | viewer+ | 단건 상세 — `result`(result_json 파싱, scan findings 포함)까지 반환. 타 조직 404 |
+| POST | `/radar/skill-actions/{action_id}/cancel` | operator+ + Idempotency-Key | queued만 취소 → 200. 아니면 409. 감사 `skill_action_cancelled` |
+
+액션 행 직렬화: `{id, repo_full_name, action, machine_id, connector_id, params, status, error, created_at, updated_at, claimed_at, finished_at}` — 조직 응답에는 `claim_token`을 넣지 않는다(fencing 토큰은 커넥터 전용). result details의 로컬 절대경로(`/…`, `~…`, `C:\…`)는 서버가 basename으로 정규화해 viewer에게 머신 로컬 경로가 노출되지 않게 한다.
+
+### 11.2 커넥터 경로 (connector Bearer 전용 — 조직 멤버 세션은 401/403)
+
+| Method | 경로 | 계약 |
+|---|---|---|
+| GET | `/connectors/self/skill-actions` | 자기 connector의 queued 폴링 → `{items[]}`(claim_token 필드 포함, queued는 빈 문자열). 폴링 시점에 claimed_at 30분 초과 running 행은 queued로 회수(requeue) |
+| POST | `/connectors/self/skill-actions/{action_id}/claim` | queued→running CAS + claim_token(uuid4) 발급. install 행은 403(§1.3). 다른 조직·다른 커넥터의 액션은 404, non-queued는 409. 감사 `skill_action_claimed` |
+| POST | `/connectors/self/skill-actions/{action_id}/result` | `{status: succeeded\|failed, claim_token, result?, error?(≤2000자)}`. 저장된 claim_token과 일치해야 running→종료 CAS 성공 — 불일치·미claim은 409, 토큰 누락은 422. 이미 종료된 액션의 재보고는 현재 상태를 그대로 반환(멱등 수렴). Idempotency-Key는 쓰지 않는다. 감사 `skill_action_finished` |
+
+## 12. 로컬 스킬 매니저 (spec 010)
+
+구현 위치: `routers/local_skills.py`, `services/local_skills.py`,
+스토어 `store/skill_inventory.py`. 수집기가 스캔한 머신 로컬 스킬
+인벤토리의 조직 단위 조회와, 머신 로컬 FS 변경 op의 큐잉·실행·결과 수집.
+
+### 12.1 커넥터 경로 (connector Bearer 전용)
+
+| Method | 경로 | 계약 |
+|---|---|---|
+| POST | `/connectors/self/skills/sync` | 스킬 인벤토리 push. 본문 ≤1MB, sources ≤16, skills/source ≤2000 — `services/local_skills.normalize_sync_payload`가 화이트리스트 정규화. 머신×소스 단위로 skills를 통째 교체하고 stale 행을 정리. `synced_at`은 서버 수신 시각. → `{ok, sources, skills}`. 고빈도 경로라 감사 로그는 남기지 않는다 |
+| GET | `/connectors/self/skill-ops/pending` | 이 커넥터 머신의 queued op 목록 → `{ops:[{id, op, machine_id, status, payload, result, ...}]}` |
+| POST | `/connectors/self/skill-ops/{op_id}/claim` | queued/stale-running → running CAS로 선점 + `claim_token` 발급. 이미 종료(done/failed)면 현재 상태 반환(멱등). 신선한 running을 다른 쪽이 잡고 있으면 409. install 계열(install_git/upload) 미종료 op는 §1.3으로 403 |
+| POST | `/connectors/self/skill-ops/{op_id}/result` | `{status: done\|failed, claim_token, result?, error?(≤2000자)}` 본문 ≤1MB(read_file 결과 content 포함 — 커넥터는 초과 시 content를 절단해 truncated 플래그). claim_token 일치 running만 finish CAS — 불일치·미claim 409/422. 재보고는 현재 상태로 멱등 수렴. 종료 시 감사 `skill_op_finished` |
+
+op 직렬화에는 서버 계산 필드가 붙는다: `inventory_state`(pending/synced/not_required — finish 후 인벤토리 sync가 따라왔는지), `completed`, `completion_state`(completed/awaiting_inventory/queued/running/failed). 인벤토리 관측 op는 set_enabled/write_file/uninstall/restore/upload/install_git이다.
+
+### 12.2 조직 경로 (세션/api_key)
+
+| Method | 경로 | 권한 | 계약 |
+|---|---|---|---|
+| GET | `/skills` | viewer+ | `?q&source&enabled(true/false/all)&machine_id` → `{sources[], items[], ops_pending}` — 소스별 요약(machine_name·reachable·skill_count·disabled_count·synced_at) + 스킬 행(allowed_tools/frontmatter 파싱본, 최대 1000건) + pending op 수. 잘못된 enabled 값은 422 |
+| GET | `/skills/history` | **operator+** | `?machine_id&limit(1~50, 기본 20)&cursor` → op 이력 `{items, next_cursor, observation:"stored_operation_results_not_live_filesystem", service_catalog_eligible:false}` — payload/result는 화이트리스트 필드만 노출하고, execution_receipt·receipt_state·manual_review_required·복구용 `recovery_status_request`/`reconciliation_request_template` 템플릿을 포함한다. **저장된 결과 기록이지 라이브 파일시스템 상태가 아니다** |
+| POST | `/skills/ops` | **operator+** (read_file 결과에 파일 본문이 실리므로 viewer 미개방) — Idempotency-Key 없음(§1.2) | `{op, machine_id, payload}` → 201 `{op}`. op는 `set_enabled/read_file/write_file/install_git/upload/uninstall/backup/restore/list_backups/recovery_status/reconcile` 11종 — `validate_op_payload`가 op별 스키마 검증(알 수 없는 op·필드 위반 422). machine_id는 같은 조직 머신 필수. install_git/upload는 §1.3으로 403. 감사 `skill_op_created` |
+| GET | `/skills/op/{op_id}` | operator+ | 단건 op 상세 `{op}` — 타 조직 404 |
+
+`services/local_skills.py`에는 읽기 계열(`READ_OPS = read_file/list_backups/recovery_status`)과 쓰기 계열의 구분 상수가 있으나, **현재 라우터는 op 종류와 무관하게 생성·조회 모두 operator+를 요구한다** — viewer 분리는 미구현이다.
+
+## 13. 토큰 사용량 HUD (spec 011)
+
+구현 위치: `routers/usage_hud.py`, `services/usage_hud/` 패키지(validation·
+ingest·providers·tokens·views·prefs·pricing·statusfeeds·logos·forecast·
+alerts·catalog), 스토어 `services/usage_hud/store_mixins.py`. 수집기가
+머신의 프로바이더 쿼터·토큰 일별 집계·계정·빌링·개발통계를 보고하고,
+웹이 조직 단위로 조회하는 채널이다. 계약 원문은
+`specs/011-token-usage-hud/contracts/usage-hud-api.md`.
+
+### 13.1 커넥터 보고
+
+| Method | 경로 | 계약 |
+|---|---|---|
+| POST | `/connectors/self/usage/report` | connector Bearer 전용, 본문 ≤256KB. 섹션 `snapshots/token_daily/accounts/billing_screens/devstats`은 독립 검증 — 하나라도 오류면 **아무것도 저장하지 않고** 422 + `details.sections`(섹션별 오류). 통과 시 원자적으로 저장하고 쿼터 샘플·알림·활동을 파생한다. → `{accepted:true, sections{...}}`. 첫 보고 때만 감사 `usage_report_received`(주기 보고마다 감사 금지). ingest 레이트리밋 공유(§6.1) |
+
+### 13.2 조회 (세션/api_key — 표기 없으면 viewer+)
+
+| Method | 경로 | 계약 |
+|---|---|---|
+| GET | `/usage/hud/providers` | `?machine_id` → 프로바이더 인스턴스 카드 뷰(스냅샷 + forecast/sparkline + spend + health + 그룹·월 합계, prefs의 hidden/overrides 정렬 반영) + `icons`(서빙 가능 로고 id 목록). 은퇴(retired) 프로바이더는 제외 |
+| GET | `/usage/hud/icons/{provider_id}` | 로고 이미지 — manifest 등록 id만 서빙(경로 탐색 불가), 미등록 404. SVG는 `Content-Disposition: attachment`(직접 탐색 시 스크립트 실행 방지, `<img>` 서브리소스는 정상 렌더) |
+| GET | `/usage/hud/tokens` | `?days=N`(1~90 클램프, 기본 14) → 일별 토큰+비용 집계와 today/week7/month30 요약. 비용은 서버 LiteLLM 가격표 캐시로 계산(가격 없는 모델은 unpriced로 집계 — 0 원칙 아님) |
+| GET | `/usage/hud/accounts` | → `{accounts{provider_instance: AccountInfo}, monthly_sums}` — plan/price/nextBill/credits 계정 정보 + 조직 월 합계 |
+| GET | `/usage/hud/alerts` | `?limit`(기본 50, 최대 500) → `{alerts[], activity[]}` — AlertEngine 발화 알림 + 활동 로그. 보존 90일(조회 시 필터) |
+| GET | `/usage/hud/devstats` | → `{devstats{login, merged/opened/commits today·7·30, local_commits, prs_per_week, placement, efficiency}, problem}` — 최신 머신 대표 1대의 DevCounts + Efficiency/ROI. 다중 머신이면 fetched_at 최신 1대 |
+| GET | `/usage/hud/status` | → `{providers{instance: health}, feeds{feed: {checked_at, error}}}` — 프로바이더 상태피드 매핑 + 피드 체크 시각 |
+| GET | `/usage/hud/events-export` | → EventsExport JSON 문서를 `Content-Disposition: attachment`로 다운로드 |
+| GET | `/usage/hud/prefs` | viewer+ → `{row_order, hidden, collapsed_groups, provider_overrides, alert_settings, show_unavailable, show_devstats, chart_cost, claude_reset_credits}` (org+user 스코프, 없으면 기본값). api_key principal은 user_id='' 공유 행 |
+| PUT | `/usage/hud/prefs` | operator+ — 본문 ≤256KB, 제공된 필드만 부분 갱신(검증 실패 422). 감사 `usage_prefs_updated` |
