@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -141,7 +142,7 @@ def test_me_includes_user_role(tmp_path) -> None:
 
 
 def test_migration_preserves_explicit_role(tmp_path) -> None:
-    """v17 백필은 이미 지정된 역할(lead/member)을 덮어쓰면 안 된다 (HIGH)."""
+    """v18 백필은 이미 지정된 역할(lead/member)을 덮어쓰면 안 된다 (HIGH)."""
     store = Store(tmp_path / "mig-preserve.db")
     try:
         user = store.create_user("iss", "sub-mig", email=ADMIN_EMAIL)
@@ -166,6 +167,31 @@ def test_migration_backfills_when_column_is_new(tmp_path) -> None:
         assert store._migrate_user_role() is True
         row = store.get_user_by_id(user["id"])
         assert row is not None and row["role"] == "admin"
+    finally:
+        store.close()
+
+
+def test_legacy_v17_user_role_record_is_renumbered(tmp_path) -> None:
+    db = tmp_path / "legacy-v17.db"
+    conn = sqlite3.connect(db)
+    try:
+        conn.execute(
+            "CREATE TABLE schema_migrations ("
+            "version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO schema_migrations(version, name, applied_at)"
+            " VALUES(17, 'user_role', 'now')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    store = Store(db)
+    try:
+        versions = {row["name"]: row["version"] for row in store.schema_migrations()}
+        assert versions["skill_package_identity"] == 17
+        assert versions["user_role"] == 18
     finally:
         store.close()
 

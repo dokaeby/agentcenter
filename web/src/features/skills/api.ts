@@ -16,6 +16,7 @@ export interface SkillSource {
   disabled_count?: number;
   machine_id?: string;
   machine_name?: string;
+  synced_at?: string;
 }
 
 export interface SkillItem {
@@ -35,6 +36,11 @@ export interface SkillItem {
   has_skill_md?: boolean;
   parse_error?: string | null;
   machine_name?: string;
+  package_sha256?: string;
+  package_identity?: string;
+  asset_match_basis?: string;
+  asset_matches?: { asset_id: string; version_id: string; name?: string; source_ref?: string }[];
+  asset_matches_truncated?: boolean;
 }
 
 export interface SkillsResponse {
@@ -51,9 +57,22 @@ export interface SkillOpRecord {
   status?: SkillOpStatus;
   result?: { content?: string } & Record<string, unknown> | null;
   error?: string | null;
+  machine_id?: string;
+  payload?: Record<string, unknown>;
+  created_at?: string;
+  completed?: boolean;
+  completion_state?: string;
+  inventory_state?: string;
+  recovery_status_request?: { op: string; machine_id: string; payload: { source_id: string; operation_id?: string | number; backup_id?: string } };
+}
+
+export interface SkillHistoryResponse {
+  items?: SkillOpRecord[];
+  next_cursor?: string | null;
 }
 
 export interface SkillsListParams {
+  machineId?: string;
   q?: string;
   source?: string;
   /** all | true | false — "all"이면 파라미터 생략. */
@@ -70,7 +89,9 @@ export type SkillOpType =
   | "write_file"
   | "install_git"
   | "upload"
-  | "uninstall";
+  | "uninstall"
+  | "recovery_status"
+  | "restore";
 
 export type SkillOpPayload = Record<string, unknown>;
 
@@ -79,6 +100,7 @@ export const skillsApi = {
     const query = new URLSearchParams();
     if (params.q?.trim()) query.set("q", params.q.trim());
     if (params.source) query.set("source", params.source);
+    if (params.machineId) query.set("machine_id", params.machineId);
     if (params.enabled && params.enabled !== "all") query.set("enabled", params.enabled);
     if (params.refreshTick) query.set("_r", String(params.refreshTick));
     const qs = query.toString();
@@ -91,7 +113,42 @@ export const skillsApi = {
   op(opId: number | string): string {
     return `/api/v1/skills/op/${encodeURIComponent(String(opId))}`;
   },
+  history(machineId = "", cursor = ""): string {
+    const query = new URLSearchParams({ limit: "20" });
+    if (machineId) query.set("machine_id", machineId);
+    if (cursor) query.set("cursor", cursor);
+    return `/api/v1/skills/history?${query}`;
+  },
 };
+
+export function skillOpSettled(op: SkillOpRecord): boolean {
+  return op.status === "failed" || op.completed === true;
+}
+
+/** 로컬 실행 성공과 인벤토리 관측 완료를 구분한다. */
+export async function waitSkillOp(
+  id: number | string, signal: AbortSignal, onUpdate?: (op: SkillOpRecord) => void,
+): Promise<SkillOpRecord> {
+  for (;;) {
+    signal.throwIfAborted();
+    try {
+      const op = await getSkillOp(id, signal);
+      onUpdate?.(op);
+      if (skillOpSettled(op)) return op;
+    } catch (error) {
+      signal.throwIfAborted();
+      // 일시적인 통신 실패는 실행 실패가 아니다. 변경 요청 없이 상태 조회만 재시도한다.
+      if (error instanceof Error && "status" in error && typeof error.status === "number"
+        && error.status >= 400 && error.status < 500) throw error;
+    }
+    await new Promise<void>((resolve, reject) => {
+      const abort = () => { clearTimeout(timer); reject(new DOMException("Aborted", "AbortError")); };
+      const timer = setTimeout(() => { signal.removeEventListener("abort", abort); resolve(); }, 3000);
+      signal.addEventListener("abort", abort, { once: true });
+      if (signal.aborted) abort();
+    });
+  }
+}
 
 /** op 큐잉 — payload.machine_id는 실행 대상 머신으로 서버 최상위
  *  필드(machine_id)로 분리해 보낸다(페이로드 검증 스키마와 분리). */
@@ -107,7 +164,7 @@ export async function createSkillOp(
   return res.op ?? res;
 }
 
-/** op 상태 1회 조회 — 폴링 루프는 호출부(pollSkillOp)가 담당.
+/** op 상태 1회 조회 — 폴링 루프는 waitSkillOp가 담당.
  *  signal은 언마운트/취소 시 진행 중 요청을 끊는 데 쓴다. */
 export async function getSkillOp(opId: number | string, signal?: AbortSignal): Promise<SkillOpRecord> {
   const res = await apiGet<{ op?: SkillOpRecord } & SkillOpRecord>(skillsApi.op(opId), undefined, signal);

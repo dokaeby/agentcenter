@@ -32,7 +32,9 @@
     "POST /api/v1/radar/repos/{repo}/skill-actions": "Install still denied (repo/commit based, no version-bound package hash); scan/delete unchanged",
     "POST /api/v1/skills/ops": "install_git/upload still denied; arbitrary URL or upload install is never approvable",
     "POST /api/v1/commands/{id}/claim": "Skill install commands re-verify current approval and organization scope; failure -> 403 skill_registration_blocked",
-    "POST /api/v1/commands/{id}/authorize-write": "Immediately before the local write, Skill install requires current approval and body.package_sha256 equal to the approved package hash; missing/mismatch -> 409 package_hash_mismatch, unverifiable approval -> 403"
+    "POST /api/v1/commands/{id}/authorize-write": "Immediately before the local write, Skill install requires current approval and body.package_sha256 equal to the approved package hash; missing/mismatch -> 409 package_hash_mismatch, unverifiable approval -> 403",
+    "GET /api/v1/commands/{id}/package": "Connector credential only, own running (claimed) install command. Re-derives approval; returns canonical package zip (base64, <=3 MiB), package_sha256 and safe directory name. 403 skill_registration_blocked / 409 package_unavailable|package_too_large|invalid_skill_name",
+    "GET /api/v1/connectors/self/commands": "Connector credential alias for its own command list"
   },
   "unchanged": [
     "service_catalog_eligible=false on candidate, review-link, Korean-content and content responses",
@@ -43,6 +45,7 @@
   "limits": [
     "Operation commands already issued are not recalled on later revocation",
     "Approval is human attestation, not professional security or legal inspection",
-    "The executor consuming install commands must send package_sha256 (computed from the staged files) to authorize-write; no such executor exists in this repository"
+    "Collector install runner is opt-in: AGENTCENTER_SKILL_INSTALL_SECONDS>0 and AGENTCENTER_SKILL_INSTALL_SOURCE=<AGENTCENTER_SKILL_DIRS key>; default off",
+    "An existing active or disabled Skill with the same name is never overwritten (target_exists)"
   ]
 }

@@ -1,4 +1,15 @@
 /* ---------- Skill Radar ---------- */
+.radar-detail-modal { width: min(780px, calc(100vw - 32px)); max-height: 85dvh; overflow: hidden; }
+.radar-detail-modal .dialog-content { display: flex; flex-direction: column; max-height: 85dvh; }
+.radar-detail-modal .dialog-content > .panel-head { flex: none; }
+.radar-detail-modal .dialog-content > .panel-body { min-height: 0; overflow-y: auto; }
+.radar-detail-modal .skill-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.radar-detail-modal .skill-tabs button { min-height: 44px; }
+.radar-field input[type="search"] { min-height: 44px; width: 100%; min-width: 0; border: 1px solid var(--outline-variant); border-radius: 8px; padding: 0 12px; background: var(--surface-container); }
+@media (max-width: 767px) {
+  .radar-detail-modal { width: calc(100vw - 16px); max-height: calc(100dvh - 16px); }
+  .radar-detail-modal .dialog-content { max-height: calc(100dvh - 16px); }
+}
 .radar-controls { margin-bottom: 10px; flex-wrap: wrap; gap: 8px; }
 .radar-controls > * { display: flex; align-items: center; gap: 6px; }
 .work-controls.radar-controls button, .work-controls.radar-controls select { min-height: 40px; border-radius: 6px; font-size: 13px; }

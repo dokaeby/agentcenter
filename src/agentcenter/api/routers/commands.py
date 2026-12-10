@@ -33,7 +33,10 @@ credential_hash 조회, revoked_at IS NULL 조건) 또는 조직 멤버
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -42,7 +45,11 @@ from fastapi.responses import JSONResponse
 from ...ops import recovery_epoch as epoch_ctl
 from ...services import results as results_svc
 from ...services import writegrants as writegrants_svc
-from ...services.skill_registration import InstallBlocked, verify_install_authorization
+from ...services.skill_registration import (
+    InstallBlocked,
+    install_package,
+    verify_install_authorization,
+)
 from ..deps import principal_id, require_org
 from ..idempotency import IdempotencyGuard
 from ..pagination import cursor_decode, cursor_encode
@@ -193,6 +200,9 @@ def register(app: FastAPI, ctx: Any) -> None:
         if denied is not None:
             return denied
         assert caller is not None
+        # "self" — 커넥터 credential이 자기 id를 몰라도 자기 명령만 조회한다.
+        if connector_id == "self" and caller.kind == "connector":
+            connector_id = caller.connector_id
         # 커넥터 credential은 자기 connector의 명령만 — 타 커넥터 id는
         # 존재 비공개로 404. 조직 멤버는 조직 스코프 내 connector만.
         if caller.kind == "connector" and caller.connector_id != connector_id:
@@ -303,6 +313,11 @@ def register(app: FastAPI, ctx: Any) -> None:
                 "command is already claimed by a live lease",
                 request,
             )
+        # 실행기가 authorize-write 본문을 만들려면 대상 구성 해시가 필요하다 —
+        # claim 응답에 포함해 별도 조회 없이 한 번에 받게 한다.
+        target_row = (
+            store.get_operation_target(str(claimed.get("operation_target_id") or "")) or {}
+        )
         resp = {
             "command_id": command_id,
             "status": "running",
@@ -311,6 +326,9 @@ def register(app: FastAPI, ctx: Any) -> None:
             "operation_target_id": claimed.get("operation_target_id") or "",
             "action": claimed.get("action") or "",
             "payload_hash": claimed.get("payload_hash") or "",
+            "expected_configuration_hash": str(
+                target_row.get("expected_configuration_hash") or ""
+            ),
             "recovery_epoch": claimed.get("recovery_epoch"),
         }
         ctx._audit(
@@ -328,6 +346,66 @@ def register(app: FastAPI, ctx: Any) -> None:
             operation_id=None,
         )
         return resp
+
+    @app.get("/api/v1/commands/{command_id}/package")
+    def command_package_route(command_id: str, request: Request) -> Any:
+        """Approved Skill package bytes for the connector that holds the claim.
+
+        Connector credential only; the command must be this connector's running install.
+        Approval is re-derived here; authorize-write re-checks the staged hash later."""
+        from ...artifacts.local import LocalArtifactStore
+
+        store = request.app.state.store
+        settings = request.app.state.settings
+        caller, denied = _resolve_caller(request, ctx, store, min_role="operator")
+        if denied is not None:
+            return denied
+        assert caller is not None
+        if caller.kind != "connector":
+            return ctx.err(403, "forbidden", "connector credential required", request)
+        command = store.get_command(command_id)
+        if (
+            command is None
+            or str(command.get("organization_id") or "") != caller.org_id
+            or str(command.get("connector_id") or "") != caller.connector_id
+        ):
+            return ctx.err(404, "not_found", "command not found", request)
+        if command.get("action") != "install" or command.get("status") != "running":
+            return ctx.err(
+                409, "conflict", "package is available only for a claimed install", request
+            )
+        try:
+            package = install_package(store, caller.org_id, command)
+        except InstallBlocked as e:
+            return ctx.err(e.status, e.code, str(e), request, details=e.details or None)
+        ref = package["artifact_ref"]
+        root = getattr(settings, "artifact_root", None) or Path("data/artifacts")
+        try:
+            data = LocalArtifactStore(root).read(caller.org_id, str(ref.get("storage_key") or ""))
+        except Exception:  # noqa: BLE001 — any storage failure blocks delivery
+            return ctx.err(409, "package_unavailable", "package content unreadable", request)
+        if hashlib.sha256(data).hexdigest() != ref.get("sha256"):
+            return ctx.err(409, "package_unavailable", "package integrity check failed", request)
+        ctx._audit(
+            request,
+            "command_package_delivered",
+            organization_id=caller.org_id,
+            actor_type=caller.kind,
+            actor_id=caller.principal,
+            details={
+                "command_id": command_id,
+                "package_sha256": package["package_sha256"],
+                "artifact_id": ref.get("id"),
+            },
+            operation_id=None,
+        )
+        return {
+            "command_id": command_id,
+            "name": package["name"],
+            "package_sha256": package["package_sha256"],
+            "media_type": "application/zip",
+            "archive_b64": base64.b64encode(data).decode("ascii"),
+        }
 
     @app.post("/api/v1/commands/{command_id}/authorize-write")
     async def authorize_write_route(command_id: str, request: Request) -> Any:

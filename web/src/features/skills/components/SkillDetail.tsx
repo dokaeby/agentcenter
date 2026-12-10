@@ -3,44 +3,22 @@ import { ApiError } from "../../../api/client";
 import { t } from "../../../i18n";
 import {
   createSkillOp,
-  getSkillOp,
   type SkillItem,
   type SkillOpRecord,
 } from "../api";
-import { fmtMtime, skillEnabled, skillTopic, topicLabel } from "../model";
+import { skillEnabled, skillTopic, topicLabel } from "../model";
 import { EnabledSwitch } from "./EnabledSwitch";
+import { SkillHistory } from "./SkillHistory";
+import { SkillOperationStatus } from "./SkillOperationStatus";
+import { skillOpSettled } from "../api";
+import { LocalAssetReview } from "./LocalAssetReview";
 
 type Tab = "overview" | "inspection" | "history" | "usage";
 
 const TABS: Tab[] = ["overview", "inspection", "history", "usage"];
 
-/** op 폴링 — done/failed 또는 90초 타임아웃까지 ~3초 간격 조회.
- *  signal이 abort되면 대기/요청을 즉시 중단하고 AbortError를 던진다. */
-async function pollSkillOp(opId: number | string, signal?: AbortSignal): Promise<SkillOpRecord> {
-  const abortError = () => new DOMException("The operation was aborted.", "AbortError");
-  const deadline = Date.now() + 90_000;
-  for (;;) {
-    if (signal?.aborted) throw abortError();
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(resolve, 3000);
-      signal?.addEventListener("abort", () => {
-        clearTimeout(timer);
-        reject(abortError());
-      }, { once: true });
-    });
-    if (signal?.aborted) throw abortError();
-    const op = await getSkillOp(opId, signal);
-    if (op.status === "done" || op.status === "failed" || Date.now() > deadline) return op;
-  }
-}
-
-interface OpHistoryEntry {
-  op: string;
-  status: string;
-  at: string;
-}
-
-export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted }: {
+/** 로컬 상세. onOp는 실제 작업 및 인벤토리 확인이 끝난 결과를 반환한다. */
+export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted, operation, disabledReason, initialConfirmDelete = false }: {
   item: SkillItem;
   /** op 큐잉 래퍼 — 목록 갱신+폴링 틱을 공통 처리한다. */
   onOp: (op: Parameters<typeof createSkillOp>[0], payload: Record<string, unknown>) => Promise<SkillOpRecord | null>;
@@ -48,6 +26,9 @@ export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted }: {
   onClose: () => void;
   /** 삭제 완료 콜백 — 목록 갱신 + 모달 닫기. */
   onDeleted?: () => void;
+  operation?: SkillOpRecord;
+  disabledReason?: string;
+  initialConfirmDelete?: boolean;
 }) {
   const [tab, setTab] = useState<Tab>("overview");
   const [editing, setEditing] = useState(false);
@@ -55,11 +36,10 @@ export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted }: {
   const [busy, setBusy] = useState<string | null>(null);
   const [readState, setReadState] = useState<"idle" | "loading" | "failed">("idle");
   const [loadedContent, setLoadedContent] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [history, setHistory] = useState<OpHistoryEntry[]>([]);
-  // 진행 중인 op 폴링의 취소 핸들 — 언마운트 시 abort해 폴링을 중단한다.
-  const opPollAbort = useRef<AbortController | null>(null);
-  useEffect(() => () => opPollAbort.current?.abort(), []);
+  const [confirmDelete, setConfirmDelete] = useState(initialConfirmDelete);
+  const locked = !!disabledReason || (!!operation && !skillOpSettled(operation));
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   const content = editing ? draft : loadedContent;
   const hasContent = typeof content === "string" && content.length > 0;
@@ -70,23 +50,15 @@ export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted }: {
     onNotice(e instanceof ApiError ? `HTTP ${e.status}` : String(e));
   };
 
-  const record = (op: string, rec: SkillOpRecord | null) => {
-    if (rec) {
-      setHistory((h) => [{ op, status: rec.status ?? "queued", at: new Date().toISOString() }, ...h].slice(0, 50));
-    }
-  };
-
   const loadContent = async () => {
     if (busy) return;
     setBusy("read");
     setReadState("loading");
     try {
       const op = await onOp("read_file", { ...opBase, path: "SKILL.md" });
-      record("read_file", op);
+      if (!mounted.current) return;
       if (op?.id != null) {
-        const ctrl = new AbortController();
-        opPollAbort.current = ctrl;
-        const done = await pollSkillOp(op.id, ctrl.signal);
+        const done = op;
         if (done.status === "done" && done.result?.content != null) {
           setLoadedContent(done.result.content);
           setReadState("idle");
@@ -98,7 +70,7 @@ export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted }: {
       }
     } catch {
       // 언마운트로 인한 abort는 실패가 아니다 — 상태를 건드리지 않는다.
-      if (!opPollAbort.current?.signal.aborted) setReadState("failed");
+      if (mounted.current) setReadState("failed");
     } finally {
       setBusy(null);
     }
@@ -109,8 +81,7 @@ export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted }: {
     setBusy("toggle");
     try {
       const rec = await onOp("set_enabled", { ...opBase, enabled: !skillEnabled(item) });
-      record("set_enabled", rec);
-      if (rec) onNotice(t("skills.op.pending"));
+      if (rec?.completed) onNotice(t("skills.operation.completed"));
     } catch (e) {
       reportErr(e);
     } finally {
@@ -128,10 +99,10 @@ export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted }: {
     setBusy("save");
     try {
       const rec = await onOp("write_file", { ...opBase, path: "SKILL.md", content: draft });
-      record("write_file", rec);
       if (!rec) return;
       setEditing(false);
-      onNotice(t("skills.op.pending"));
+      setLoadedContent(draft);
+      onNotice(t("skills.operation.completed"));
     } catch (e) {
       reportErr(e);
     } finally {
@@ -145,9 +116,8 @@ export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted }: {
     setBusy("delete");
     try {
       const rec = await onOp("uninstall", opBase);
-      record("uninstall", rec);
       if (!rec) return;
-      onNotice(t("skills.delete.done"));
+      onNotice(t("skills.operation.completed"));
       setConfirmDelete(false);
       onDeleted?.();
     } catch (e) {
@@ -160,7 +130,7 @@ export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted }: {
   return (
     <section className="panel skills-panel">
       <header className="panel-head skill-detail-head">
-        <span className="skill-detail-eyebrow">Skill 상세보기</span>
+        <span className="skill-detail-eyebrow">{t("skills.detail.title")}</span>
         <button type="button" className="skill-close" onClick={onClose} aria-label={t("common.close")}>
           ✕
         </button>
@@ -175,11 +145,11 @@ export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted }: {
           </h2>
           <span className="skill-detail-switch">
             <span className="skill-switch-label">
-              {skillEnabled(item) ? "활성화" : "비활성화"}
+              {skillEnabled(item) ? t("skills.filterEnabled") : t("skills.filterDisabled")}
             </span>
             <EnabledSwitch
               enabled={skillEnabled(item)}
-              disabled={busy === "toggle"}
+              disabled={busy != null || locked}
               onToggle={() => void toggle()}
               label={skillEnabled(item) ? t("skills.detail.disable") : t("skills.detail.enable")}
             />
@@ -195,6 +165,8 @@ export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted }: {
           </p>
         )}
         {item.description && <p className="skill-detail-desc">{item.description}</p>}
+        {disabledReason && <p role="status" className="notice">{disabledReason}</p>}
+        <SkillOperationStatus operation={operation} />
 
         <div className="skill-tabs" role="tablist">
           {TABS.map((key) => (
@@ -216,7 +188,7 @@ export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted }: {
               <div className="skill-detail-content-head">
                 <span className="skill-detail-label">{t("skills.detail.content")}</span>
                 {!editing && hasContent && (
-                  <button className="panel-link" disabled={busy != null} onClick={startEdit}>
+                  <button className="panel-link" disabled={busy != null || locked} onClick={startEdit}>
                     {t("skills.detail.edit")}
                   </button>
                 )}
@@ -234,7 +206,7 @@ export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted }: {
                     <button disabled={busy != null} onClick={() => setEditing(false)}>
                       {t("skills.detail.cancel")}
                     </button>
-                    <button disabled={busy != null} onClick={() => void save()}>
+                    <button disabled={busy != null || locked} onClick={() => void save()}>
                       {busy === "save" ? t("skills.detail.saving") : t("skills.detail.save")}
                     </button>
                   </div>
@@ -245,7 +217,7 @@ export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted }: {
                 <div className="skill-detail-empty">
                   <span className="empty">{t("skills.detail.noContent")}</span>
                   {readState === "idle" && item.has_skill_md !== false && (
-                    <button disabled={busy != null} onClick={() => void loadContent()}>
+                    <button disabled={busy != null || locked} onClick={() => void loadContent()}>
                       {t("skills.detail.loadContent")}
                     </button>
                   )}
@@ -275,32 +247,19 @@ export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted }: {
 
         {tab === "inspection" && (
           <div className="panel" style={{ padding: "14px 16px" }}>
-            <p className="panel-sub">{t("skills.detail.inspectionMissing")}</p>
-            <p className="panel-sub">{t("skills.detail.inspectionNote")}</p>
+            <LocalAssetReview item={item} onNavigate={onClose} />
           </div>
         )}
 
         {tab === "history" && (
           <div className="panel" style={{ padding: "14px 16px" }}>
-            {history.length === 0 ? (
-              <p className="panel-sub">{t("skills.detail.historyEmpty")}</p>
-            ) : (
-              <ul>
-                {history.map((h, i) => (
-                  <li key={i}>
-                    <code>{h.op}</code> → {h.status} · {fmtMtime(h.at)}
-                  </li>
-                ))}
-              </ul>
-            )}
-            <p className="panel-sub">{t("skills.detail.historyNote")}</p>
+            <SkillHistory machineId={item.machine_id} sourceId={item.source_id} name={item.name} />
           </div>
         )}
 
         {tab === "usage" && (
           <div className="panel" style={{ padding: "14px 16px" }}>
-            <p className="panel-sub">{t("skills.detail.usageMissing")}</p>
-            <p className="panel-sub">{t("skills.detail.usageNote")}</p>
+            <LocalAssetReview item={item} onNavigate={onClose} />
           </div>
         )}
       </div>
@@ -316,7 +275,7 @@ export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted }: {
             <button
               type="button"
               className="skill-danger"
-              disabled={busy != null}
+              disabled={busy != null || locked}
               onClick={() => void doDelete()}
             >
               {busy === "delete" ? t("skills.detail.saving") : t("skills.delete.confirm")}
@@ -331,7 +290,7 @@ export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted }: {
             <button
               type="button"
               className="skill-danger"
-              disabled={busy != null}
+              disabled={busy != null || locked}
               onClick={() => setConfirmDelete(true)}
             >
               {busy === "delete" ? t("skills.detail.saving") : t("skills.detail.delete")}

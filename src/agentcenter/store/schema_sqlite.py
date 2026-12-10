@@ -882,6 +882,7 @@ CREATE TABLE IF NOT EXISTS skills (
   mtime TEXT,
   has_skill_md INTEGER NOT NULL DEFAULT 0,
   parse_error TEXT NOT NULL DEFAULT '',
+  package_sha256 TEXT NOT NULL DEFAULT '',
   synced_at TEXT,
   UNIQUE(organization_id, machine_id, source_id, name)
 );

@@ -1583,3 +1583,73 @@ def test_collect_host_health_smoke():
     # 최소 하나의 지표 그룹은 수집되어야 한다(완전 실패 환경 제외).
     assert any(k in metrics for k in ("load1", "mem_used_pct", "disk_used_pct"))
     assert all(isinstance(v, (int, float)) for v in metrics.values())
+
+
+# ---------------------------------------------------------------------------
+# Skill 설치 실행기 opt-in 게이트 (QA Q-1, 2026-12-10)
+# ---------------------------------------------------------------------------
+
+_INSTALL_LOGGER = "agentcenter.local-agent_collector"
+
+
+def _install_collector(tmp_path):
+    return LocalAgentCollector(
+        base_url="http://localhost:9",
+        token="t",
+        data_dir=tmp_path,
+        state_path=tmp_path / "state.json",
+        sources=[],
+        process_scanner=lambda: set(),
+        hostname="testhost",
+        http=_FakeHTTP(),
+    )
+
+
+def _install_env(monkeypatch, tmp_path, *, seconds, source):
+    skills = tmp_path / "skills"
+    skills.mkdir(exist_ok=True)
+    monkeypatch.setenv("AGENTCENTER_SKILL_DIRS", f"main={skills}")
+    if seconds is None:
+        monkeypatch.delenv("AGENTCENTER_SKILL_INSTALL_SECONDS", raising=False)
+    else:
+        monkeypatch.setenv("AGENTCENTER_SKILL_INSTALL_SECONDS", seconds)
+    if source is None:
+        monkeypatch.delenv("AGENTCENTER_SKILL_INSTALL_SOURCE", raising=False)
+    else:
+        monkeypatch.setenv("AGENTCENTER_SKILL_INSTALL_SOURCE", source)
+
+
+@pytest.mark.parametrize(
+    ("seconds", "source"),
+    [(None, None), (None, "main"), ("0", "main")],
+)
+def test_skill_install_runner_off_by_default_without_warning(
+    tmp_path, monkeypatch, caplog, seconds, source
+):
+    _install_env(monkeypatch, tmp_path, seconds=seconds, source=source)
+    with caplog.at_level("WARNING", logger=_INSTALL_LOGGER):
+        c = _install_collector(tmp_path)
+    assert c._skill_install_runner is None
+    assert not [r for r in caplog.records if "skill install executor disabled" in r.getMessage()]
+
+
+@pytest.mark.parametrize("source", [None, "", "unknown"])
+def test_skill_install_runner_refused_without_configured_source(
+    tmp_path, monkeypatch, caplog, source
+):
+    _install_env(monkeypatch, tmp_path, seconds="30", source=source)
+    with caplog.at_level("WARNING", logger=_INSTALL_LOGGER):
+        c = _install_collector(tmp_path)
+    assert c._skill_install_runner is None
+    assert [r for r in caplog.records if "skill install executor disabled" in r.getMessage()]
+
+
+def test_skill_install_runner_enabled_only_with_interval_and_known_source(
+    tmp_path, monkeypatch
+):
+    from connector.skill_install_commands import SkillInstallCommandRunner
+
+    _install_env(monkeypatch, tmp_path, seconds="30", source="main")
+    c = _install_collector(tmp_path)
+    assert isinstance(c._skill_install_runner, SkillInstallCommandRunner)
+    assert c._skill_install_interval == 30.0

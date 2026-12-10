@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { apiPost, ApiError, newIdempotencyKey } from "../../api/client";
 import { useApi } from "../../api/hooks";
+import { Modal } from "../../components/common";
+import { RadarReviewLinks } from "../skills/components/RadarReviewLinks";
+import { KoreanContent } from "../skills/components/KoreanContent";
+import { SkillInspectionTags } from "../skills/components/SkillInspectionTags";
 import {
   radarApi,
   type DatesResponse,
@@ -14,12 +18,15 @@ import {
   type SkillTargetsResponse,
   type StatusResponse,
   type TopicsResponse,
+  type KoreanContentResponse,
+  type SkillActionsResponse,
 } from "./api";
 import { SkillActionButtons } from "./SkillActions";
 import { t } from "../../i18n";
 import {
   FALLBACK_PLATFORMS,
   filterItems,
+  searchRadarItems,
   fmtStars,
   licenseShort,
   link,
@@ -54,6 +61,7 @@ export default function SkillRadar() {
   const [lang, setLang] = useState<Lang>("ko");
   const [taxFilter, setTaxFilter] = useState("all");
   const [minStars, setMinStars] = useState(0);
+  const [search, setSearch] = useState("");
   const [topic, setTopic] = useState<string | null>(null);
   const [topicPlatform, setTopicPlatform] = useState("all");
   const [repoName, setRepoName] = useState<string | null>(null);
@@ -66,11 +74,12 @@ export default function SkillRadar() {
   const [machineId, setMachineId] = useState("");
 
   const statusQ = useApi<StatusResponse>(radarApi.status(), false);
-  const targetsQ = useApi<SkillTargetsResponse>(radarApi.skillTargets(), false);
+  const targetsQ = useApi<SkillTargetsResponse>(radarApi.skillTargets(), 30_000);
   const targets = targetsQ.data?.items ?? [];
   // 머신 목록 쿼리가 성공적으로 빈 결과를 반환했을 때만 "머신 없음" 힌트를 표시 —
   // 로딩/에러 중에는 machineId만 비어 있을 뿐이다.
   const noMachine = !targetsQ.loading && !targetsQ.error && targets.length === 0;
+  const actionMachineId = !targetsQ.error && targets.some((tg) => tg.machine_id === machineId) ? machineId : "";
   useEffect(() => {
     const items = targetsQ.data?.items ?? [];
     if (items.length && !items.some((tg) => tg.machine_id === machineId)) {
@@ -92,7 +101,7 @@ export default function SkillRadar() {
   const topicsQ = useApi<TopicsResponse>(radarApi.topics(refreshTick), false);
   const allTopics = topicsQ.data?.topics ?? [];
 
-  const inList = !topic && !repoName;
+  const inList = !topic;
   const trendingQ = useApi<ItemList>(
     inList && period === "daily"
       ? radarApi.trending({ platform, lang, date, refreshTick })
@@ -106,7 +115,7 @@ export default function SkillRadar() {
     false,
   );
   const topicReposQ = useApi<ItemList>(
-    topic && !repoName
+    topic
       ? radarApi.topicRepos({ topic, platform: topicPlatform, lang, refreshTick })
       : null,
     false,
@@ -123,14 +132,14 @@ export default function SkillRadar() {
   const queries = { topicReposQ, trendingQ, rankingQ };
   const listQuery = pickListQuery(topic, period, queries);
   const raw = useMemo(
-    () => rawItems(repoName, topic, period, queries),
+    () => rawItems(null, topic, period, queries),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 쿼리 data만 의미 있게 변한다
     [repoName, topic, period, topicReposQ.data, trendingQ.data, rankingQ.data],
   );
 
   const items = useMemo(
-    () => filterItems(raw, taxFilter, minStars),
-    [raw, taxFilter, minStars],
+    () => searchRadarItems(filterItems(raw, taxFilter, minStars), search),
+    [raw, taxFilter, minStars, search],
   );
 
   const listLoading = listQuery.loading;
@@ -188,6 +197,12 @@ export default function SkillRadar() {
       ) : (
         <>
           <section className="radar-filters">
+            <p className="panel-sub" role="status">{targetsQ.loading ? t("common.loading") : targetsQ.error
+              ? t("skills.connectionUnknown") : noMachine ? t("radar.noMachine") : t("skills.targetAvailable")}</p>
+            <label className="radar-field"><span>{t("skills.searchBtn")}</span>
+              <input type="search" value={search} onChange={(e) => setSearch(e.target.value)}
+                placeholder={t("skills.searchPh")} aria-label={t("skills.searchPh")} />
+            </label>
             <label className="radar-field">
               <span>{t("radar.platform")}</span>
               <select value={platform} onChange={(e) => setPlatform(e.target.value)}>
@@ -253,7 +268,7 @@ export default function SkillRadar() {
                 {topicsQ.loading ? <span className="empty">{t("radar.loading")}</span>
                   : topicsQ.error ? <span className="empty">{t("radar.topicsFail")}</span>
                   : allTopics.length === 0 ? <span className="empty">{t("radar.topicsEmpty")}</span>
-                  : allTopics.slice(0, 12).map((tp) => (
+                  : allTopics.map((tp) => (
                     <button key={tp.topic} className={`topic-item${topic === tp.topic ? " selected" : ""}`}
                       onClick={() => selectTopic(tp.topic)}>
                       <span className="topic-name"># {tp.topic}</span>
@@ -282,7 +297,8 @@ export default function SkillRadar() {
                 </div>
               )}
 
-              {repoName ? (
+              {repoName && <Modal title={repoName} close={() => setRepoName(null)} className="radar-detail-modal">
+              {
                 repoQ.loading ? <section className="panel"><div className="panel-body"><p className="empty">{t("radar.loading")}</p></div></section>
                   : repoQ.error ? (
                     <section className="panel"><div className="panel-body">
@@ -296,10 +312,11 @@ export default function SkillRadar() {
                     </div></section>
                   ) : (
                     <RepoDetail key={`${repoName}:${lang}`} item={repoQ.data.item} lang={lang}
-                      machineId={machineId} noMachine={noMachine}
+                      machineId={actionMachineId} noMachine={noMachine}
                       onBack={() => setRepoName(null)} onTopic={selectTopic} />
                   )
-              ) : listLoading ? (
+              }</Modal>}
+              {listLoading ? (
                 <section className="panel"><div className="panel-body"><p className="empty">{t("radar.loading")}</p></div></section>
               ) : listError ? (
                 <section className="panel"><div className="panel-body"><p className="empty">{t("radar.listFail")}</p></div></section>
@@ -349,10 +366,11 @@ export default function SkillRadar() {
                             ))}
                           </div>
                         )}
+                        <SkillInspectionTags duplicates={it.duplicates} basis={it.duplicate_basis} />
                         <footer className="radar-card-foot">
                           <button className="radar-detail-btn" onClick={() => n && setRepoName(n)}>{t("radar.detail")}</button>
                           <div className="radar-card-actions">
-                            {n && <SkillActionButtons repo={n} machineId={machineId} noMachine={noMachine} />}
+                            {n && <SkillActionButtons repo={n} machineId={actionMachineId} noMachine={noMachine} />}
                             {u && <a className="panel-link" href={u} target="_blank" rel="noopener noreferrer">GitHub ↗</a>}
                           </div>
                         </footer>
@@ -398,7 +416,7 @@ function JobStatus({ jobId, onSettled }: { jobId: string; onSettled?: () => void
   );
 }
 
-function RepoDetail({ item, lang, machineId, noMachine, onBack, onTopic }: {
+export function RepoDetail({ item, lang, machineId, noMachine, onBack, onTopic }: {
   item: RadarRepoDetail; lang: Lang; machineId: string; noMachine: boolean;
   onBack: () => void; onTopic: (tp: string) => void;
 }) {
@@ -408,6 +426,10 @@ function RepoDetail({ item, lang, machineId, noMachine, onBack, onTopic }: {
   const lines = summaries[pane] ?? [];
   const repoName_ = name(item);
   const repoUrl = safeHttp(link(item));
+  const [tab, setTab] = useState("overview");
+  const korean = useApi<KoreanContentResponse>(radarApi.koreanContent(repoName_), false);
+  const history = useApi<SkillActionsResponse>(tab === "history" ? radarApi.skillActions({ refreshTick: 0,
+    repo: repoName_, machineId }) : null, 10_000);
   return (
     <section className="panel">
       <header className="panel-head">
@@ -416,12 +438,29 @@ function RepoDetail({ item, lang, machineId, noMachine, onBack, onTopic }: {
         <span className="spacer" />
         {repoUrl && <a className="panel-link" href={repoUrl} target="_blank" rel="noopener noreferrer">GitHub ↗</a>}
       </header>
+      <div className="skill-tabs" role="tablist" aria-label={t("skills.detail.title")}>
+        {["overview", "inspection", "history", "usage"].map((key) => <button key={key} type="button" role="tab"
+          aria-selected={tab === key} aria-controls={`radar-pane-${key}`} id={`radar-tab-${key}`}
+          onClick={() => setTab(key)}>{t(`skills.detail.tab.${key}`)}</button>)}
+      </div>
+      <div role="tabpanel" id={`radar-pane-${tab}`} aria-labelledby={`radar-tab-${tab}`}>
+      {tab === "inspection" && <div className="panel-body">
+        <RadarReviewLinks repo={repoName_} />
+        <p>{t("skills.detail.inspectionNote")}</p>
       {repoName_ && (
         <div className="panel-body" style={{ paddingTop: 0 }}>
           <SkillActionButtons repo={repoName_} machineId={machineId} noMachine={noMachine} />
         </div>
       )}
-      <div className="panel-body">
+      </div>}
+      {tab === "history" && <div className="panel-body">
+        {history.loading ? <p>{t("common.loading")}</p> : history.error ? <p>{t("skills.historyFail")}</p> :
+          <ul>{(history.data?.items ?? []).filter((op) => op.repo_full_name === repoName_ && (!machineId || op.machine_id === machineId))
+            .map((op) => <li key={op.id}>{op.action} · {op.status} · {op.created_at}{op.error && <p>{op.error}</p>}</li>)}</ul>}
+        <p className="panel-sub">{t("skills.historyStored")} {t("skills.historyRecent")}</p>
+      </div>}
+      {tab === "usage" && <div className="panel-body"><KoreanContent content={korean.data} loading={korean.loading} error={korean.error} /></div>}
+      {tab === "overview" && <div className="panel-body">
         {item.description && <p>{item.description}</p>}
         <div className="work-controls">
           {item.snapshot_platform && <span className="pill online">{item.snapshot_platform}</span>}
@@ -456,9 +495,9 @@ function RepoDetail({ item, lang, machineId, noMachine, onBack, onTopic }: {
             ))}
           </div>
         )}
-        <ul className="radar-summary">
+        {pane === "ko" ? <KoreanContent content={korean.data} loading={korean.loading} error={korean.error} /> : <ul className="radar-summary">
           {lines.length === 0 ? <li>–</li> : lines.map((l, i) => <li key={i}>· {l}</li>)}
-        </ul>
+        </ul>}
 
         {item.readme_excerpt && (
           <details className="radar-readme">
@@ -477,6 +516,7 @@ function RepoDetail({ item, lang, machineId, noMachine, onBack, onTopic }: {
             </div>
           </>
         )}
+      </div>}
       </div>
     </section>
   );

@@ -57,7 +57,8 @@ _SKILL_OPS = frozenset(
         "reconcile",
     }
 )
-# 읽기 계열 op — UI에서 viewer도 생성 가능하도록 라우터가 권한 분리에 쓴다.
+# 읽기 계열 op 분류. 생성 권한은 라우터 기준 operator+ (2026-12-10 결정: viewer는
+# 복구 상태·백업 목록을 조회하지 않는다). 이 집합은 권한 완화에 쓰지 않는다.
 READ_OPS = frozenset({"read_file", "list_backups", "recovery_status"})
 WRITE_OPS = _SKILL_OPS - READ_OPS
 
@@ -212,7 +213,13 @@ def normalize_skill_row(raw: Any) -> dict[str, Any] | None:
         "mtime": _clean_str(raw.get("mtime"), max_len=_MTIME_MAX) or None,
         "has_skill_md": _clean_bool(raw.get("has_skill_md"), default=False),
         "parse_error": _clean_str(raw.get("parse_error"), max_len=_PARSE_ERROR_MAX),
+        # Connector-computed skill-package-content-v1 digest; anything else is "unavailable".
+        "package_sha256": _clean_package_sha256(raw.get("package_sha256")),
     }
+
+
+def _clean_package_sha256(value: Any) -> str:
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) else ""
 
 
 def normalize_sync_payload(payload: Any) -> dict[str, Any]:

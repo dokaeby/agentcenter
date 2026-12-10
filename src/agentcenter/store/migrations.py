@@ -365,6 +365,7 @@ class MigrationStoreMixin:
   mtime TEXT,
   has_skill_md INTEGER NOT NULL DEFAULT 0,
   parse_error TEXT NOT NULL DEFAULT '',
+  package_sha256 TEXT NOT NULL DEFAULT '',
   synced_at TEXT,
   UNIQUE(organization_id, machine_id, source_id, name)
 )""",
@@ -540,6 +541,13 @@ class MigrationStoreMixin:
   error TEXT NOT NULL DEFAULT ''
 )""",
     )
+
+    def _migrate_skill_package_identity(self) -> bool:
+        """Local Skill package identity (skill-package-content-v1) for exact Asset matching.
+
+        Additive column only; existing rows stay '' (unavailable) until the next sync.
+        No backfill or inference from names."""
+        return self._ensure_columns("skills", {"package_sha256": "TEXT NOT NULL DEFAULT ''"})
 
     def _migrate_usage_hud(self) -> bool:
         """spec 011 — 토큰 사용량 HUD 11종 테이블 보장.
@@ -919,6 +927,23 @@ class MigrationStoreMixin:
             logger.warning("conversation vector tables ensure failed: %s", e)
             return False
         return True
+
+    def _renumber_legacy_user_role_migration(self) -> None:
+        """로컬 v17 user_role 장부를 v18로 옮겨 원격 v17과의 충돌을 해소한다."""
+        try:
+            self._ensure_migrations_table()
+            row = self._conn.execute(
+                "SELECT 1 FROM schema_migrations WHERE version=17 AND name='user_role'"
+            ).fetchone()
+            if row is None:
+                return
+            with self.tx() as c:
+                c.execute(
+                    "UPDATE schema_migrations SET version=18"
+                    " WHERE version=17 AND name='user_role'"
+                )
+        except Exception as e:
+            logger.warning("legacy user_role migration renumber failed: %s", e)
 
     # ---- schema_migrations 버전 bookkeeping ----
     # 실제 업그레이드 메커니즘은 여전히 각 _migrate_*의 멱등 ALTER이다.
