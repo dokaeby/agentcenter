@@ -31,6 +31,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from connector.skill_inspection import inspect_skill_dir, inspection_enabled
+
 logger = logging.getLogger("agentcenter.skill_inventory")
 
 SKILL_MD_MAX_BYTES = 200 * 1024
@@ -134,7 +136,9 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str | None]:
                 # YAML block scalar (`description: >` / `|`) — 들여쓰기된 후속 줄을 모은다.
                 # `>`는 줄을 공백으로 접고 `|`는 줄바꿈을 유지한다.
                 block: list[str] = []
-                while idx < len(lines) and (not lines[idx].strip() or lines[idx][:1] in (" ", "\t")):
+                while idx < len(lines) and (
+                    not lines[idx].strip() or lines[idx][:1] in (" ", "\t")
+                ):
                     if lines[idx].strip():
                         block.append(lines[idx].strip())
                     idx += 1
@@ -331,7 +335,8 @@ def scan_skill_dir(skill_dir: Path, *, enabled: bool, relpath: str) -> dict[str,
             max_mtime = max(max_mtime, md_ts)
         except ValueError:
             pass
-    return {
+    digest = package_digest(skill_dir) or ""
+    row: dict[str, Any] = {
         "name": name,
         "relpath": relpath,
         "enabled": enabled,
@@ -345,8 +350,12 @@ def scan_skill_dir(skill_dir: Path, *, enabled: bool, relpath: str) -> dict[str,
         "has_skill_md": md_text is not None or (skill_dir / "SKILL.md").is_file(),
         "parse_error": parse_error,
         # "" = identity unavailable; the server never infers a match from names.
-        "package_sha256": package_digest(skill_dir) or "",
+        "package_sha256": digest,
     }
+    if inspection_enabled():
+        # Static, read-only inspection metadata (skill-inspection-v1); cached per digest.
+        row["inspection"] = inspect_skill_dir(skill_dir, digest, digest_fn=package_digest)
+    return row
 
 
 def scan_source(root: Path) -> tuple[bool, list[dict[str, Any]]]:
@@ -386,6 +395,36 @@ def scan_source(root: Path) -> tuple[bool, list[dict[str, Any]]]:
     return True, skills
 
 
+# Server sync body limit is 1 MiB; inspection findings are trimmed first to stay below it.
+SYNC_BODY_BUDGET = 900_000
+_FINDINGS_TRIM_STEPS = (10, 0)
+
+
+def _body_size(payload: dict[str, Any]) -> int:
+    # ensure_ascii=True (json.dumps default) over-estimates non-ASCII text, so it is conservative.
+    return len(json.dumps(payload).encode("utf-8"))
+
+
+def fit_sync_budget(payload: dict[str, Any], budget: int = SYNC_BODY_BUDGET) -> dict[str, Any]:
+    """Trim per-Skill inspection findings lists until the sync body fits the budget.
+
+    finding_count and risk keep the full totals and findings_truncated is set, so a trimmed
+    list is never read as "fewer findings". Other inventory fields are not touched."""
+    if _body_size(payload) <= budget:
+        return payload
+    for cap in _FINDINGS_TRIM_STEPS:
+        for src in payload.get("sources", []):
+            for skill in src.get("skills", []):
+                security = (skill.get("inspection") or {}).get("security") or {}
+                findings = security.get("findings")
+                if isinstance(findings, list) and len(findings) > cap:
+                    security["findings"] = findings[:cap]
+                    security["findings_truncated"] = True
+        if _body_size(payload) <= budget:
+            break
+    return payload
+
+
 def _sync_hash(payload: dict[str, Any]) -> str:
     """스캔 결과의 저비용 지문 — 변경 없으면 sync POST를 건너뛴다."""
     slim = []
@@ -396,7 +435,8 @@ def _sync_hash(payload: dict[str, Any]) -> str:
                 "path": src.get("path"),
                 "reachable": src.get("reachable"),
                 "skills": [
-                    {k: s.get(k) for k in _HASH_FIELDS} | {"description": s.get("description")}
+                    {k: s.get(k) for k in _HASH_FIELDS}
+                    | {"description": s.get("description"), "inspection": s.get("inspection")}
                     for s in src.get("skills", [])
                 ],
             }
@@ -433,7 +473,7 @@ class SkillInventorySync:
                     "skills": skills,
                 }
             )
-        return {"synced_at": _iso_now(), "sources": sources}
+        return fit_sync_budget({"synced_at": _iso_now(), "sources": sources})
 
     def _post(self, path: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any] | None]:
         post = getattr(self._http, "post_json", None)

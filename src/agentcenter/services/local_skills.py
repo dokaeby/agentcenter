@@ -23,6 +23,8 @@ import re
 from typing import Any
 from urllib.parse import urlparse
 
+from .skill_inspection import normalize_inspection
+
 # contracts/local-skills.md 상한.
 SYNC_MAX_SOURCES = 16
 SYNC_MAX_SKILLS_PER_SOURCE = 2000
@@ -202,6 +204,7 @@ def normalize_skill_row(raw: Any) -> dict[str, Any] | None:
     relpath = safe_relpath(raw.get("relpath")) or ""
     if len(relpath) > _PATH_MAX:
         relpath = ""
+    package_sha256 = _clean_package_sha256(raw.get("package_sha256"))
     return {
         "name": name,
         "relpath": relpath,
@@ -216,7 +219,9 @@ def normalize_skill_row(raw: Any) -> dict[str, Any] | None:
         "has_skill_md": _clean_bool(raw.get("has_skill_md"), default=False),
         "parse_error": _clean_str(raw.get("parse_error"), max_len=_PARSE_ERROR_MAX),
         # Connector-computed skill-package-content-v1 digest; anything else is "unavailable".
-        "package_sha256": _clean_package_sha256(raw.get("package_sha256")),
+        "package_sha256": package_sha256,
+        # skill-inspection-v1: None = not reported; malformed => unavailable/invalid_report.
+        "inspection": normalize_inspection(raw.get("inspection"), package_sha256),
     }
 
 
