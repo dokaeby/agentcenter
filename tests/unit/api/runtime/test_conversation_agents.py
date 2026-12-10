@@ -16,7 +16,9 @@ def test_viewer_cannot_prepare_and_sees_nothing_before_setup(api_env) -> None:
         r = c.get(URL, headers=_cookie(vw))
         assert r.status_code == 200
         assert r.json() == {
-            "own": None, "admin": None, "can_prepare": False, "personal_available": True
+            "own": None, "admin": None, "monitor": None, "monitor_admin": None,
+            "can_prepare": False,
+            "personal_available": True,
         }  # fmt: skip
         assert c.post(f"{URL}/ensure", headers=_cookie(vw)).status_code == 403
         op_view = c.get(URL, headers=_cookie(op)).json()
@@ -36,6 +38,9 @@ def test_operator_ensure_is_idempotent_and_viewer_gets_only_own(api_env) -> None
         viewer = c.get(URL, headers=_cookie(vw)).json()
         assert viewer["own"] == body["own"]
         assert viewer["admin"] is None  # 관리자 도우미 id는 viewer에게 내리지 않는다
+        # 관제 도우미(SV09-M1)는 viewer도 쓰므로 id를 내린다.
+        assert body["monitor"]["name"] == "Monitoring Assistant"
+        assert viewer["monitor"] == body["monitor"]
         operator = c.get(URL, headers=_cookie(op)).json()
         assert operator["admin"] == body["admin"]
 

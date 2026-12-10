@@ -32,7 +32,8 @@ function Reply({ runId, onSettled }: { runId: string; onSettled: () => void }) {
   }
   if (!stream.done) {
     return (
-      <p className="chatbot-bubble-text" role="status" aria-live="polite">
+      <p className="chatbot-bubble-text as-progress" role="status" aria-live="polite">
+        <span className="as-spin" aria-hidden="true" />
         {stream.label || t("assistant.queued")}…
       </p>
     );

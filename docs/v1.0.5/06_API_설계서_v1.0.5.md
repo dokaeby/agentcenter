@@ -336,11 +336,11 @@ JSON(선택 — 없으면 선형 tool-loop). 있으면 llm/tool/condition/approv
 
 | Method | 경로 | 권한·멱등 | 계약 |
 |---|---|---|---|
-| POST | `/runtime/runs` | viewer+(에이전트별 최소 역할, 아래) + Idempotency-Key | `{agent_id, task(1~50000자), session_id?}` → **202** `{run_id, session_id, status}`(+ `agent_id:"auto"`이면 `route:{route, method}`). agent·session 존재·스코프 확인, 세션 미지정 시 새 세션 생성. job은 `kind='runtime_run'`으로 워커에 접수. 감사 `runtime_run_started`(auto면 route·method 포함). **시작 권한(SV08-2, `runtime/tool_policy.may_start`):** 에이전트가 가진 도구의 최소 역할 중 가장 높은 것을 요구한다 — 본인 대화 도구(`conversation_read_own`·`conversation_search_own`)는 viewer, 조직 대화 도구·`rag_search`·기타 도구는 operator(미등록 도구는 operator). viewer는 내장 "Conversation Assistant"만 시작하고, 사용자 신원이 필요한 도구를 가진 에이전트는 로그인 세션에서만 시작한다(API 키 불가). 거부는 403. **자동 선택(SV08-3, `agent_id:"auto"`):** 호출자가 시작할 수 있는 후보(개인 도우미·관리자 도우미) 중에서 서버가 고른다 — 후보 1개면 모델 호출 없이 선택(`method:"single"`), 2개 이상이면 분류 모델(질문은 `wrap_untrusted`·2000자 제한, 모델 순서 `runtime_router_model` > `llm_model` > 후보 에이전트 모델)로 고르고 실패·비정상 출력은 가장 좁은 후보(`method:"fallback"`). 후보가 없으면 409 `no_routable_agent`. **자동 준비:** 후보가 없고 로그인 세션이면 서버가 내장 도우미를 한 번 준비(`ensure_conversation_agents`, 멱등·기존 설정 덮어쓰지 않음, 감사 `conversation_agents_auto_ensured`)한 뒤 다시 고른다. 같은 이름의 다른 설정이 있으면 409. 선택된 `agent_id`는 `runs.runtime_agent_id`에 저장되어 워커가 그 에이전트로 실행한다(세션의 시작 에이전트와 달라도 된다) |
+| POST | `/runtime/runs` | viewer+(에이전트별 최소 역할, 아래) + Idempotency-Key | `{agent_id, task(1~50000자), session_id?}` → **202** `{run_id, session_id, status}`(+ `agent_id:"auto"`이면 `route:{route, method}`). agent·session 존재·스코프 확인, 세션 미지정 시 새 세션 생성. job은 `kind='runtime_run'`으로 워커에 접수. 감사 `runtime_run_started`(auto면 route·method 포함). **시작 권한(SV08-2, `runtime/tool_policy.may_start`):** 에이전트가 가진 도구의 최소 역할 중 가장 높은 것을 요구한다 — 본인 범위 도구(`conversation_*_own`, `monitor_*_own`)는 viewer, 조직 범위 도구(`conversation_*_admin`, `monitor_*_admin`)·`rag_search`·기타 도구는 operator(미등록 도구는 operator). viewer는 내장 본인용 에이전트("Conversation Assistant"·"Monitoring Assistant")만 시작하고, 사용자 신원이 필요한 도구를 가진 에이전트는 로그인 세션에서만 시작한다(API 키 불가). 거부는 403. **자동 선택(SV08-3, `agent_id:"auto"`):** 호출자가 시작할 수 있는 후보(본인 범위 먼저: 개인 대화 `conversation_own` → 본인 관제 `monitoring_own` → 조직 관제 `monitoring_org` → 조직 대화 `conversation_org` 순, SV09-M1) 중에서 서버가 고른다 — 후보 1개면 모델 호출 없이 선택(`method:"single"`), 2개 이상이면 분류 모델(질문은 `wrap_untrusted`·2000자 제한, 모델 순서 `runtime_router_model` > `llm_model` > 후보 에이전트 모델, 출력 상한 1024토큰 — 추론형 모델의 보이지 않는 추론 토큰도 상한에 포함되기 때문, 재시도 1회)로 고르고 실패·비정상 출력은 가장 좁은 후보(`method:"fallback"`). 후보가 없으면 409 `no_routable_agent`. **자동 준비:** 라우팅 대상 기본 제공 에이전트(대화 2종·관제 2종) 중 조직에 **없는 것이 있고** 호출자가 로그인 세션 또는 operator면 서버가 한 번 준비(`ensure_builtin_agents`, 멱등·기존 설정 덮어쓰지 않음·꺼 둔 에이전트는 있는 것으로 봄, 감사 `conversation_agents_auto_ensured`·`details.missing`)한 뒤 다시 고른다. 같은 이름의 다른 설정이 있으면 덮어쓰지 않고 기존 후보로 진행(후보가 없으면 409). 선택된 `agent_id`는 `runs.runtime_agent_id`에 저장되어 워커가 그 에이전트로 실행한다(세션의 시작 에이전트와 달라도 된다) |
 | GET | `/runtime/runs/{run_id}` | viewer+ | run 행(상태·usage·step 결과). 타 조직 404 |
 | GET | `/runtime/runs/{run_id}/stream` | viewer+(실행 생성자 또는 operator) | SSE(SV06-S1-a). 프레임 `progress{code,label,step}`(서버 고정 진행 문구 — 모델 출력·도구 인자를 담지 않음)·`done{run_id,status,answer,error_code}`·`error{code}`(스트림 시간 초과). `id:`=events.receive_cursor라 `Last-Event-ID`로 이어받는다. 승인 대기(`waiting_approval`)에서는 닫고 재개 뒤 다시 연결. `done.answer`가 화면의 권위 있는 값(답변 조각 delta는 보류 D31). 그 외 사용자는 404. 감사에는 run_id만 기록 |
-| GET | `/runtime/conversation-agents` | viewer+ | `{own, admin, can_prepare, personal_available}` — viewer는 개인 도우미 id만, operator는 관리자 도우미도. API 키는 `personal_available:false`(D11) |
-| POST | `/runtime/conversation-agents/ensure` | operator+ | 내장 도우미 두 종을 조직에 멱등 준비 → 200 `{own, admin}`. 같은 이름의 기존 설정이 다르면 409 `agent_conflict`(덮어쓰지 않음). 모델은 `llm_model` 또는 기본 `claude-haiku-5-5`. 감사 `conversation_agents_ensured` |
+| GET | `/runtime/conversation-agents` | viewer+ | `{own, admin, monitor, monitor_admin, can_prepare, personal_available}` — 본인용(`own`·`monitor`) id는 모든 역할, 조직용(`admin`·`monitor_admin`) id는 operator에게만. API 키는 `personal_available:false`(D11) |
+| POST | `/runtime/conversation-agents/ensure` | operator+ | 내장 도우미 네 종(대화·관제 각각 본인용·조직용)을 조직에 멱등 준비 → 200 `{own, admin, monitor, monitor_admin}`. 같은 이름의 기존 설정이 다르면 409 `agent_conflict`(덮어쓰지 않음). 모델은 `llm_model` 또는 기본 `claude-haiku-5-5`. 감사 `conversation_agents_ensured` |
 | GET | `/runtime/runs/{run_id}/events` | viewer+ | run의 step 이벤트 — 관측 `events` 테이블과 동일 스키마, `receive_cursor` DESC keyset(`?cursor=<receive_cursor 정수>`). 항목은 `_event_view` 직렬화 |
 | POST | `/runtime/runs/{run_id}/cancel` | operator+ + Idempotency-Key | → 200 run 행(상태 충돌은 service 예외 매핑). 감사 `runtime_run_cancelled` |
 | POST | `/runtime/runs/{run_id}/resume` | operator+ + Idempotency-Key | 대기가 풀린 run 재개 → 200. 감사 `runtime_run_resumed` |
@@ -353,6 +353,27 @@ latency_ms}`, `runtime.error` `{step, code, message}`, 최종 답변은
 런타임 이벤트 타입: `runtime.tool_call`/`runtime.tool_result`,
 `runtime.graph_node`, `runtime.state_transition`, `runtime.approval_request`,
 `runtime.error`.
+
+#### 10.4.1 관제 조회 도구 (SV09-M1) — 런타임 도구, HTTP 엔드포인트 아님
+
+읽기 전용 builtin 도구(`permission_scope=runtime:read`, `side_effect=read`). 대화 도구와 같은 방식으로 **본인용(`_own`)과 조직용(`_admin`)을 나누고 권한은 도구 등급으로 정한다(D1·D36).**
+
+| 범위 | 도구 | 최소 역할 | 기본 제공 에이전트 | 데이터 범위 | 실행 시점 재검사 |
+|---|---|---|---|---|---|
+| 본인 | `monitor_sessions_own`·`monitor_runs_own`·`monitor_usage_own` | viewer(사용자 신원 필요 → 로그인 세션만) | 「Monitoring Assistant」 | 본인 소유 머신(`machines.owner_user_id`=로그인 사용자)의 기록 | 로그인 사용자·활성 멤버십(`authorize_user`) |
+| 조직 | `monitor_sessions_admin`·`monitor_runs_admin`·`monitor_usage_admin` | operator(신원 불필요 → API 키 operator도 가능) | 「Monitoring Administrator」 | 조직 전체(대시보드 API와 같은 범위) | 로그인 사용자면 operator |
+
+대화 내용(턴 원문)은 어느 범위에서도 내보내지 않는다. 챗봇 자신의 실행(`runs.origin='runtime'`, 관측 미러 `client_name='runtime:*'`)은 세션·실행 집계에서 제외한다(사용량은 실제 지출이라 조직 범위에 포함). 대시보드 화면과 같은 행만 세도록 세션·실행 모두 호스트 수집기 행(`client_name='local-agent'`, `host:` 세션)을 빼고, 실행은 Codex 내부 자동 리뷰(`codex-auto-review`)도 뺀다(사용량에는 포함). 결과에 `scope`(`own`/`organization`)와, 본인 범위면 `owned_machines`(본인 소유 머신 수 — 0이면 모델이 그 이유를 알린다)를 붙인다. 아래 인자·결과는 두 범위가 같다.
+
+| 도구 | 인자 | 결과 |
+|---|---|---|
+| `monitor_sessions_*` | `day_offset`(0=오늘…30) 또는 `last_days`(1~30, 기본 7), `client`(수집 도구 이름 앞부분), `status`(active/ended), `title_contains`, `limit`(≤20) | `{period{from,to,label,now_local}, total, shown, sessions[{session_id,title(120자),client,machine,status,started_at,ended_at,last_activity_at,run_count}]}` — 기간 중 활동한 세션(시작 < to, 종료·마지막 활동 ≥ from) |
+| `monitor_runs_*` | 위 기간·`client`·`state`(working/waiting/ended/stale)·`status`(수집기 원래 상태 9종)·`limit` | `{period, state_counts{working,waiting,ended}, stale_count, status_counts, total, filtered_state, filtered_status, shown, runs[{run_id,state,stale,status,model,session_title,client,machine,observed_at}], note}` — 건수는 필터와 무관한 기간 전체. **`state`는 대시보드 작업 표(`WorkTable.toWorkRow`)와 같은 기준**: terminal이거나 세션이 끝난 run은 `ended`, 남은 run 중 running·waiting_approval은 `working`, 그 밖은 `waiting`. `stale`은 정체 큐(`GET /runs?stale=1`)와 같은 기준(종료 아님·unknown/idle/queued/running·마지막 활동 30분 초과, 상수는 `services/run_projection`에서 API와 공유). `status`는 세션이 끝나도 running으로 남을 수 있어 진행 건수로 쓰지 않는다. `state`가 working·waiting·stale이고 기간을 주지 않으면 현재 상태로 보고 기간을 적용하지 않는다(`period.label`="현재 상태(기간 미적용)") |
+| `monitor_usage_*` | `day_offset` 또는 `last_days`(1~90, 기본 1) | `{period, totals, by_model[≤5], by_client[≤5], records_without_cost, note}` — `/usage/summary`와 같은 규칙(cached는 입력의 부분집합, 미수집 토큰 제외, 비용은 기록값 없으면 가격표 추정 USD) |
+
+기간 경계는 서버 현지 시간대(대시보드 일별 집계와 같음). 결과는 엔진이 비신뢰 데이터로 감싸 모델에 전달한다(세션 제목의 지시문 미추종).
+
+**기본 제공 정의 갱신(`ensure_builtin_agents`, operator의 `POST /runtime/conversation-agents/ensure` 또는 자동 준비 시):** builtin 도구의 설명·입력 형식은 실행 코드와 한 쌍이라 코드 정의로 맞춘다(인자를 저장된 형식으로 검증하므로 새 인자가 생기면 저장 행도 바꿔야 한다). 에이전트 프롬프트는 저장값이 이전 기본값 그대로일 때만 새 기본값으로 바꾸고, 운영자가 고친 프롬프트는 보존한다. 자동 준비는 기본 에이전트가 **없을 때만** 돌므로, 이미 설치된 조직의 갱신은 operator가 ensure를 한 번 호출해야 한다.
 
 ### 10.5 RAG 코퍼스
 

@@ -253,7 +253,16 @@ export default function AssistantPage() {
                   }
                 }}
               />
-              <button className="btn" type="submit" disabled={busy || !text.trim()}>{t("assistant.send")}</button>
+              <button
+                className="chatbot-send"
+                type="submit"
+                aria-label={t("assistant.send")}
+                disabled={busy || !text.trim()}
+              >
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+                  <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />
+                </svg>
+              </button>
             </form>
           </>
         )}

@@ -16,7 +16,7 @@ from pydantic import ValidationError
 from ....eval.judge import faithfulness_score, rubric_score
 from ....llm.provider import OpenAICompatProvider
 from ....runtime import router as _router
-from ....runtime.conversation.setup import ensure_conversation_agents
+from ....runtime.conversation.setup import ensure_builtin_agents
 from ....runtime.models import RunCreateIn
 from ....runtime.tool_policy import may_start
 from ...deps import principal_id, require_org
@@ -67,33 +67,37 @@ def register(app: FastAPI, ctx: Any) -> None:
             route_info: dict[str, str] | None = None
             if model.agent_id == _router.ROUTE_AUTO:
 
-                def _candidates() -> list[Any]:
-                    listed = svc.list_agent_definitions(
-                        store, scope.org_id, enabled=True, limit=200
-                    )
-                    return _router.candidates_for(
-                        [dict(a) for a in listed], role=scope.role, scope_kind=scope.kind
-                    )
+                def _agents() -> list[dict[str, Any]]:
+                    listed = svc.list_agent_definitions(store, scope.org_id, limit=200)
+                    return [dict(a) for a in listed]
 
-                cands = _candidates()
-                if not cands and (scope.kind == "session" or scope.role == "operator"):
-                    # 첫 사용 — 내장 대화 도우미가 아직 없으면 서버가 한 번 준비한다.
+                agents = _agents()
+                cands = _router.candidates_for(agents, role=scope.role, scope_kind=scope.kind)
+                missing = _router.BUILTIN_AGENT_NAMES - {str(a.get("name")) for a in agents}
+                if missing and (scope.kind == "session" or scope.role == "operator"):
+                    # 첫 사용·새 영역 추가 — 기본 제공 에이전트가 조직에 없으면 서버가 한 번
+                    # 준비한다(꺼 둔 에이전트는 있는 것으로 보고 다시 만들지 않는다).
                     # operator는 ensure 엔드포인트를 직접 호출할 수 있으므로(로그인 없는 로컬 개발
                     # 모드의 loopback 포함) 같은 권한 안이다.
                     # 고정 정의의 멱등 생성이라 권한을 넓히지 않으며, 감사 기록을 남긴다.
-                    # 같은 이름의 다른 설정이 있으면 덮어쓰지 않고 아래 409로 이어진다.
+                    # 같은 이름의 다른 설정이 있으면 덮어쓰지 않고 기존 후보로 진행한다(없으면 409).
                     try:
                         await asyncio.to_thread(
-                            ensure_conversation_agents,
+                            ensure_builtin_agents,
                             store,
                             scope.org_id,
                             str(getattr(settings, "llm_model", "") or "").strip()
                             or DEFAULT_CONVERSATION_MODEL,
                         )
-                        _audit(request, ctx, "conversation_agents_auto_ensured", scope, {})
-                        cands = _candidates()
+                        _audit(
+                            request, ctx, "conversation_agents_auto_ensured", scope,
+                            {"missing": sorted(missing)},
+                        )  # fmt: skip
+                        cands = _router.candidates_for(
+                            _agents(), role=scope.role, scope_kind=scope.kind
+                        )
                     except ValueError:
-                        cands = []
+                        pass
                 decision = await asyncio.to_thread(
                     _router.choose_route, settings, model.task, cands
                 )

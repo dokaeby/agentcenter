@@ -50,7 +50,14 @@ def test_user_bound_tools_need_a_login_session_even_for_operator() -> None:
     assert may_start(
         _agent("custom", ["conversation_search_own"]), role="operator", scope_kind="session"
     )
-    assert PERSONAL_TOOLS == {"conversation_read_own", "conversation_search_own"}
+    # 본인 범위 도구(viewer·사용자 신원 필요) — 대화와 관제(SV09-M1) 모두 _own으로 나뉜다.
+    assert PERSONAL_TOOLS == {
+        "conversation_read_own",
+        "conversation_search_own",
+        "monitor_sessions_own",
+        "monitor_runs_own",
+        "monitor_usage_own",
+    }
 
 
 def test_ensure_adds_rag_search_to_admin_only(tmp_path) -> None:

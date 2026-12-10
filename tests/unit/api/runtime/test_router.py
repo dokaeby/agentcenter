@@ -11,6 +11,8 @@ from ._helpers import RUNS_URL, _cookie, _create_agent, _idem, _seed
 
 OWN_TOOLS = ["conversation_read_own", "conversation_search_own"]
 ADMIN_TOOLS = ["conversation_read_admin", "conversation_search_admin", "rag_search"]
+MONITOR_TOOLS = ["monitor_sessions_own", "monitor_runs_own", "monitor_usage_own"]
+MONITOR_ADMIN_TOOLS = ["monitor_sessions_admin", "monitor_runs_admin", "monitor_usage_admin"]
 
 
 def _prepare(c: TestClient, op: str) -> dict:
@@ -31,6 +33,7 @@ def test_viewer_is_routed_to_personal_agent_without_calling_the_model(api_env, m
     _oid, op, vw = _seed(store)
     calls: list[str] = []
     monkeypatch.setattr(router, "_llm_choice", lambda *a: calls.append("x") or "conversation_org")
+    _no_auto_prepare(monkeypatch)  # 관제 도우미가 없는 조직 — 후보는 개인 도우미 하나
     with TestClient(app) as c:
         ids = _prepare(c, op)
         r = _auto(c, vw, "조직 전체 대화에서 찾아줘")  # 질문이 조직을 요구해도 viewer는 개인만
@@ -44,6 +47,7 @@ def test_viewer_is_routed_to_personal_agent_without_calling_the_model(api_env, m
 def test_operator_route_follows_classifier_and_falls_back_to_narrow(api_env, monkeypatch) -> None:
     store, app, svc = api_env
     _oid, op, _vw = _seed(store)
+    _no_auto_prepare(monkeypatch)
     with TestClient(app) as c:
         ids = _prepare(c, op)
         monkeypatch.setattr(router, "_llm_choice", lambda *a: "conversation_org")
@@ -61,14 +65,23 @@ def test_operator_route_follows_classifier_and_falls_back_to_narrow(api_env, mon
             assert svc.runs[r["run_id"]]["agent_id"] == ids["own"]["id"]
 
 
+def _no_auto_prepare(monkeypatch) -> None:
+    """fake 서비스는 실제 ensure가 만든 행을 보지 못하므로 자동 준비를 끈다."""
+    from agentcenter.api.routers.runtime import runs as runs_module
+
+    monkeypatch.setattr(runs_module, "ensure_builtin_agents", lambda *a: {})
+
+
 def _fake_ensure(svc, oid: str, calls: list[str]):
-    """실제 ensure 대신 fake 서비스에 기본 두 에이전트를 만든다(호출 기록 포함)."""
+    """실제 ensure 대신 fake 서비스에 기본 네 에이전트를 만든다(호출 기록 포함)."""
 
     def ensure(store, org_id, model):
         calls.append(model)
         for name, tools in (
             ("Conversation Assistant", OWN_TOOLS),
             ("Conversation Administrator", ADMIN_TOOLS),
+            ("Monitoring Assistant", MONITOR_TOOLS),
+            ("Monitoring Administrator", MONITOR_ADMIN_TOOLS),
         ):
             svc.create_agent_definition(
                 store,
@@ -90,11 +103,14 @@ def test_auto_prepares_builtin_agents_on_first_use(api_env, monkeypatch) -> None
     store, app, svc = api_env
     oid, op, vw = _seed(store)
     calls: list[str] = []
-    monkeypatch.setattr(runs_module, "ensure_conversation_agents", _fake_ensure(svc, oid, calls))
+    monkeypatch.setattr(runs_module, "ensure_builtin_agents", _fake_ensure(svc, oid, calls))
+    monkeypatch.setattr(router, "_llm_choice", lambda *a: "monitoring_own")
     with TestClient(app) as c:
-        r = _auto(c, vw)  # viewer의 첫 질문 — 서버가 도우미를 준비하고 개인 도우미로 보낸다
+        r = _auto(c, vw, "어제 클로드가 한 세션 제목")  # 첫 질문 — 서버가 도우미를 준비한다
         assert r.status_code == 202, r.text
-        assert r.json()["route"] == {"route": "conversation_own", "method": "single"}
+        assert r.json()["route"] == {"route": "monitoring_own", "method": "llm"}
+        monitor = next(a for a in svc.agents.values() if a["name"] == "Monitoring Assistant")
+        assert svc.runs[r.json()["run_id"]]["agent_id"] == monitor["id"]
         assert len(calls) == 1
         assert _auto(c, vw).status_code == 202
         assert len(calls) == 1  # 이미 있으면 다시 준비하지 않는다
@@ -109,7 +125,7 @@ def test_auto_conflict_stays_409(api_env, monkeypatch) -> None:
     def conflict(store, org_id, model):
         raise ValueError("differs")
 
-    monkeypatch.setattr(runs_module, "ensure_conversation_agents", conflict)
+    monkeypatch.setattr(runs_module, "ensure_builtin_agents", conflict)
     with TestClient(app) as c:
         r = _auto(c, vw)
         assert r.status_code == 409 and r.json()["error"]["code"] == "no_routable_agent"
@@ -167,8 +183,12 @@ def test_classifier_model_falls_back_to_candidate_agent_model(monkeypatch) -> No
     seen: dict[str, str] = {}
 
     class _Client:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+
         def complete(self, *, model, system, user, schema=None):
             seen["model"] = model.model
+            seen["max_tokens"] = model.max_tokens
             return schema(route="conversation_org"), {}
 
     monkeypatch.setattr("agentcenter.llm.client.OpenAICompatClient", _Client)
@@ -179,6 +199,8 @@ def test_classifier_model_falls_back_to_candidate_agent_model(monkeypatch) -> No
     settings = SimpleNamespace(llm_model="", llm_base_url="", llm_api_key="")
     assert router._llm_choice(settings, "팀 문서", cands) == "conversation_org"
     assert seen["model"] == "haiku-x"
+    # 추론형 모델의 보이지 않는 추론 토큰까지 담을 상한, 같은 결과를 반복하는 재시도는 1회로.
+    assert seen["max_tokens"] >= 1024 and seen["max_retries"] == 1
     # 모델을 알 수 없으면 호출하지 않는다.
     no_model = [Candidate(c.route, c.agent_id) for c in cands]
     assert router._llm_choice(settings, "q", no_model) is None

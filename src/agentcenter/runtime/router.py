@@ -26,6 +26,13 @@ logger = logging.getLogger("agentcenter.runtime.router")
 ROUTE_AUTO = "auto"
 _TASK_LIMIT = 2000
 _ROUTER_TIMEOUT_DEFAULT = 8.0
+# 출력 상한 — 답은 {"route": ...} 한 줄이지만 추론형 모델은 보이지 않는 추론 토큰(실측
+# 270~400개)도 이 상한에 포함한다. 64로는 추론 중에 잘려 빈 답이 왔다(2026-12-10).
+_ROUTER_MAX_TOKENS = 1024
+# 재시도 — 같은 프롬프트를 다시 보내도 결과가 같은 형식 오류는 반복 의미가 없다. 일시적
+# 오류에 한 번만 다시 시도하고, 실패하면 첫 후보로 고정한다(요청 실패가 아님).
+_ROUTER_MAX_RETRIES = 1
+_ROUTER_BACKOFF = 0.3
 
 
 @dataclass(frozen=True)
@@ -44,6 +51,21 @@ ROUTES: tuple[Route, ...] = (
         " (예: '내가 지난주에 …', '나는 그때 어떻게 …').",
     ),
     Route(
+        "monitoring_own",
+        "Monitoring Assistant",
+        "내 관제 현황: 질문한 사용자 본인 머신의 에이전트 세션 목록·세션 제목, 실행 상태(실패·"
+        "진행 중·완료 건수), 토큰 사용량·예상 비용을 조회한다. 범위를 밝히지 않은 관제 질문도"
+        " 여기에 해당한다 (예: '어제 클로드가 한 세션 제목', '오늘 비용', '실패한 작업 있어?')."
+        " 대화 내용 자체를 묻는 질문은 해당하지 않는다.",
+    ),
+    Route(
+        "monitoring_org",
+        "Monitoring Administrator",
+        "조직 관제 현황: 조직 전체·팀·모든 머신·다른 사용자의 세션, 실행 상태, 토큰 사용량·예상"
+        " 비용을 조회한다 (예: '조직 전체 오늘 비용', '팀 전체 실패한 작업', '모든 머신의 세션')."
+        " 대화 내용 자체를 묻는 질문은 해당하지 않는다.",
+    ),
+    Route(
         "conversation_org",
         "Conversation Administrator",
         "조직 대화·문서: 조직 전체 사용자의 대화, 질문자가 아닌 특정 다른 사람(이름·사용자)의"
@@ -51,6 +73,10 @@ ROUTES: tuple[Route, ...] = (
         " '문서에 …').",
     ),
 )
+
+
+# 챗봇이 라우팅하는 기본 제공 에이전트 이름 — 없으면 첫 `auto` 요청에서 준비한다.
+BUILTIN_AGENT_NAMES = frozenset(r.agent_name for r in ROUTES)
 
 
 @dataclass(frozen=True)
@@ -74,9 +100,7 @@ def _enabled(agent: dict[str, Any]) -> bool:
     return agent.get("enabled", True) not in (0, False)
 
 
-def candidates_for(
-    agents: list[dict[str, Any]], *, role: str, scope_kind: str
-) -> list[Candidate]:
+def candidates_for(agents: list[dict[str, Any]], *, role: str, scope_kind: str) -> list[Candidate]:
     """조직의 에이전트 중 호출자가 시작할 수 있는 라우트 후보를 ROUTES 순서로 만든다."""
     by_name = {str(a.get("name")): a for a in agents if _enabled(a)}
     out: list[Candidate] = []
@@ -116,16 +140,16 @@ def _llm_choice(settings: Any, task: str, candidates: list[Candidate]) -> str | 
         base_url=str(getattr(settings, "llm_base_url", "") or "https://api.openai.com/v1"),
         api_key=str(getattr(settings, "llm_api_key", "") or ""),
         temperature=0.0,
-        max_tokens=64,
+        max_tokens=_ROUTER_MAX_TOKENS,
         timeout_seconds=float(
             getattr(settings, "runtime_router_timeout_seconds", _ROUTER_TIMEOUT_DEFAULT)
         ),
     )
     user = wrap_untrusted("user_request", sanitize_untrusted(task)[:_TASK_LIMIT])
     try:
-        out, _usage = OpenAICompatClient().complete(
-            model=cfg, system=_system_prompt(candidates), user=user, schema=_Choice
-        )
+        out, _usage = OpenAICompatClient(
+            max_retries=_ROUTER_MAX_RETRIES, backoff=_ROUTER_BACKOFF
+        ).complete(model=cfg, system=_system_prompt(candidates), user=user, schema=_Choice)
     except Exception as e:  # 라우팅 실패는 요청 실패가 아니라 좁은 범위로 고정한다.
         logger.warning("router classification failed: %s", type(e).__name__)
         return None

@@ -192,7 +192,7 @@ def test_setup_upgrades_legacy_agent_once(tmp_path):
             "conversation_search_own" in upgraded["tools"] and "추측" in upgraded["system_prompt"]
         )
         assert ensure_conversation_agents(db, oid, "m") == ids
-        assert PERSONAL_TOOLS == {"conversation_read_own", "conversation_search_own"}
+        assert {"conversation_read_own", "conversation_search_own"} <= PERSONAL_TOOLS
         db.update_agent_definition(ids["agent_admin"], fields={"tools": ["other"]})
         with pytest.raises(ValueError):
             ensure_conversation_agents(db, oid, "m")
@@ -223,6 +223,28 @@ def test_setup_refreshes_only_previous_default_search_prompts(tmp_path):
         db.update_agent_definition(ids["agent_own"], fields={"system_prompt": "custom"})
         assert ensure_conversation_agents(db, oid, "m") == ids
         assert db.get_agent_definition(ids["agent_own"])["system_prompt"] == "custom"
+    finally:
+        db.close()
+
+
+def test_setup_refreshes_d30_default_prompts_to_no_retry_wording(tmp_path):
+    """검색 불가 시 '잠시 후 다시'를 약속하지 않는 새 문구로, 수정 흔적 없는 D30 기본값만 바꾼다."""
+    from agentcenter.runtime.conversation import setup
+
+    db = DatabaseStore(tmp_path / "d30.db")
+    try:
+        oid = str(db.create_organization("O")["id"])
+        ids = ensure_conversation_agents(db, oid, "m")
+        d30_own = setup._PROMPT_COMMON_D30.format(owner_rule="")
+        d30_admin = setup._PROMPT_D30_ADMIN_BASE + setup._RAG_RULE
+        db.update_agent_definition(ids["agent_own"], fields={"system_prompt": d30_own})
+        db.update_agent_definition(ids["agent_admin"], fields={"system_prompt": d30_admin})
+
+        assert ensure_conversation_agents(db, oid, "m") == ids
+        assert db.get_agent_definition(ids["agent_own"])["system_prompt"] == setup._PROMPT_OWN
+        assert db.get_agent_definition(ids["agent_admin"])["system_prompt"] == setup._PROMPT_ADMIN
+        assert "재시도하겠다고 말하지 마세요" in setup._PROMPT_OWN
+        assert "재시도하겠다고" not in d30_own
     finally:
         db.close()
 

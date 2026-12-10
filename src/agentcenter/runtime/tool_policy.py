@@ -22,13 +22,29 @@ TOOL_MIN_ROLE: dict[str, str] = {
     "conversation_read_admin": OPERATOR,
     "conversation_search_admin": OPERATOR,
     "rag_search": OPERATOR,
+    # SV09-M1 관제 조회 — 대화 도구와 같은 방식: _own은 본인 소유 머신만(viewer),
+    # _admin은 조직 전체(operator). 어느 쪽도 대화 내용은 내보내지 않는다.
+    "monitor_sessions_own": VIEWER,
+    "monitor_runs_own": VIEWER,
+    "monitor_usage_own": VIEWER,
+    "monitor_sessions_admin": OPERATOR,
+    "monitor_runs_admin": OPERATOR,
+    "monitor_usage_admin": OPERATOR,
 }
 
 # 로그인한 사용자 본인을 알아야 동작하는 도구 — API 키 컨텍스트에서는 쓸 수 없다.
-USER_BOUND_TOOLS = frozenset({"conversation_read_own", "conversation_search_own"})
+USER_BOUND_TOOLS = frozenset(
+    {
+        "conversation_read_own",
+        "conversation_search_own",
+        "monitor_sessions_own",
+        "monitor_runs_own",
+        "monitor_usage_own",
+    }
+)
 
 # viewer가 시작할 수 있는 기본 제공 에이전트 이름.
-VIEWER_AGENT_NAMES = frozenset({"Conversation Assistant"})
+VIEWER_AGENT_NAMES = frozenset({"Conversation Assistant", "Monitoring Assistant"})
 
 PERSONAL_TOOLS = frozenset(
     name for name, role in TOOL_MIN_ROLE.items() if role == VIEWER and name in USER_BOUND_TOOLS

@@ -127,6 +127,18 @@ def validate_arguments(input_schema: dict[str, Any], arguments: Any) -> list[str
     return errors
 
 
+# SV09-M1 관제 조회 도구 executor → (monitoring.queries 함수 이름, 범위).
+_MONITOR_EXECUTORS = {
+    f"builtin:monitor_{kind}_{scope}": (fn, scope)
+    for kind, fn in (
+        ("sessions", "list_sessions"),
+        ("runs", "list_runs"),
+        ("usage", "usage_summary"),
+    )
+    for scope in ("own", "admin")
+}
+
+
 class ToolRegistry:
     """조직 tool 목록 + agent allowlist 노출 + 실행 게이트."""
 
@@ -307,6 +319,12 @@ class ToolRegistry:
                 args,
                 admin=executor.endswith("_admin"),
             )
+        if executor in _MONITOR_EXECUTORS:
+            from .monitoring import queries as monitoring
+
+            name, scope = _MONITOR_EXECUTORS[executor]
+            fn = getattr(monitoring, name)
+            return fn(self._store, self._org, str(run_ctx.get("actor") or ""), args, scope=scope)
         if executor.startswith("builtin:"):
             raise ValueError(f"unknown builtin executor: {executor}")
         if executor == "http" or executor.startswith("mcp:"):

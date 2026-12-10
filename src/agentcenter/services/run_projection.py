@@ -66,6 +66,20 @@ RUN_STATUSES = (
     "cancelled",
 )
 TERMINAL_RUN_STATUSES = ("completed", "failed", "cancelled")
+# 대시보드 작업 표시 기준(web WorkTable.toWorkRow): terminal이거나 세션이 끝난 run은 "종료",
+# 남은 run 중 아래 상태는 "작업 중", 그 밖은 "대기". 관제 챗봇 도구도 같은 기준을 쓴다.
+WORKING_RUN_STATUSES = ("running", "waiting_approval")
+
+# 정체 작업 큐(?stale=1) 판정 — "단순 경과 시간"이 아니라 마지막 활동 시각
+# (runs.last_observed_at, 상태 무관 모든 투영 이벤트마다 갱신) 기준 무활동
+# 시간만 본다. runs/agent_sessions에는 예상 소요 시간 필드가 없고, ops
+# approvals는 run이 아닌 operation 도메인이라 run↔승인 조인이 불가하다 —
+# 대신 waiting_input/waiting_approval 상태 자체가 "명시적 대기"라 정상
+# 대기로 보고 정체 대상에서 제외한다(승인 대기 run은 status가 곧 승인
+# 링크다). terminal(completed/failed/cancelled)과 세션이 끝난 run도 제외.
+# API(`GET /runs?stale=1`)와 관제 챗봇 도구가 이 상수를 함께 쓴다.
+STALE_RUN_INACTIVE_MINUTES = 30
+STALE_RUN_STATUSES = ("unknown", "idle", "queued", "running")
 
 # 세션 수명주기 이벤트 — Run 투영 대상이 아니다.
 SESSION_EVENT_TYPES = ("session_started", "session_ended")

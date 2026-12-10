@@ -2355,3 +2355,13 @@ SV05-V07(내용 변경 시 재임베딩), V08(5초 이내), V09(실패 재시도
 ### 2026-12-10 원클릭 설치 등록 방식 정정 — device code 출력
 
 `/collector/installer`가 만드는 macOS/Linux/Windows 스크립트는 이제 `enroll --device`를 실행한다. 스크립트에는 install key가 없고, 실행 화면에 승인 URL과 `user code`가 출력된다. enrollment 성공 후에는 OS별 `collector.toml`의 최상위 루트 키로 서버 `base_url`을 생성·갱신한다 — 서비스 실행 경로는 `--config`만 넘기므로 이 파일이 없으면 수집기가 `base_url` 미설정으로 종료한다. 승인 실패 시에는 기존 서버 설정을 바꾸지 않는다. operator가 관제센터 `#device` 화면에서 승인하면 수집기의 `/collector/device/token` 폴링이 credential을 받는다. 승인 만료·소유자 충돌 후 재실행할 수 있도록 스크립트는 성공 후에도 자기 삭제하지 않는다. 같은 fingerprint의 기존 머신 소유자와 승인자가 다르면 `/collector/device/token`은 422 `validation_failed`(`details.field=machine.fingerprint`)를 반환하고 소비 트랜잭션을 롤백한다. owner 도입 전 머신처럼 소유자가 비어 있으면 거부하지 않고 승인자를 소유자로 기록한 뒤 재사용한다. `collector.toml` 병합은 설치기가 생성하는 일반적인 단일 행 루트 키와 테이블을 기준으로 한다 — 유니코드 이스케이프로 쓴 키나 루트 여러 줄 배열 같은 수동 작성 형태는 현재 collector 설정 스키마에 없는 예외 형태로 병합을 보장하지 않는다.
+
+### 2026-12-10 프론트엔드·WSL 반영 기록 (Gemini 4 Hydrogen)
+
+- **KPI 카드 5열 변경**: `web/src/components/KpiCards.tsx`, `web/src/styles/components.css`에서 `성공률` 카드를 제거하고 5열 균등 비율(`repeat(5, minmax(0, 1fr))`)로 변경.
+- **WorkTable 필터·종료 배지 정비**: `web/src/components/WorkTable.tsx`에서 `진행·대기`, `전체` 탭을 제거하고 `작업 중 · 대기 · 종료` 3개 탭만 유지(기본 탭 `작업 중`). `session_ended_at`이 있는 종료 작업의 상태 배지도 종료(`completed`)로 일관되게 표시되도록 수정.
+- **우측 하단 플로팅 Agent 챗봇 (`1209-SV07` 1차)**: `web/src/components/AgentChatbot.tsx`, `web/src/App.tsx`, `web/src/styles/components.css`, `web/src/i18n/{ko,en}.ts`에 플로팅 `Agent` 버튼 및 팝업 위젯 구현. 홈 로고(`LogoMark`) 적용, 헤더 상태 문구 제거, `/api/v1/account` 역할(`operator`/`admin` vs 일반 사용자)에 따른 초기 인사말 분기.
+- **헤더 다국어 보완**: `web/src/components/Header.tsx`의 하드코딩된 `시스템 정상 · {ms}ms`를 `t("header.systemOk")`로 교체(`ko.ts`, `en.ts`).
+- **대화 도우미(`#assistant`) 테마 통일**: `web/src/styles/assistant.css`, `web/src/features/assistant/AssistantPage.tsx`를 다크 커맨드 센터 테마·글씨체로 통일하고, 풀다운 박스(`.as-tools select`) 및 보내기 버튼(`.chatbot-send`) 스타일 정비.
+- **WSL 수집기 종료 기준 단축**: WSL `~/.local/share/agentcenter-demo/connector/collector_common.py`의 `ENDED_SECONDS`를 `600.0` → `60.0`으로 변경하고 `agentcenter-demo-pc.service`, `agentcenter-demo-collector.service` 재시작.
+- **검증**: `web` 디렉터리에서 `tsc --noEmit && npm run build` 통과(모든 프론트엔드 수정 후 최종 빌드 통과). 웹 단위 테스트(`npm test`) 및 백엔드(`SV04`~`SV06`) 완료 후 `SV07` 전체 연동은 미실시.

@@ -1589,6 +1589,12 @@ SV06-S1-V01 권한(생성자·operator만, 다른 viewer 404, 조각이 `/events
 
 **실데이터 시험 2단계 범위 초안(2026-12-10):** 기존 질문 54개(정답 표시 46·근거 없음 8)의 정답이 가리키는 15세션·완결 492턴을 1차 후보로 선택했다(46개 라벨 모두 현재 DB의 완결 턴에 대응). 434턴은 기존 임베딩 캐시에 있고 58턴은 없음. 로컬 경로 41턴 중 홈 경로 사용자명 익명화 대상 23턴, 이메일 형태 0턴, 6,000자 상한 초과 2턴. 여섯 청킹 후보는 합계 약 10,603청크. #13·#45 정답과 근거 없음 8개의 현재 원문 판정은 보류. 15세션의 후보 축소는 검색을 쉽게 만들 수 있어 전체 완결 턴 확대 평가가 뒤따라야 한다. 외부 전송·Supabase 적재·코드/DB 수정 없음. 다음은 라벨·익명화 검토와 고정 스냅샷 준비. 상세는 21번 「실데이터 시험 2단계」.
 
+**실데이터 시험 3단계 스냅샷 준비(2026-12-10):** 실시간 갱신으로 선택 세션의 완결 턴이 492→**504**로 늘어, 읽기 전용 메모리 백업 한 시점에서 `data/eval-sv05/realdata-snapshot-20261210-1f4abea1/`(Git 제외)에 고정했다. 질문 54개와 익명화된 요청+최종답변만 저장. 23턴은 홈 경로 사용자명을 치환, 2턴은 기존 6,000자 임베딩 상한 적용. 해시·정답 참조·비밀값 패턴 재검사 통과. #13은 질문과 표시 답변이 맞지 않아 채점 제외, #45는 기존/대체 근거를 함께 잠정 표시, 나머지 44개 정답·8개 근거 없음은 잠정 라벨. 여섯 후보의 청크 합계 10,798개. 원문 민감정보 수동 검토와 라벨 확정이 남았으며 **외부 임베딩·Supabase 적재는 미실행**. 상세는 21번 「실데이터 시험 3단계」.
+
+**시험 스냅샷 교체·라벨 검토(2026-12-10):** 위의 첫 스냅샷은 제거했고, 사용 파일은 `data/eval-sv05/realdata-snapshot-20261210-reviewed-73cb1260/`이다. #7의 잘못된 추가 정답 1개를 제외, #13 채점 제외, #45 두 관련 근거 유지. 다른 정답 43개와 #7은 원문 핵심 구간 대조. 부정 질문 8개는 기존 벡터 상위 후보와 504턴 주제어 후보에서 직접 답변 미발견(전수 의미 증명 아님). 내부 IP 5턴·대화 링크 1턴 치환, 파일 해시·참조·알려진 민감정보 패턴 재검사 통과. 문장 속 임의의 민감정보는 패턴 검사로 보증할 수 없다. 이 시점까지 외부 전송·Supabase 적재 없음. 상세는 21번 「스냅샷 검토·교체」.
+
+**실데이터 외부 전송 차단(2026-12-10):** Supabase 소량 실험 명령이 자동 승인 검토에서 실행 전 거부됨. 구체적 내부 대화 원문 payload의 **OpenAI 임베딩 API 전송에 대한 명시적 승인 부족**이 사유다. OpenAI 전송·Supabase 적재는 0건. 사용자에게 검토 스냅샷 504턴·54질문의 OpenAI 전송과 시험 조직의 임시 적재·검색·롤백 범위를 명시해 승인을 받은 뒤 진행한다. 상세는 21번 「Supabase 소량 실험 승인 차단」.
+
 ### SV08-3 라우터 구현 결과 (Claude, 2026-12-10) — 코드 완료·시험 통과, 미커밋·Supabase 변경 없음
 - `runtime/router.py`(신규): `ROUTES`(영역 key·기본 제공 에이전트 이름·분류기용 설명, **좁은 범위가 앞**), `candidates_for`(호출자가 `may_start`로 시작할 수 있는 에이전트만 후보), `choose_route`(후보 0개→없음, 1개→모델 호출 없이 선택, 2개 이상→분류 모델 1회). 분류 실패·비정상 출력·모델 미설정이면 **가장 좁은 범위(첫 후보)로 고정**(`method=fallback`). 질문 원문은 살균 후 경계 블록으로 감싸 분류 프롬프트에 넣고 길이를 2000자로 제한. 설정 `AGENTCENTER_RUNTIME_ROUTER_TIMEOUT_SECONDS`(기본 8초).
 - `POST /api/v1/runtime/runs`: `agent_id="auto"`를 받으면 서버가 라우팅한 뒤 기존 흐름(권한 재검사·세션 소유 검사·SV08-1의 run별 에이전트)을 그대로 탄다. 응답에 `route:{route, method}`가 붙고(명시 에이전트 요청에는 없음) 감사 `runtime_run_started`에 route·method가 남는다(질문 원문은 남기지 않음). 후보가 없으면 **409 `no_routable_agent`**(도우미 미준비). 분류 호출은 `asyncio.to_thread`로 이벤트 루프를 막지 않는다.
@@ -1749,3 +1755,91 @@ SV06-S1-V01 권한(생성자·operator만, 다른 viewer 404, 조각이 `/events
 사용자 보고로 확인한 문제: 웹 설치 모달은 기기 코드 승인을 안내했지만 `/collector/installer`가 실제로는 install key를 내장해 `enroll --token`을 실행했으므로 설치 화면에 기기 코드가 출력되지 않았다. 이번 정정으로 스크립트는 install key 없이 `enroll --device`를 실행하고 user code를 출력한다. install key 자체와 `POST /install-keys` API는 무인 배포용으로 유지한다. 같은 점검에서 서비스 실행용 `collector.toml`에 `base_url`이 기록되지 않던 두 번째 설치 결함도 수정했다 — 이 값이 없으면 등록 후 서비스 수집기가 서버에 연결하지 못한다.
 
 후속 운영 메모: 기존에 install key로 등록된 머신을 같은 fingerprint로 device-code 재등록할 때 소유자가 비어 있으면 승인자를 소유자로 기록하며 재사용한다. 이미 다른 사용자 소유면 등록은 거부된다. 서버는 이 충돌을 500이 아니라 422 `validation_failed`로 반환해 수집기가 만료까지 재폴링하지 않게 했다. 실제 운영 로그에서 확인한 `/connectors/enroll` 422도 owner 도입 전 Windows 머신의 빈 소유자와 새 install key 생성자가 달라 생긴 이 충돌이었다.
+
+### Codex DB 작업 확인 요청에 대한 조사 (Claude, 2026-12-10, 읽기 전용)
+- **작업 트리:** 사용자가 `4f07237`(18:12)·병합 `4e25f22`(18:22)로 커밋해 현재 변경 0건. Claude·Codex 변경이 이 커밋에 함께 들어감.
+- **문서상 Codex DB 작업:** SV04-P(`machines.owner_user_id`, 마이그레이션 20)와 SV04-Q — 모두 완료 기록. 미결 DB 작업 기록은 21·22번에서 찾지 못함(「Codex가 하던 DB 작업」이 무엇인지 사용자 확인 필요).
+- **마이그레이션 24 `run_reasoning_effort`(`runs.reasoning_effort`):** 21·22번에 기록이 없고 병합으로 들어온 변경(작성자 미확인). **Supabase와 로컬 데모 DB 모두에 이미 적용됨** — 이 코드로 서버를 기동하면 자동 적용되는데, 오늘 서버 재기동(처음엔 Supabase, 이후 로컬 DB)이 각각 적용한 것으로 보인다. 의도한 적용이 아니었고 컬럼 추가만이라 데이터 영향은 없다. Supabase 마이그레이션 장부는 현재 24건, `runs`에 `runtime_agent_id`·`reasoning_effort` 모두 존재.
+- 이후 Supabase에는 쓰기·적재를 하지 않음(사용자 지시 대기).
+
+### SV09-M1 관제 데이터 조회 도구 구현 (Claude, 2026-12-10)
+**배경:** 챗봇 초안이 약속하던 "비용·오류·실행 현황"과 사용자가 직접 물은 "어제 클로드가 한 작업의 세션 타이틀"을 답할 도구가 없었다. Codex의 검색 설정 비교 시험(SV05 계열)과 겹치지 않는 독립 작업으로 사용자 승인("3번 진행해").
+**설계(영역 등록 구조):** 새 기본 제공 에이전트 「Monitoring Assistant」 + 라우팅 영역 `monitoring` + 읽기 전용 도구 3종(`monitor_sessions`·`monitor_runs`·`monitor_usage`, 06번 §10.4.1). 기존 대화 도구와 합치지 않고 라우터로 나눈다(사용자 방침). 라우팅 순서: 개인 대화 → 관제 → 조직 대화(분류 실패 시 개인 대화).
+**권한 결정(근거):** 도구 최소 역할 viewer — 대시보드 `/sessions`·`/runs`·`/usage/summary`가 이미 viewer+에 조직 전체를 보여 주므로 **권한을 넓히지 않는다**. 대화 내용은 내보내지 않는다(내용은 소유자 규칙이 있는 대화 도구 몫). 세션 제목은 대시보드와 같이 노출 — 제목이 첫 요청에서 만들어질 수 있다는 점은 기존 대시보드와 같은 성격(바꾸려면 대시보드와 함께 결정 필요). viewer는 로그인 세션으로만 시작(`VIEWER_AGENT_NAMES`), 같은 도구를 붙인 임의 이름 에이전트는 viewer에게 열지 않음.
+**변경:** `runtime/monitoring/queries.py`(신규), `conversation/setup.py`(도구 정의·프롬프트·`ensure_monitoring_agent`·`ensure_builtin_agents`), `tool_policy.py`(최소 역할·viewer 에이전트 이름), `tools.py`(executor 연결), `router.py`(영역 추가·`BUILTIN_AGENT_NAMES`), `runs.py`(자동 준비 조건: 후보 없음 → **기본 제공 에이전트 중 없는 것이 있으면**, 기존 조직에도 관제 도우미가 첫 질문 때 추가됨), `conversation_agents.py`(`monitor` id).
+**시험:** 신규 `tests/unit/runtime/test_monitoring.py` 9건(기간 경계·필터·챗봇/타 조직 제외·제목 자르기·상태 건수·사용량 규칙·비활성 멤버 거부·정책·라우터·ensure 멱등/충돌·레지스트리 실행), API 라우터 시험 갱신(viewer 첫 질문이 관제로 라우팅·자동 준비 1회). 런타임 관련 182건 통과.
+**실데이터 확인(데모 DB 사본, 원본 미변경, 사본은 확인 후 삭제):** 도구 직접 호출 — 어제 claude 세션 6건, 최근 1일 실행 145건(완료 115·idle 17·running 13), 최근 24시간 사용량 908건·513,001,453토큰·$97.196 → **대시보드 API `/usage/summary?days=1`과 건수·토큰·비용 일치**. 챗봇 경로(Haiku 5.5): "어제 클로드 세션 타이틀"·"오늘 토큰·비용"·"최근 하루 실패한 실행" 모두 `monitoring`(llm)으로 라우팅, 3.7~5.9초, 기간·기준 시각·비용 추정 단서를 밝혀 답함. 제목 속 지시를 따르라는 요청은 거절. 이 확인에서 데모 데이터의 세션 제목·집계가 Haiku(Anthropic)로 전송됨(대화 원문은 아님).
+**발견·한계:** (1) Haiku 답변에 한자 섞임 1건("특定") — 모델 출력 품질, 후속 SV08-6 검증기 대상. (2) viewer도 이제 후보가 2개라 질문마다 분류 호출 1회(약 1초) 추가. (3) 꺼 둔 기본 에이전트는 다시 만들지 않지만 **삭제한 기본 에이전트는 다음 `auto` 질문에서 다시 만들어진다**(끄기를 권장). (4) 실행 실패 원인(오류 메시지)은 runs에 없어 상태만 답한다. (5) SQLite 로컬 서버에서는 대화 검색이 여전히 불가(pgvector 전용) — 관제 조회는 SQLite·PG 모두 동작.
+**운영 반영:** 사용자의 로컬 서버(127.0.0.1:8000, 데모 DB)와 runtime worker를 새 코드로 재기동(수집기 heartbeat 200·403 0건 확인). WSL용 8001 서버는 옛 코드 그대로(수집 전용).
+- **보충(간헐 실패 수정, 같은 날):** 첫 전체 시험에서 `test_usage_totals_cached_subset_and_cost` 1건 실패(단독 실행은 통과). 반복 실행으로 재현(18회 중 6회): Windows 시계 해상도로 **조회 직전에 넣은 사용량 기록의 시각이 조회 기준 시각과 마이크로초까지 같아** 기간 끝 `< to`(미포함)에서 빠졌다. 실제 운영에서도 조회 직전 기록이 빠질 수 있는 결함이므로 코드에서 고침 — '최근 N일'(지금까지)은 끝 포함(`<=`), 하루 단위(`day_offset`)는 다음 날 0시 미포함 유지(`queries._upper`). 회귀 확인 추가, 25회 반복 0실패. 로컬 서버·worker 재기동.
+- **보충(로그인 없는 로컬에서 관제 도우미 차단 수정, 같은 날):** 사용자가 로컬 챗봇에서 "권한 없음"을 겪음. 확인 결과 (1) 로컬 `.env`의 `AGENTCENTER_OIDC_*`가 비어 있어 로그인 자체가 비활성(`/auth/oidc/login` → 501, `/me` → 401) — 코드 차이가 아니라 설정 문제. 저장소에 Rust 서버는 없고 Rust는 수집기(`collector-rs`·`v2/collector`)뿐이다. (2) 로그인 없는 loopback은 API 키 operator(사용자 신원 없음)로 처리되는데, SV09-M1에서 관제 도우미를 이름 기준 "로그인 전용"으로 묶어 둬 후보에서 빠졌고, `auto`가 관리자 대화 도우미로만 가서 대화 도구가 "authenticated user required"로 실패했다. 개인 도우미를 직접 고른 요청은 403 "personal agent requires user session". **수정:** 로그인 전용 이름 목록을 개인 대화 도우미만으로 분리(`tool_policy.SESSION_ONLY_AGENT_NAMES`) — 관제 도우미는 대시보드 API처럼 API 키 operator도 사용(권한 확대 아님, viewer API 키는 여전히 불가). 시험 추가(API 키 operator 후보 = 관제→조직 대화), 관련 311건 통과. **확인:** 데모 DB 사본으로 임시 서버(8010)를 띄워 로그인 없이 "어제 클로드 세션 타이틀"·"오늘 예상 비용" → 둘 다 `monitoring`(llm) 라우팅·완료, 사본 삭제. 로컬 서버·worker 재기동. **남은 것:** 로컬 로그인은 OIDC 값(issuer·client id/secret)을 `.env`에 넣고 IdP에 로컬 콜백(`http://127.0.0.1:8000/api/v1/auth/oidc/callback`)을 등록해야 함 — 자격 증명이라 사용자가 직접. 로그인 없이는 대화 내용 검색(개인·조직)은 계속 불가(사용자 신원 필요 + SQLite에선 pgvector 없음). 관리자 대화 도우미가 API 키에게 후보로 나오지만 대화 도구가 모두 사용자 신원을 요구하는 정책 불일치(SV04부터)는 그대로 — 별도 결정 필요.
+
+### 인수인계 기록 — 1209-SV07 및 화면/WSL 정비 (2026-12-10)
+
+```text
+작업 ID: 1209-SV07 (1차 UI/연동) + 화면·WSL 정비
+담당 모델: Gemini 4 Hydrogen
+사용자 승인 범위: 5.html(KPI 5열), 1. (2).html(플로팅 Agent 챗봇), WorkTable 탭/종료 배지, Header 다국어, AssistantPage 테마 통일, WSL ENDED_SECONDS 60초 반영 및 문서/위키 기록
+시작·종료 시각(KST): 2026-12-10 15:15 ~ 19:53
+상태: 부분 완료 (프론트엔드 UI·빌드·WSL 60초 반영 완료, 백엔드 SV04~SV06 연동 및 웹 단위 테스트 미실시)
+변경 파일과 역할:
+  - web/src/components/KpiCards.tsx, web/src/styles/components.css: 성공률 카드 제거, 5열 균등 그리드, .chatbot-* 스타일 추가
+  - web/src/components/WorkTable.tsx: 진행·대기/전체 탭 제거, session_ended_at 종료 배지 정규화
+  - web/src/components/AgentChatbot.tsx, web/src/App.tsx: 플로팅 Agent 챗봇 구현(LogoMark, 역할별 인사말 분기)
+  - web/src/components/Header.tsx, web/src/i18n/{ko,en}.ts: header.systemOk, chatbot.* 다국어 추가
+  - web/src/features/assistant/AssistantPage.tsx, web/src/styles/assistant.css: 다크 테마/글씨체 통일, select/전송 버튼 정비
+  - WSL ~/.local/share/agentcenter-demo/connector/collector_common.py: ENDED_SECONDS = 60.0 및 서비스 재시작
+실행한 검사·결과: web 디렉터리 tsc --noEmit && npm run build 통과 (✓ built in 1.46s)
+미검증·다음 담당이 할 일: AgentChatbot 단위 테스트 및 전체 웹 테스트 실행, 백엔드 SV04~SV06 완료 후 SV07 런타임 응답·역할별 조회 범위 최종 연동
+```
+
+### SV09-M1 권한 구조 변경 — 관제 도구 본인용·조직용 분리 (Claude, 2026-12-10)
+| ID | 결정 (사용자, 2026-12-10) | 비고 |
+|---|---|---|
+| D36 | **도구는 일반 사용자용(본인 범위, `_own`)과 관리자용(조직 범위, `_admin`)으로 나눠 구현하고, 시작 권한은 도구 등급으로 정한다.** 이렇게 하면 D1(일반 사용자는 도구로 본인 정보만)을 지킨다. D11 4번의 "본인 대화 조회·검색뿐"은 당시 범위를 적은 표현이며, 앞으로 일반 사용자용 에이전트에도 본인 범위 도구를 다른 영역까지 추가할 수 있다. | 사용자 지적: "코드에 도구도 관리자랑 일반 사용자랑 따로 구현해놨고. 권한만 그렇게 가져가면 되는거 아닌가." |
+
+**경위:** 앞의 보충에서 로그인 없는 operator가 관제 도우미를 쓰도록 이름 목록(`SESSION_ONLY_AGENT_NAMES`)으로 예외를 만들었으나, 통합 검토 중 D11 5번과 어긋나고 viewer가 조직 전체 기록을 보는 구조도 D1과 맞지 않는다고 판단. 사용자가 기존 대화 도구의 own/admin 분리 방식으로 권한을 가져가라고 결정(D36). 예외 목록은 되돌렸다.
+**변경:** 관제 도구 3종 → 6종(`monitor_{sessions,runs,usage}_{own,admin}`), 기본 제공 에이전트 「Monitoring Assistant」(본인용, viewer, 로그인 전용) + 「Monitoring Administrator」(조직용, operator, API 키 operator 가능), 라우트 `monitoring_own`·`monitoring_org`(본인 범위 먼저: 개인 대화 → 본인 관제 → 조직 관제 → 조직 대화), 조회 함수에 `scope` 인자(본인 범위는 `machines.owner_user_id`=로그인 사용자, 대화 도구와 같은 소유자 규칙; 재검사는 대화 도구의 `authorize_user` 재사용), 결과에 `scope`·`owned_machines`, conversation-agents 응답에 `monitor_admin`(operator만). `PERSONAL_TOOLS`(본인 범위 도구 집합)에 관제 본인 도구가 포함됨 — `test_tool_policy`는 정확한 집합, `test_conversation_search`는 대화 도구 포함 여부로 단언을 바꿈(검색 로직은 미변경).
+**시험:** `test_monitoring.py` 10건(본인/조직 범위, 범위별 재검사: viewer의 조직 범위 거부·API 키의 본인 범위 거부·비활성 멤버 거부, 정책, 라우터 순서, ensure·레지스트리 실행) + 관련 갱신, 런타임 관련 183건 통과.
+**실데이터 확인(데모 DB 사본·임시 서버 8010, 확인 후 사본 삭제):** 무로그인 "어제 클로드 세션 타이틀" → `monitoring_org`(fallback, 조직 전체 6건) / 로그인(데모 operator) 같은 질문 → `monitoring_own`, "본인 소유로 등록된 머신이 0대"라고 안내 / 로그인 "조직 전체 오늘 예상 비용" → `monitoring_org`, 약 $113.19.
+**로컬 데모 DB 조치:** 오늘 자동 준비로 생긴 초안 「Monitoring Assistant」(옛 도구 `monitor_sessions` 등) 한 행의 도구·프롬프트를 새 본인용 정의로 갱신(옛 정의일 때만 바꾸도록 확인 후). 옛 도구 행 3개(`monitor_sessions`·`monitor_runs`·`monitor_usage`)는 지우지 않고 남김(어느 에이전트도 쓰지 않음). 「Monitoring Administrator」는 다음 `auto` 질문 때 자동 준비된다. 로컬 서버·worker 재기동.
+**알아 둘 점:** (1) 데모 DB의 머신 2대는 소유자(`owner_user_id`)가 비어 있어 로그인해도 본인 범위 결과는 0건 — 조직 범위를 명시하거나 머신 소유자 연결(D6) 필요. (2) 무로그인 확인에서 분류 모델 결과가 후보 밖이어서 `fallback`으로 조직 관제가 선택됨(결과는 맞음). (3) 남은 정리거리(대시보드 조회 함수 재사용, 정체 실행 구분, 영역 추가 시 여러 곳 수정)는 그대로.
+
+## 최신 현황 요약 3 (Claude, 2026-12-10 밤) — SV09-M1 정식 등록. 위 「최신 현황 요약 2」 표에 이어진다
+| ID | 작업 | 담당 | 상태 | 근거·검증 |
+|---|---|---|---|---|
+| SV09-M1 | 관제 데이터 조회 도구 — 본인용(`monitor_*_own`, viewer, 로그인 전용)·조직용(`monitor_*_admin`, operator, API 키 operator 가능), 기본 제공 에이전트 2종, 라우트 `monitoring_own`·`monitoring_org` | Claude | **코드 완료·시험 통과**(커밋 전, 스키마 변경 없음 → Supabase 작업 없음) | D1·D35·D36, 21번 SV09-V01~V07 |
+
+**남은 정리 후보(미승인, 착수하지 않음):** 관제 조회를 대시보드 조회 함수(`store.list_runs`·`list_agent_sessions`)로 옮겨 규칙 중복 제거 / "정체" 실행(30분 비활성·세션 종료) 구분 / 영역 추가 시 고칠 곳(라우트·등급 표·이름 목록·준비 함수·executor)을 한 곳 등록으로 모으기 / 데모 머신 소유자 연결(D6).
+- **보충(SV09-V08 통과, 같은 날 밤):** 일반 사용자 실제 로그인(앱 안 브라우저)으로 본인 관제·조직 질문 차단·개인 대화 검색 경로 확인 — 21번 「SV09-V08 viewer 실제 로그인 확인」. 사용자 브라우저의 쿠키 미전달(`/me` 401)은 서버 문제가 아님(같은 토큰으로 앱 안 브라우저 정상).
+
+### SV05 운영 대화 Supabase 적재 후속 (Codex, 2026-12-10)
+
+- 사용자 승인 범위로 로컬 데모 SQLite의 조직 1·사용자 2·멤버십 2·머신 2·커넥터 2·에이전트 16·세션 136·대화 1,322턴을 Supabase에 이관하고, 완결 1,239턴의 원문을 추가 치환한 뒤 OpenAI 임베딩(1536차원)을 `conversation_turn_vectors`에 저장했다. 건수·해시 일치·고아 0건·pgvector 실제 검색을 확인했다. 상세는 21번 「SV05 운영 대화 Supabase 최초 적재」. 앞의 'Supabase 적재 0건' 문장은 당시 이력이다.
+- **유지:** 문서 청킹 기본값 500/125. 대화는 턴당 벡터 1개이므로 `corpus_chunks`는 0건이다. RAGAS·가중치 RRF는 사용자 결정에 따라 후속 검토로 둔다.
+- **다음:** (1) 머신 2대의 실제 소유자를 확인해 `owner_user_id`를 연결해야 viewer 본인 검색이 가능하다. (2) Supabase 실제 로그인·에이전트의 원문 조회/인용, 정답 없음 응답을 검증한다. (3) 로컬 SQLite의 새 대화가 자동으로 Supabase에 넘어가지는 않으므로 수집기 연결·운영 DB 전환 방식을 결정한다. 커넥터 인증 해시는 이전하지 않아 Supabase의 2건은 비활성이고 재등록이 필요하다.
+
+### SV09-F1~F3 1순위 정리 — 관제 답변 정확도·라우터 (Claude, 2026-12-10 밤)
+| ID | 작업 | 상태 | 근거·검증 |
+|---|---|---|---|
+| SV09-F1 | 실행 상태를 대시보드 기준으로 답하기 — `monitor_runs_*`에 `state_counts{working,waiting,ended}`·`stale_count`·행별 `state`/`stale`, 인자 `state`(working/waiting/ended/stale, 현재 상태는 기간 미적용) 추가. 세션·실행에서 호스트 수집기 행, 실행에서 `codex-auto-review` 제외(대시보드와 같은 행). 정체 판정 상수를 `services/run_projection`으로 옮겨 API(`GET /runs?stale=1`)와 공유 | 완료 | 21번 SV09-V11·V12 |
+| SV09-F2 | 라우터 분류 실패 수정 — 출력 상한 64 → 1024(추론 토큰 포함), 재시도 2회 → 1회(백오프 0.3초) | 완료 | 21번 SV09-V13 |
+| SV09-F3 | 답변 문구 — 관제: 진행 건수는 `state_counts`로, 정체 알림, 확인 안 된 화면·권한 지어내지 않기, 본인 범위의 조직 질문은 "관제센터 화면", 소유 머신 0대면 "관리자에게 소유자 지정 요청". 대화: 검색 불가 시 재시도 약속 금지. 기본 정의 갱신 규칙: builtin 도구 설명·형식은 코드 정의로 맞추고, 프롬프트는 이전 기본값 그대로일 때만 교체 | 완료 | 21번 SV09-V14~V16 |
+
+- 변경 파일: `services/run_projection.py`(상수), `api/routers/observability/runs.py`(상수 가져오기만), `runtime/monitoring/queries.py`, `runtime/conversation/setup.py`, `runtime/router.py`, 시험 `test_monitoring.py`(+2건)·`test_conversation_search.py`(+1건)·`api/runtime/test_router.py`(클라이언트 설정 확인). 06번 §10.4·§10.4.1 갱신.
+- **배포 시 할 일:** 자동 준비는 기본 에이전트가 없을 때만 돌므로, 이미 설치된 조직(Supabase 포함)은 operator가 `POST /api/v1/runtime/conversation-agents/ensure`를 한 번 호출해야 새 프롬프트·도구 형식이 반영된다(Supabase 쓰기라 사용자 결정 후).
+- 프론트 참고(안티그래비티): `web/src/features/stale/model.ts` 주석이 정체 상수 위치를 `api/routers/observability/runs.py`로 적고 있다. 이름은 그 모듈에서 그대로 가져올 수 있어 동작 영향은 없고, 주석만 `services/run_projection.py`로 바꾸면 된다.
+
+### 로컬 수집기 Supabase 전환 — 수집기 2개 재등록 (Claude, 2026-12-10 23:04, 사용자 지시)
+- 경위: 22:26 자동 시작 스크립트로 뜬 8000·8001 서버는 `.env`의 `AGENTCENTER_DATABASE_URL`(Supabase)이 스크립트의 `AGENTCENTER_DB_PATH`보다 우선이라 이미 Supabase를 쓰고 있었다. 그러나 Supabase로 이관된 커넥터 2건은 인증 해시 없이 비활성이라 수집기 전송이 전부 거부됐다(Windows 403, WSL 401, 22:26~23:04).
+- 조치: Supabase 서버(8000)에서 머신 바인딩 등록 토큰을 발급해 재등록 — Windows demo host(`3d1646d1`) → 커넥터 `bebd0b92`, WSL Ubuntu 26.04(`30fd4cd6`) → 커넥터 `cbde7404`. 옛 커넥터 2건은 비활성 그대로 둠. `data/local-demo/secrets/windows_pc.env`와 WSL `~/.config/agentcenter/collector.env`의 토큰만 교체(각 `.bak-20261210-2304-pre-supabase` 백업), Windows 예약 작업·WSL 서비스 재시작.
+- 확인: 두 서버 모두 heartbeats·events/batch 200, Supabase 새 커넥터 `last_seen_at` 갱신, 23:04 이후 이벤트 57건 수신.
+- **미확인:** 대화 턴 업로드(`conversations/turns`)는 재시작 후 아직 요청이 없어 Supabase 도착을 확인하지 못했다. 22:26~23:04에 거부된 대화가 다시 올라오는지, Codex 이관 이후 로컬 SQLite에만 쌓인 대화를 어떻게 옮길지 정해야 한다.
+- 참고: 데모 SQLite는 이제 수집기가 쓰지 않는다. 다시 SQLite로 돌리려면 env 백업 파일로 되돌리고 서버를 `AGENTCENTER_DATABASE_URL`=SQLite 경로로 띄워야 한다.
+
+### SV05 검색 검증·에이전트 구조 정정 (Codex, 2026-12-10)
+
+- **진행 위치:** 「SV05 운영 대화 Supabase 적재 후속」의 검색·원문 근거 검증. 운영 DB에서 관리자 범위 자기 벡터 검색 5건의 유사도 순위와 첫 결과 원문 연결을 확인했고 viewer 소유 검색은 0건이었다. 관련 단위 시험 35건 통과. 수치·한계는 21번 「SV05 운영 대화 검색 경로 재확인」 참조. 실제 자연어 질문·로그인·LLM 인용은 미검증이다.
+- **정정:** Supabase의 `agent_definitions`·`runtime_tools`가 각각 0건인 시점에 “수동으로 에이전트 2개를 등록해야 한다”고 안내한 판단은 잘못됐다. 현재 구현은 첫 `agent_id="auto"` 요청에서 기본 정의가 없으면 `ensure_builtin_agents`로 자동 준비할 수 있다. 이 경로는 실제 운영 요청으로 아직 확인하지 않았다. 앞의 16개 `agents` 행은 수집 대상 클라이언트 기록이다.
+- **D35·D36 해석:** 사용자에게는 챗봇 진입점 하나이고, `auto` 라우터가 권한에 맞는 후보 중 질문별 실행 에이전트 정의 하나를 고른다. 현재 내부 정의는 개인 대화·조직 대화·개인 관제·조직 관제로 나뉘며 각 정의의 프롬프트·도구가 다르다. 같은 질문을 여러 에이전트가 협력 처리하는 단계는 아니다. LangGraph 조건부 엣지의 단일 그래프로 합치는 방식도 가능한 대안이지만 채택·구현 결정은 없었다.
+- **다음:** 실제 로그인 세션의 첫 `auto` 요청에서 자동 준비, 권한별 분기, 자연어 질문 검색의 유사도·원문 근거·인용·정답 없음 응답을 검증한다. 머신 소유자는 사실 확인 전 임의 지정하지 않는다. 수집기 연결은 별도 최신 기록 「로컬 수집기 Supabase 전환」을 따른다.- **보충(대화 업로드 확인, 23:09):** 거부 동안 실패한 Windows 대화 세션 4개가 재시도 대기(최대 약 28분)에 걸려 있어, 수집기를 잠시 멈추고 `pc-collector/state/conversations.json`(백업 `.bak-20261210-pre-retry-reset`)에서 그 4개의 재시도 타이머만 비운 뒤 다시 시작. → `conversations/turns` 200, 23턴 전송, Supabase 대화 턴 1,322 → 1,345. 남은 것: (1) 22:26 이전에 SQLite로 이미 보낸 턴은 수집기가 "보냄"으로 기록해 Supabase에 다시 보내지 않는다(Codex 이관 시점 이후~22:26 사이 분은 별도 이관 필요 여부 결정). (2) 새 턴의 임베딩 생성(검색용)은 확인하지 않았다. (3) WSL은 거부 중 대화 실패 기록이 없어 별도 조치 없음 — 새 WSL 대화 업로드는 다음 활동 때 확인.

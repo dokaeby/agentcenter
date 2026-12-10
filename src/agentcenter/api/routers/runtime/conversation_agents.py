@@ -1,8 +1,9 @@
 """대화 도우미 에이전트 조회·준비 — GET/POST /api/v1/runtime/conversation-agents (SV07-U1).
 
 화면이 쓸 개인·관리자 에이전트의 id를 알려 주고, operator가 한 번 눌러 조직에 준비한다.
-생성은 `ensure_conversation_agents`(기존 설정은 덮어쓰지 않는 멱등 함수)에 맡긴다.
-viewer에게는 개인 도우미 id만 내린다 — 관리자 도우미 id는 operator에게만 보인다.
+생성은 `ensure_builtin_agents`(대화 2종 + 관제 2종, 기존 설정은 덮어쓰지 않는 멱등 함수)에
+맡긴다. 본인용 도우미(개인 대화·본인 관제)는 모든 역할에 id를 내리고, 조직 범위 도우미
+(관리자 대화·조직 관제) id는 operator에게만 보인다.
 """
 
 from __future__ import annotations
@@ -11,7 +12,11 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 
-from ....runtime.conversation.setup import ensure_conversation_agents
+from ....runtime.conversation.setup import (
+    MONITOR_ADMIN_AGENT_NAME,
+    MONITOR_AGENT_NAME,
+    ensure_builtin_agents,
+)
 from ...deps import require_org
 from ._common import _audit
 
@@ -42,6 +47,8 @@ def register(app: FastAPI, ctx: Any) -> None:
         return {
             "own": _pick(rows, OWN_NAME),
             "admin": _pick(rows, ADMIN_NAME) if operator else None,
+            "monitor": _pick(rows, MONITOR_AGENT_NAME),
+            "monitor_admin": _pick(rows, MONITOR_ADMIN_AGENT_NAME) if operator else None,
             "can_prepare": operator,
             # 머신 API 키에는 개인 사용자 신원이 없어 개인 도우미를 쓸 수 없다(D11).
             "personal_available": scope.kind == "session",
@@ -57,7 +64,7 @@ def register(app: FastAPI, ctx: Any) -> None:
         assert scope is not None
         model = str(getattr(settings, "llm_model", "") or "").strip() or DEFAULT_MODEL
         try:
-            ids = ensure_conversation_agents(store, scope.org_id, model)
+            ids = ensure_builtin_agents(store, scope.org_id, model)
         except ValueError:
             # 같은 이름의 기존 설정이 달라 덮어쓰지 않았다 — 자세한 내용은 노출하지 않는다.
             return ctx.err(
@@ -67,4 +74,6 @@ def register(app: FastAPI, ctx: Any) -> None:
         return {
             "own": {"id": ids["agent_own"], "name": OWN_NAME},
             "admin": {"id": ids["agent_admin"], "name": ADMIN_NAME},
+            "monitor": {"id": ids["agent_monitor"], "name": MONITOR_AGENT_NAME},
+            "monitor_admin": {"id": ids["agent_monitor_admin"], "name": MONITOR_ADMIN_AGENT_NAME},
         }

@@ -1,0 +1,382 @@
+"""SV09-M1 관제 조회 도구 — 기간·필터·제외 규칙·본인/조직 범위·권한·등록."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from agentcenter.runtime import router
+from agentcenter.runtime.conversation.setup import (
+    MONITOR_ADMIN_AGENT_NAME,
+    MONITOR_AGENT_NAME,
+    MONITOR_TOOLS_ADMIN,
+    MONITOR_TOOLS_OWN,
+    ensure_builtin_agents,
+    ensure_monitoring_agents,
+)
+from agentcenter.runtime.monitoring import queries as mq
+from agentcenter.runtime.tool_policy import may_start, min_role_of
+from agentcenter.runtime.tools import ToolRegistry
+from agentcenter.store.db import Store
+
+KST = timezone(timedelta(hours=9))
+
+
+@pytest.fixture()
+def store(tmp_path: Path):
+    s = Store(tmp_path / "monitor.db")
+    yield s
+    s.close()
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(UTC).isoformat()
+
+
+def _seed(store: Store) -> dict:
+    """조직 2개. org A: viewer 소유 머신(claude·codex), operator 소유 머신(claude),
+    챗봇 자신의 runtime 실행(제외 대상). org B: 다른 조직 세션(제외 대상)."""
+    now = datetime.now(UTC)
+    oid = str(store.create_organization("MonOrg")["id"])
+    other = str(store.create_organization("OtherOrg")["id"])
+    uid = str(store.upsert_oidc_user("https://idp.test", "mon-u", display_name="u")["id"])
+    opid = str(store.upsert_oidc_user("https://idp.test", "mon-op", display_name="op")["id"])
+    store.ensure_membership(oid, uid, role="viewer")
+    store.ensure_membership(oid, opid, role="operator")
+    m = store.create_machine(oid, "dev-pc", owner_user_id=uid)
+    ops_m = store.create_machine(oid, "ops-pc", owner_user_id=opid)
+    claude = store.create_agent(oid, machine_id=str(m["id"]), client_name="claude-code")
+    codex = store.create_agent(oid, machine_id=str(m["id"]), client_name="codex")
+    ops = store.create_agent(oid, machine_id=str(ops_m["id"]), client_name="claude-desktop")
+    runtime_mirror = store.create_agent(oid, client_name="runtime:abc", registration_mode="manual")
+    foreign = store.create_agent(other, client_name="claude-code")
+
+    def session(agent, title, started, ended=None):
+        s = store.create_agent_session(
+            str(agent["organization_id"]),
+            agent_id=str(agent["id"]),
+            external_session_id=title,
+            title=title,
+            started_at=_iso(started),
+        )
+        if ended is not None:
+            store.touch_agent_session(str(s["id"]), ended_at=_iso(ended))
+        return str(s["id"])
+
+    old = session(claude, "오래된 작업", now - timedelta(days=10), now - timedelta(days=10))
+    recent = session(claude, "로그인 버그 수정 " + "가" * 200, now - timedelta(hours=2))
+    cx = session(codex, "결제 모듈 리팩터링", now - timedelta(hours=3), now - timedelta(hours=1))
+    op_s = session(ops, "운영자 배포 점검", now - timedelta(hours=1))
+    rt = session(runtime_mirror, "챗봇 질문", now - timedelta(minutes=5))
+    fs = session(foreign, "다른 조직 작업", now - timedelta(hours=1))
+
+    def run(org, sid, status, minutes_ago, origin=""):
+        r = store.create_run(
+            org,
+            session_id=sid,
+            external_run_id=f"{sid}-{status}-{minutes_ago}",
+            status=status,
+            response_model="claude-sonnet-5-5",
+            last_observed_at=_iso(now - timedelta(minutes=minutes_ago)),
+        )
+        if origin:
+            with store.tx() as c:
+                c.execute("UPDATE runs SET origin=? WHERE id=?", (origin, r["id"]))
+        return str(r["id"])
+
+    own_run = run(oid, recent, "failed", 30)
+    run(oid, recent, "completed", 60)
+    run(oid, cx, "running", 10)
+    run(oid, old, "completed", 60 * 24 * 10)
+    op_run = run(oid, op_s, "completed", 15)
+    rt_run = run(oid, rt, "completed", 5, origin="runtime")
+    run(other, fs, "failed", 20)
+    store.insert_usage_record(
+        organization_id=oid, run_id=rt_run, event_id="e0", input_tokens=10, output_tokens=5
+    )
+    store.insert_usage_record(
+        organization_id=oid, run_id=op_run, event_id="e3", input_tokens=100, output_tokens=50
+    )
+    return {
+        "oid": oid,
+        "uid": uid,
+        "viewer": f"user:{uid}",
+        "operator": f"user:{opid}",
+        "own_run": own_run,
+    }
+
+
+def test_period_day_offset_and_last_days_use_local_calendar() -> None:
+    now = datetime(2026, 12, 10, 1, 30, tzinfo=UTC)  # KST 10:30
+    y = mq.period({"day_offset": 1}, default_days=7, now=now, tz=KST)
+    assert y["label"] == "2026-12-09"
+    assert y["from"] == "2026-12-08T15:00:00+00:00" and y["to"] == "2026-12-09T15:00:00+00:00"
+    w = mq.period({"last_days": 3}, default_days=7, now=now, tz=KST)
+    assert w["label"] == "최근 3일" and w["to"] == now.isoformat()
+    assert mq.period({}, default_days=7, now=now, tz=KST)["label"] == "최근 7일"
+    with pytest.raises(ValueError):
+        mq.period({"day_offset": 31}, default_days=7, now=now, tz=KST)
+    # '최근 N일'은 지금 시각을 포함한다 — 조회 직전 기록이 시계 해상도로 같은 시각이어도 센다.
+    assert mq._upper({"last_days": 1}) == "<=" and mq._upper({}) == "<="
+    assert mq._upper({"day_offset": 1}) == "<"  # 하루 단위는 다음 날 0시 미포함
+
+
+def test_own_sessions_are_limited_to_owned_machines(store) -> None:
+    d = _seed(store)
+    out = mq.list_sessions(store, d["oid"], d["viewer"], {"last_days": 1}, scope="own")
+    titles = [s["title"] for s in out["sessions"]]
+    assert out["scope"] == "own" and out["owned_machines"] == 1
+    assert out["total"] == 2 and len(titles) == 2  # 운영자 머신·챗봇·타 조직·10일 전 제외
+    assert all("운영자" not in t and "챗봇" not in t and "다른 조직" not in t for t in titles)
+    assert any(t.startswith("로그인 버그 수정") and t.endswith("…") for t in titles)
+    assert all(len(t) <= mq.TITLE_LIMIT for t in titles)
+
+    args = {"last_days": 2, "client": "claude"}
+    claude = mq.list_sessions(store, d["oid"], d["viewer"], args, scope="own")
+    assert [s["client"] for s in claude["sessions"]] == ["claude-code"]
+    found = mq.list_sessions(store, d["oid"], d["viewer"], {"title_contains": "결제"}, scope="own")
+    assert [s["status"] for s in found["sessions"]] == ["ended"]
+    month = mq.list_sessions(store, d["oid"], d["viewer"], {"last_days": 30}, scope="own")
+    assert month["total"] == 3
+
+
+def test_admin_sessions_cover_the_organization(store) -> None:
+    d = _seed(store)
+    org = mq.list_sessions(store, d["oid"], d["operator"], {"last_days": 1}, scope="admin")
+    assert org["scope"] == "organization" and "owned_machines" not in org
+    assert org["total"] == 3  # 두 사용자 머신 모두, 챗봇·타 조직은 제외
+    mine = mq.list_sessions(store, d["oid"], d["operator"], {"last_days": 1}, scope="own")
+    assert [s["title"] for s in mine["sessions"]] == ["운영자 배포 점검"]
+
+
+def test_runs_count_statuses_without_chatbot_runs(store) -> None:
+    d = _seed(store)
+    out = mq.list_runs(store, d["oid"], d["viewer"], {"last_days": 1}, scope="own")
+    assert out["status_counts"] == {"failed": 1, "completed": 1, "running": 1}
+    assert out["total"] == 3
+    args = {"last_days": 1, "status": "failed"}
+    failed = mq.list_runs(store, d["oid"], d["viewer"], args, scope="own")
+    assert failed["shown"] == 1 and failed["runs"][0]["session_title"].startswith("로그인")
+    assert failed["status_counts"]["completed"] == 1  # 건수는 상태 필터와 무관한 전체
+    with pytest.raises(ValueError):
+        mq.list_runs(store, d["oid"], d["viewer"], {"status": "exploded"}, scope="own")
+    org = mq.list_runs(store, d["oid"], d["operator"], {"last_days": 1}, scope="admin")
+    assert org["status_counts"] == {"failed": 1, "completed": 2, "running": 1}
+
+
+def test_runs_states_follow_dashboard_and_stale_rules(store) -> None:
+    """대시보드 '작업 중·대기·종료'와 정체 큐 기준, 대시보드가 숨기는 행 제외."""
+    d = _seed(store)
+    now = datetime.now(UTC)
+    dev = next(m for m in store.list_machines(d["oid"]) if m["name"] == "dev-pc")
+    claude = next(
+        a for a in store.list_agents(d["oid"])
+        if a["client_name"] == "claude-code" and a["machine_id"] == dev["id"]
+    )  # fmt: skip
+    host = store.create_agent(d["oid"], machine_id=str(dev["id"]), client_name="local-agent")
+
+    def session(agent, key):
+        return str(
+            store.create_agent_session(
+                d["oid"], agent_id=str(agent["id"]), external_session_id=key, title=key,
+                started_at=_iso(now - timedelta(hours=1)),
+            )["id"]
+        )  # fmt: skip
+
+    live = session(claude, "진행 중 작업")
+    host_s = session(host, "host:dev-pc")
+
+    def run(sid, status, minutes_ago, model="claude-sonnet-5-5"):
+        store.create_run(
+            d["oid"], session_id=sid, external_run_id=f"{sid}-{status}-{minutes_ago}-{model}",
+            status=status, response_model=model,
+            last_observed_at=_iso(now - timedelta(minutes=minutes_ago)),
+        )  # fmt: skip
+
+    run(live, "running", 5)  # 작업 중
+    run(live, "idle", 120)  # 대기 + 정체(30분 넘게 활동 없음)
+    run(live, "running", 60 * 24 * 3)  # 작업 중 + 정체, '최근 1일' 밖
+    run(live, "running", 5, model="codex-auto-review")  # Codex 내부 자동 리뷰 — 제외
+    run(host_s, "idle", 5)  # 호스트 수집기 — 제외
+
+    out = mq.list_runs(store, d["oid"], d["viewer"], {"last_days": 1}, scope="own")
+    # 시드의 결제 모듈 세션은 끝났으므로 그 running run은 대시보드처럼 '종료'로 센다.
+    assert out["status_counts"] == {"failed": 1, "completed": 1, "running": 2, "idle": 1}
+    assert out["state_counts"] == {"working": 1, "waiting": 1, "ended": 3}
+    assert out["stale_count"] == 1
+    ended_running = [r for r in out["runs"] if r["status"] == "running" and r["state"] == "ended"]
+    assert [r["session_title"] for r in ended_running] == ["결제 모듈 리팩터링"]
+
+    # 기간 없이 '작업 중'을 물으면 현재 상태로 본다(대시보드와 같은 범위, 오래된 정체 포함).
+    cur = mq.list_runs(store, d["oid"], d["viewer"], {"state": "working"}, scope="own")
+    assert cur["period"]["label"].startswith("현재 상태")
+    assert [(r["state"], r["stale"]) for r in cur["runs"]] == [
+        ("working", False),
+        ("working", True),
+    ]
+    assert cur["state_counts"]["working"] == 2 and cur["stale_count"] == 2
+    stale = mq.list_runs(store, d["oid"], d["viewer"], {"state": "stale"}, scope="own")
+    assert sorted(r["status"] for r in stale["runs"]) == ["idle", "running"]
+    args = {"state": "working", "last_days": 1}  # 기간을 주면 기간 안에서만
+    assert mq.list_runs(store, d["oid"], d["viewer"], args, scope="own")["shown"] == 1
+    args = {"state": "ended", "last_days": 1}
+    assert mq.list_runs(store, d["oid"], d["viewer"], args, scope="own")["shown"] == 3
+    with pytest.raises(ValueError):
+        mq.list_runs(store, d["oid"], d["viewer"], {"state": "bogus"}, scope="own")
+
+    # 세션 목록도 대시보드 세션 내역처럼 호스트 수집기 세션을 뺀다.
+    sessions = mq.list_sessions(store, d["oid"], d["viewer"], {"last_days": 1}, scope="own")
+    assert "host:dev-pc" not in [s["title"] for s in sessions["sessions"]]
+    assert sessions["total"] == 3  # 시드 2개 + 진행 중 작업
+
+
+def test_usage_totals_cached_subset_cost_and_scope(store) -> None:
+    d = _seed(store)
+    store.insert_usage_record(
+        organization_id=d["oid"], run_id=d["own_run"], event_id="e1", input_tokens=1000,
+        output_tokens=200, cached_tokens=600, estimated_cost="0.0100", currency="USD",
+    )  # fmt: skip
+    store.insert_usage_record(
+        organization_id=d["oid"], run_id=d["own_run"], event_id="e2", input_tokens=None,
+        output_tokens=None,
+    )  # fmt: skip
+    own = mq.usage_summary(store, d["oid"], d["viewer"], {"last_days": 1}, scope="own")
+    t = own["totals"]
+    assert own["scope"] == "own"
+    assert t["records"] == 2  # 본인 머신 run의 기록만(운영자 머신·챗봇 기록 제외)
+    assert t["total_tokens"] == 1200  # cached는 입력의 부분집합 — 더하지 않는다
+    assert t["estimated_cost"]["USD"].startswith("0.0100")
+    assert own["records_without_cost"] >= 1  # 미수집 토큰 행은 비용 없음으로 센다
+    assert own["by_model"][0]["name"] == "claude-sonnet-5-5"
+    org = mq.usage_summary(store, d["oid"], d["operator"], {"last_days": 1}, scope="admin")
+    assert org["totals"]["records"] == 4 and org["totals"]["total_tokens"] == 1365
+
+
+def test_scope_rechecks_identity_role_and_membership(store) -> None:
+    d = _seed(store)
+    with pytest.raises(PermissionError):  # viewer는 조직 범위를 쓸 수 없다
+        mq.list_runs(store, d["oid"], d["viewer"], {}, scope="admin")
+    with pytest.raises(PermissionError):  # 본인 범위는 로그인 신원이 필요하다
+        mq.list_runs(store, d["oid"], "apikey:ops", {}, scope="own")
+    assert mq.list_runs(store, d["oid"], "apikey:ops", {}, scope="admin")["total"] >= 0
+    with pytest.raises(ValueError):
+        mq.list_runs(store, d["oid"], d["viewer"], {}, scope="everything")
+    with store.tx() as c:
+        c.execute("UPDATE memberships SET status='removed' WHERE user_id=?", (d["uid"],))
+    with pytest.raises(PermissionError):
+        mq.list_sessions(store, d["oid"], d["viewer"], {}, scope="own")
+
+
+def test_policy_follows_tool_grades() -> None:
+    own = {"name": MONITOR_AGENT_NAME, "tools": json.dumps(MONITOR_TOOLS_OWN)}
+    admin = {"name": MONITOR_ADMIN_AGENT_NAME, "tools": json.dumps(MONITOR_TOOLS_ADMIN)}
+    assert all(min_role_of(t) == "viewer" for t in MONITOR_TOOLS_OWN)
+    assert all(min_role_of(t) == "operator" for t in MONITOR_TOOLS_ADMIN)
+    # 본인용: 로그인 세션이면 viewer도, 신원 없는 API 키는 operator라도 불가.
+    assert may_start(own, role="viewer", scope_kind="session")
+    assert may_start(own, role="operator", scope_kind="session")
+    assert not may_start(own, role="operator", scope_kind="api_key")
+    # 조직용: operator만. 신원이 필요 없으므로 API 키 operator(로컬 loopback 포함)도 가능.
+    assert not may_start(admin, role="viewer", scope_kind="session")
+    assert may_start(admin, role="operator", scope_kind="session")
+    assert may_start(admin, role="operator", scope_kind="api_key")
+    # 같은 도구를 붙인 임의 이름 에이전트는 viewer에게 열지 않는다.
+    custom = {"name": "My Monitor", "tools": json.dumps(MONITOR_TOOLS_OWN)}
+    assert not may_start(custom, role="viewer", scope_kind="session")
+
+
+def test_router_orders_own_routes_before_org_routes() -> None:
+    def agent(name, tools):
+        return {"id": f"id-{name}", "name": name, "tools": json.dumps(tools)}
+
+    agents = [
+        agent("Conversation Assistant", ["conversation_read_own", "conversation_search_own"]),
+        agent(MONITOR_AGENT_NAME, MONITOR_TOOLS_OWN),
+        agent(MONITOR_ADMIN_AGENT_NAME, MONITOR_TOOLS_ADMIN),
+        agent("Conversation Administrator", ["conversation_read_admin", "rag_search"]),
+    ]
+    viewer = router.candidates_for(agents, role="viewer", scope_kind="session")
+    assert [c.route.key for c in viewer] == ["conversation_own", "monitoring_own"]
+    op = router.candidates_for(agents, role="operator", scope_kind="session")
+    assert [c.route.key for c in op] == [
+        "conversation_own",
+        "monitoring_own",
+        "monitoring_org",
+        "conversation_org",
+    ]
+    key = router.candidates_for(agents, role="operator", scope_kind="api_key")
+    assert [c.route.key for c in key] == ["monitoring_org", "conversation_org"]
+    pick = router.choose_route(
+        None, "어제 세션 제목", viewer, llm_choice=lambda *a: "monitoring_own"
+    )
+    assert pick.candidate.route.key == "monitoring_own" and pick.method == "llm"
+    bad = router.choose_route(None, "q", viewer, llm_choice=lambda *a: "monitoring_org")
+    assert bad.candidate.route.key == "conversation_own" and bad.method == "fallback"
+    assert {MONITOR_AGENT_NAME, MONITOR_ADMIN_AGENT_NAME} <= router.BUILTIN_AGENT_NAMES
+
+
+def test_ensure_is_idempotent_and_registry_runs_monitor_tools(store) -> None:
+    d = _seed(store)
+    first = ensure_builtin_agents(store, d["oid"], "m")
+    again = ensure_builtin_agents(store, d["oid"], "m")
+    assert first == again and first["agent_monitor"] and first["agent_monitor_admin"]
+    defs = {a["name"]: dict(a) for a in store.list_agent_definitions(d["oid"])}
+
+    own = ToolRegistry(store, organization_id=d["oid"], agent_def=defs[MONITOR_AGENT_NAME])
+    assert own.names() == sorted(MONITOR_TOOLS_OWN)
+    out = own.execute("monitor_runs_own", {"last_days": 1}, run_ctx={"actor": d["viewer"]})
+    assert out.ok, out.error
+    assert json.loads(out.content)["total"] == 3
+    denied = own.execute("monitor_runs_own", {"day_offset": 99}, run_ctx={"actor": d["viewer"]})
+    assert not denied.ok  # 스키마 범위 밖 인자는 실행하지 않는다
+    assert not own.execute("monitor_runs_admin", {}, run_ctx={"actor": d["viewer"]}).ok
+
+    admin = ToolRegistry(store, organization_id=d["oid"], agent_def=defs[MONITOR_ADMIN_AGENT_NAME])
+    org = admin.execute("monitor_runs_admin", {"last_days": 1}, run_ctx={"actor": "apikey:ops"})
+    assert org.ok, org.error
+    assert json.loads(org.content)["total"] == 4
+
+
+def test_ensure_syncs_builtin_tool_schema_and_upgrades_untouched_prompts(store) -> None:
+    from agentcenter.runtime.conversation import setup
+
+    d = _seed(store)
+    ids = ensure_monitoring_agents(store, d["oid"], "m")
+    # 새 인자(state)가 생기기 전 형식으로 저장된 도구 행 → 다음 준비 때 코드 정의로 맞춘다.
+    tool = store.get_runtime_tool(ids["tool_monitor_runs_own"])
+    old_schema = json.loads(tool["input_schema"])
+    old_schema["properties"].pop("state")
+    store.update_runtime_tool(
+        str(tool["id"]), fields={"input_schema": old_schema, "description": "old"}
+    )
+    # 프롬프트: 첫 기본값 그대로면 새 기본값으로, 운영자가 고친 값은 그대로 둔다.
+    store.update_agent_definition(
+        ids["agent_monitor"], fields={"system_prompt": setup._PROMPT_MONITOR_V1[MONITOR_AGENT_NAME]}
+    )
+    store.update_agent_definition(ids["agent_monitor_admin"], fields={"system_prompt": "custom"})
+
+    assert ensure_monitoring_agents(store, d["oid"], "m") == ids
+    synced = store.get_runtime_tool(ids["tool_monitor_runs_own"])
+    assert "state" in json.loads(synced["input_schema"])["properties"]
+    assert synced["description"] == setup._TOOL_DEFS["monitor_runs_own"][0]
+    own = store.get_agent_definition(ids["agent_monitor"])["system_prompt"]
+    assert own == setup._PROMPT_MONITOR_OWN and "state_counts" in own
+    assert store.get_agent_definition(ids["agent_monitor_admin"])["system_prompt"] == "custom"
+
+    defs = {a["name"]: dict(a) for a in store.list_agent_definitions(d["oid"])}
+    reg = ToolRegistry(store, organization_id=d["oid"], agent_def=defs[MONITOR_AGENT_NAME])
+    out = reg.execute("monitor_runs_own", {"state": "working"}, run_ctx={"actor": d["viewer"]})
+    assert out.ok, out.error
+
+
+def test_ensure_refuses_to_overwrite_a_different_monitor_agent(store) -> None:
+    d = _seed(store)
+    store.create_agent_definition(
+        d["oid"], name=MONITOR_AGENT_NAME, description="", system_prompt="custom",
+        model="m", tools=["monitor_runs_own"], step_budget=3,
+    )  # fmt: skip
+    with pytest.raises(ValueError):
+        ensure_monitoring_agents(store, d["oid"], "m")
