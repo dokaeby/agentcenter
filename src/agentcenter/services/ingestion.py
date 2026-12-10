@@ -178,7 +178,11 @@ def _resolve_agent(
     explicit = str(event.get("agent_id") or "").strip()
     if explicit:
         agent = store.get_agent(explicit)
-        if agent and agent.get("organization_id") == organization_id:
+        if (
+            agent
+            and agent.get("organization_id") == organization_id
+            and (not machine_id or agent.get("machine_id") == machine_id)
+        ):
             return agent
         return None  # 명시 id가 틀리면 추측 바인딩하지 않는다
 

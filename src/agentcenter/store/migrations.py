@@ -847,6 +847,42 @@ class MigrationStoreMixin:
     def _migrate_usage_response_model(self) -> bool:
         return self._ensure_columns("usage_records", {"response_model": "TEXT"})
 
+    def _migrate_user_role(self) -> bool:
+        """users.role — 전역 사용자 역할(admin/lead/member).
+
+        신규 DB는 SCHEMA가 기본값 'member'로 만든다. 기존 DB에는 컬럼을 보강하고,
+        컬럼이 새로 생긴 경우에만 운영자 이메일을 admin으로 백필한다. 이미 컬럼이
+        있어 값이 지정돼 있으면(스키마 복원·부분 배포 재시작) 역할을 보존한다."""
+        try:
+            if self._pg:
+                rows = self._conn.execute(
+                    "SELECT column_name FROM information_schema.columns"
+                    " WHERE table_name='users' AND table_schema=current_schema()"
+                ).fetchall()
+                had_role = any(r["column_name"] == "role" for r in rows)
+            else:
+                rows = self._conn.execute("PRAGMA table_info(users)").fetchall()
+                had_role = any(r["name"] == "role" for r in rows)
+        except Exception as e:
+            logger.warning("users role column check failed: %s", e)
+            return False
+        if not self._ensure_columns(
+            "users", {"role": "TEXT NOT NULL DEFAULT 'member'"}
+        ):
+            return False
+        if had_role:
+            return True
+        try:
+            with self.tx() as c:
+                c.execute(
+                    "UPDATE users SET role='admin'"
+                    " WHERE lower(email)='dokaeby@gmail.com' AND role='member'"
+                )
+        except Exception as e:
+            logger.warning("users role backfill failed: %s", e)
+            return False
+        return True
+
     # 1209-SV02 — 대화 턴 원문 저장. 방언 공통 DDL(TEXT/INTEGER)이라 SQLite·PG 모두
     # 이 스텝으로 만든다. 도구 실행 결과는 저장하지 않는다.
     _CONVERSATION_DDL: tuple[str, ...] = (
@@ -915,6 +951,23 @@ class MigrationStoreMixin:
             logger.warning("conversation vector tables ensure failed: %s", e)
             return False
         return True
+
+    def _renumber_legacy_user_role_migration(self) -> None:
+        """로컬 v17 user_role 장부를 v18로 옮겨 원격 v17과의 충돌을 해소한다."""
+        try:
+            self._ensure_migrations_table()
+            row = self._conn.execute(
+                "SELECT 1 FROM schema_migrations WHERE version=17 AND name='user_role'"
+            ).fetchone()
+            if row is None:
+                return
+            with self.tx() as c:
+                c.execute(
+                    "UPDATE schema_migrations SET version=18"
+                    " WHERE version=17 AND name='user_role'"
+                )
+        except Exception as e:
+            logger.warning("legacy user_role migration renumber failed: %s", e)
 
     # ---- schema_migrations 버전 bookkeeping ----
     # 실제 업그레이드 메커니즘은 여전히 각 _migrate_*의 멱등 ALTER이다.

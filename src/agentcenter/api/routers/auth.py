@@ -332,6 +332,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 "id": uid,
                 "display_name": user.get("display_name") or "",
                 "email": user.get("email") or "",
+                "role": (user.get("role") or "member"),
             },
             "current_org_id": current_org,
             "organizations": orgs,

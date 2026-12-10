@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS users (
   oidc_subject TEXT NOT NULL DEFAULT '',
   display_name TEXT NOT NULL DEFAULT '',
   email TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL DEFAULT 'member',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   UNIQUE(oidc_issuer, oidc_subject)

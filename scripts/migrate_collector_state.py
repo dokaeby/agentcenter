@@ -25,6 +25,8 @@ import argparse
 import copy
 import hashlib
 import json
+import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -275,18 +277,57 @@ def main(argv: list[str] | None = None) -> int:
 
     args.dest.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%dT%H%M%S") + f"-{time.time_ns()}"
-    for name, doc in docs.items():
-        target = args.dest / f"{name}.json"
-        if target.exists():
-            target.rename(target.with_name(f"{target.name}.bak-{stamp}"))
-        tmp = target.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(target)
-    for name, text in sidecars.items():
-        target = args.dest / name
-        if target.exists():
-            target.rename(target.with_name(f"{target.name}.bak-{stamp}"))
-        target.write_text(text, encoding="utf-8")
+    outputs = [(args.dest / f"{name}.json", json.dumps(doc, ensure_ascii=False))
+               for name, doc in docs.items()]
+    outputs.extend((args.dest / name, text) for name, text in sidecars.items())
+    forbidden = {p.resolve() for p in inputs}
+    forbidden |= {t.resolve() for t in targets}
+
+    def _tmp_for(target: Path) -> Path:
+        cand = target.with_name(f"{target.name}.tmp")
+        n = 0
+        while cand.exists() or cand.resolve() in forbidden:
+            n += 1
+            cand = target.with_name(f"{target.name}.{n}.tmp")
+        return cand
+
+    tmps = [_tmp_for(target) for target, _ in outputs]
+    prepared: list[tuple[Path, Path]] = []
+    done: list[tuple[Path, Path | None]] = []
+    try:
+        # 먼저 모든 출력을 임시 파일로 완성한다. 이 단계 실패는 대상에 손대지 않는다.
+        for (target, text), tmp in zip(outputs, tmps, strict=True):
+            tmp.write_text(text, encoding="utf-8")
+            prepared.append((target, tmp))
+        for target, tmp in prepared:
+            # 백업은 rename이 아니라 복사다. 교체가 끝날 때까지 원본이 제자리에 남는다.
+            backup = None
+            if target.exists():
+                backup = target.with_name(f"{target.name}.bak-{stamp}")
+                shutil.copy2(target, backup)
+            os.replace(tmp, target)
+            done.append((target, backup))
+    except OSError as exc:
+        rollback_failed = False
+        for target, backup in reversed(done):
+            try:
+                if backup is None:
+                    target.unlink(missing_ok=True)
+                else:
+                    os.replace(backup, target)
+            except OSError:
+                rollback_failed = True
+        # 부분 기록된 임시 파일까지 전부 정리한다(쓰기 도중 실패 포함).
+        for tmp in tmps:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if rollback_failed:
+            print(f"실패: 일부 대상 복구에 실패했다 — 수동 확인 필요: {exc}", file=sys.stderr)
+            return 2
+        print(f"실패: 기존 대상 파일을 되돌렸다: {exc}", file=sys.stderr)
+        return 1
     print("완료. 수집기가 꺼져 있는 상태에서 옮겨야 한다(실행 중이면 덮어써짐).")
     return 0
 
