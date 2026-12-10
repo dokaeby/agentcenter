@@ -90,7 +90,7 @@ def test_windows_and_linux_scripts_use_device_code_enrollment() -> None:
     assert 'set "CREDBAK=%CRED%.installer-backup"' in win_body
     assert "goto restore_enrollment" in win_body
     assert 'copy /Y "%CRED%" "%CREDBAK%"' in win_body
-    assert "348f4e9c873439f0606287cef565f731166d869a87c0ed7f6f66ca5c39721c2d" in win_body
+    assert "f481ec3c8ba13b96843c29e80fa3e05320ca16af83c2adf674ad97b18d1bf618" in win_body
     assert 'set "CFGDIR=%APPDATA%\\agentcenter"' in win_body
     assert "collector.toml" in win_body
     assert "BASE_PS" in win_body

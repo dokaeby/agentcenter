@@ -666,37 +666,167 @@ fn uninstall_service() -> Result<()> {
     Ok(())
 }
 
-#[cfg(windows)]
-fn batch_quote(path: &Path) -> Result<String> {
+#[cfg(any(windows, test))]
+const LEGACY_TASK_QUERY_PS: &str = r#"$ErrorActionPreference = 'Stop'
+try {
+    $service = New-Object -ComObject Schedule.Service
+    $service.Connect()
+    $folder = $service.GetFolder([string][char]92)
+    $found = $false
+    foreach ($task in @($folder.GetTasks(1))) {
+        if ($task.Name -eq 'AgentCenter Collector') { $found = $true }
+    }
+    if ($found) { exit 0 }
+    exit 2
+} catch {
+    Write-Error $_
+    exit 1
+}"#;
+
+#[cfg(any(windows, test))]
+fn startup_path_text(path: &Path) -> Result<String> {
     let text = path.to_string_lossy();
     if text.contains('"') || text.contains('\r') || text.contains('\n') {
         bail!("invalid path for startup entry");
     }
-    // cmd.exe는 배치 파일에서 %VAR%를 확장하므로 %를 두 번 쓴다.
-    Ok(text.replace('%', "%%").replace('^', "^^"))
+    Ok(text.into_owned())
+}
+
+#[cfg(any(windows, test))]
+fn startup_launcher_vbs(exe_arg: &str, cfg_arg: &str) -> String {
+    format!(
+        "Const HIDDEN_WINDOW = 0\r\n\
+         On Error Resume Next\r\n\
+         Set objWMIService = GetObject(\"winmgmts:{{impersonationLevel=impersonate}}!\\\\.\\root\\cimv2\")\r\n\
+         Set objStartup = objWMIService.Get(\"Win32_ProcessStartup\")\r\n\
+         Set objConfig = objStartup.SpawnInstance_\r\n\
+         objConfig.ShowWindow = HIDDEN_WINDOW\r\n\
+         Set objProcess = objWMIService.Get(\"Win32_Process\")\r\n\
+         errReturn = objProcess.Create(\"\"\"{exe_arg}\"\" --config \"\"{cfg_arg}\"\" run\", Null, objConfig, intProcessID)\r\n\
+         If Err.Number <> 0 Then\r\n\
+         \x20   WScript.Quit Err.Number\r\n\
+         End If\r\n\
+         If errReturn <> 0 Then\r\n\
+         \x20   WScript.Quit errReturn\r\n\
+         End If\r\n"
+    )
+}
+
+#[cfg(any(windows, test))]
+fn utf16le_bom_bytes(text: &str) -> Vec<u8> {
+    let mut bytes = vec![0xff, 0xfe];
+    for unit in text.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes
+}
+
+#[cfg(any(windows, test))]
+fn write_startup_temp(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+#[cfg(any(windows, test))]
+fn install_startup_vbs(startup_dir: &Path, bytes: &[u8]) -> Result<()> {
+    let target = startup_dir.join("AgentCenter Collector.vbs");
+    let target_backup = startup_dir.join("AgentCenter Collector.vbs.installer-backup");
+    let temp = startup_dir.join("AgentCenter Collector.vbs.tmp");
+
+    if temp.exists() {
+        std::fs::remove_file(&temp).context("could not remove stale startup temp file")?;
+    }
+    if target.exists() {
+        // copy는 기존 target을 그대로 둔다. rename 전까지 rollback용일 뿐이다.
+        std::fs::copy(&target, &target_backup)
+            .context("could not back up existing startup launcher")?;
+    } else if target_backup.exists() {
+        std::fs::remove_file(&target_backup).context("could not remove stale startup backup")?;
+    }
+    write_startup_temp(&temp, bytes).context("could not write startup launcher temp file")?;
+    // Rust의 Windows rename은 MoveFileExW 기반이라 같은 디렉터리의 기존 파일을
+    // 원자적으로 교체한다. temp를 완성한 뒤 옮기므로 부분 파일이 실행되지 않는다.
+    std::fs::rename(&temp, &target).context("could not install hidden startup launcher")?;
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn rollback_startup_vbs(startup_dir: &Path) -> Result<()> {
+    let target = startup_dir.join("AgentCenter Collector.vbs");
+    let target_backup = startup_dir.join("AgentCenter Collector.vbs.installer-backup");
+    if target_backup.exists() {
+        std::fs::rename(&target_backup, &target)
+            .context("could not restore previous startup launcher")?;
+    } else if target.exists() {
+        std::fs::remove_file(&target).context("could not remove new startup launcher")?;
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
 fn install_service(_config: &LocalConfig, config_file: &Path) -> Result<()> {
     use std::os::windows::process::CommandExt;
 
-    // 이전 schtasks 기반 설치가 남아 있으면 새 Startup 항목과 중복 실행된다.
-    let _ = ProcessCommand::new(system32("schtasks.exe"))
-        .args(["/Delete", "/TN", "AgentCenter Collector", "/F"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-
     let exe = std::env::current_exe()?;
     let startup_dir = dirs::config_dir()
         .context("no config dir")?
         .join("Microsoft/Windows/Start Menu/Programs/Startup");
     std::fs::create_dir_all(&startup_dir)?;
-    let path = startup_dir.join("AgentCenter Collector.cmd");
-    let exe_arg = batch_quote(&exe)?;
-    let cfg_arg = batch_quote(config_file)?;
-    let line = format!("@echo off\r\n\"{exe_arg}\" --config \"{cfg_arg}\" run\r\n");
-    std::fs::write(&path, line)?;
+    let exe_arg = startup_path_text(&exe)?;
+    let cfg_arg = startup_path_text(config_file)?;
+    install_startup_vbs(
+        &startup_dir,
+        &utf16le_bom_bytes(&startup_launcher_vbs(&exe_arg, &cfg_arg)),
+    )?;
+
+    // 이전 schtasks 기반 설치가 남아 있으면 새 Startup 항목과 중복 실행된다.
+    // 새 시작 항목을 먼저 설치한 뒤 삭제하므로 삭제 실패나 중단이 자동 시작
+    // 부재로 이어지지는 않는다. 실패하면 기존 .vbs 상태로 되돌린다.
+    let task_result = (|| -> Result<()> {
+        let task_query = ProcessCommand::new(system32("WindowsPowerShell\\v1.0\\powershell.exe"))
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                LEGACY_TASK_QUERY_PS,
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .status()
+            .context("could not query legacy scheduled task")?;
+        match task_query.code() {
+            Some(0) => {}
+            Some(2) => return Ok(()),
+            _ => bail!("could not query legacy scheduled task"),
+        }
+        let deleted = ProcessCommand::new(system32("schtasks.exe"))
+            .args(["/Delete", "/TN", "AgentCenter Collector", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .context("could not delete legacy scheduled task")?;
+        if !deleted.success() {
+            bail!("could not delete legacy scheduled task");
+        }
+        Ok(())
+    })();
+    if let Err(err) = task_result {
+        let _ = rollback_startup_vbs(&startup_dir);
+        return Err(err);
+    }
+
+    let legacy_cmd = startup_dir.join("AgentCenter Collector.cmd");
+    if legacy_cmd.exists() {
+        if let Err(err) = std::fs::remove_file(&legacy_cmd) {
+            let _ = rollback_startup_vbs(&startup_dir);
+            return Err(err).context("could not disable legacy startup launcher");
+        }
+    }
+    let _ = std::fs::remove_file(startup_dir.join("AgentCenter Collector.vbs.installer-backup"));
     // 관리자 권한 없이 동작하도록 시작프로그램을 쓰고, 설치 직후에도 한 번 띄운다.
     let cfg = config_file.display().to_string();
     let started = ProcessCommand::new(&exe)
@@ -708,18 +838,27 @@ fn install_service(_config: &LocalConfig, config_file: &Path) -> Result<()> {
     if started.is_err() {
         eprintln!("warning: could not start AgentCenter Collector; it will start at next logon");
     }
-    println!("installed startup entry {}", path.display());
+    println!(
+        "installed startup entry {}",
+        startup_dir.join("AgentCenter Collector.vbs").display()
+    );
     Ok(())
 }
 
 #[cfg(windows)]
 fn uninstall_service() -> Result<()> {
     if let Some(dir) = dirs::config_dir() {
-        let path = dir
-            .join("Microsoft/Windows/Start Menu/Programs/Startup")
-            .join("AgentCenter Collector.cmd");
-        if path.exists() {
-            std::fs::remove_file(&path)?;
+        let startup_dir = dir.join("Microsoft/Windows/Start Menu/Programs/Startup");
+        for name in [
+            "AgentCenter Collector.vbs",
+            "AgentCenter Collector.cmd",
+            "AgentCenter Collector.vbs.tmp",
+            "AgentCenter Collector.vbs.installer-backup",
+        ] {
+            let path = startup_dir.join(name);
+            if path.exists() {
+                std::fs::remove_file(&path)?;
+            }
         }
     }
     let _ = ProcessCommand::new(system32("schtasks.exe"))
@@ -795,6 +934,116 @@ mod tests {
     fn systemd_quote_escapes_spaces_and_quotes() {
         assert_eq!(systemd_quote("/a b/c\"d"), "\"/a b/c\\\"d\"");
         assert_eq!(systemd_quote("/tmp/ac%h.toml"), "\"/tmp/ac%%h.toml\"");
+    }
+
+    #[test]
+    fn windows_startup_launcher_uses_hidden_wmi_process_create() {
+        let vbs = startup_launcher_vbs(
+            r"C:\Users\Playdata\AppData\Local\agentcenter\bin\agentcenter-collector.exe",
+            r"C:\Users\Playdata\AppData\Roaming\agentcenter\collector.toml",
+        );
+        assert!(vbs.contains("Win32_ProcessStartup"));
+        assert!(vbs.contains("{impersonationLevel=impersonate}!"));
+        assert!(vbs.contains("objWMIService.Get(\"Win32_Process\")"));
+        assert!(vbs.contains("objConfig.ShowWindow = HIDDEN_WINDOW"));
+        assert!(vbs.contains(
+            "objProcess.Create(\"\"\"C:\\Users\\Playdata\\AppData\\Local\\agentcenter\\bin\\agentcenter-collector.exe\"\" --config \"\"C:\\Users\\Playdata\\AppData\\Roaming\\agentcenter\\collector.toml\"\" run\", Null, objConfig, intProcessID)"
+        ));
+        assert!(!vbs.contains("WScript.Shell"));
+        assert!(!vbs.contains("shell.Run"));
+        assert!(!vbs.contains("@echo off"));
+    }
+
+    #[test]
+    fn windows_startup_launcher_is_written_as_utf16le_with_bom() {
+        let bytes = utf16le_bom_bytes("Set x = \"C:\\Users\\홍길동\\collector.toml\"\r\n");
+        assert_eq!(&bytes[..2], &[0xff, 0xfe]);
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        assert_eq!(
+            String::from_utf16(&units).unwrap(),
+            "Set x = \"C:\\Users\\홍길동\\collector.toml\"\r\n"
+        );
+    }
+
+    #[test]
+    fn windows_startup_install_replaces_launcher_and_rollback_restores_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("AgentCenter Collector.vbs"), b"old").unwrap();
+
+        install_startup_vbs(dir.path(), b"new").unwrap();
+
+        assert_eq!(
+            std::fs::read(dir.path().join("AgentCenter Collector.vbs")).unwrap(),
+            b"new"
+        );
+        assert_eq!(
+            std::fs::read(
+                dir.path()
+                    .join("AgentCenter Collector.vbs.installer-backup")
+            )
+            .unwrap(),
+            b"old"
+        );
+
+        rollback_startup_vbs(dir.path()).unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join("AgentCenter Collector.vbs")).unwrap(),
+            b"old"
+        );
+    }
+
+    #[test]
+    fn windows_startup_rollback_removes_first_install() {
+        let dir = tempfile::tempdir().unwrap();
+
+        install_startup_vbs(dir.path(), b"new").unwrap();
+        rollback_startup_vbs(dir.path()).unwrap();
+
+        assert!(!dir.path().join("AgentCenter Collector.vbs").exists());
+    }
+
+    #[test]
+    fn windows_startup_install_replaces_stale_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("AgentCenter Collector.vbs.tmp"), b"stale").unwrap();
+        std::fs::write(dir.path().join("AgentCenter Collector.vbs"), b"old").unwrap();
+
+        install_startup_vbs(dir.path(), b"new").unwrap();
+
+        assert_eq!(
+            std::fs::read(dir.path().join("AgentCenter Collector.vbs")).unwrap(),
+            b"new"
+        );
+        assert!(!dir.path().join("AgentCenter Collector.vbs.tmp").exists());
+    }
+
+    #[test]
+    fn windows_startup_launcher_uses_plain_path_text() {
+        let vbs = startup_launcher_vbs(r"C:\agentcenter\a%b^c.exe", r"C:\cfg%a^b.toml");
+        assert!(vbs.contains("a%b^c.exe"));
+        assert!(vbs.contains("cfg%a^b.toml"));
+        assert!(!vbs.contains("a%%b"));
+    }
+
+    #[test]
+    fn windows_legacy_task_query_distinguishes_missing_task_from_errors() {
+        assert!(LEGACY_TASK_QUERY_PS.contains("Schedule.Service"));
+        assert!(LEGACY_TASK_QUERY_PS.contains("GetTasks(1)"));
+        assert!(LEGACY_TASK_QUERY_PS.contains("AgentCenter Collector"));
+        assert!(LEGACY_TASK_QUERY_PS.contains("exit 2"));
+    }
+
+    #[test]
+    fn windows_startup_path_rejects_command_breaking_characters() {
+        assert_eq!(
+            startup_path_text(Path::new(r"C:\agentcenter\collector.exe")).unwrap(),
+            r"C:\agentcenter\collector.exe"
+        );
+        assert!(startup_path_text(Path::new("C:\\bad\\\"collector.exe")).is_err());
+        assert!(startup_path_text(Path::new("C:\\bad\\collector.exe\n")).is_err());
     }
 
     #[test]
