@@ -47,7 +47,8 @@ def _dispatch(store: Store, settings: Settings) -> dict:
     return run_dispatch_cycle(store, default_handlers(store, settings))
 
 
-def _make_world(store: Store, *, org_name: str = "OrgOps", content_hash: str = "ch-1") -> dict:
+def _make_world(store: Store, *, org_name: str = "OrgOps", content_hash: str = "ch-1",
+                asset_type: str = "skill") -> dict:
     org = store.create_organization(org_name)
     org_id = str(org["id"])
     machine = store.create_machine(org_id, "mac-1")
@@ -61,7 +62,7 @@ def _make_world(store: Store, *, org_name: str = "OrgOps", content_hash: str = "
         organization_id=org_id,
         source_id=str(source["id"]),
         name="tool",
-        asset_type="skill",
+        asset_type=asset_type,
     )
     version = store.create_asset_version(
         asset_id=str(asset["id"]),
@@ -135,10 +136,11 @@ def _awaiting_approval(
     return {"operation_id": op_id, "detail": body}
 
 
-def test_full_lifecycle_to_apply(env) -> None:
+@pytest.mark.parametrize("asset_type", ["plugin", "skill"])
+def test_full_lifecycle_to_apply(env, asset_type) -> None:
     """US1 시나리오 1·2·7 — 생성→스캔→승인→apply→commands+감사."""
     store, app, settings = env
-    w = _make_world(store)
+    w = _make_world(store, asset_type=asset_type)
     with TestClient(app) as c:
         world = _awaiting_approval(store, settings, c, w, key="life")
         op_id = world["operation_id"]
@@ -219,6 +221,15 @@ def test_full_lifecycle_to_apply(env) -> None:
             {"expected_version": expected_version, "approval_id": approval_id},
             "apply-1",
         )
+        if asset_type == "skill":
+            assert ap.status_code == 403, ap.text
+            assert ap.json()["error"]["code"] == "skill_registration_blocked"
+            assert store.get_command_by_target(
+                w["org_id"], str(op["targets"][0]["id"])
+            ) is None
+            assert not any(o.get("event_type") == "operation.applying"
+                           for o in store.due_outbox(limit=100))
+            return
         assert ap.status_code == 202, ap.text
         data = ap.json()
         assert data["status"] == "applying"

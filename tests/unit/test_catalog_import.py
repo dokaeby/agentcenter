@@ -95,6 +95,42 @@ def _pkg(data: bytes | None = None) -> bytes:
     )
 
 
+def test_skill_package_identity_preserves_archive_domain(store, settings, allowed_source):
+    import hashlib
+
+    data = _pkg()
+    first = run_import(store, settings, organization_id=ORG, source_url=SRC_URL,
+                       ref="a" * 40, fetch_fn=lambda *a, **k: _fetch_result(data))
+    second = run_import(store, settings, organization_id=ORG, source_url=SRC_URL,
+                        ref="b" * 40, fetch_fn=lambda *a, **k: _fetch_result(data))
+    assert first["content_hash"] == hashlib.sha256(data).hexdigest()
+    assert first["service_catalog_eligible"] is False
+    assert second["exact_duplicates"] == [{"id": first["asset_version_id"],
+                                           "asset_id": first["asset_id"], "source_ref": "a" * 40}]
+    version = store.get_asset_version(first["asset_version_id"])
+    manifest = json.loads(version["manifest"])
+    assert manifest["skill_package"] == first["skill_package"]
+    assert manifest["provenance"]["archive_sha256"] == first["content_hash"]
+    assert store.find_same_skill_package("other-org", first["skill_package"]) == []
+    foreign = store.create_asset(organization_id="other-org", name="foreign", asset_type="skill")
+    foreign_version = store.create_asset_version(
+        asset_id=foreign["id"], source_ref="c" * 40, content_hash=first["content_hash"],
+        manifest=manifest,
+    )
+    matches = store.find_same_skill_package(ORG, first["skill_package"])
+    assert foreign_version["id"] not in {row["id"] for row in matches}
+
+
+def test_unsafe_skill_package_is_rejected_before_asset_registration(
+    store, settings, allowed_source
+):
+    data = _zip_bytes({"SKILL.md": b"demo", "data.txt": b"one", "DATA.txt": b"two"})
+    with pytest.raises(AssetImportError, match="ambiguous package path"):
+        run_import(store, settings, organization_id=ORG, source_url=SRC_URL,
+                   ref="a" * 40, fetch_fn=lambda *a, **k: _fetch_result(data))
+    assert store.list_assets(ORG) == []
+
+
 def test_run_import_creates_asset_and_immutable_version(store, settings, allowed_source) -> None:
     data = _pkg()
     result = run_import(

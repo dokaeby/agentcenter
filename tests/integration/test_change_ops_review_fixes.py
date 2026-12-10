@@ -330,7 +330,7 @@ def _wg_world(store: Store, settings: Settings, *, action: str = "install") -> d
     )
     source = store.create_source(organization_id=org_id, source_url="https://e.com")
     asset = store.create_asset(
-        organization_id=org_id, source_id=str(source["id"]), name="t", asset_type="skill"
+        organization_id=org_id, source_id=str(source["id"]), name="t", asset_type="plugin"
     )
     version = store.create_asset_version(
         asset_id=str(asset["id"]), source_ref="v1", content_hash="ch-1"
@@ -648,7 +648,7 @@ def test_m2_prepare_operation_error_maps_to_recovery_error(
     source = store.create_source(organization_id=org_id, source_url="https://e.com")
     asset = store.create_asset(
         organization_id=org_id, source_id=str(source["id"]), name="t",
-        asset_type="skill",
+        asset_type="plugin",
     )
     version = store.create_asset_version(
         asset_id=str(asset["id"]), source_ref="v1", content_hash="ch-1"

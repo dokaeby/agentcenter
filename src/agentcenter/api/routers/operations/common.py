@@ -113,6 +113,8 @@ def _approval_error(request: Request, ctx: Any, exc: ApprovalError) -> JSONRespo
 
 
 def _dispatch_error(request: Request, ctx: Any, exc: DispatchError) -> JSONResponse:
+    if exc.reason == "skill_registration_blocked":
+        return ctx.err(403, exc.reason, str(exc), request, details=exc.details or None)
     if exc.reason == "not_found":
         return ctx.err(404, "not_found", str(exc), request)
     if exc.reason == "validation_failed":

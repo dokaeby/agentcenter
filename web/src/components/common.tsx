@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import type { RunView } from "../api/types";
 import { labelMap, localeTag, t } from "../i18n";
 
@@ -96,22 +96,40 @@ export function FieldTable({ rows }: { rows: [string, ReactNode][] }) {
   );
 }
 
+/** 조건부 모달을 제거할 때도 열기 버튼으로 키보드 포커스를 돌려준다. */
+export function useDialogFocus(open: boolean) {
+  const ref = useRef<HTMLDialogElement | null>(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!open || !dialog) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!dialog.open) dialog.showModal();
+    return () => {
+      if (dialog.open) dialog.close();
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, [open]);
+  return ref;
+}
+
 /** 공용 모달 — App.tsx에서 이전. 네이티브 <dialog> 기반. */
 export function Modal({
   title,
   close,
   children,
+  className,
 }: {
   title: string;
   close: () => void;
   children: ReactNode;
+  className?: string;
 }) {
+  const dialogRef = useDialogFocus(true);
   return (
     <dialog
+      className={className}
       aria-label={title}
-      ref={(element) => {
-        if (element && !element.open) element.showModal();
-      }}
+      ref={dialogRef}
       onCancel={(event) => {
         event.preventDefault();
         close();
@@ -123,8 +141,8 @@ export function Modal({
       <div className="dialog-content">
         <header className="panel-head">
           <h2>{title}</h2>
-          <button className="panel-link" onClick={close}>
-            {t("common.close")}
+          <button className="dialog-close" onClick={close} aria-label={t("common.close")}>
+            ✕
           </button>
         </header>
         <div className="panel-body">{children}</div>

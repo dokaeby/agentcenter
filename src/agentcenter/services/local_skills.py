@@ -43,11 +43,24 @@ _UPLOAD_MAX_BYTES = 512 * 1024
 _GIT_REF_MAX = 200
 
 _SKILL_OPS = frozenset(
-    {"set_enabled", "read_file", "write_file", "install_git", "upload", "uninstall"}
+    {
+        "set_enabled",
+        "read_file",
+        "write_file",
+        "install_git",
+        "upload",
+        "uninstall",
+        "backup",
+        "restore",
+        "list_backups",
+        "recovery_status",
+        "reconcile",
+    }
 )
-# 읽기 계열 op — UI에서 viewer도 생성 가능하도록 라우터가 권한 분리에 쓴다.
-READ_OPS = frozenset({"read_file"})
-WRITE_OPS = frozenset({"set_enabled", "write_file", "install_git", "upload", "uninstall"})
+# 읽기 계열 op 분류. 생성 권한은 라우터 기준 operator+ (2026-12-10 결정: viewer는
+# 복구 상태·백업 목록을 조회하지 않는다). 이 집합은 권한 완화에 쓰지 않는다.
+READ_OPS = frozenset({"read_file", "list_backups", "recovery_status"})
+WRITE_OPS = _SKILL_OPS - READ_OPS
 
 # 스킬 디렉터리명 — 단일 경로 세그먼트만 허용(name 경로 탈출 차단).
 # jobMate _SKILL_NAME_RE와 동일 규칙.
@@ -200,7 +213,13 @@ def normalize_skill_row(raw: Any) -> dict[str, Any] | None:
         "mtime": _clean_str(raw.get("mtime"), max_len=_MTIME_MAX) or None,
         "has_skill_md": _clean_bool(raw.get("has_skill_md"), default=False),
         "parse_error": _clean_str(raw.get("parse_error"), max_len=_PARSE_ERROR_MAX),
+        # Connector-computed skill-package-content-v1 digest; anything else is "unavailable".
+        "package_sha256": _clean_package_sha256(raw.get("package_sha256")),
     }
+
+
+def _clean_package_sha256(value: Any) -> str:
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) else ""
 
 
 def normalize_sync_payload(payload: Any) -> dict[str, Any]:
@@ -265,9 +284,9 @@ def _skill_ref(payload: dict[str, Any]) -> dict[str, Any]:
 
 def _validate_set_enabled(payload: dict[str, Any]) -> dict[str, Any]:
     out = _skill_ref(payload)
-    if "enabled" not in payload:
-        raise SkillValidationError("enabled is required")
-    out["enabled"] = bool(payload.get("enabled"))
+    if type(payload.get("enabled")) is not bool:
+        raise SkillValidationError("enabled must be a boolean")
+    out["enabled"] = payload["enabled"]
     return out
 
 
@@ -343,6 +362,64 @@ def _validate_uninstall(payload: dict[str, Any]) -> dict[str, Any]:
     return _skill_ref(payload)
 
 
+def _validate_list_backups(payload: dict[str, Any]) -> dict[str, Any]:
+    return {"source_id": _clean_str(_req(payload, "source_id"), max_len=_SOURCE_ID_MAX)}
+
+
+def _validate_restore(payload: dict[str, Any]) -> dict[str, Any]:
+    out = _validate_list_backups(payload)
+    backup_id = payload.get("backup_id")
+    if not isinstance(backup_id, str) or not re.fullmatch(r"[0-9a-f]{32}", backup_id):
+        raise SkillValidationError("invalid backup_id")
+    if payload.get("confirmed") is not True:
+        raise SkillValidationError("restore confirmation required")
+    return {**out, "backup_id": backup_id, "confirmed": True}
+
+
+def _validate_recovery_status(payload: dict[str, Any]) -> dict[str, Any]:
+    out = _validate_list_backups(payload)
+    for key, pattern in (("operation_id", r"[A-Za-z0-9_-]{1,128}"), ("backup_id", r"[0-9a-f]{32}")):
+        value = payload.get(key)
+        if value is not None:
+            if not isinstance(value, str) or not re.fullmatch(pattern, value):
+                raise SkillValidationError(f"invalid {key}")
+            out[key] = value
+    if not any(key in out for key in ("operation_id", "backup_id")):
+        raise SkillValidationError("operation_id or backup_id required")
+    if "name" in payload:
+        out["name"] = _skill_ref(payload)["name"]
+    return out
+
+
+def _validate_reconcile(payload: dict[str, Any]) -> dict[str, Any]:
+    out = {**_skill_ref(payload), **_validate_recovery_status(payload)}
+    if not out.get("operation_id") or payload.get("confirmed") is not True:
+        raise SkillValidationError("operation_id and explicit confirmation required")
+    for key in ("expected_receipt_sha256", "expected_tree_sha256"):
+        value = payload.get(key)
+        if (
+            key == "expected_tree_sha256"
+            and value is None
+            and payload.get("expected_state") == "absent"
+        ):
+            out[key] = None
+            continue
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+            raise SkillValidationError(f"invalid {key}")
+        out[key] = value
+    if payload.get("expected_state") not in ("active", "disabled", "absent"):
+        raise SkillValidationError("invalid expected_state")
+    note = payload.get("note")
+    if not isinstance(note, str) or not 1 <= len(note.strip()) <= 1000:
+        raise SkillValidationError("manual review note required")
+    return {
+        **out,
+        "expected_state": payload["expected_state"],
+        "note": note.strip(),
+        "confirmed": True,
+    }
+
+
 _OP_VALIDATORS = {
     "set_enabled": _validate_set_enabled,
     "read_file": _validate_read_file,
@@ -350,6 +427,11 @@ _OP_VALIDATORS = {
     "install_git": _validate_install_git,
     "upload": _validate_upload,
     "uninstall": _validate_uninstall,
+    "backup": _validate_uninstall,
+    "restore": _validate_restore,
+    "list_backups": _validate_list_backups,
+    "recovery_status": _validate_recovery_status,
+    "reconcile": _validate_reconcile,
 }
 
 

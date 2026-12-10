@@ -365,6 +365,7 @@ class MigrationStoreMixin:
   mtime TEXT,
   has_skill_md INTEGER NOT NULL DEFAULT 0,
   parse_error TEXT NOT NULL DEFAULT '',
+  package_sha256 TEXT NOT NULL DEFAULT '',
   synced_at TEXT,
   UNIQUE(organization_id, machine_id, source_id, name)
 )""",
@@ -540,6 +541,13 @@ class MigrationStoreMixin:
   error TEXT NOT NULL DEFAULT ''
 )""",
     )
+
+    def _migrate_skill_package_identity(self) -> bool:
+        """Local Skill package identity (skill-package-content-v1) for exact Asset matching.
+
+        Additive column only; existing rows stay '' (unavailable) until the next sync.
+        No backfill or inference from names."""
+        return self._ensure_columns("skills", {"package_sha256": "TEXT NOT NULL DEFAULT ''"})
 
     def _migrate_usage_hud(self) -> bool:
         """spec 011 — 토큰 사용량 HUD 11종 테이블 보장.

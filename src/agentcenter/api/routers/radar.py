@@ -19,8 +19,9 @@ from zoneinfo import ZoneInfo
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from ...radar.pipeline import _has_cjk, translate_lines_en
 from ...radar.service import RADAR_JOB_KIND, radar_platforms
+from ...services import korean_content
+from ...services.skill_registration import registration_status
 from ..deps import principal_id, require_org
 from ..idempotency import IdempotencyGuard
 
@@ -31,7 +32,6 @@ _RADAR_RANKING_PERIODS = {"week": 7, "month": 30}
 _RADAR_LANGS = ("ko", "en", "zh")
 # read path 번역 예산 — 프론트 8s 타임아웃 안에서 끝나도록 요청당 총 예산을 둔다.
 _READ_TRANSLATE_BUDGET = 2.5
-_READ_TRANSLATE_TIMEOUT = 1.5
 
 
 def _read_deadline() -> float:
@@ -45,20 +45,13 @@ def _radar_since(days: int) -> str:
 def _summary_lines(
     row: dict[str, Any], lang: str, *, translate: bool = True, deadline: float | None = None
 ) -> list[str]:
+    del translate, deadline  # Reads never invoke a translator; generation remains an explicit job.
     lang_key = {"ko": "summary_ko", "en": "summary_en", "zh": "summary_zh"}.get(lang, "summary_ko")
     raw = row.get(lang_key) or ""
     lines = raw.splitlines() if raw else []
     # 기존 동작 유지: 요청 언어 요약이 비어 있으면 ko로 폴백.
     if not lines and lang != "ko":
         lines = (row.get("summary_ko") or "").splitlines()
-    # 기존 캐시에 잘못 저장된 비영어 summary_en을 응답 시 보정(쓰기 없음).
-    if lang == "en" and lines and any(_has_cjk(line) for line in lines):
-        lines = translate_lines_en(
-            lines,
-            enabled=translate,
-            timeout=_READ_TRANSLATE_TIMEOUT if deadline is not None else 10,
-            deadline=deadline,
-        )
     return lines
 
 
@@ -66,6 +59,8 @@ def _radar_item_json(
     row: dict[str, Any], lang: str, *, translate: bool = True, deadline: float | None = None
 ) -> dict[str, Any]:
     return {
+        **registration_status(),
+        "duplicate_basis": "summary-cache-sha256",
         "rank": row.get("rank"),
         "repo": row.get("repo_full_name"),
         "repo_full_name": row.get("repo_full_name"),
@@ -81,6 +76,7 @@ def _radar_item_json(
         "taxonomy": row.get("taxonomy"),
         "rank_score": row.get("rank_score"),
         "summary_status": row.get("summary_status"),
+        "korean_content_state": korean_content.get_radar_content(row)["content_state"],
         "platform": row.get("platform"),
         "summary": _summary_lines(row, lang, translate=translate, deadline=deadline),
     }
@@ -93,6 +89,19 @@ def _check_lang(lang: str, request: Request, ctx: Any) -> JSONResponse | None:
 
 
 def register(app: FastAPI, ctx: Any) -> None:
+    @app.get("/api/v1/radar/korean-content")
+    def get_radar_korean_content(request: Request, repo: str = "") -> Any:
+        store = request.app.state.store
+        _scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        if not repo or len(repo) > 200 or len(repo.split("/")) != 2:
+            return ctx.err(422, "validation_failed", "repo must be owner/name", request)
+        row = store.radar_repo_latest(repo)
+        if row is None:
+            return ctx.err(404, "not_found", "repo not found", request)
+        return korean_content.get_radar_content(row)
+
     @app.get("/api/v1/radar/status")
     def radar_status(request: Request) -> Any:
         """radar 설정/수집 상태 요약 — 토큰 원문은 절대 반환하지 않는다."""
@@ -164,6 +173,10 @@ def register(app: FastAPI, ctx: Any) -> None:
                         "topics": json.loads(i.get("topics_json") or "[]"),
                         "taxonomy": i["taxonomy"],
                         "platform": i.get("platform") or platform,
+                        "korean_content_state": korean_content.get_radar_content(i)[
+                            "content_state"
+                        ],
+                        **registration_status(),
                         "summary": _summary_lines(
                             i, lang, translate=translate, deadline=deadline
                         ),

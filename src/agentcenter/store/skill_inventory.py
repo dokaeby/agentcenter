@@ -105,8 +105,8 @@ class SkillInventoryStoreMixin:
                     "id,organization_id,machine_id,source_id,name,relpath,"
                     "enabled,description,version,allowed_tools_json,"
                     "frontmatter_json,file_count,size_bytes,mtime,has_skill_md,"
-                    "parse_error,synced_at)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                    "parse_error,package_sha256,synced_at)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
                     " ON CONFLICT(organization_id,machine_id,source_id,name)"
                     " DO UPDATE SET"
                     " relpath=excluded.relpath,"
@@ -120,6 +120,7 @@ class SkillInventoryStoreMixin:
                     " mtime=excluded.mtime,"
                     " has_skill_md=excluded.has_skill_md,"
                     " parse_error=excluded.parse_error,"
+                    " package_sha256=excluded.package_sha256,"
                     " synced_at=excluded.synced_at",
                     (
                         uuid.uuid4().hex,
@@ -138,6 +139,7 @@ class SkillInventoryStoreMixin:
                         row.get("mtime") if isinstance(row.get("mtime"), str) else None,
                         1 if row.get("has_skill_md") else 0,
                         str(row.get("parse_error") or ""),
+                        str(row.get("package_sha256") or ""),
                         now,
                     ),
                 )
@@ -272,6 +274,21 @@ class SkillInventoryStoreMixin:
         r = self._conn.execute("SELECT * FROM skill_ops WHERE id=?", (op_id,)).fetchone()
         return dict(r) if r else None
 
+    def list_skill_op_history(self, organization_id: str, *, machine_id: str = "",
+                              limit: int = 20,
+                              cursor: tuple[str, str] | None = None) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM skill_ops WHERE organization_id=?"
+        params: list[Any] = [organization_id]
+        if machine_id:
+            sql += " AND machine_id=?"
+            params.append(machine_id)
+        if cursor:
+            sql += " AND (created_at<? OR (created_at=? AND id<?))"
+            params.extend((cursor[0], cursor[0], cursor[1]))
+        sql += " ORDER BY created_at DESC,id DESC LIMIT ?"
+        params.append(min(max(limit, 1), 50) + 1)
+        return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
+
     def list_pending_skill_ops(
         self,
         organization_id: str,
@@ -379,16 +396,17 @@ class SkillInventoryStoreMixin:
         return self.get_skill_op(op_id)
 
     def count_pending_skill_ops(self, organization_id: str, *, machine_id: str = "") -> int:
-        """조직의 queued op 수 — GET /api/v1/skills의 ops_pending."""
+        """Queued + running operations — GET /api/v1/skills ops_pending."""
         if machine_id:
             r = self._conn.execute(
                 "SELECT COUNT(*) AS n FROM skill_ops WHERE organization_id=?"
-                " AND machine_id=? AND status='queued'",
+                " AND machine_id=? AND status IN ('queued','running')",
                 (organization_id, machine_id),
             ).fetchone()
         else:
             r = self._conn.execute(
-                "SELECT COUNT(*) AS n FROM skill_ops WHERE organization_id=? AND status='queued'",
+                "SELECT COUNT(*) AS n FROM skill_ops WHERE organization_id=?"
+                " AND status IN ('queued','running')",
                 (organization_id,),
             ).fetchone()
         return int(r["n"]) if r else 0

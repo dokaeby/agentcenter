@@ -4,6 +4,7 @@ export class ApiError extends Error {
   constructor(
     public readonly status: number,
     message: string,
+    public readonly code?: string,
   ) {
     super(message);
     this.name = "ApiError";
@@ -146,6 +147,13 @@ export async function apiPost<T>(
     body: JSON.stringify(body),
     signal: timeout,
   });
-  if (!res.ok) throw new ApiError(res.status, `POST ${path} -> HTTP ${res.status}`);
+  if (!res.ok) {
+    let code: string | undefined;
+    try {
+      const data = await res.json() as { error?: { code?: unknown } };
+      if (typeof data.error?.code === "string" && /^[a-z_]{1,80}$/.test(data.error.code)) code = data.error.code;
+    } catch { /* HTTP status remains authoritative for non-JSON responses. */ }
+    throw new ApiError(res.status, `POST ${path} -> HTTP ${res.status}`, code);
+  }
   return (await res.json()) as T;
 }

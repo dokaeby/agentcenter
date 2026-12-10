@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { apiPost, ApiError, newIdempotencyKey } from "../../api/client";
 import { useApi } from "../../api/hooks";
+import { Modal } from "../../components/common";
+import { RadarReviewLinks } from "../skills/components/RadarReviewLinks";
+import { KoreanContent } from "../skills/components/KoreanContent";
+import { SkillInspectionTags } from "../skills/components/SkillInspectionTags";
 import {
   radarApi,
   type DatesResponse,
@@ -14,12 +18,15 @@ import {
   type SkillTargetsResponse,
   type StatusResponse,
   type TopicsResponse,
+  type KoreanContentResponse,
+  type SkillActionsResponse,
 } from "./api";
 import { SkillActionButtons } from "./SkillActions";
 import { t } from "../../i18n";
 import {
   FALLBACK_PLATFORMS,
   filterItems,
+  searchRadarItems,
   fmtStars,
   licenseShort,
   link,
@@ -54,6 +61,7 @@ export default function SkillRadar() {
   const [lang, setLang] = useState<Lang>("ko");
   const [taxFilter, setTaxFilter] = useState("all");
   const [minStars, setMinStars] = useState(0);
+  const [search, setSearch] = useState("");
   const [topic, setTopic] = useState<string | null>(null);
   const [topicPlatform, setTopicPlatform] = useState("all");
   const [repoName, setRepoName] = useState<string | null>(null);
@@ -66,11 +74,12 @@ export default function SkillRadar() {
   const [machineId, setMachineId] = useState("");
 
   const statusQ = useApi<StatusResponse>(radarApi.status(), false);
-  const targetsQ = useApi<SkillTargetsResponse>(radarApi.skillTargets(), false);
+  const targetsQ = useApi<SkillTargetsResponse>(radarApi.skillTargets(), 30_000);
   const targets = targetsQ.data?.items ?? [];
   // 머신 목록 쿼리가 성공적으로 빈 결과를 반환했을 때만 "머신 없음" 힌트를 표시 —
   // 로딩/에러 중에는 machineId만 비어 있을 뿐이다.
   const noMachine = !targetsQ.loading && !targetsQ.error && targets.length === 0;
+  const actionMachineId = !targetsQ.error && targets.some((tg) => tg.machine_id === machineId) ? machineId : "";
   useEffect(() => {
     const items = targetsQ.data?.items ?? [];
     if (items.length && !items.some((tg) => tg.machine_id === machineId)) {
@@ -92,7 +101,7 @@ export default function SkillRadar() {
   const topicsQ = useApi<TopicsResponse>(radarApi.topics(refreshTick), false);
   const allTopics = topicsQ.data?.topics ?? [];
 
-  const inList = !topic && !repoName;
+  const inList = !topic;
   const trendingQ = useApi<ItemList>(
     inList && period === "daily"
       ? radarApi.trending({ platform, lang, date, refreshTick })
@@ -106,7 +115,7 @@ export default function SkillRadar() {
     false,
   );
   const topicReposQ = useApi<ItemList>(
-    topic && !repoName
+    topic
       ? radarApi.topicRepos({ topic, platform: topicPlatform, lang, refreshTick })
       : null,
     false,
@@ -123,14 +132,14 @@ export default function SkillRadar() {
   const queries = { topicReposQ, trendingQ, rankingQ };
   const listQuery = pickListQuery(topic, period, queries);
   const raw = useMemo(
-    () => rawItems(repoName, topic, period, queries),
+    () => rawItems(null, topic, period, queries),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 쿼리 data만 의미 있게 변한다
     [repoName, topic, period, topicReposQ.data, trendingQ.data, rankingQ.data],
   );
 
   const items = useMemo(
-    () => filterItems(raw, taxFilter, minStars),
-    [raw, taxFilter, minStars],
+    () => searchRadarItems(filterItems(raw, taxFilter, minStars), search),
+    [raw, taxFilter, minStars, search],
   );
 
   const listLoading = listQuery.loading;
@@ -187,38 +196,51 @@ export default function SkillRadar() {
         </div></section>
       ) : (
         <>
-          <div className="work-controls radar-controls">
-            <div className="work-controls">
-              {platforms.map((p) => (
-                <button key={p} aria-pressed={platform === p} onClick={() => setPlatform(p)}>{p}</button>
-              ))}
-            </div>
-            <div className="work-controls">
-              {(["daily", "week", "month"] as Period[]).map((p) => (
-                <button key={p} aria-pressed={period === p} onClick={() => setPeriod(p)}>
-                  {p === "daily" ? t("radar.daily") : p === "week" ? t("radar.weekly") : t("radar.monthly")}
-                </button>
-              ))}
-            </div>
+          <section className="radar-filters">
+            <p className="panel-sub" role="status">{targetsQ.loading ? t("common.loading") : targetsQ.error
+              ? t("skills.connectionUnknown") : noMachine ? t("radar.noMachine") : t("skills.targetAvailable")}</p>
+            <label className="radar-field"><span>{t("skills.searchBtn")}</span>
+              <input type="search" value={search} onChange={(e) => setSearch(e.target.value)}
+                placeholder={t("skills.searchPh")} aria-label={t("skills.searchPh")} />
+            </label>
+            <label className="radar-field">
+              <span>{t("radar.platform")}</span>
+              <select value={platform} onChange={(e) => setPlatform(e.target.value)}>
+                {platforms.map((p) => <option key={p} value={p}>{p}</option>)}
+              </select>
+            </label>
+            <label className="radar-field">
+              <span>{t("radar.period")}</span>
+              <select value={period} onChange={(e) => setPeriod(e.target.value as Period)}>
+                <option value="daily">{t("radar.daily")}</option>
+                <option value="week">{t("radar.weekly")}</option>
+                <option value="month">{t("radar.monthly")}</option>
+              </select>
+            </label>
             {period === "daily" && (
-              <label className="search">
-                {t("radar.date")}
+              <label className="radar-field">
+                <span>{t("radar.date")}</span>
                 <select value={date} onChange={(e) => setDate(e.target.value)} aria-label={t("radar.dateAria")}>
                   {!dates.length && <option value="">—</option>}
                   {dates.map((d) => <option key={d} value={d}>{d}</option>)}
                 </select>
               </label>
             )}
-            <label className="search">
-              {t("radar.lang")}
+            <label className="radar-field">
+              <span>{t("radar.lang")}</span>
               <select value={lang} onChange={(e) => setLang(e.target.value as Lang)} aria-label={t("radar.langAria")}>
                 {LANGS.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}
               </select>
             </label>
-            <button onClick={refresh} disabled={refreshing}>{t("radar.collect")}</button>
+            <label className="radar-field">
+              <span>{t("radar.taxonomy")}</span>
+              <select value={taxFilter} onChange={(e) => setTaxFilter(e.target.value)} aria-label={t("radar.taxonomyAria")}>
+                {TAXONOMIES.map((x) => <option key={x} value={x}>{x === "all" ? t("common.all") : taxLabel(x)}</option>)}
+              </select>
+            </label>
             {targets.length > 0 && (
-              <label className="search">
-                {t("radar.machine")}
+              <label className="radar-field">
+                <span>{t("radar.machine")}</span>
                 <select value={machineId} onChange={(e) => setMachineId(e.target.value)} aria-label={t("radar.machineAria")}>
                   {targets.map((tg) => (
                     <option key={tg.machine_id} value={tg.machine_id}>
@@ -228,29 +250,24 @@ export default function SkillRadar() {
                 </select>
               </label>
             )}
-          </div>
-
-          <div className="work-controls">
-            <label className="search">
-              {t("radar.taxonomy")}
-              <select value={taxFilter} onChange={(e) => setTaxFilter(e.target.value)} aria-label={t("radar.taxonomyAria")}>
-                {TAXONOMIES.map((x) => <option key={x} value={x}>{x === "all" ? t("common.all") : taxLabel(x)}</option>)}
-              </select>
-            </label>
-            <label className="search">
-              {t("radar.minStars")} <span className="num">{fmtStars(minStars)}</span>
+            <label className="radar-field">
+              <span>{t("radar.minStars")} · {fmtStars(minStars)}</span>
               <input type="range" min={0} max={50000} step={500} value={minStars}
                 onChange={(e) => setMinStars(Number(e.target.value))} aria-label={t("radar.minStarsAria")} />
             </label>
-          </div>
+            <div className="radar-field radar-field-action">
+              <span>GitHub Search</span>
+              <button onClick={refresh} disabled={refreshing}>{refreshing ? t("radar.collecting") : t("radar.collect")}</button>
+            </div>
+          </section>
 
           <div className="radar-layout">
-            <section className="panel radar-topics">
-              <header className="panel-head"><h2>{t("radar.topicsTitle")}</h2><span className="panel-sub">{t("radar.topicsSub")}</span></header>
-              <div className="panel-body">
-                {topicsQ.loading ? <p className="empty">{t("radar.loading")}</p>
-                  : topicsQ.error ? <p className="empty">{t("radar.topicsFail")}</p>
-                  : allTopics.length === 0 ? <p className="empty">{t("radar.topicsEmpty")}</p>
+            <div className="radar-main">
+              <section className="radar-topics-bar" aria-label={t("radar.topicsTitle")}>
+                <span className="radar-topics-label">{t("radar.topicsTitle")}</span>
+                {topicsQ.loading ? <span className="empty">{t("radar.loading")}</span>
+                  : topicsQ.error ? <span className="empty">{t("radar.topicsFail")}</span>
+                  : allTopics.length === 0 ? <span className="empty">{t("radar.topicsEmpty")}</span>
                   : allTopics.map((tp) => (
                     <button key={tp.topic} className={`topic-item${topic === tp.topic ? " selected" : ""}`}
                       onClick={() => selectTopic(tp.topic)}>
@@ -258,10 +275,7 @@ export default function SkillRadar() {
                       <span className="topic-count num">{tp.count}</span>
                     </button>
                   ))}
-              </div>
-            </section>
-
-            <div className="radar-main">
+              </section>
               {topic && !repoName && (
                 <div className="work-controls">
                   <button onClick={clearTopic}>{t("radar.backToTrending")}</button>
@@ -283,7 +297,8 @@ export default function SkillRadar() {
                 </div>
               )}
 
-              {repoName ? (
+              {repoName && <Modal title={repoName} close={() => setRepoName(null)} className="radar-detail-modal">
+              {
                 repoQ.loading ? <section className="panel"><div className="panel-body"><p className="empty">{t("radar.loading")}</p></div></section>
                   : repoQ.error ? (
                     <section className="panel"><div className="panel-body">
@@ -297,10 +312,11 @@ export default function SkillRadar() {
                     </div></section>
                   ) : (
                     <RepoDetail key={`${repoName}:${lang}`} item={repoQ.data.item} lang={lang}
-                      machineId={machineId} noMachine={noMachine}
+                      machineId={actionMachineId} noMachine={noMachine}
                       onBack={() => setRepoName(null)} onTopic={selectTopic} />
                   )
-              ) : listLoading ? (
+              }</Modal>}
+              {listLoading ? (
                 <section className="panel"><div className="panel-body"><p className="empty">{t("radar.loading")}</p></div></section>
               ) : listError ? (
                 <section className="panel"><div className="panel-body"><p className="empty">{t("radar.listFail")}</p></div></section>
@@ -321,40 +337,43 @@ export default function SkillRadar() {
                     const u = safeHttp(link(it));
                     return (
                       <article className="panel radar-card" key={`${n}:${i}`}>
-                        <div className="radar-card-head">
+                        <header className="radar-card-head">
                           <span className="radar-rank num">{it.rank ?? ""}</span>
-                          <button className="radar-repo" onClick={() => n && setRepoName(n)}>{n || t("common.unknown")}</button>
-                        </div>
-                        {it.description && <p className="radar-desc">{it.description}</p>}
-                        <div className="work-controls">
+                          <h2 className="radar-repo-name">
+                            <button className="radar-repo" onClick={() => n && setRepoName(n)}>{n || t("common.unknown")}</button>
+                          </h2>
+                          <span className="radar-stars num">★ {fmtStars(it.stars)}</span>
+                        </header>
+                        <div className="radar-meta-row">
                           {it.platform && <span className="pill online">{it.platform}</span>}
                           {it.taxonomy && <span className="pill stale">{taxLabel(it.taxonomy)}</span>}
-                          {(it.appearances ?? 1) > 1 && <span className="pill stale">{t("radar.appearances", { n: it.appearances ?? 0 })}</span>}
-                          {n && <SkillActionButtons repo={n} machineId={machineId} noMachine={noMachine} />}
-                          {u && <a className="panel-link" href={u} target="_blank" rel="noopener noreferrer">GitHub ↗</a>}
-                        </div>
-                        <div className="work-controls">
+                          {it.language && <span className="pill stale">{it.language}</span>}
                           {it.license
                             ? <span className="pill stale" title={t("radar.licenseTitle", { license: it.license })}>{licenseShort(it.license)}</span>
                             : <span className="pill stale">{t("radar.noLicense")}</span>}
-                          {it.language && <span className="pill stale">{it.language}</span>}
-                          <span className="num">★ {fmtStars(it.stars)}</span>
-                          {it.stars_today == null ? <span className="num">—</span>
-                            : it.stars_today > 0 ? <span className="num" style={{ color: "var(--green)" }}>▲ +{fmtStars(it.stars_today)}</span>
-                            : <span className="num">±0</span>}
+                          {(it.appearances ?? 1) > 1 && <span className="pill stale">{t("radar.appearances", { n: it.appearances ?? 0 })}</span>}
                         </div>
+                        {it.description && <p className="radar-desc">{it.description}</p>}
                         {(it.summary ?? []).length > 0 && (
                           <ul className="radar-summary">
-                            {(it.summary ?? []).map((l, j) => <li key={j}>· {l}</li>)}
+                            {(it.summary ?? []).map((l, j) => <li key={j}>{l}</li>)}
                           </ul>
                         )}
                         {(it.topics ?? []).length > 0 && (
-                          <div className="work-controls">
+                          <div className="radar-card-topics">
                             {(it.topics ?? []).slice(0, 4).map((tp) => (
                               <button key={tp} className="topic-chip" onClick={() => selectTopic(tp)}>#{tp}</button>
                             ))}
                           </div>
                         )}
+                        <SkillInspectionTags duplicates={it.duplicates} basis={it.duplicate_basis} />
+                        <footer className="radar-card-foot">
+                          <button className="radar-detail-btn" onClick={() => n && setRepoName(n)}>{t("radar.detail")}</button>
+                          <div className="radar-card-actions">
+                            {n && <SkillActionButtons repo={n} machineId={actionMachineId} noMachine={noMachine} />}
+                            {u && <a className="panel-link" href={u} target="_blank" rel="noopener noreferrer">GitHub ↗</a>}
+                          </div>
+                        </footer>
                       </article>
                     );
                   })}
@@ -397,7 +416,7 @@ function JobStatus({ jobId, onSettled }: { jobId: string; onSettled?: () => void
   );
 }
 
-function RepoDetail({ item, lang, machineId, noMachine, onBack, onTopic }: {
+export function RepoDetail({ item, lang, machineId, noMachine, onBack, onTopic }: {
   item: RadarRepoDetail; lang: Lang; machineId: string; noMachine: boolean;
   onBack: () => void; onTopic: (tp: string) => void;
 }) {
@@ -407,6 +426,10 @@ function RepoDetail({ item, lang, machineId, noMachine, onBack, onTopic }: {
   const lines = summaries[pane] ?? [];
   const repoName_ = name(item);
   const repoUrl = safeHttp(link(item));
+  const [tab, setTab] = useState("overview");
+  const korean = useApi<KoreanContentResponse>(radarApi.koreanContent(repoName_), false);
+  const history = useApi<SkillActionsResponse>(tab === "history" ? radarApi.skillActions({ refreshTick: 0,
+    repo: repoName_, machineId }) : null, 10_000);
   return (
     <section className="panel">
       <header className="panel-head">
@@ -415,12 +438,29 @@ function RepoDetail({ item, lang, machineId, noMachine, onBack, onTopic }: {
         <span className="spacer" />
         {repoUrl && <a className="panel-link" href={repoUrl} target="_blank" rel="noopener noreferrer">GitHub ↗</a>}
       </header>
+      <div className="skill-tabs" role="tablist" aria-label={t("skills.detail.title")}>
+        {["overview", "inspection", "history", "usage"].map((key) => <button key={key} type="button" role="tab"
+          aria-selected={tab === key} aria-controls={`radar-pane-${key}`} id={`radar-tab-${key}`}
+          onClick={() => setTab(key)}>{t(`skills.detail.tab.${key}`)}</button>)}
+      </div>
+      <div role="tabpanel" id={`radar-pane-${tab}`} aria-labelledby={`radar-tab-${tab}`}>
+      {tab === "inspection" && <div className="panel-body">
+        <RadarReviewLinks repo={repoName_} />
+        <p>{t("skills.detail.inspectionNote")}</p>
       {repoName_ && (
         <div className="panel-body" style={{ paddingTop: 0 }}>
           <SkillActionButtons repo={repoName_} machineId={machineId} noMachine={noMachine} />
         </div>
       )}
-      <div className="panel-body">
+      </div>}
+      {tab === "history" && <div className="panel-body">
+        {history.loading ? <p>{t("common.loading")}</p> : history.error ? <p>{t("skills.historyFail")}</p> :
+          <ul>{(history.data?.items ?? []).filter((op) => op.repo_full_name === repoName_ && (!machineId || op.machine_id === machineId))
+            .map((op) => <li key={op.id}>{op.action} · {op.status} · {op.created_at}{op.error && <p>{op.error}</p>}</li>)}</ul>}
+        <p className="panel-sub">{t("skills.historyStored")} {t("skills.historyRecent")}</p>
+      </div>}
+      {tab === "usage" && <div className="panel-body"><KoreanContent content={korean.data} loading={korean.loading} error={korean.error} /></div>}
+      {tab === "overview" && <div className="panel-body">
         {item.description && <p>{item.description}</p>}
         <div className="work-controls">
           {item.snapshot_platform && <span className="pill online">{item.snapshot_platform}</span>}
@@ -455,9 +495,9 @@ function RepoDetail({ item, lang, machineId, noMachine, onBack, onTopic }: {
             ))}
           </div>
         )}
-        <ul className="radar-summary">
+        {pane === "ko" ? <KoreanContent content={korean.data} loading={korean.loading} error={korean.error} /> : <ul className="radar-summary">
           {lines.length === 0 ? <li>–</li> : lines.map((l, i) => <li key={i}>· {l}</li>)}
-        </ul>
+        </ul>}
 
         {item.readme_excerpt && (
           <details className="radar-readme">
@@ -476,6 +516,7 @@ function RepoDetail({ item, lang, machineId, noMachine, onBack, onTopic }: {
             </div>
           </>
         )}
+      </div>}
       </div>
     </section>
   );

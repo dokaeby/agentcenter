@@ -883,6 +883,7 @@ CREATE TABLE IF NOT EXISTS skills (
   mtime TEXT,
   has_skill_md INTEGER NOT NULL DEFAULT 0,
   parse_error TEXT NOT NULL DEFAULT '',
+  package_sha256 TEXT NOT NULL DEFAULT '',
   synced_at TEXT,
   UNIQUE(organization_id, machine_id, source_id, name)
 );
@@ -916,6 +917,45 @@ CREATE INDEX IF NOT EXISTS idx_skill_ops_pending
   ON skill_ops(organization_id, status, created_at);
 CREATE INDEX IF NOT EXISTS idx_skill_ops_machine
   ON skill_ops(organization_id, machine_id, status);
+
+CREATE TABLE IF NOT EXISTS skill_review_links (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  asset_version_id TEXT NOT NULL,
+  radar_repo TEXT NOT NULL,
+  skill_path TEXT NOT NULL,
+  commit_sha TEXT NOT NULL,
+  package_sha256 TEXT NOT NULL,
+  radar_cache_sha256 TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(organization_id,asset_version_id,radar_repo,skill_path,commit_sha,package_sha256)
+);
+CREATE INDEX IF NOT EXISTS idx_skill_review_repo
+  ON skill_review_links(organization_id,radar_repo,created_at,id);
+CREATE INDEX IF NOT EXISTS idx_skill_review_version
+  ON skill_review_links(organization_id,asset_version_id,created_at,id);
+
+CREATE TABLE IF NOT EXISTS skill_review_evidence (
+  id TEXT PRIMARY KEY, organization_id TEXT NOT NULL, asset_version_id TEXT NOT NULL,
+  kind TEXT NOT NULL, decision TEXT NOT NULL, package_sha256 TEXT NOT NULL,
+  archive_sha256 TEXT NOT NULL, source_ref TEXT NOT NULL, policy_version TEXT NOT NULL,
+  scan_report_id TEXT NOT NULL DEFAULT '', link_id TEXT NOT NULL DEFAULT '',
+  metadata_json TEXT NOT NULL DEFAULT '{}', note TEXT NOT NULL, expires_at TEXT,
+  created_by TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_skill_evidence_subject
+  ON skill_review_evidence(organization_id,asset_version_id,kind,created_at,id);
+CREATE TABLE IF NOT EXISTS skill_contents (
+  id TEXT PRIMARY KEY, organization_id TEXT NOT NULL, package_sha256 TEXT NOT NULL,
+  policy TEXT NOT NULL, artifact_ref_id TEXT NOT NULL, manifest_json TEXT NOT NULL,
+  created_at TEXT NOT NULL, UNIQUE(organization_id,package_sha256)
+);
+CREATE TABLE IF NOT EXISTS skill_content_versions (
+  organization_id TEXT NOT NULL, asset_version_id TEXT NOT NULL, content_id TEXT NOT NULL,
+  created_at TEXT NOT NULL, PRIMARY KEY(organization_id,asset_version_id)
+);
+
 
 -- ---- 토큰 사용량 HUD (spec 011 — phosphor-hud 이식) ----
 -- usage_provider_snapshots — 머신×provider_instance별 최신 쿼터 스냅샷.

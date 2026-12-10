@@ -215,9 +215,120 @@ def test_sync_empty_source_clears_skills(api_env) -> None:
 # ---------------- skill ops 큐 ----------------
 
 
+def test_ui_session_reads_collector_inventory_without_creating_operations(api_env) -> None:
+    """UI deployment contract: own temporary DB, real routes and session auth, no FS operation."""
+    store, app = api_env
+    oid, mid, _cid, cred, token, _viewer = _seed(store)
+    with TestClient(app) as client:
+        response = _sync(client, cred, _sync_body(_source("claude", [_skill("session-ui-skill")])))
+        assert response.status_code == 200
+        listing = client.get(SKILLS_URL, headers=_cookie(token))
+        assert listing.status_code == 200
+        data = listing.json()
+        assert data["items"][0]["name"] == "session-ui-skill"
+        assert data["items"][0]["machine_id"] == mid
+        assert data["sources"][0]["id"] == "claude"
+        assert data["sources"][0]["reachable"] is True
+        assert data["sources"][0]["machine_id"] == mid
+        assert data["ops_pending"] == 0
+        history = client.get(
+            "/api/v1/skills/history", params={"machine_id": mid}, headers=_cookie(token)
+        )
+        assert history.status_code == 200
+        assert history.json()["items"] == []
+        assert store.count_pending_skill_ops(oid, machine_id=mid) == 0
+        assert store.list_skill_op_history(oid, machine_id=mid) == []
+    with TestClient(app) as unauthenticated:
+        assert unauthenticated.get(SKILLS_URL).status_code == 401
+
+
+def test_ui_radar_session_reads_stored_content_without_generation_or_operations(api_env) -> None:
+    from datetime import datetime
+
+    store, app = api_env
+    oid, mid, _cid, _cred, token, _viewer = _seed(store)
+    snapshot = store.save_radar_snapshot("claude", datetime.now().strftime("%Y-%m-%d"), {})
+    store.add_radar_item(snapshot, {"repo_full_name": "contract/ui-skill", "rank": 1,
+        "description": "저장된 검증 문서", "taxonomy": "skills", "license": "MIT",
+        "readme_excerpt": "# 저장된 원문", "summary_status": "ok",
+        "summary_ko": "저장된 요약 첫째입니다.\n저장된 요약 둘째입니다.\n저장된 요약 셋째입니다.",
+        "summary_en": "First summary.\nSecond summary.\nThird summary.",
+        "summary_zh": "第一。\n第二。\n第三。"})
+    with TestClient(app) as client:
+        headers = _cookie(token)
+        detail = client.get("/api/v1/radar/repo/contract%2Fui-skill", headers=headers)
+        assert detail.status_code == 200
+        assert detail.json()["item"]["repo_full_name"] == "contract/ui-skill"
+        content = client.get(
+            "/api/v1/radar/korean-content", params={"repo": "contract/ui-skill"}, headers=headers
+        )
+        assert content.status_code == 200
+        data = content.json()
+        assert data["summary_ko"][0] == "저장된 요약 첫째입니다."
+        assert data["external_api_called"] is False
+        assert data["model_execution"] is False
+        assert data["service_catalog_eligible"] is False
+        assert client.get("/api/v1/radar/skill-targets", headers=headers).status_code == 200
+        assert store.list_skill_op_history(oid, machine_id=mid) == []
+
+
 def _create_op(store: Store, oid: str, mid: str, op: str = "set_enabled", **payload) -> dict:
     body = {"source_id": "claude", "name": "alpha", **payload}
     return store.create_skill_op(oid, machine_id=mid, op=op, payload=body, created_by="test")
+
+
+def test_completion_waits_for_inventory_and_running_is_pending(api_env) -> None:
+    store, app = api_env
+    oid, mid, _cid, cred, token, _vw = _seed(store)
+    op = _create_op(store, oid, mid, enabled=False)
+    op_id = op["id"]
+    with TestClient(app) as c:
+        detail_url = f"/api/v1/skills/op/{op_id}"
+        queued = c.get(detail_url, headers=_cookie(token)).json()["op"]
+        assert queued["completed"] is False and queued["completion_state"] == "queued"
+        claim = c.post(f"/api/v1/connectors/self/skill-ops/{op_id}/claim",
+                       json={}, headers=_bearer(cred)).json()
+        assert store.count_pending_skill_ops(oid, machine_id=mid) == 1
+        result = c.post(f"/api/v1/connectors/self/skill-ops/{op_id}/result",
+                        json={"status": "done", "claim_token": claim["claim_token"],
+                              "result": {"inventory_sync": {"state": "pending"}}},
+                        headers=_bearer(cred))
+        assert result.status_code == 200
+        done = c.get(detail_url, headers=_cookie(token)).json()["op"]
+        assert done["status"] == "done" and done["completed"] is False
+        assert done["completion_state"] == "awaiting_inventory"
+        assert store.count_pending_skill_ops(oid, machine_id=mid) == 0
+        assert _sync(c, cred, _sync_body(
+            _source("claude", [_skill("alpha", enabled=False)])
+        )).status_code == 200
+        observed = c.get(detail_url, headers=_cookie(token)).json()["op"]
+        assert observed["completed"] is True and observed["inventory_state"] == "synced"
+        assert store.list_skills(oid)[0]["enabled"] == 0
+
+
+def test_backup_restore_validation_and_permissions(api_env) -> None:
+    _store, app = api_env
+    _oid, mid, _cid, _cred, token, viewer = _seed(_store)
+    with TestClient(app) as c:
+        for op, payload in (
+            ("backup", {"source_id": "claude", "name": "alpha"}),
+            ("list_backups", {"source_id": "claude"}),
+            ("restore", {"source_id": "claude", "backup_id": "a" * 32, "confirmed": True}),
+        ):
+            body = {"op": op, "machine_id": mid, "payload": payload}
+            assert c.post("/api/v1/skills/ops", json=body,
+                          headers=_cookie(viewer)).status_code == 403
+            r = c.post("/api/v1/skills/ops", json=body, headers=_cookie(token))
+            assert r.status_code == 201, r.text
+            assert r.json()["op"]["completed"] is False
+        for payload in (
+            {"source_id": "claude", "backup_id": "../outside", "confirmed": True},
+            {"source_id": "claude", "backup_id": "a" * 32, "confirmed": "true"},
+            {"source_id": "claude", "backup_id": "a" * 32},
+        ):
+            r = c.post("/api/v1/skills/ops", json={"op": "restore", "machine_id": mid,
+                                                  "payload": payload}, headers=_cookie(token))
+            assert r.status_code == 422
 
 
 def test_ops_pending_claim_result_cas(api_env) -> None:
@@ -553,6 +664,27 @@ def test_skills_org_isolation(api_env) -> None:
 # ---------------------------------------------------------------------------
 # T016 — op 생성·조회 엔드포인트
 # ---------------------------------------------------------------------------
+
+
+def test_unreviewed_installs_cannot_queue_or_claim(api_env) -> None:
+    store, app = api_env
+    oid, mid, _cid, cred, token, _viewer = _seed(store)
+    with TestClient(app) as c:
+        for op, payload in (
+            ("install_git", {"source_id": "agents", "url": "https://github.com/owner/repo"}),
+            ("upload", {"source_id": "agents", "name": "demo",
+                        "files": [{"path": "SKILL.md", "content": "demo"}]}),
+        ):
+            r = c.post("/api/v1/skills/ops",
+                       json={"op": op, "machine_id": mid, "payload": payload},
+                       headers=_cookie(token))
+            assert r.status_code == 403, r.text
+            row = store.create_skill_op(oid, machine_id=mid, op=op, payload=payload,
+                                        created_by="test")
+            r = c.post(f"/api/v1/connectors/self/skill-ops/{row['id']}/claim",
+                       json={}, headers=_bearer(cred))
+            assert r.status_code == 403, r.text
+            assert store.get_skill_op(row["id"])["status"] == "queued"
 
 
 def test_create_skill_op_and_get(api_env) -> None:

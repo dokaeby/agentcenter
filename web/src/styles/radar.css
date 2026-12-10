@@ -1,7 +1,51 @@
 /* ---------- Skill Radar ---------- */
-.radar-controls { margin-bottom: 8px; flex-wrap: wrap; }
-.radar-controls > * { display: flex; align-items: center; gap: 5px; }
-.radar-layout { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 12px; align-items: start; }
+.radar-detail-modal { width: min(780px, calc(100vw - 32px)); max-height: 85dvh; overflow: hidden; }
+.radar-detail-modal .dialog-content { display: flex; flex-direction: column; max-height: 85dvh; }
+.radar-detail-modal .dialog-content > .panel-head { flex: none; }
+.radar-detail-modal .dialog-content > .panel-body { min-height: 0; overflow-y: auto; }
+.radar-detail-modal .skill-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.radar-detail-modal .skill-tabs button { min-height: 44px; }
+.radar-field input[type="search"] { min-height: 44px; width: 100%; min-width: 0; border: 1px solid var(--outline-variant); border-radius: 8px; padding: 0 12px; background: var(--surface-container); }
+@media (max-width: 767px) {
+  .radar-detail-modal { width: calc(100vw - 16px); max-height: calc(100dvh - 16px); }
+  .radar-detail-modal .dialog-content { max-height: calc(100dvh - 16px); }
+}
+.radar-controls { margin-bottom: 10px; flex-wrap: wrap; gap: 8px; }
+.radar-controls > * { display: flex; align-items: center; gap: 6px; }
+.work-controls.radar-controls button, .work-controls.radar-controls select { min-height: 40px; border-radius: 6px; font-size: 13px; }
+.work-controls.radar-controls > .work-controls button { padding-inline: 14px; }
+.work-controls.radar-controls select { padding-inline: 10px; }
+.radar-layout { display: flex; flex-direction: column; gap: 12px; }
+
+/* 필터 그리드 — Stitch 레이아웃(라벨 + 44px 입력) */
+.radar-filters {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px; margin-bottom: 12px;
+}
+.radar-field { display: grid; gap: 4px; min-width: 0; }
+.radar-field > span { font-size: 11px; color: var(--on-surface-variant); }
+.radar-field select, .radar-field button {
+  min-height: 44px; width: 100%; padding: 0 12px;
+  border: 1px solid var(--outline-variant); border-radius: 8px;
+  background: var(--surface-container); color: var(--on-surface); font-size: 13px;
+}
+.radar-field input[type="range"] { width: 100%; min-height: 44px; }
+.radar-field-action button {
+  background: var(--primary); color: var(--on-primary); border-color: var(--primary); font-weight: 600;
+}
+.radar-field-action button:hover:not(:disabled) { background: var(--primary); color: var(--on-primary); }
+
+/* 관심 주제 — 가로 칩 스트립 */
+.radar-topics-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  padding: 12px 14px; border: 1px solid var(--outline-variant); border-radius: 10px;
+  background: var(--surface-container);
+}
+.radar-topics-label { font-size: 12px; color: var(--on-surface-variant); margin-right: 4px; }
+.radar-topics-bar .topic-item {
+  padding: 6px 12px; border: 1px solid var(--outline-variant); border-radius: 999px; font-size: 12px;
+}
+.radar-topics-bar .topic-item.selected { border-color: var(--primary); background: var(--primary-container); color: var(--on-primary-container); }
 .radar-topics .panel-body { display: flex; flex-direction: column; gap: 2px; }
 .topic-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 8px; border: 0; border-radius: 7px; background: transparent; color: inherit; font-size: 12px; text-align: left; cursor: pointer; }
 .topic-item:hover { background: rgba(0, 229, 255, 0.07); }
@@ -11,13 +55,33 @@
 .topic-chip { padding: 2px 9px; border-radius: 999px; border: 1px solid var(--border); background: transparent; color: var(--cyan); font-size: 11px; cursor: pointer; }
 .topic-chip:hover { border-color: var(--cyan); }
 .radar-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.radar-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 10px; }
-.radar-card { padding: 12px 14px; gap: 6px; }
+.radar-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr)); gap: 14px; }
+.radar-card {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 18px 18px 14px; border-radius: 10px;
+}
+.radar-card .radar-repo-name { margin: 0; min-width: 0; font-size: 16px; font-weight: 600; line-height: 24px; }
+.radar-card .radar-stars { margin-left: auto; font-size: 12px; color: var(--on-surface-variant); white-space: nowrap; }
+.radar-meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.radar-card-topics { display: flex; flex-wrap: wrap; gap: 6px; }
+.radar-detail-btn {
+  min-height: 44px; padding: 0 14px; border: 1px solid var(--outline-variant); border-radius: 8px;
+  background: var(--surface-high); color: var(--on-surface); font-size: 13px; font-weight: 600;
+}
+.radar-detail-btn:hover { border-color: var(--primary); }
+.radar-card-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .radar-card > .work-controls { padding: 4px 0; }
+.radar-card-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.radar-card-foot {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 6px; padding-top: 12px; border-top: 1px solid var(--outline-variant);
+}
+.radar-card-foot button, .radar-card-foot a { min-height: 40px; display: inline-flex; align-items: center; padding-inline: 12px; border-radius: 6px; }
+.radar-card-foot .work-controls, .radar-card-foot .skill-actions { padding: 0; }
 .radar-card .skill-actions { padding: 0; min-width: 0; }
 .radar-card-head { display: flex; align-items: baseline; gap: 8px; }
 .radar-rank { color: var(--muted); font-size: 13px; min-width: 20px; }
-.radar-repo { border: 0; background: none; padding: 0; color: var(--cyan); font-size: 13px; font-weight: 700; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.radar-repo { border: 0; background: none; padding: 0; color: var(--on-surface); font-size: 15px; font-weight: 600; text-align: left; cursor: pointer; overflow-wrap: anywhere; min-width: 0; }
 .radar-repo:hover { text-decoration: underline; }
 .radar-desc { margin: 0; font-size: 12px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .radar-summary { margin: 4px 0; padding-left: 16px; font-size: 12px; color: var(--ink-2, #c9d6e2); }

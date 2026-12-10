@@ -37,7 +37,9 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from ...services import local_skills as svc
+from ...services.skill_registration import INSTALL_OPS, registration_status
 from ..deps import OrgScope, principal_id, require_org
+from ..pagination import next_cursor, parse_cursor
 from .collector_status import _connector_caller
 from .observability_ingest import _rate_limit_ingest
 
@@ -98,7 +100,47 @@ def _skill_row_json(row: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _op_json(row: dict[str, Any], *, include_payload: bool = True) -> dict[str, Any]:
+_ASSET_MATCH_LIMIT = 5
+
+
+def _attach_asset_matches(store: Any, org_id: str, items: list[dict[str, Any]]) -> None:
+    """Exact package identity only: local digest == canonical Asset content digest.
+
+    Same organization only. Names, frontmatter versions and summary hashes are never
+    used. Versions without canonical content (pre-CAS imports) are not matched."""
+    cache: dict[str, tuple[list[dict[str, Any]], bool]] = {}
+    for item in items:
+        digest = str(item.get("package_sha256") or "")
+        item["package_identity"] = "computed" if digest else "unavailable"
+        item["asset_match_basis"] = "skill-package-content-v1-exact"
+        if not digest:
+            item["asset_matches"], item["asset_matches_truncated"] = [], False
+            continue
+        if digest not in cache:
+            matches: list[dict[str, Any]] = []
+            content = store.get_skill_content(org_id, digest)
+            origins = (
+                store.list_skill_content_origins(org_id, content["id"]) if content else []
+            )
+            for origin in origins[:_ASSET_MATCH_LIMIT]:
+                asset = store.get_asset(str(origin.get("asset_id") or ""))
+                if not asset or asset.get("organization_id") != org_id:
+                    continue
+                matches.append(
+                    {
+                        "asset_id": asset["id"],
+                        "version_id": origin.get("id"),
+                        "name": str(asset.get("name") or "")[:200],
+                        "source_ref": str(origin.get("source_ref") or "")[:200],
+                    }
+                )
+            cache[digest] = (matches, len(origins) > _ASSET_MATCH_LIMIT)
+        item["asset_matches"], item["asset_matches_truncated"] = cache[digest]
+
+
+def _op_json(
+    row: dict[str, Any], *, include_payload: bool = True, store: Any = None
+) -> dict[str, Any]:
     out: dict[str, Any] = {
         "id": row.get("id"),
         "op": row.get("op"),
@@ -108,6 +150,7 @@ def _op_json(row: dict[str, Any], *, include_payload: bool = True) -> dict[str, 
         "created_at": row.get("created_at"),
         "claimed_at": row.get("claimed_at"),
         "finished_at": row.get("finished_at"),
+        "created_by": row.get("created_by"),
     }
     if include_payload:
         try:
@@ -119,10 +162,163 @@ def _op_json(row: dict[str, Any], *, include_payload: bool = True) -> dict[str, 
         out["result"] = json.loads(str(row.get("result_json") or "{}"))
     except (TypeError, ValueError):
         out["result"] = {}
+    observes_inventory = row.get("op") in {
+        "set_enabled",
+        "write_file",
+        "uninstall",
+        "restore",
+        "upload",
+        "install_git",
+    }
+    result = out["result"] if isinstance(out["result"], dict) else {}
+    sync = result.get("inventory_sync")
+    inventory_state = sync.get("state") if isinstance(sync, dict) else None
+    if observes_inventory and inventory_state != "synced" and store is not None:
+        sources = store.list_skill_sources(
+            str(row.get("organization_id") or ""), machine_id=str(row.get("machine_id") or "")
+        )
+        payload = out.get("payload") or {}
+        for source in sources:
+            if (
+                source.get("source_id") == payload.get("source_id")
+                and source.get("reachable")
+                and row.get("finished_at")
+                and str(source.get("synced_at") or "") >= str(row["finished_at"])
+            ):
+                inventory_state = "synced"
+    out["inventory_state"] = (
+        (inventory_state or "pending") if observes_inventory else "not_required"
+    )
+    out["completed"] = row.get("status") == "done" and out["inventory_state"] in {
+        "synced",
+        "not_required",
+    }
+    out["completion_state"] = (
+        "completed"
+        if out["completed"]
+        else "awaiting_inventory"
+        if row.get("status") == "done"
+        else row.get("status")
+    )
     return out
 
 
 def register(app: FastAPI, ctx: Any) -> None:
+    @app.get("/api/v1/skills/history")
+    def get_skill_history(request: Request, machine_id: str = "", limit: str = "20") -> Any:
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="operator")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        if (
+            not limit.isdecimal()
+            or len(limit) > 2
+            or not 1 <= int(limit) <= 50
+            or len(machine_id) > 128
+        ):
+            return ctx.err(422, "validation_failed", "history limit must be 1..50", request)
+        if machine_id:
+            machine = store.get_machine(machine_id)
+            if not machine or machine.get("organization_id") != scope.org_id:
+                return ctx.err(404, "not_found", "machine not found", request)
+        cursor, error = parse_cursor(request, ctx)
+        if error is not None:
+            return error
+        rows = store.list_skill_op_history(
+            scope.org_id, machine_id=machine_id, limit=int(limit), cursor=cursor
+        )
+        items = []
+        for row in rows[: int(limit)]:
+            item = _op_json(row, store=store)
+            payload = item.get("payload") or {}
+            item["payload"] = {
+                k: payload[k]
+                for k in (
+                    "source_id",
+                    "name",
+                    "path",
+                    "backup_id",
+                    "operation_id",
+                    "enabled",
+                    "confirmed",
+                )
+                if k in payload
+            }
+            raw = item.get("result")
+            raw = raw if isinstance(raw, dict) else {}
+            item["result"] = {
+                k: raw[k]
+                for k in (
+                    "backup_id",
+                    "name",
+                    "trashed",
+                    "restored",
+                    "enabled",
+                    "inventory_sync",
+                    "execution_receipt",
+                    "receipt_state",
+                    "backup_state",
+                    "restore_available",
+                    "restore_block_reasons",
+                    "manual_review_required",
+                    "restore_requires_confirmation",
+                    "reconciliation",
+                    "original_receipt_preserved",
+                    "original_operation_outcome",
+                    "receipt_sha256",
+                    "observation",
+                )
+                if k in raw
+            }
+            receipt = raw.get("execution_receipt")
+            receipt_state = raw.get("receipt_state") or (
+                receipt.get("state") if isinstance(receipt, dict) else "unavailable_legacy"
+            )
+            item["receipt_state"] = receipt_state
+            item["manual_review_required"] = bool(
+                raw.get("manual_review_required") or receipt_state == "outcome_unknown"
+            )
+            if payload.get("source_id"):
+                recovery_payload = {"source_id": payload["source_id"], "operation_id": row["id"]}
+                if raw.get("backup_id"):
+                    recovery_payload["backup_id"] = raw["backup_id"]
+                item["recovery_status_request"] = {
+                    "op": "recovery_status",
+                    "machine_id": row["machine_id"],
+                    "payload": recovery_payload,
+                }
+                observation = raw.get("observation")
+                if (
+                    isinstance(observation, dict)
+                    and raw.get("receipt_sha256")
+                    and raw.get("receipt_state") == "outcome_unknown"
+                ):
+                    item["reconciliation_request_template"] = {
+                        "op": "reconcile",
+                        "machine_id": row["machine_id"],
+                        "payload": {
+                            "source_id": payload["source_id"],
+                            "operation_id": payload.get("operation_id"),
+                            "name": observation.get("name"),
+                            "expected_state": observation.get("state"),
+                            "expected_tree_sha256": observation.get("tree_sha256"),
+                            "expected_receipt_sha256": raw["receipt_sha256"],
+                            "note": "",
+                            "confirmed": False,
+                        },
+                    }
+            item["service_catalog_eligible"] = False
+            items.append(item)
+        return {
+            "items": items,
+            "next_cursor": next_cursor(
+                rows, int(limit), key=lambda r: (str(r["created_at"]), str(r["id"]))
+            ),
+            "observation": "stored_operation_results_not_live_filesystem",
+            "service_catalog_eligible": False,
+        }
+
     # ---- 커넥터 경로 ----------------------------------------------------
 
     @app.post("/api/v1/connectors/self/skills/sync")
@@ -218,6 +414,14 @@ def register(app: FastAPI, ctx: Any) -> None:
             return ctx.err(404, "not_found", "skill op not found", request)
 
         cur_status = str(row.get("status") or "")
+        if row.get("op") in INSTALL_OPS and cur_status not in ("done", "failed"):
+            return ctx.err(
+                403,
+                "skill_registration_blocked",
+                "Skill service approval is required",
+                request,
+                details=registration_status(),
+            )
         if cur_status in ("done", "failed"):
             # 이미 종료 — claim 없이 현재 상태만 반환(멱등).
             return _op_json(row)
@@ -387,6 +591,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             limit=1000,
         )
         items = [_skill_row_json(r) for r in rows]
+        _attach_asset_matches(store, org_id, items)
 
         # 소스 요약 — skill_sources 행 + (machine,source)별 집계.
         # 집계에만 있고 소스 행이 없는 과도기 데이터도 노출한다
@@ -474,6 +679,14 @@ def register(app: FastAPI, ctx: Any) -> None:
         except svc.SkillValidationError as e:
             return ctx.err(422, "validation_failed", str(e), request, details={"field": "payload"})
 
+        if op in INSTALL_OPS:
+            return ctx.err(
+                403,
+                "skill_registration_blocked",
+                "Skill service approval is required",
+                request,
+                details=registration_status(),
+            )
         row = store.create_skill_op(
             scope.org_id,
             machine_id=machine_id,
@@ -493,7 +706,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 "machine_id": machine_id,
             },
         )
-        return {"op": _op_json(row)}
+        return {"op": _op_json(row, store=store)}
 
     @app.get("/api/v1/skills/op/{op_id}")
     def get_local_skill_op(request: Request, op_id: str) -> Any:
@@ -505,4 +718,4 @@ def register(app: FastAPI, ctx: Any) -> None:
         row = store.get_skill_op(op_id)
         if row is None or str(row.get("organization_id") or "") != scope.org_id:
             return ctx.err(404, "not_found", "skill op not found", request)
-        return {"op": _op_json(row)}
+        return {"op": _op_json(row, store=store)}

@@ -207,6 +207,7 @@ class Store(
         self._run_migration(
             19, "conversation_vector_hash", self._migrate_conversation_vector_hash
         )
+        self._run_migration(20, "skill_package_identity", self._migrate_skill_package_identity)
 
     @property
     def _conn(self) -> Any:
