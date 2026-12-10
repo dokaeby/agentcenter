@@ -174,7 +174,7 @@ export const OTHER_TOPIC = "other";
 /** 아틀라스 25칸 = 24개 주제 + 기타. */
 export const TOPIC_COUNT = TOPICS.length + 1;
 
-/* ---------------- 12개 주제 그룹 (원통 행렬용) ---------------- */
+/* ---------------- 12개 주제 그룹 ---------------- */
 
 export interface TopicGroup {
   key: string;

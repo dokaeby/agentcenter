@@ -51,12 +51,112 @@ def test_run_create_202_and_idempotency(api_env) -> None:
             c.post(RUNS_URL, json=body, headers={**_cookie(vw), **_idem("run-2")}).status_code
             == 403
         )
-        # GET run — viewer 조회 가능.
+        # D11: 다른 생성자의 run은 viewer에게 숨긴다.
         r = c.get(f"{RUNS_URL}/{data['run_id']}", headers=_cookie(vw))
-        assert r.status_code == 200
-        assert r.json()["status"] == "queued"
+        assert r.status_code == 404
+        assert c.get(f"{RUNS_URL}/{data['run_id']}", headers=_cookie(op)).status_code == 200
         # 미존재 run → 404.
         assert c.get(f"{RUNS_URL}/nope", headers=_cookie(vw)).status_code == 404
+
+
+def test_personal_agent_run_and_creator_boundary(api_env, monkeypatch) -> None:
+    """D11 / SV04-V12·V13·V16: 개인 런만 실행하고 서로의 결과는 숨긴다."""
+    import secrets
+
+    from agentcenter.security import hash_token
+
+    store, app, svc = api_env
+    oid, op, viewer_a = _seed(store)
+    user_b = store.upsert_oidc_user("https://idp.test", "rt-viewer-b")
+    store.ensure_membership(oid, str(user_b["id"]), role="viewer")
+    viewer_b = "sess_" + secrets.token_urlsafe(24)
+    store.create_session(user_b["id"], hash_token(viewer_b), org_id=oid)
+    approver_user = store.upsert_oidc_user("https://idp.test", "rt-approver")
+    store.ensure_membership(oid, str(approver_user["id"]), role="approver")
+    approver_token = "sess_" + secrets.token_urlsafe(24)
+    store.create_session(approver_user["id"], hash_token(approver_token), org_id=oid)
+    with TestClient(app) as c:
+        personal = _create_agent(
+            c, op, name="Conversation Assistant", tools=["conversation_read_own"]
+        )
+        admin = _create_agent(
+            c, op, name="Conversation Administrator", tools=["conversation_read_admin"]
+        )
+        ordinary = _create_agent(c, op, name="other-agent", tools=["conversation_read_own"])
+        for agent in (admin, ordinary):
+            denied = c.post(
+                RUNS_URL,
+                json={"agent_id": agent["id"], "task": "secret"},
+                headers={**_cookie(viewer_a), **_idem()},
+            )
+            assert denied.status_code in (403, 404), denied.text
+        response = c.post(
+            RUNS_URL,
+            json={"agent_id": personal["id"], "task": "private"},
+            headers={**_cookie(viewer_a), **_idem()},
+        )
+        assert response.status_code == 202, response.text
+        approver_run = c.post(
+            RUNS_URL,
+            json={"agent_id": personal["id"], "task": "approver private"},
+            headers={**_cookie(approver_token), **_idem()},
+        )
+        assert approver_run.status_code == 202, approver_run.text
+        assert (
+            c.post(
+                RUNS_URL,
+                json={"agent_id": admin["id"], "task": "forbidden"},
+                headers={**_cookie(approver_token), **_idem()},
+            ).status_code
+            == 403
+        )
+        rid = response.json()["run_id"]
+        assert c.get(f"{RUNS_URL}/{rid}", headers=_cookie(viewer_a)).status_code == 200
+        assert c.get(f"{RUNS_URL}/{rid}", headers=_cookie(viewer_b)).status_code == 404
+        assert c.get(f"{RUNS_URL}/{rid}", headers=_cookie(op)).status_code == 200
+        assert svc.runs[rid]["created_by"].startswith("user:")
+        observed_agent = store.create_agent(oid, client_name="personal", registration_mode="manual")
+        observed_session = store.create_agent_session(
+            oid, agent_id=str(observed_agent["id"]), external_session_id="personal-1"
+        )
+        observed_run = store.create_run(
+            oid, session_id=str(observed_session["id"]), external_run_id="personal-1"
+        )
+        with store.tx() as db:
+            db.execute(
+                "UPDATE runs SET created_by=? WHERE id=?",
+                (svc.runs[rid]["created_by"], observed_run["id"]),
+            )
+        store.insert_event(
+            organization_id=oid,
+            connector_id="",
+            event_id="private-event",
+            resolved_run_id=str(observed_run["id"]),
+            type="runtime.tool_result",
+            occurred_at="2026-01-01T00:00:00+00:00",
+            received_at="2026-01-01T00:00:00+00:00",
+            payload=json.dumps({"secret": "viewer-a-only"}),
+        )
+        # SV04-V16: 타인 런에는 피드백도 남길 수 없다(404), 본인·operator는 가능.
+        fb = {"message_id": "m1", "rating": 1}
+        fb_url = f"{RUNS_URL}/{observed_run['id']}/feedback"
+        assert c.post(fb_url, json=fb, headers=_cookie(viewer_b)).status_code == 404
+        assert c.post(fb_url, json=fb, headers=_cookie(viewer_a)).status_code == 200
+        assert c.post(fb_url, json=fb, headers=_cookie(op)).status_code == 200
+        event_url = f"{RUNS_URL}/{observed_run['id']}/events"
+        assert c.get(event_url, headers=_cookie(viewer_a)).json()["items"]
+        assert c.get(event_url, headers=_cookie(viewer_b)).status_code == 404
+        assert c.get(event_url, headers=_cookie(op)).status_code == 200
+        # D11 / SV04-V15: 머신 API 키에는 개인 사용자 신원이 없다.
+        monkeypatch.setenv("AGENTCENTER_API_KEY", "test-machine-key")
+        assert (
+            c.post(
+                RUNS_URL,
+                json={"agent_id": personal["id"], "task": "private"},
+                headers={"X-API-Key": "test-machine-key", **_idem()},
+            ).status_code
+            == 403
+        )
 
 
 def test_run_cancel_and_resume(api_env) -> None:
@@ -114,20 +214,21 @@ def test_run_events_pagination(api_env) -> None:
             payload=json.dumps({"step": i}),
         )
     with TestClient(app) as c:
-        r = c.get(f"{RUNS_URL}/{rid}/events", headers=_cookie(vw))
+        assert c.get(f"{RUNS_URL}/{rid}/events", headers=_cookie(vw)).status_code == 404
+        r = c.get(f"{RUNS_URL}/{rid}/events", headers=_cookie(op))
         assert r.status_code == 200, r.text
         body = r.json()
         assert len(body["items"]) == 3
         assert body["items"][0]["type"] == "runtime.llm_call"
         # limit=2 → next_cursor로 다음 페이지.
-        r2 = c.get(f"{RUNS_URL}/{rid}/events", params={"limit": 2}, headers=_cookie(vw))
+        r2 = c.get(f"{RUNS_URL}/{rid}/events", params={"limit": 2}, headers=_cookie(op))
         assert len(r2.json()["items"]) == 2
         nc = r2.json()["next_cursor"]
         assert nc
         r3 = c.get(
             f"{RUNS_URL}/{rid}/events",
             params={"limit": 2, "cursor": nc},
-            headers=_cookie(vw),
+            headers=_cookie(op),
         )
         assert len(r3.json()["items"]) == 1
         # 다른 조직 run → 404.

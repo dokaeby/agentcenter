@@ -6,7 +6,9 @@
 
 **Status**: Draft
 
-**Input**: workmateboard(jobMate)의 검증된 UI 기능을 참고해 agentcenter 관제센터 웹 UI에 맞는 기능을 단계별로 이식한다. 기존 백엔드 API 중 UI가 없는 것(runs/events/approvals/audit/machines/projects/operations)을 우선 노출하고, workmateboard의 runs/approvals/monitor/audit/office 패턴을 차용한다.
+**Input**: workmateboard(jobMate)의 검증된 UI 기능을 참고해 agentcenter 관제센터 웹 UI에 맞는 기능을 단계별로 이식한다. 기존 백엔드 API 중 UI가 없는 것(runs/events/audit/machines/projects/operations)을 우선 노출하고, workmateboard의 runs/monitor/audit/office 패턴을 차용한다. approvals 전용 화면은 2026-12-10 제거 결정으로 이식 대상에서 제외한다.
+
+**2026-12-10 supersession**: 승인 센터 전용 메뉴와 화면은 제거됐다. User Story 2·FR-003·Stage A3는 당시 구현 이력이며 현재 요구사항이 아니다. 백엔드 approval 결정 API는 변경 운영 apply/rollback 보안 게이트로 유지되고, `#approvals` 해시는 대시보드로 fallback한다.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -24,7 +26,9 @@
 2. **Given** run 목록, **When** 상태 필터 선택, **Then** 해당 상태의 run만 표시된다.
 3. **Given** run 선택, **Then** 상세에 모델·세션·이벤트 타임라인·usage 요약이 표시된다.
 
-### User Story 2 - 승인 센터 (Priority: P1)
+### User Story 2 - 승인 센터 (Priority: P1) — 폐기(2026-12-10)
+
+> 아래 내용은 제거 전 당시 구현 기록이며 현재 인수 기준으로 사용하지 않는다.
 
 `waiting_approval` 상태 run과 승인 요청을 한 곳에서 보고, 승인/거절 결정을 내린다. workmateboard approvals 뷰 패턴.
 
@@ -62,7 +66,7 @@ workmateboard monitor의 LLM/agent 분석 패턴을 agentcenter 데이터로: �
 
 ### User Story 7 - 변경 운영(Operations) 뷰 (Priority: P3)
 
-operations 라이프사이클(scan→approval→apply→verify→rollback) UI — spec 003/004/006 백엔드의 프론트엔드 완성. 범위가 커서 마지막 단계.
+operations 라이프사이클(scan→approval-request/외부 승인 결정→apply→verify→rollback) UI — spec 003/004/006 백엔드의 프론트엔드 완성. 범위가 커서 마지막 단계.
 
 ## Requirements *(mandatory)*
 
@@ -70,12 +74,12 @@ operations 라이프사이클(scan→approval→apply→verify→rollback) UI �
 
 - **FR-001**: 모든 신규 뷰는 기존 `#hash` 라우팅과 사이드바 nav-sub 패턴을 따른다.
 - **FR-002**: Runs 뷰는 상태 필터(running/completed/failed/waiting_approval 등), 페이지네이션, run 상세(이벤트 타임라인·usage)를 제공한다.
-- **FR-003**: 승인 센터는 대기 항목 목록 + 승인/거절 결정을 제공하고, 결정 후 목록을 갱신한다.
+- **FR-003 — 폐기(2026-12-10)**: 승인 센터는 대기 항목 목록 + 승인/거절 결정을 제공하고, 결정 후 목록을 갱신한다. 현재는 전용 승인 센터 UI를 제공하지 않는다.
 - **FR-004**: 세션 뷰는 세션 목록 + 세션 상세(run 목록·이벤트 타임라인)를 제공한다.
 - **FR-005**: 실행 분석 뷰는 상태 분포·실패율·모델별 집계·활동 추이를 차트/테이블로 제공한다.
 - **FR-006**: 감사 로그 뷰는 admin 역할에서만 접근 가능하며 목록/필터를 제공한다.
 - **FR-007**: 머신/프로젝트 뷰는 목록 조회와 생성·수정을 제공한다.
-- **FR-008**: Operations 뷰는 operation 목록 + 상태별 액션(scan/approve/apply/cancel/rollback)을 제공한다.
+- **FR-008**: Operations 뷰는 operation 목록 + 상태별 액션(scan/approval-request 생성/apply/cancel/rollback prepare)을 제공한다. 승인 결정은 전용 UI 없이 API/외부 운영 절차로 처리한다.
 - **FR-009**: 모든 뷰는 null≠0·미확인 정직성 원칙을 지킨다(미수집은 '–'/미확인).
 - **FR-010**: 신규 뷰는 기존 디자인 시스템(kpi-card/panel/work-controls/chart-svg)을 재사용한다.
 
@@ -86,12 +90,12 @@ operations 라이프사이클(scan→approval→apply→verify→rollback) UI �
 ### Assumptions
 
 - runs/events/agents/sessions 데이터는 observability ingest로 이미 수집되고 있다고 가정(없으면 빈 상태 UI).
-- 승인 결정 API가 run 기반 항목과 approval_request 항목을 모두 지원한다고 가정 — 미지원 시 run waiting_approval만 우선.
+- 승인 결정 API는 백엔드 보안 게이트로 유지되지만 전용 승인 결정 UI는 제공하지 않는다. run의 `waiting_approval` 상태는 조회·표시만 하고 결정은 API/외부 운영 절차로 처리한다.
 - Operations UI는 읽기+상태 전이 액션 중심이며 복잡한 폼은 후속 spec으로 미룬다.
 
 ## Success Criteria *(mandatory)*
 
 - 운영자가 대시보드 외부에서 run→이벤트→사용량을 한 흐름으로 추적할 수 있다.
-- 승인 대기 항목을 UI에서 처리할 수 있다(현재 API만 존재).
-- UI 없는 백엔드 API 최소 5종(runs 상세, approvals, audit-logs, machines, projects)이 화면에 노출된다.
+- 승인 대기 상태를 run/operation 화면에서 확인할 수 있다. 승인 결정은 전용 UI 없이 API/외부 운영 절차로 처리한다.
+- UI 없는 백엔드 API 최소 5종(runs 상세, audit-logs, machines, projects, operations)이 화면에 노출된다. approvals는 operation 상세의 승인 이력·상태 표시에 한정하고 전용 결정 화면은 제외한다.
 - 신규 뷰는 기존 디자인 언어와 일관되며 모바일 대응 grid 규칙을 따른다.

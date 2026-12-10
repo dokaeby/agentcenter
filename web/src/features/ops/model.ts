@@ -1,4 +1,4 @@
-import { apiErrorInfo } from "../../api/client";
+import { ApiError, apiErrorInfo } from "../../api/client";
 import { labelMap, t } from "../../i18n";
 import type { Approval } from "../../api/types";
 
@@ -76,10 +76,6 @@ export const CANCELLABLE = new Set([
 export const RETRYABLE = new Set(["failed", "partial", "cancelled", "blocked"]);
 export const TERMINAL = new Set(["completed", "rolled_back"]);
 
-export function pendingApprovals(approvals: Approval[]): Approval[] {
-  return approvals.filter((a) => a.decision === "pending");
-}
-
 export function findApprovedApply(approvals: Approval[]): Approval | undefined {
   return approvals.find(
     (a) => a.purpose === "apply" && a.decision === "approved",
@@ -98,8 +94,24 @@ export function canApplyOperation(
   );
 }
 
+const CONFLICT_REASON_KEYS: Record<string, string> = {
+  approval_missing: "ops.err.reason.approvalMissing",
+  approval_invalid: "ops.err.reason.approvalInvalid",
+  approval_expired: "ops.err.reason.approvalExpired",
+  approval_decided: "ops.err.reason.approvalDecided",
+  plan_hash_mismatch: "ops.err.reason.planHashMismatch",
+  configuration_drift: "ops.err.reason.configurationDrift",
+  scope_changed: "ops.err.reason.scopeChanged",
+  version_conflict: "ops.err.reason.versionConflict",
+  invalid_state: "ops.err.reason.invalidState",
+  recovery_epoch_mismatch: "ops.err.reason.recoveryEpochMismatch",
+  connector_revoked: "ops.err.reason.connectorRevoked",
+  unsupported_capability: "ops.err.reason.unsupportedCapability",
+  shared_dependency: "ops.err.reason.sharedDependency",
+};
+
 export function actionErrorMessage(err: unknown) {
-  return apiErrorInfo(err, {
+  const info = apiErrorInfo(err, {
     conflict: t("ops.err.conflict"),
     forbidden: t("ops.err.forbidden"),
     auth: t("ops.err.auth"),
@@ -107,4 +119,9 @@ export function actionErrorMessage(err: unknown) {
     notFound: t("ops.err.notFound"),
     fallback: t("ops.err.fallback"),
   });
+  if (err instanceof ApiError && err.status === 409 && err.code) {
+    const key = CONFLICT_REASON_KEYS[err.code];
+    if (key) return { ...info, text: t(key) };
+  }
+  return info;
 }

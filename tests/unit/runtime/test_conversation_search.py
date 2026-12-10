@@ -1,0 +1,214 @@
+"""SV06: 대화 검색 도구 — 권한·질의 조립·오류 구분·감사·에이전트 갱신."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from agentcenter.runtime.conversation import search as srch
+from agentcenter.runtime.conversation.setup import PERSONAL_TOOLS, ensure_conversation_agents
+from agentcenter.store.db import Store as DatabaseStore
+
+ORG = "org"
+VEC = [0.1] * 1536
+SETTINGS = SimpleNamespace(
+    llm_embedding_model="m", embedding_base_url="https://e.test/v1", embedding_api_key="k"
+)
+
+
+class Cur:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def execute(self, sql, params=()):
+        self.log.append((sql, params))
+        return self
+
+    def fetchall(self):
+        return self.rows
+
+
+class FakeStore:
+    _pg = True
+
+    def __init__(self, rows=()):
+        self.cur = Cur(list(rows))
+        self.cur.log = []
+        self.audits = []
+        self.roles = {"a": "viewer", "op": "operator"}
+
+    def get_membership(self, org, user):
+        return {"role": self.roles[user], "status": "active"} if user in self.roles else None
+
+    def get_user_by_id(self, user):
+        return {"id": user} if user in self.roles else None
+
+    def audit(self, org, actor_type, actor_id, action, details, **kw):
+        self.audits.append((action, details))
+
+    def tx(self):
+        store = self
+
+        class _T:
+            def __enter__(self_inner):
+                return store.cur
+
+            def __exit__(self_inner, *a):
+                return False
+
+        return _T()
+
+
+def row(i, owner="a", name="홍길동", email="h@x.test"):
+    return {
+        "id": f"t{i}", "agent_session_id": f"s{i}", "turn_no": i,
+        "occurred_at": "2026-12-01T00:00:00Z",
+        "agent": "claude", "score": 0.5, "user_text": "q" * 300, "final_answer_text": "a",
+        "owner_user_id": owner, "display_name": name, "email": email,
+    }  # fmt: skip
+
+
+@pytest.fixture(autouse=True)
+def fake_embed(monkeypatch):
+    monkeypatch.setattr(srch, "embed_texts", lambda **kw: [VEC])
+
+
+def run(store, actor, args, admin=False, settings=SETTINGS):
+    return srch.search_conversations(store, settings, ORG, actor, args, admin=admin)
+
+
+def test_own_search_filters_owner_in_sql_and_hides_owner_field():
+    store = FakeStore([row(1)])
+    out = run(store, "user:a", {"query": "db 오류"})
+    sql, params = store.cur.log[1]
+    assert "m.owner_user_id=?" in sql and "a" in params and ORG in params
+    assert out["results"][0].keys() >= {"turn_id", "session_id", "turn_no", "score"}
+    assert "owner" not in out["results"][0]
+    assert len(out["results"][0]["snippet_user"]) == 200
+    assert "hnsw.iterative_scan" in store.cur.log[0][0]
+
+
+def test_admin_search_shows_login_name_with_fallbacks():
+    store = FakeStore([row(1), row(2, name="", email="e@x.test"), row(3, name="", email="")])
+    out = run(store, "user:op", {"query": "q"}, admin=True)
+    assert [r["owner"] for r in out["results"]] == ["홍길동", "e@x.test", "a"]
+    assert "m.owner_user_id=?" not in store.cur.log[1][0]
+
+
+def test_admin_unassigned_owner_label():
+    out = run(
+        FakeStore([row(1, owner="", name="", email="")]), "user:op", {"query": "q"}, admin=True
+    )
+    assert out["results"][0]["owner"] == "(소유자 미지정)"
+
+
+def test_admin_owner_filter_and_own_ignores_owner_argument():
+    admin_store = FakeStore()
+    run(admin_store, "user:op", {"query": "q", "owner": "zzz"}, admin=True)
+    assert "m.owner_user_id=?" in admin_store.cur.log[1][0] and "zzz" in admin_store.cur.log[1][1]
+    own_store = FakeStore()
+    with pytest.raises(PermissionError):
+        run(own_store, "user:a", {"query": "q"}, admin=True)
+    run(own_store, "user:a", {"query": "q", "owner": "zzz"})
+    assert "zzz" not in own_store.cur.log[1][1]
+
+
+def test_viewer_and_api_key_and_unknown_user_are_denied():
+    store = FakeStore()
+    for actor in ("api_key", "connector:x", "user:ghost", ""):
+        with pytest.raises(PermissionError):
+            run(store, actor, {"query": "q"})
+
+
+def test_has_more_top_k_clamp_and_empty_result():
+    store = FakeStore([row(i) for i in range(1, 4)])
+    out = run(store, "user:a", {"query": "q", "top_k": 2})
+    assert len(out["results"]) == 2 and out["has_more"] is True
+    assert store.cur.log[1][1][-1] == 3  # LIMIT top_k+1
+    run(store, "user:a", {"query": "q", "top_k": 99})
+    assert store.cur.log[-1][1][-1] == srch.MAX_TOP_K + 1
+    assert run(FakeStore(), "user:a", {"query": "q"}) == {"results": [], "has_more": False}
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {},
+        {"query": "  "},
+        {"query": "x" * 501},
+        {"query": "q", "since": "어제"},
+        {"query": "q", "top_k": "x"},
+    ],
+)
+def test_invalid_arguments(args):
+    out = run(FakeStore(), "user:a", args)
+    assert out["error"] == "invalid_argument" and out["results"] == []
+
+
+def test_errors_are_distinct_from_empty(monkeypatch):
+    s = FakeStore()
+    s._pg = False
+    assert run(s, "user:a", {"query": "q"})["error"] == "vector_search_unavailable"
+    assert (
+        run(
+            FakeStore(),
+            "user:a",
+            {"query": "q"},
+            settings=SimpleNamespace(llm_embedding_model="m", embedding_base_url=""),
+        )["error"]
+        == "embedding_unavailable"
+    )
+    monkeypatch.setattr(srch, "embed_texts", lambda **kw: None)
+    assert run(FakeStore(), "user:a", {"query": "q"})["error"] == "embedding_unavailable"
+
+
+def test_audit_has_session_ids_but_not_query():
+    store = FakeStore([row(1), row(2)])
+    run(store, "user:a", {"query": "비밀 질의어"})
+    action, details = store.audits[0]
+    assert action == "conversation_search" and details["session_ids"] == ["s1", "s2"]
+    assert details["result_count"] == 2 and "비밀" not in str(details)
+
+
+def test_optional_filters_are_bound_not_interpolated():
+    store = FakeStore()
+    run(store, "user:a", {"query": "q", "since": "2026-12-01", "agent": "x'; DROP TABLE t;--"})
+    sql, params = store.cur.log[1]
+    assert "DROP" not in sql and "x'; DROP TABLE t;--" in params
+    assert "t.occurred_at>=?" in sql and "a.client_name=?" in sql
+
+
+def test_setup_upgrades_legacy_agent_once(tmp_path):
+    db = DatabaseStore(tmp_path / "s.db")
+    try:
+        oid = str(db.create_organization("O")["id"])
+        legacy = db.create_agent_definition(
+            oid, name="Conversation Assistant", system_prompt="old", model="m",
+            tools=["conversation_read_own"],
+        )  # fmt: skip
+        ids = ensure_conversation_agents(db, oid, "m")
+        assert ids["agent_own"] == str(legacy["id"])
+        upgraded = db.get_agent_definition(ids["agent_own"])
+        assert (
+            "conversation_search_own" in upgraded["tools"] and "추측" in upgraded["system_prompt"]
+        )
+        assert ensure_conversation_agents(db, oid, "m") == ids
+        assert PERSONAL_TOOLS == {"conversation_read_own", "conversation_search_own"}
+        db.update_agent_definition(ids["agent_admin"], fields={"tools": ["other"]})
+        with pytest.raises(ValueError):
+            ensure_conversation_agents(db, oid, "m")
+    finally:
+        db.close()
+
+
+def test_sqlite_search_reports_unavailable(tmp_path):
+    db = DatabaseStore(tmp_path / "q.db")
+    try:
+        oid = str(db.create_organization("O")["id"])
+        u = db.upsert_oidc_user("https://i.test", "s1", display_name="x", email="x@i.test")
+        db.ensure_membership(oid, str(u["id"]), role="viewer")
+        out = srch.search_conversations(
+            db, SETTINGS, oid, f"user:{u['id']}", {"query": "q"}, admin=False
+        )
+        assert out["error"] == "vector_search_unavailable"
+    finally:
+        db.close()

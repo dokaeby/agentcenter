@@ -106,10 +106,10 @@ def get_runtime_tool(store: Any, tool_id: str) -> dict[str, Any] | None:
 
 
 def create_runtime_session(
-    store: Any, *, organization_id: str, agent_id: str, title: str = ""
+    store: Any, *, organization_id: str, agent_id: str, title: str = "", created_by: str = ""
 ) -> dict[str, Any]:
     fn = _require(store, "create_runtime_session", "create_agent_session_runtime")
-    row = fn(organization_id=organization_id, agent_id=agent_id, title=title)
+    row = fn(organization_id=organization_id, agent_id=agent_id, title=title, created_by=created_by)
     return dict(row)
 
 
@@ -231,6 +231,7 @@ def create_runtime_run(
         row = fn(
             organization_id,
             runtime_session_id=session_id,
+            created_by=actor,
         )
         out = dict(row or {})
         run_id = str(out.get("run_id") or out.get("id") or "")
@@ -260,17 +261,10 @@ def create_runtime_run(
     return out
 
 
-def find_run_task(
-    store: Any, *, organization_id: str, session_id: str, run_id: str
-) -> str:
+def find_run_task(store: Any, *, organization_id: str, session_id: str, run_id: str) -> str:
     """run의 user task 복원 — runtime_messages에서 run_id+role='user' 첫 행."""
-    for m in load_runtime_messages(
-        store, session_id, organization_id=organization_id, limit=1000
-    ):
-        if (
-            str(m.get("run_id") or "") == run_id
-            and str(m.get("role") or "") == "user"
-        ):
+    for m in load_runtime_messages(store, session_id, organization_id=organization_id, limit=1000):
+        if str(m.get("run_id") or "") == run_id and str(m.get("role") or "") == "user":
             return str(m.get("content") or "")
     return ""
 
@@ -291,13 +285,11 @@ def resolve_runtime_session_id(store: Any, agent_session_id: str) -> str:
         return ""
     ext = str(row.get("external_session_id") or "")
     if ext.startswith("runtime:"):
-        return ext[len("runtime:"):]
+        return ext[len("runtime:") :]
     return ""
 
 
-def list_run_approvals(
-    store: Any, *, organization_id: str, run_id: str
-) -> list[dict[str, Any]]:
+def list_run_approvals(store: Any, *, organization_id: str, run_id: str) -> list[dict[str, Any]]:
     """run에 연결된 approvals — operation_id=run_id (storeio 승인 규약)."""
     fn = _first(store, "list_approvals")
     if fn is None:
@@ -337,9 +329,7 @@ def update_run_status(
     return dict(row) if row else None
 
 
-def cas_run_status(
-    store: Any, run_id: str, *, from_status: str, to_status: str
-) -> bool:
+def cas_run_status(store: Any, run_id: str, *, from_status: str, to_status: str) -> bool:
     """run status expected-status CAS — terminal 가드만으론 queued→queued 못 막음."""
     fn = _first(store, "cas_run_status")
     if fn is None:
@@ -360,9 +350,7 @@ def enqueue_runtime_job(
     job을 만들었다면 이 함수는 resume용 재enqueue다."""
     create_job = _first(store, "create_job")
     if create_job is not None:
-        row = create_job(
-            RUNTIME_JOB_KIND, organization_id=organization_id, resource_id=run_id
-        )
+        row = create_job(RUNTIME_JOB_KIND, organization_id=organization_id, resource_id=run_id)
         return dict(row or {})
     raise RuntimeError("store lacks create_job")
 
@@ -513,6 +501,7 @@ def record_audit(
     actor_id: str = "",
     details: dict[str, Any] | None = None,
     request_id: str = "",
+    operation_id: str | None = None,
 ) -> str:
     """store.audit 직접 호출 — request 컨텍스트가 없는 워커 경로용."""
     fn = _first(store, "audit")
@@ -525,6 +514,7 @@ def record_audit(
         action,
         details or {},
         request_id=request_id,
+        operation_id=operation_id,
     )
     if isinstance(row, dict):
         return str(row.get("id") or "")

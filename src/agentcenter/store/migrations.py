@@ -659,6 +659,7 @@ class MigrationStoreMixin:
   organization_id TEXT NOT NULL,
   agent_id TEXT NOT NULL,
   title TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 )""",
@@ -805,9 +806,35 @@ class MigrationStoreMixin:
             # _ensure_columns 실패(컬럼 부재)를 '적용됨'으로 기록하면
             # create_runtime_run의 origin UPDATE가 영구 실패하므로
             # False를 전파해 다음 기동에 재시도한다.
-            if not self._ensure_columns("runs", {"origin": "TEXT NOT NULL DEFAULT ''"}):
+            if not self._ensure_columns(
+                "runs",
+                {"origin": "TEXT NOT NULL DEFAULT ''", "created_by": "TEXT NOT NULL DEFAULT ''"},
+            ):
                 return False
+        if not self._ensure_columns("runtime_sessions", {"created_by": "TEXT NOT NULL DEFAULT ''"}):
+            return False
         return True
+
+    def _migrate_runtime_creator(self) -> bool:
+        """기존 런타임 행의 생성자는 알 수 없으므로 빈 값으로 유지한다."""
+        return self._ensure_columns(
+            "runs", {"created_by": "TEXT NOT NULL DEFAULT ''"}
+        ) and self._ensure_columns("runtime_sessions", {"created_by": "TEXT NOT NULL DEFAULT ''"})
+
+    def _migrate_machine_owner(self) -> bool:
+        """기존 머신은 소유자를 추정하지 않고 미지정으로 유지한다."""
+        return self._ensure_columns("machines", {"owner_user_id": "TEXT NOT NULL DEFAULT ''"})
+
+    def _migrate_conversation_vector_hash(self) -> bool:
+        """벡터가 만들어진 시점의 턴 content_hash — 턴이 바뀌면 재임베딩 대상이 된다.
+
+        PostgreSQL 전용(SQLite는 벡터 테이블이 없다). 기존 행은 빈 값이라
+        다음 스캔에서 한 번 재임베딩된다."""
+        if not self._pg:
+            return True
+        return self._ensure_columns(
+            "conversation_turn_vectors", {"content_hash": "TEXT NOT NULL DEFAULT ''"}
+        )
 
     def _migrate_runtime_observations(self) -> bool:
         return self._ensure_columns(
@@ -815,12 +842,46 @@ class MigrationStoreMixin:
         )
 
     def _migrate_agent_session_title(self) -> bool:
-        return self._ensure_columns(
-            "agent_sessions", {"title": "TEXT NOT NULL DEFAULT ''"}
-        )
+        return self._ensure_columns("agent_sessions", {"title": "TEXT NOT NULL DEFAULT ''"})
 
     def _migrate_usage_response_model(self) -> bool:
         return self._ensure_columns("usage_records", {"response_model": "TEXT"})
+
+    def _migrate_user_role(self) -> bool:
+        """users.role — 전역 사용자 역할(admin/lead/member).
+
+        신규 DB는 SCHEMA가 기본값 'member'로 만든다. 기존 DB에는 컬럼을 보강하고,
+        컬럼이 새로 생긴 경우에만 운영자 이메일을 admin으로 백필한다. 이미 컬럼이
+        있어 값이 지정돼 있으면(스키마 복원·부분 배포 재시작) 역할을 보존한다."""
+        try:
+            if self._pg:
+                rows = self._conn.execute(
+                    "SELECT column_name FROM information_schema.columns"
+                    " WHERE table_name='users' AND table_schema=current_schema()"
+                ).fetchall()
+                had_role = any(r["column_name"] == "role" for r in rows)
+            else:
+                rows = self._conn.execute("PRAGMA table_info(users)").fetchall()
+                had_role = any(r["name"] == "role" for r in rows)
+        except Exception as e:
+            logger.warning("users role column check failed: %s", e)
+            return False
+        if not self._ensure_columns(
+            "users", {"role": "TEXT NOT NULL DEFAULT 'member'"}
+        ):
+            return False
+        if had_role:
+            return True
+        try:
+            with self.tx() as c:
+                c.execute(
+                    "UPDATE users SET role='admin'"
+                    " WHERE lower(email)='dokaeby@gmail.com' AND role='member'"
+                )
+        except Exception as e:
+            logger.warning("users role backfill failed: %s", e)
+            return False
+        return True
 
     # 1209-SV02 — 대화 턴 원문 저장. 방언 공통 DDL(TEXT/INTEGER)이라 SQLite·PG 모두
     # 이 스텝으로 만든다. 도구 실행 결과는 저장하지 않는다.
@@ -851,8 +912,7 @@ class MigrationStoreMixin:
         " ON conversation_turns(organization_id, updated_at)",
         "CREATE INDEX IF NOT EXISTS idx_conv_turns_session"
         " ON conversation_turns(agent_session_id, turn_no)",
-        "CREATE INDEX IF NOT EXISTS idx_conv_turns_expires"
-        " ON conversation_turns(expires_at)",
+        "CREATE INDEX IF NOT EXISTS idx_conv_turns_expires ON conversation_turns(expires_at)",
     )
 
     def _migrate_conversation_turns(self) -> bool:
@@ -891,6 +951,23 @@ class MigrationStoreMixin:
             logger.warning("conversation vector tables ensure failed: %s", e)
             return False
         return True
+
+    def _renumber_legacy_user_role_migration(self) -> None:
+        """로컬 v17 user_role 장부를 v18로 옮겨 원격 v17과의 충돌을 해소한다."""
+        try:
+            self._ensure_migrations_table()
+            row = self._conn.execute(
+                "SELECT 1 FROM schema_migrations WHERE version=17 AND name='user_role'"
+            ).fetchone()
+            if row is None:
+                return
+            with self.tx() as c:
+                c.execute(
+                    "UPDATE schema_migrations SET version=18"
+                    " WHERE version=17 AND name='user_role'"
+                )
+        except Exception as e:
+            logger.warning("legacy user_role migration renumber failed: %s", e)
 
     # ---- schema_migrations 버전 bookkeeping ----
     # 실제 업그레이드 메커니즘은 여전히 각 _migrate_*의 멱등 ALTER이다.

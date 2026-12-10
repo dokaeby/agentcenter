@@ -167,7 +167,10 @@ _TOKEN_PREFIX_RE = re.compile(
 _URL_USERINFO_RE = re.compile(r"\b([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s/?#@]+@")
 # NAME=VALUE / "name": "value" 형태 — 이름이 민감 키워드를 포함할 때만 마스킹.
 # `input_tokens=5`·`token_count` 같은 비밀이 아닌 이름은 걸리지 않는다.
-_KV_RE = re.compile(r"\b([A-Za-z][A-Za-z0-9_.\-]{0,63})\"?(\s*[:=]\s*)\"?([^\s\"',;)\]}]+)")
+_KV_RE = re.compile(
+    r"\b([A-Za-z][A-Za-z0-9_.\-]{0,63})\"?(\s*[:=]\s*)"
+    r"(\"(?:\\.|[^\"\\])*\"?|'(?:\\.|[^'\\])*'?|[^\s\"',;)\]}]+)"
+)
 # token_count/input_token_total 같은 사용량 지표는 비밀이 아니므로
 # keyword 뒤에 계량 접미사가 붙은 이름은 제외한다.
 _SECRET_NAME_RE = re.compile(
@@ -180,6 +183,10 @@ _SECRET_NAME_CAMEL_RE = re.compile(r"[a-z](Key|Token|Secret|Password|Passwd|Cred
 def _kv_repl(m: re.Match[str]) -> str:
     name = m.group(1)
     if _SECRET_NAME_RE.search(name) or _SECRET_NAME_CAMEL_RE.search(name):
+        value = m.group(3)
+        if value[:1] in ('"', "'"):
+            quote = value[0]
+            return f"{name}{m.group(2)}{quote}{_REDACTED}{quote}"
         return f"{name}{m.group(2)}{_REDACTED}"
     return m.group(0)
 

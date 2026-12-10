@@ -33,20 +33,18 @@ def store(tmp_path: Path):
 def _tables(conn: sqlite3.Connection) -> set[str]:
     return {
         r["name"]
-        for r in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'"
-        ).fetchall()
+        for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
     }
 
 
 def test_runtime_tables_and_runs_origin_created(store: Store) -> None:
     tables = _tables(store._conn)
     assert RUNTIME_TABLES <= tables
-    cols = {
-        r["name"]
-        for r in store._conn.execute("PRAGMA table_info(runs)").fetchall()
-    }
+    cols = {r["name"] for r in store._conn.execute("PRAGMA table_info(runs)").fetchall()}
     assert "origin" in cols
+    assert "created_by" in cols
+    session_cols = {r["name"] for r in store._conn.execute("PRAGMA table_info(runtime_sessions)")}
+    assert "created_by" in session_cols
     mig = store.schema_migrations()
     # 버전 번호는 상류 마이그레이션이 끼어들면 밀린다 — 이름으로만 확인한다.
     assert any(m["name"] == "agent_runtime" for m in mig)
@@ -70,9 +68,7 @@ def test_agent_definition_crud_and_version_bump(store: Store) -> None:
     assert [x["id"] for x in store.list_agent_definitions(ORG)] == [d["id"]]
     assert store.list_agent_definitions(ORG2) == []
 
-    upd = store.update_agent_definition(
-        d["id"], fields={"model": "claude-new", "step_budget": 3}
-    )
+    upd = store.update_agent_definition(d["id"], fields={"model": "claude-new", "step_budget": 3})
     assert upd is not None
     assert upd["version"] == 2
     assert upd["model"] == "claude-new"
@@ -125,9 +121,7 @@ def test_runtime_tool_crud_and_unique_name(store: Store) -> None:
     )
     assert t2["organization_id"] == ORG2
 
-    upd = store.update_runtime_tool(
-        t["id"], fields={"enabled": False, "side_effect": "write"}
-    )
+    upd = store.update_runtime_tool(t["id"], fields={"enabled": False, "side_effect": "write"})
     assert upd is not None
     assert upd["enabled"] == 0
     assert upd["side_effect"] == "write"
@@ -138,19 +132,24 @@ def test_runtime_tool_crud_and_unique_name(store: Store) -> None:
 
 
 def test_runtime_session_messages_seq_order(store: Store) -> None:
-    d = store.create_agent_definition(
-        ORG, name="a", system_prompt="s", model="m"
-    )
+    d = store.create_agent_definition(ORG, name="a", system_prompt="s", model="m")
     sess = store.create_runtime_session(ORG, agent_id=d["id"], title="t1")
     assert sess["agent_id"] == d["id"]
 
     m1 = store.append_runtime_message(ORG, sess["id"], role="user", content="hi")
     m2 = store.append_runtime_message(
-        ORG, sess["id"], role="assistant", content="hello",
+        ORG,
+        sess["id"],
+        role="assistant",
+        content="hello",
         tool_calls=[{"id": "c1", "name": "t"}],
     )
     m3 = store.append_runtime_message(
-        ORG, sess["id"], role="tool", content="result", tool_call_id="c1",
+        ORG,
+        sess["id"],
+        role="tool",
+        content="result",
+        tool_call_id="c1",
         run_id="run-x",
     )
     assert [m1["seq"], m2["seq"], m3["seq"]] == [1, 2, 3]
@@ -171,9 +170,7 @@ def test_runtime_session_messages_seq_order(store: Store) -> None:
 
 
 def test_corpus_document_upsert_and_chunks(store: Store) -> None:
-    doc = store.upsert_corpus_document(
-        ORG, title="Doc A", source_ref="src:a", content_hash="h1"
-    )
+    doc = store.upsert_corpus_document(ORG, title="Doc A", source_ref="src:a", content_hash="h1")
     assert doc["chunk_count"] == 0
 
     # 같은 source_ref + 같은 hash → 같은 행, 청크 보존
@@ -189,9 +186,7 @@ def test_corpus_document_upsert_and_chunks(store: Store) -> None:
     doc = store.get_corpus_document(doc["id"])
     assert doc is not None and doc["chunk_count"] == 2
 
-    again = store.upsert_corpus_document(
-        ORG, title="Doc A2", source_ref="src:a", content_hash="h1"
-    )
+    again = store.upsert_corpus_document(ORG, title="Doc A2", source_ref="src:a", content_hash="h1")
     assert again["id"] == doc["id"]
     assert len(store.list_corpus_chunks(doc["id"])) == 2
 
@@ -221,9 +216,7 @@ def test_corpus_document_upsert_and_chunks(store: Store) -> None:
     assert store.list_corpus_chunks_with_embeddings(ORG2) == []
 
     # 다른 org는 같은 source_ref 허용
-    other = store.upsert_corpus_document(
-        ORG2, title="Doc A", source_ref="src:a", content_hash="h9"
-    )
+    other = store.upsert_corpus_document(ORG2, title="Doc A", source_ref="src:a", content_hash="h9")
     assert other["organization_id"] == ORG2
 
     # 삭제는 청크 cascade
@@ -243,21 +236,15 @@ def test_iter_corpus_chunks_with_embeddings_batches(store: Store) -> None:
             for i in range(5)
         ],
     )
-    store.insert_corpus_chunks(
-        doc["id"], ORG, [{"chunk_index": 9, "content": "noemb"}]
-    )
-    rows = list(
-        store.iter_corpus_chunks_with_embeddings(ORG, limit=100, batch=2)
-    )
+    store.insert_corpus_chunks(doc["id"], ORG, [{"chunk_index": 9, "content": "noemb"}])
+    rows = list(store.iter_corpus_chunks_with_embeddings(ORG, limit=100, batch=2))
     assert [r["chunk_index"] for r in rows] == [0, 1, 2, 3, 4]
     assert all(r["organization_id"] == ORG for r in rows)
     assert list(store.iter_corpus_chunks_with_embeddings(ORG2)) == []
 
 
 def test_create_runtime_run_projects_to_observability(store: Store) -> None:
-    d = store.create_agent_definition(
-        ORG, name="bot", system_prompt="s", model="claude-x"
-    )
+    d = store.create_agent_definition(ORG, name="bot", system_prompt="s", model="claude-x")
     sess = store.create_runtime_session(ORG, agent_id=d["id"])
     run = store.create_runtime_run(ORG, runtime_session_id=sess["id"])
 
@@ -275,12 +262,46 @@ def test_create_runtime_run_projects_to_observability(store: Store) -> None:
     assert listed[0]["origin"] == "runtime"
 
     # 같은 세션의 두 번째 run — 미러 행 재사용, UNIQUE 충돌 없음
-    run2 = store.create_runtime_run(
-        ORG, runtime_session_id=sess["id"], external_run_id="ext-2"
-    )
+    run2 = store.create_runtime_run(ORG, runtime_session_id=sess["id"], external_run_id="ext-2")
     assert run2["session_id"] == run["session_id"]
     assert run2["id"] != run["id"]
 
     # 정의/세션이 다른 org 소속이면 거부
     with pytest.raises(ValueError):
         store.create_runtime_run(ORG2, runtime_session_id=sess["id"])
+
+
+def test_runtime_creator_is_stored_and_filtered(store: Store) -> None:
+    from agentcenter.runtime.conversation.identity import run_actor
+
+    definition = store.create_agent_definition(ORG, name="private", system_prompt="s", model="m")
+    first = store.create_runtime_session(ORG, agent_id=definition["id"], created_by="user:a")
+    store.create_runtime_session(ORG, agent_id=definition["id"], created_by="user:b")
+    assert [row["id"] for row in store.list_runtime_sessions(ORG, created_by="user:a")] == [
+        first["id"]
+    ]
+    run = store.create_runtime_run(ORG, runtime_session_id=first["id"], created_by="user:a")
+    assert run["created_by"] == "user:a"
+    assert run_actor(store, ORG, str(run["id"])) == "user:a"
+    assert run_actor(store, ORG2, str(run["id"])) == ""
+
+
+def test_runtime_creator_migrates_existing_database(tmp_path: Path) -> None:
+    path = tmp_path / "legacy.db"
+    old = Store(path)
+    with old.tx() as db:
+        db.execute("DELETE FROM schema_migrations WHERE name='runtime_creator'")
+        db.execute("ALTER TABLE runs DROP COLUMN created_by")
+        db.execute("ALTER TABLE runtime_sessions DROP COLUMN created_by")
+    old.close()
+    upgraded = Store(path)
+    try:
+        assert any(row["name"] == "runtime_creator" for row in upgraded.schema_migrations())
+        assert "created_by" in {
+            row["name"] for row in upgraded._conn.execute("PRAGMA table_info(runs)")
+        }
+        assert "created_by" in {
+            row["name"] for row in upgraded._conn.execute("PRAGMA table_info(runtime_sessions)")
+        }
+    finally:
+        upgraded.close()

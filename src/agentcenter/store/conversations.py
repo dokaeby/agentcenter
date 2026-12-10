@@ -5,6 +5,7 @@ conversation_turns는 사용자 요청·안내문(도구 사용 중 중간 진�
 저장한다. 보존은 세션의 마지막 갱신 시각 기준이며 만료 시 파생 데이터(벡터)와
 함께 삭제한다. 도구 실행 결과는 저장하지 않는다.
 """
+
 from __future__ import annotations
 
 from datetime import timedelta
@@ -28,18 +29,14 @@ _TURN_COLS = (
 
 
 class ConversationsMixin:
-    def get_conversation_turn(
-        self, agent_session_id: str, turn_key: str
-    ) -> dict[str, Any] | None:
+    def get_conversation_turn(self, agent_session_id: str, turn_key: str) -> dict[str, Any] | None:
         r = self._conn.execute(
             "SELECT * FROM conversation_turns WHERE agent_session_id=? AND turn_key=?",
             (agent_session_id, turn_key),
         ).fetchone()
         return dict(r) if r else None
 
-    def list_conversation_turns(
-        self, agent_session_id: str
-    ) -> list[dict[str, Any]]:
+    def list_conversation_turns(self, agent_session_id: str) -> list[dict[str, Any]]:
         rows = self._conn.execute(
             "SELECT * FROM conversation_turns WHERE agent_session_id=?"
             " ORDER BY turn_no ASC, id ASC",
@@ -126,8 +123,47 @@ class ConversationsMixin:
                     " (SELECT id FROM conversation_turns WHERE expires_at<?)",
                     (cutoff,),
                 )
-            cur = c.execute(
-                "DELETE FROM conversation_turns WHERE expires_at<?", (cutoff,)
-            )
+            cur = c.execute("DELETE FROM conversation_turns WHERE expires_at<?", (cutoff,))
         return int(getattr(cur, "rowcount", 0) or 0)
 
+    def list_turns_pending_embedding(
+        self, model: str, limit: int = 256, now_iso: str | None = None
+    ) -> list[dict[str, Any]]:
+        """임베딩이 없거나 낡은(content_hash 불일치) 완결 턴 — PostgreSQL 전용.
+
+        SQLite·벡터 테이블 없음이면 빈 목록. 오래 갱신되지 않은 턴부터 처리한다."""
+        if not getattr(self, "_pg", False):
+            return []
+        if "conversation_turn_vectors" not in self._existing_tables():
+            return []
+        rows = self._conn.execute(
+            "SELECT t.id,t.content_hash,t.user_text,t.final_answer_text"
+            " FROM conversation_turns t"
+            " LEFT JOIN conversation_turn_vectors v ON v.turn_id=t.id AND v.model=?"
+            " WHERE t.status='complete' AND t.expires_at>?"
+            " AND (btrim(t.user_text)<>'' OR btrim(t.final_answer_text)<>'')"
+            " AND (v.turn_id IS NULL OR v.content_hash<>t.content_hash)"
+            " ORDER BY t.updated_at LIMIT ?",
+            (model, now_iso or _iso(_now()), int(limit)),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def upsert_conversation_vector(
+        self,
+        turn_id: str,
+        model: str,
+        vector: list[float],
+        content_hash: str,
+    ) -> None:
+        """(turn_id, model) 벡터를 쓴다 — PostgreSQL 전용. 차원 검증은 호출부 책임."""
+        literal = "[" + ",".join(repr(float(x)) for x in vector) + "]"
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO conversation_turn_vectors"
+                "(turn_id,model,dimensions,embedding,content_hash,created_at)"
+                " VALUES(?,?,?,?::vector,?,?)"
+                " ON CONFLICT (turn_id,model) DO UPDATE SET"
+                " dimensions=EXCLUDED.dimensions,embedding=EXCLUDED.embedding,"
+                " content_hash=EXCLUDED.content_hash,created_at=EXCLUDED.created_at",
+                (turn_id, model, len(vector), literal, content_hash, _iso(_now())),
+            )

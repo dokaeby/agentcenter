@@ -29,3 +29,21 @@ def test_server_matches_collector_redaction(text):
 
 def test_preserves_whitespace_unlike_clip():
     assert redact_secrets("a\n\n  b") == "a\n\n  b"
+
+
+@pytest.mark.parametrize(
+    "text,leak",
+    [
+        ("password='hunter2hunter2'", "hunter2hunter2"),
+        ('password: "hunter2 hunter3"', "hunter3"),
+        ("token: 'abcd1234efgh'", "abcd1234efgh"),
+        ('secret="x y z"', "z"),
+        ('password="abc\\" trailingSecret"', "trailingSecret"),
+        ('password="hunter2 hunter3', "hunter3"),
+    ],
+)
+def test_quoted_kv_values_are_fully_masked(text, leak):
+    """인용부호/공백 포함 KV 값도 전부 마스킹되어야 한다(HIGH: 마스킹 우회)."""
+    out = redact_secrets(text)
+    assert leak not in out, f"{leak!r} leaked: {out!r}"
+    assert out == collector._redact_secrets(text)

@@ -133,12 +133,24 @@ def discover(
             brain = Path(base) / "brain"
             if not brain.is_dir():
                 continue
+            brain_real = brain.resolve()
             for d in sorted(brain.iterdir()):
-                t = cx.transcript_path(d) if d.is_dir() else None
-                if t is None or skip("antigravity", d):
+                if d.is_symlink() or not d.is_dir():
+                    continue
+                real_d = d.resolve()
+                if brain_real not in real_d.parents:
+                    continue
+                t = cx.transcript_path(real_d)
+                if t is None:
+                    continue
+                real_t = t.resolve()
+                if real_d not in real_t.parents:
+                    continue
+                if skip("antigravity", d) or skip("antigravity", real_d) \
+                        or skip("antigravity", real_t):
                     continue
                 db = Path(base) / "conversations" / f"{d.name}.db"
-                yield SessionSource("antigravity", d.name, t, brain_dir=d,
+                yield SessionSource("antigravity", d.name, real_t, brain_dir=real_d,
                                     db_path=db if db.exists() else None)
 
 

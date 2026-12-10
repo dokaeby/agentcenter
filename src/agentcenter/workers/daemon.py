@@ -84,6 +84,34 @@ def _maybe_purge_conversations(store: Store, state: dict) -> None:
         logger.info("conversation turns purged count=%d", deleted)
 
 
+EMBED_BACKOFF_MAX_SECONDS = 300.0
+
+
+def _maybe_embed_conversations(store: Store, settings: Settings, state: dict) -> None:
+    """대화 턴 임베딩 스캔(SV05-E2) — 사이클마다 실행, 실패 시 지수 백오프(최대 300초)."""
+    now = time.monotonic()
+    if now < state.get("conv_embed_next", 0.0):
+        return
+    from ..services.conversation_embedding import embed_pending_turns
+
+    stats = embed_pending_turns(store, settings)
+    if stats.failed or stats.skipped_dim:
+        fails = state.get("conv_embed_fails", 0) + 1
+        state["conv_embed_fails"] = fails
+        delay = min(DEFAULT_POLL_SECONDS * (2**fails), EMBED_BACKOFF_MAX_SECONDS)
+        state["conv_embed_next"] = now + delay
+        logger.warning(
+            "conversation embed failed=%d dim=%d retry_in=%.0fs",
+            stats.failed,
+            stats.skipped_dim,
+            delay,
+        )
+        return
+    state["conv_embed_fails"] = 0
+    if stats.embedded:
+        logger.info("conversation turns embedded count=%d", stats.embedded)
+
+
 def run_forever(
     store: Store,
     settings: Settings,
@@ -117,6 +145,7 @@ def run_forever(
         try:
             _maybe_enqueue_daily_radar(store, settings, state)
             _maybe_purge_conversations(store, state)
+            _maybe_embed_conversations(store, settings, state)
             stats = run_dispatch_cycle(store, handlers)
             if any(stats.values()):
                 logger.info("dispatch cycle stats=%s", stats)

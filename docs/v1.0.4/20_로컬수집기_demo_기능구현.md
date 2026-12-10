@@ -55,6 +55,7 @@ WSL Ubuntu Claude Code CLI에는 도구 없는 `OK` 새 턴을 만들었다. 현
 - `test_observability.py` + `test_claude_code_collector.py`: **51 passed, 1 skipped**. Ruff 통과. 새 서버 검사가 포함되어 있다.
 - 웹 `src/features/usage`, `src/components`의 4개 파일: **49 passed**. 전체 웹 검사는 이번에 다시 돌리지 않았다.
 - `tsc --noEmit`에서는 `three` 모듈을 찾지 못하는 오류만 보였다(`cylmatrix.tsx`, `graph3d.tsx`). 이 작업의 파일에서는 오류가 없다. 해당 의존성 미설치 문제인지는 확인하지 않았다.
+- 2026-12-10 현재 기준: 원통 행렬(`cylmatrix.tsx`)은 스킬 매니저 UI와 코드에서 제거됐다. 위 `tsc` 기록은 2026-12-07 당시 이력으로만 읽는다.
 - Windows에서는 시스템 임시 폴더 권한 때문에 `TEMP`·`TMP`를 `data/test-runs`로 지정하고 `--basetemp`를 새 경로로 줘야 한다.
 
 **당시 확인하지 못했던 것(이후 해결):** 데모 API(8000)·WSL 게이트웨이(8001) 재시작과 웹 재빌드 → 아래 "배포·실측 확인"에서 수행하고 `#usage` 값까지 대조했다. Codex 등 다른 수집기의 `input_tokens`가 캐시를 포함하는지는 아래 "배포·실측 확인"의 계약 확인으로 코드 수준에서 확인했다(각 수집기의 실제 전송값 필드별 대조는 Codex 실측 기록이 이미 있다). 일별 제공자 차트에서 캐시만 담은 행은 합계에 기여하지 않는다. 비용 표시는 이번 수정 대상이 아니다.
@@ -932,17 +933,17 @@ Windows에서 `python -m connector.local_agent_collector`(소스 `claude`, usage
 
 | 구분 | 대상 | 현재 상태 | API·UI |
 |---|---|---|---|
-| 변경 작업 승인 | `operations` | **동작** | `GET /api/v1/operations?status=awaiting_approval`, `POST /api/v1/approvals/{id}/decisions`, `ApprovalsPage` |
+| 변경 작업 승인 | `operations` | API **동작**; 전용 UI는 2026-12-10 제거 | `GET /api/v1/operations?status=awaiting_approval`, `POST /api/v1/approvals/{id}/decisions` (당시 `ApprovalsPage`) |
 | 에이전트 실행 승인·대기 | `runs`의 `waiting_input`·`waiting_approval` | **표시 전용** | `GET /api/v1/runs?status=...` 조회만. 결정·응답 API 없음 |
 
 - `waiting_input`은 Claude `AskUserQuestion`/`ExitPlanMode`, Codex/Devin decision tool에서 실제로 emit된다.
 - `waiting_approval`은 스키마·어댑터가 받아 주지만, 에이전트에 승인·거절·답변을 돌려보내는 경로가 없다.
-- `ApprovalsPage.tsx`와 `i18n/ko.ts`의 `approvals.obsNote`가 “로컬 결정 경로가 없으므로 승인·거절을 제공하지 않는다”고 명시한다.
+- 당시 `ApprovalsPage.tsx`와 `i18n/ko.ts`의 `approvals.obsNote`는 “로컬 결정 경로가 없으므로 승인·거절을 제공하지 않는다”고 명시했다.
 - `connector/commands.py`는 변경 작업의 apply/rollback 명령 프로토콜이지, 에이전트 입력 채널이 아니다.
 
 **데모 문안:** “변경 작업 승인은 동작한다. 에이전트 실행의 `waiting_input`/`waiting_approval`은 관측·표시 전용이며, 관제센터에서 승인·거절·답변을 보낼 수 없다. 실제 결정은 해당 CLI/앱에서 수행한다.”
 
-**구현하려면:** 새 API(예: `POST /api/v1/runs/{id}/input`), 커넥터의 응답 전달 채널, idempotency, lease/fencing, audit, timeout, 비밀 마스킹, UI 응답 폼이 필요하다. 문서만 고쳐서 되는 기능이 아니므로 데모 범위에서는 “표시 전용”으로 두는 것이 안전하다. `18` L203~213은 `runs?status=waiting_approval`를 승인 센터에 나열하므로, 결정 API가 변경 작업 승인에 한정된다는 문장을 보강하는 것이 좋다(별도 문서 패치).
+**구현하려면:** 새 API(예: `POST /api/v1/runs/{id}/input`), 커넥터의 응답 전달 채널, idempotency, lease/fencing, audit, timeout, 비밀 마스킹, UI 응답 폼이 필요하다. 문서만 고쳐서 되는 기능이 아니므로 데모 범위에서는 “표시 전용”으로 두는 것이 안전하다. `18` L203~213은 `runs?status=waiting_approval`를 승인 센터에 나열하므로, 결정 API가 변경 작업 승인에 한정된다는 문장을 보강하는 것이 좋다(별도 문서 패치). 2026-12-10 현재 승인 센터 화면은 제거됐으며 이 문장은 당시 화면 기준 이력이다.
 
 ### 4) 작업 중간 내용·답변 표시 — `부분 가능`
 
