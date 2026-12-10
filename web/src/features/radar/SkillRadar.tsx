@@ -187,38 +187,45 @@ export default function SkillRadar() {
         </div></section>
       ) : (
         <>
-          <div className="work-controls radar-controls">
-            <div className="work-controls">
-              {platforms.map((p) => (
-                <button key={p} aria-pressed={platform === p} onClick={() => setPlatform(p)}>{p}</button>
-              ))}
-            </div>
-            <div className="work-controls">
-              {(["daily", "week", "month"] as Period[]).map((p) => (
-                <button key={p} aria-pressed={period === p} onClick={() => setPeriod(p)}>
-                  {p === "daily" ? t("radar.daily") : p === "week" ? t("radar.weekly") : t("radar.monthly")}
-                </button>
-              ))}
-            </div>
+          <section className="radar-filters">
+            <label className="radar-field">
+              <span>{t("radar.platform")}</span>
+              <select value={platform} onChange={(e) => setPlatform(e.target.value)}>
+                {platforms.map((p) => <option key={p} value={p}>{p}</option>)}
+              </select>
+            </label>
+            <label className="radar-field">
+              <span>{t("radar.period")}</span>
+              <select value={period} onChange={(e) => setPeriod(e.target.value as Period)}>
+                <option value="daily">{t("radar.daily")}</option>
+                <option value="week">{t("radar.weekly")}</option>
+                <option value="month">{t("radar.monthly")}</option>
+              </select>
+            </label>
             {period === "daily" && (
-              <label className="search">
-                {t("radar.date")}
+              <label className="radar-field">
+                <span>{t("radar.date")}</span>
                 <select value={date} onChange={(e) => setDate(e.target.value)} aria-label={t("radar.dateAria")}>
                   {!dates.length && <option value="">—</option>}
                   {dates.map((d) => <option key={d} value={d}>{d}</option>)}
                 </select>
               </label>
             )}
-            <label className="search">
-              {t("radar.lang")}
+            <label className="radar-field">
+              <span>{t("radar.lang")}</span>
               <select value={lang} onChange={(e) => setLang(e.target.value as Lang)} aria-label={t("radar.langAria")}>
                 {LANGS.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}
               </select>
             </label>
-            <button onClick={refresh} disabled={refreshing}>{t("radar.collect")}</button>
+            <label className="radar-field">
+              <span>{t("radar.taxonomy")}</span>
+              <select value={taxFilter} onChange={(e) => setTaxFilter(e.target.value)} aria-label={t("radar.taxonomyAria")}>
+                {TAXONOMIES.map((x) => <option key={x} value={x}>{x === "all" ? t("common.all") : taxLabel(x)}</option>)}
+              </select>
+            </label>
             {targets.length > 0 && (
-              <label className="search">
-                {t("radar.machine")}
+              <label className="radar-field">
+                <span>{t("radar.machine")}</span>
                 <select value={machineId} onChange={(e) => setMachineId(e.target.value)} aria-label={t("radar.machineAria")}>
                   {targets.map((tg) => (
                     <option key={tg.machine_id} value={tg.machine_id}>
@@ -228,40 +235,32 @@ export default function SkillRadar() {
                 </select>
               </label>
             )}
-          </div>
-
-          <div className="work-controls">
-            <label className="search">
-              {t("radar.taxonomy")}
-              <select value={taxFilter} onChange={(e) => setTaxFilter(e.target.value)} aria-label={t("radar.taxonomyAria")}>
-                {TAXONOMIES.map((x) => <option key={x} value={x}>{x === "all" ? t("common.all") : taxLabel(x)}</option>)}
-              </select>
-            </label>
-            <label className="search">
-              {t("radar.minStars")} <span className="num">{fmtStars(minStars)}</span>
+            <label className="radar-field">
+              <span>{t("radar.minStars")} · {fmtStars(minStars)}</span>
               <input type="range" min={0} max={50000} step={500} value={minStars}
                 onChange={(e) => setMinStars(Number(e.target.value))} aria-label={t("radar.minStarsAria")} />
             </label>
-          </div>
+            <div className="radar-field radar-field-action">
+              <span>GitHub Search</span>
+              <button onClick={refresh} disabled={refreshing}>{refreshing ? t("radar.collecting") : t("radar.collect")}</button>
+            </div>
+          </section>
 
           <div className="radar-layout">
-            <section className="panel radar-topics">
-              <header className="panel-head"><h2>{t("radar.topicsTitle")}</h2><span className="panel-sub">{t("radar.topicsSub")}</span></header>
-              <div className="panel-body">
-                {topicsQ.loading ? <p className="empty">{t("radar.loading")}</p>
-                  : topicsQ.error ? <p className="empty">{t("radar.topicsFail")}</p>
-                  : allTopics.length === 0 ? <p className="empty">{t("radar.topicsEmpty")}</p>
-                  : allTopics.map((tp) => (
+            <div className="radar-main">
+              <section className="radar-topics-bar" aria-label={t("radar.topicsTitle")}>
+                <span className="radar-topics-label">{t("radar.topicsTitle")}</span>
+                {topicsQ.loading ? <span className="empty">{t("radar.loading")}</span>
+                  : topicsQ.error ? <span className="empty">{t("radar.topicsFail")}</span>
+                  : allTopics.length === 0 ? <span className="empty">{t("radar.topicsEmpty")}</span>
+                  : allTopics.slice(0, 12).map((tp) => (
                     <button key={tp.topic} className={`topic-item${topic === tp.topic ? " selected" : ""}`}
                       onClick={() => selectTopic(tp.topic)}>
                       <span className="topic-name"># {tp.topic}</span>
                       <span className="topic-count num">{tp.count}</span>
                     </button>
                   ))}
-              </div>
-            </section>
-
-            <div className="radar-main">
+              </section>
               {topic && !repoName && (
                 <div className="work-controls">
                   <button onClick={clearTopic}>{t("radar.backToTrending")}</button>
@@ -321,40 +320,42 @@ export default function SkillRadar() {
                     const u = safeHttp(link(it));
                     return (
                       <article className="panel radar-card" key={`${n}:${i}`}>
-                        <div className="radar-card-head">
+                        <header className="radar-card-head">
                           <span className="radar-rank num">{it.rank ?? ""}</span>
-                          <button className="radar-repo" onClick={() => n && setRepoName(n)}>{n || t("common.unknown")}</button>
-                        </div>
-                        {it.description && <p className="radar-desc">{it.description}</p>}
-                        <div className="work-controls">
+                          <h2 className="radar-repo-name">
+                            <button className="radar-repo" onClick={() => n && setRepoName(n)}>{n || t("common.unknown")}</button>
+                          </h2>
+                          <span className="radar-stars num">★ {fmtStars(it.stars)}</span>
+                        </header>
+                        <div className="radar-meta-row">
                           {it.platform && <span className="pill online">{it.platform}</span>}
                           {it.taxonomy && <span className="pill stale">{taxLabel(it.taxonomy)}</span>}
-                          {(it.appearances ?? 1) > 1 && <span className="pill stale">{t("radar.appearances", { n: it.appearances ?? 0 })}</span>}
-                          {n && <SkillActionButtons repo={n} machineId={machineId} noMachine={noMachine} />}
-                          {u && <a className="panel-link" href={u} target="_blank" rel="noopener noreferrer">GitHub ↗</a>}
-                        </div>
-                        <div className="work-controls">
+                          {it.language && <span className="pill stale">{it.language}</span>}
                           {it.license
                             ? <span className="pill stale" title={t("radar.licenseTitle", { license: it.license })}>{licenseShort(it.license)}</span>
                             : <span className="pill stale">{t("radar.noLicense")}</span>}
-                          {it.language && <span className="pill stale">{it.language}</span>}
-                          <span className="num">★ {fmtStars(it.stars)}</span>
-                          {it.stars_today == null ? <span className="num">—</span>
-                            : it.stars_today > 0 ? <span className="num" style={{ color: "var(--green)" }}>▲ +{fmtStars(it.stars_today)}</span>
-                            : <span className="num">±0</span>}
+                          {(it.appearances ?? 1) > 1 && <span className="pill stale">{t("radar.appearances", { n: it.appearances ?? 0 })}</span>}
                         </div>
+                        {it.description && <p className="radar-desc">{it.description}</p>}
                         {(it.summary ?? []).length > 0 && (
                           <ul className="radar-summary">
-                            {(it.summary ?? []).map((l, j) => <li key={j}>· {l}</li>)}
+                            {(it.summary ?? []).map((l, j) => <li key={j}>{l}</li>)}
                           </ul>
                         )}
                         {(it.topics ?? []).length > 0 && (
-                          <div className="work-controls">
+                          <div className="radar-card-topics">
                             {(it.topics ?? []).slice(0, 4).map((tp) => (
                               <button key={tp} className="topic-chip" onClick={() => selectTopic(tp)}>#{tp}</button>
                             ))}
                           </div>
                         )}
+                        <footer className="radar-card-foot">
+                          <button className="radar-detail-btn" onClick={() => n && setRepoName(n)}>{t("radar.detail")}</button>
+                          <div className="radar-card-actions">
+                            {n && <SkillActionButtons repo={n} machineId={machineId} noMachine={noMachine} />}
+                            {u && <a className="panel-link" href={u} target="_blank" rel="noopener noreferrer">GitHub ↗</a>}
+                          </div>
+                        </footer>
                       </article>
                     );
                   })}

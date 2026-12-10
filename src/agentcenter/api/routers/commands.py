@@ -42,6 +42,7 @@ from fastapi.responses import JSONResponse
 from ...ops import recovery_epoch as epoch_ctl
 from ...services import results as results_svc
 from ...services import writegrants as writegrants_svc
+from ...services.skill_registration import InstallBlocked, verify_install_authorization
 from ..deps import principal_id, require_org
 from ..idempotency import IdempotencyGuard
 from ..pagination import cursor_decode, cursor_encode
@@ -279,6 +280,11 @@ def register(app: FastAPI, ctx: Any) -> None:
                 "command recovery_epoch does not match the current server epoch",
                 request,
             )
+        # New Skill installs are re-verified at claim; installed Skills are never touched.
+        try:
+            verify_install_authorization(store, caller.org_id, command)
+        except InstallBlocked as e:
+            return ctx.err(e.status, e.code, str(e), request, details=e.details or None)
         claimed = store.claim_command(
             command_id,
             organization_id=caller.org_id,
@@ -336,6 +342,20 @@ def register(app: FastAPI, ctx: Any) -> None:
         if err is not None:
             return err
         assert payload is not None
+        # Immediately before the local write: approval must still hold and the staged
+        # package hash computed by the connector must equal the approved package.
+        pending = store.get_command(command_id)
+        if pending is not None and str(pending.get("organization_id") or "") == caller.org_id:
+            try:
+                verify_install_authorization(
+                    store,
+                    caller.org_id,
+                    pending,
+                    package_sha256=str(payload.get("package_sha256") or "") or None,
+                    require_hash=True,
+                )
+            except InstallBlocked as e:
+                return ctx.err(e.status, e.code, str(e), request, details=e.details or None)
         try:
             result = writegrants_svc.authorize_write(
                 store,

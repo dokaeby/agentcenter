@@ -2,13 +2,14 @@
  *  spec 010 US2+US3 — workmateboard v2/features/skills/index.tsx 이식.
  *  모든 변경은 POST /api/v1/skills/ops로 op를 큐잉하고 수집기가 비동기
  *  적용한다. ops_pending>0이면 10초 간격으로 목록을 다시 조회한다. */
-import { Suspense, lazy, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "../../api/client";
 import { useApi } from "../../api/hooks";
 import { t } from "../../i18n";
 import {
   createSkillOp,
   skillsApi,
+  type SkillItem,
   type SkillOpRecord,
   type SkillsResponse,
 } from "./api";
@@ -73,24 +74,16 @@ export default function SkillManager() {
     [rawItems, q, source, enabledFilter],
   );
   const kpis = useMemo(() => skillKpis(items, sources, opsPending), [items, sources, opsPending]);
-  const selected = items.find((i) => skillKey(i) === selectedKey) ?? null;
+  // 재조회 중에는 items가 잠시 비어 상세 모달이 언마운트된다. 그러면 모달 내부 상태
+  // (삭제 확인 단계 등)가 초기화되므로, 선택 항목을 ref로 유지해 재사용한다.
+  const lastSelected = useRef<SkillItem | null>(null);
+  const foundSelected = items.find((i) => skillKey(i) === selectedKey) ?? null;
+  if (foundSelected) lastSelected.current = foundSelected;
+  const selected = selectedKey ? (foundSelected ?? lastSelected.current) : null;
 
   // 필터가 바뀌면 표시 개수를 초기화한다.
   useEffect(() => { setVisibleCount(100); }, [q, source, enabledFilter]);
   const visibleItems = items.slice(0, visibleCount);
-
-  // 좁은 화면(≤1100px)에서는 상세 컬럼이 목록 아래에 쌓이므로 선택 시
-  // 화면으로 스크롤한다 — 데스크톱 2단 레이아웃에서는 옆에 보여 스크롤 불필요.
-  const selectSkill = (key: string | null) => {
-    setSelectedKey(key);
-    if (key && window.matchMedia("(max-width: 1100px)").matches) {
-      // React 커밋 후 DOM에 detail-col이 생기므로 한 틱 뒤에 스크롤.
-      setTimeout(
-        () => document.querySelector(".skills-detail-col")?.scrollIntoView({ block: "start" }),
-        60,
-      );
-    }
-  };
 
   const bump = () => setRefreshTick((v) => v + 1);
 
@@ -112,18 +105,27 @@ export default function SkillManager() {
     }
   };
 
-  // 선택된 스킬이 있을 때만 상세 컬럼을 렌더한다 — 미선택 시 테이블이
-  // 전체 폭을 쓰도록 두 번째 그리드 컬럼을 만들지 않는다.
-  const detailPanel = selected ? (
-    <SkillDetail
-      key={skillKey(selected)}
-      item={selected}
-      onOp={runOp}
-      onNotice={setNotice}
-      onDeleted={() => { setSelectedKey(null); bump(); }}
-      onClose={() => setSelectedKey(null)}
-    />
+  // 선택된 스킬이 있을 때만 상세 모달을 렌더한다 — Stitch 중앙 팝업 패턴.
+  const detailModal = selected ? (
+    <dialog
+      className="skill-modal"
+      aria-label={selected.name}
+      ref={(el) => { if (el && !el.open) el.showModal(); }}
+      onCancel={() => setSelectedKey(null)}
+      onClick={(e) => { if (e.target === e.currentTarget) setSelectedKey(null); }}
+    >
+      <SkillDetail
+        key={skillKey(selected)}
+        item={selected}
+        onOp={runOp}
+        onNotice={setNotice}
+        onDeleted={() => { setSelectedKey(null); bump(); }}
+        onClose={() => setSelectedKey(null)}
+      />
+    </dialog>
   ) : null;
+
+  const selectSkill = (key: string) => setSelectedKey(key);
 
   const tabs: { key: Tab; label: string }[] = [
     { key: "list", label: t("skills.tab.list") },
@@ -169,6 +171,11 @@ export default function SkillManager() {
               {notice}
               <button onClick={() => setNotice("")}>✕</button>
             </p>
+          )}
+
+          {/* 소스 연결 상태 배너 — reachable=false가 명시된 소스만 경고 대상 */}
+          {sources.length > 0 && !sources.some((s) => s.reachable !== false) && (
+            <p className="notice" role="status">{t("skills.noSourceReachable")}</p>
           )}
 
           {tab === "list" && (
@@ -225,74 +232,76 @@ export default function SkillManager() {
                 : error ? <p className="empty" role="status">{t("skills.listFail")}</p>
                 : !items.length ? <p className="empty">{t("skills.empty")}</p>
                 : (
-                  <div className={`skills-list-grid${selected ? "" : " skills-list-grid-solo"}`}>
-                    <div className="skills-table-wrap">
-                      <table aria-label={t("skills.localTitle")}>
-                        <thead>
-                          <tr>
-                            <th>{t("skills.col.name")}</th>
-                            <th>{t("skills.col.source")}</th>
-                            <th>{t("skills.col.version")}</th>
-                            <th>{t("skills.col.files")}</th>
-                            <th>{t("skills.col.size")}</th>
-                            <th>{t("skills.col.updated")}</th>
-                            <th>{t("skills.col.enabled")}</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {visibleItems.map((it) => {
-                            const key = skillKey(it);
-                            const active = key === selectedKey;
-                            return (
-                              <tr
-                                key={key}
-                                onClick={() => selectSkill(active ? null : key)}
-                                className={active ? "skills-row-active" : undefined}
-                                style={{ cursor: "pointer" }}
+                  <div className="skills-card-grid">
+                    {visibleItems.map((it) => {
+                      const key = skillKey(it);
+                      const enabled = skillEnabled(it);
+                      const meta = [
+                        it.file_count != null ? t("skills.detail.files", { n: it.file_count }) : null,
+                        it.size_bytes != null ? `${t("skills.detail.size")} ${fmtSize(it.size_bytes)}` : null,
+                        it.mtime ? `${t("skills.detail.updated")} ${fmtMtimeShort(it.mtime)}` : null,
+                      ].filter(Boolean).join(" · ");
+                      return (
+                        <article className="skills-card" key={key}>
+                          <header className="skills-card-head">
+                            <div className="skills-card-title">
+                              <button
+                                type="button"
+                                className="skills-card-name"
+                                onClick={() => selectSkill(key)}
                               >
-                                <td data-label={t("skills.col.name")}>
-                                  <span className="skill-cell-name">{it.name}</span>
-                                  {it.description && <span className="skill-cell-sub">{it.description}</span>}
-                                  <span className="pill">{topicLabel(skillTopic(it))}</span>
-                                  {it.parse_error && <span className="pill danger" title={it.parse_error}>{t("skills.col.parseError")}</span>}
-                                  {it.has_skill_md === false && <span className="pill stale">{t("skills.col.noSkillMd")}</span>}
-                                </td>
-                                <td data-label={t("skills.col.source")}>
-                                  <span className="pill">{it.source_id}</span>
-                                  {it.machine_name && <span className="skill-cell-sub">{it.machine_name}</span>}
-                                </td>
-                                <td data-label={t("skills.col.version")}>{it.version || "–"}</td>
-                                <td data-label={t("skills.col.files")}>{it.file_count ?? "–"}</td>
-                                <td data-label={t("skills.col.size")}>{fmtSize(it.size_bytes)}</td>
-                                <td data-label={t("skills.col.updated")}>{fmtMtimeShort(it.mtime)}</td>
-                                <td data-label={t("skills.col.enabled")}>
-                                  <EnabledSwitch
-                                    enabled={skillEnabled(it)}
-                                    label={it.name}
-                                    onToggle={() => {
-                                      void (async () => {
-                                        try {
-                                          const rec = await runOp("set_enabled", {
-                                            source_id: it.source_id,
-                                            name: it.name,
-                                            machine_id: it.machine_id,
-                                            enabled: !skillEnabled(it),
-                                          });
-                                          if (rec) setNotice(t("skills.op.pending"));
-                                        } catch (e) {
-                                          setNotice(e instanceof ApiError ? `HTTP ${e.status}` : String(e));
-                                        }
-                                      })();
-                                    }}
-                                  />
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                    {detailPanel && <div className="skills-detail-col">{detailPanel}</div>}
+                                {it.name}
+                              </button>
+                              <span className="pill">{topicLabel(skillTopic(it))}</span>
+                            </div>
+                            <div className="skills-card-tags">
+                              {it.version && <span className="mono skills-card-ver">{it.version}</span>}
+                              <span className="pill start">{it.source_id}</span>
+                            </div>
+                          </header>
+                          {it.description && <p className="skills-card-desc">{it.description}</p>}
+                          <div className="skills-card-chips">
+                            <span className={`pill ${enabled ? "online" : "stale"}`}>
+                              {enabled ? t("skills.filterEnabled") : t("skills.filterDisabled")}
+                            </span>
+                            {it.parse_error && <span className="pill danger" title={it.parse_error}>{t("skills.col.parseError")}</span>}
+                            {it.has_skill_md === false && <span className="pill stale">{t("skills.col.noSkillMd")}</span>}
+                            {it.machine_name && <span className="pill">{it.machine_name}</span>}
+                          </div>
+                          <footer className="skills-card-foot">
+                            <span className="skills-card-meta">{meta}</span>
+                            <span className="skills-card-actions">
+                              <button
+                                type="button"
+                                className="panel-link"
+                                onClick={() => selectSkill(key)}
+                              >
+                                {t("skills.card.detail")}
+                              </button>
+                              <EnabledSwitch
+                                enabled={enabled}
+                                label={it.name}
+                                onToggle={() => {
+                                  void (async () => {
+                                    try {
+                                      const rec = await runOp("set_enabled", {
+                                        source_id: it.source_id,
+                                        name: it.name,
+                                        machine_id: it.machine_id,
+                                        enabled: !enabled,
+                                      });
+                                      if (rec) setNotice(t("skills.op.pending"));
+                                    } catch (e) {
+                                      setNotice(e instanceof ApiError ? `HTTP ${e.status}` : String(e));
+                                    }
+                                  })();
+                                }}
+                              />
+                            </span>
+                          </footer>
+                        </article>
+                      );
+                    })}
                   </div>
                 )
               }
@@ -311,23 +320,20 @@ export default function SkillManager() {
               : status === 401 ? <p className="notice" role="status"><a href="/api/v1/auth/oidc/login">{t("common.login")}</a>{t("skills.loginPost")}</p>
               : error ? <p className="empty" role="status">{t("skills.listFail")}</p>
               : (
-                <div className={`skills-list-grid${selected ? "" : " skills-list-grid-solo"}`}>
-                  <div className="skills-chart-col">
-                    {tab === "chart" ? <SkillsBarChart items={items} /> : tab === "cyl" ? (
-                      <Suspense fallback={<p className="empty">{t("common.loading")}</p>}>
-                        <SkillsCylMatrix items={items} />
-                      </Suspense>
-                    ) : (
-                      <Suspense fallback={<p className="empty">{t("common.loading")}</p>}>
-                        <SkillsGraph3D
-                          items={items}
-                          selectedKey={selectedKey}
-                          onSelect={(it) => selectSkill(skillKey(it))}
-                        />
-                      </Suspense>
-                    )}
-                  </div>
-                  {detailPanel && <div className="skills-detail-col">{detailPanel}</div>}
+                <div className="skills-chart-col">
+                  {tab === "chart" ? <SkillsBarChart items={items} /> : tab === "cyl" ? (
+                    <Suspense fallback={<p className="empty">{t("common.loading")}</p>}>
+                      <SkillsCylMatrix items={items} />
+                    </Suspense>
+                  ) : (
+                    <Suspense fallback={<p className="empty">{t("common.loading")}</p>}>
+                      <SkillsGraph3D
+                        items={items}
+                        selectedKey={selectedKey}
+                        onSelect={(it) => selectSkill(skillKey(it))}
+                      />
+                    </Suspense>
+                  )}
                 </div>
               )
           )}
@@ -351,6 +357,7 @@ export default function SkillManager() {
       {dialog === "upload" && (
         <UploadDialog sources={sources} onClose={() => setDialog(null)} onOp={runOp} onDone={bump} />
       )}
+      {detailModal}
     </>
   );
 }

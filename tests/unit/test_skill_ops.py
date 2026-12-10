@@ -4,6 +4,7 @@ SkillOpsRunner의 pending→result 보고 루프."""
 
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
 
 import connector.skill_ops as so
@@ -29,8 +30,8 @@ def _engine(tmp_path: Path, monkeypatch) -> so.SkillOpsEngine:
     return so.SkillOpsEngine({"test": root})
 
 
-def _op(op: str, payload: dict, op_id: str = "op1") -> dict:
-    return {"id": op_id, "op": op, "payload": payload}
+def _op(op: str, payload: dict, op_id: str | None = None) -> dict:
+    return {"id": op_id or uuid.uuid4().hex, "op": op, "payload": payload}
 
 
 # ---------------------------------------------------------------------------
@@ -252,6 +253,8 @@ class _FakeHTTP:
 
     def post_json(self, path, payload, **kw):
         self.posts.append((path, payload))
+        if path.endswith("/skills/sync"):
+            return 200, {"skills": sum(len(s["skills"]) for s in payload["sources"])}
         if path.endswith("/claim"):
             if self.claim_status != 200:
                 return self.claim_status, {"error": "conflict"}
@@ -285,10 +288,12 @@ def test_runner_poll_executes_and_reports(tmp_path, monkeypatch):
     assert http.results["o1"]["claim_token"] == "tok-o1"
     assert http.results["o2"]["status"] == "failed" and http.results["o2"]["error"]
     assert http.results["o3"]["status"] == "failed" and "unknown op" in http.results["o3"]["error"]
-    assert all(p.startswith("/api/v1/connectors/self/skill-ops/") for p, _ in http.posts)
+    assert all(p.startswith("/api/v1/connectors/self/skill-ops/")
+               or p.endswith("/skills/sync") for p, _ in http.posts)
     # claim이 result보다 먼저 호출된다.
     kinds = [p.rsplit("/", 1)[-1] for p, _ in http.posts]
-    assert kinds == ["claim", "result"] * 3
+    assert kinds == ["claim", "sync", "result", "claim", "result", "claim", "result"]
+    assert http.results["o1"]["result"]["inventory_sync"]["state"] == "synced"
 
 
 def test_runner_claim_conflict_skips_op(tmp_path, monkeypatch):

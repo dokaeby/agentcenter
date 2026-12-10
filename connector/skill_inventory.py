@@ -320,17 +320,18 @@ class SkillInventorySync:
             return post(path, payload)
         return 0, None
 
-    def sync_once(self) -> dict[str, Any]:
+    def sync_once(self, *, force: bool = False) -> dict[str, Any]:
         """변경 감지 해시가 달라졌을 때만 POST /skills/sync.
 
         반환: {"synced": bool, "skills": int, "status": int}."""
         payload = self.scan()
         digest = _sync_hash(payload)
-        if digest == self._last_hash:
+        if digest == self._last_hash and not force:
             return {"synced": False, "skills": 0, "status": 0}
         status, data = self._post("/api/v1/connectors/self/skills/sync", payload)
         if status != 200 or not isinstance(data, dict):
             return {"synced": False, "skills": 0, "status": status}
         self._last_hash = digest
         n = sum(len(s.get("skills", [])) for s in payload["sources"])
-        return {"synced": True, "skills": int(data.get("skills", n)), "status": status}
+        return {"synced": True, "skills": int(data.get("skills", n)), "status": status,
+                "sources_reachable": {s["id"]: s["reachable"] for s in payload["sources"]}}

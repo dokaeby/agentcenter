@@ -16,6 +16,8 @@ from ...store.util import _iso, _now
 from .. import extractor
 from ..extractor import ExtractedFile, ExtractionError
 from ..fetcher import FetchError
+from ..skill_package import package_snapshot
+from ..skill_registration import registration_status
 from .common import _safe_json_loads, logger
 from .errors import AssetImportError
 from .policy import _matching_source, allowed_hosts
@@ -275,6 +277,10 @@ def run_import(
     ref: str,
     artifact_store: LocalArtifactStore | None = None,
     fetch_fn: Any = None,
+    skill_path: str | None = None,
+    radar_repo: str | None = None,
+    expected_package_sha256: str | None = None,
+    requested_by: str = "",
 ) -> dict[str, Any]:
     """import 1건 실행 — fetch→extract→artifact→Asset/AssetVersion.
 
@@ -287,6 +293,14 @@ def run_import(
     pinned = ref.strip()
     if not url or not pinned:
         raise AssetImportError("validation_failed", "source_url and ref are required")
+    from ..skill_selection import select_files, validate_selection
+
+    try:
+        selection = validate_selection(
+            store, url, pinned, skill_path, radar_repo, expected_package_sha256
+        )
+    except (ValueError, ExtractionError) as e:
+        raise AssetImportError("validation_failed", str(e)) from e
 
     fetch = fetch_fn or _default_fetch_url()
     hosts = allowed_hosts(store, settings, organization_id)
@@ -319,11 +333,33 @@ def run_import(
             raise AssetImportError(f"extraction_{e.reason}", str(e)) from e
     if not files:
         raise AssetImportError("extraction_empty", "archive contains no files")
+    member_root = None
+    if selection:
+        try:
+            files, member_root = select_files(files, selection["skill_path"])
+        except ExtractionError as e:
+            raise AssetImportError(f"extraction_{e.reason}", str(e)) from e
 
     manifest_path, manifest = _find_manifest(files)
     license_ = _license_from_files(files, manifest)
     deps, perms = _extract_dependencies_permissions(manifest)
     asset_type = _detect_asset_type(files, manifest)
+    # SKILL.md cannot opt out of the Skill trust boundary via an upstream type field.
+    is_skill = asset_type.lower() == "skill" or any(
+        f.path.rsplit("/", 1)[-1].upper() == "SKILL.MD" for f in files
+    )
+    skill_package = None
+    if is_skill:
+        asset_type = "skill"
+        try:
+            skill_package = package_snapshot(files)
+            if (
+                expected_package_sha256
+                and skill_package["package_sha256"] != expected_package_sha256
+            ):
+                raise AssetImportError("package_hash_mismatch", "selected package hash mismatch")
+        except ExtractionError as e:
+            raise AssetImportError(f"extraction_{e.reason}", str(e)) from e
     name, provider, upstream = _detect_name_provider(
         files, manifest, url, _hostname(final_url) or _hostname(url) or ""
     )
@@ -338,6 +374,14 @@ def run_import(
     content_hash = str(ref_row.get("sha256") or "")
     if not content_hash:
         raise AssetImportError("artifact_store", "artifact ref has no sha256")
+    canonical_ref = None
+    if skill_package:
+        from ..skill_content_store import ensure_content
+
+        try:
+            canonical_ref = ensure_content(store, ast, organization_id, files, skill_package)
+        except (ValueError, OSError) as e:
+            raise AssetImportError("canonical_content_integrity", str(e)) from e
 
     # 출처 행 — 요청 호스트가 허용 출처와 매칭되면 source_id를 기록한다.
     host = _hostname(final_url) or _hostname(url) or ""
@@ -353,13 +397,18 @@ def run_import(
         source_id=source_id,
         name=name,
         provider=provider if not source_id else "",
+        upstream_id=f"https://github.com/{radar_repo}#skill={skill_path}" if selection else "",
     )
+    if asset is not None and is_skill and asset.get("asset_type") != "skill":
+        raise AssetImportError("asset_type_conflict", "existing asset requires Skill type review")
     if asset is None:
         asset = store.create_asset(
             organization_id=organization_id,
             source_id=source_id,
             asset_type=asset_type,
-            upstream_id=upstream,
+            upstream_id=f"https://github.com/{radar_repo}#skill={skill_path}"
+            if selection
+            else upstream,
             name=name,
             provider=provider,
             license=license_,
@@ -392,6 +441,24 @@ def run_import(
         manifest_summary = _manifest_summary(
             manifest, manifest_path=manifest_path, license_=license_
         )
+        if skill_package is not None:
+            manifest_summary["skill_package"] = skill_package
+            manifest_summary["provenance"] = {
+                "source_url": url,
+                "final_url": final_url,
+                "source_ref": pinned,
+                "archive_sha256": content_hash,
+                **(
+                    {
+                        "selected_skill_path": skill_path,
+                        "archive_member_root": member_root,
+                        "selection_policy": "explicit-subpath-v1",
+                    }
+                    if selection
+                    else {}
+                ),
+            }
+            manifest_summary["canonical_content_ref_id"] = canonical_ref["id"]
         readme = _readme_pointer(files)
         if readme is not None:
             manifest_summary["readme"] = readme
@@ -423,7 +490,7 @@ def run_import(
             content_hash[:12],
         )
 
-    return {
+    result = {
         "asset_id": str(asset["id"]),
         "asset": asset,
         "asset_version_id": str((version or {}).get("id") or ""),
@@ -431,3 +498,33 @@ def run_import(
         "reused": reused,
         "source_ref": pinned,
     }
+    if skill_package is not None:
+        content = store.attach_skill_content(
+            organization_id,
+            result["asset_version_id"],
+            package=skill_package,
+            artifact_ref_id=canonical_ref["id"],
+        )
+        result["canonical_content_id"] = content["id"]
+        result.update(registration_status(version))
+        result["skill_package"] = skill_package
+        result["exact_duplicates"] = store.find_same_skill_package(
+            organization_id, skill_package, exclude_version_id=result["asset_version_id"]
+        )
+        if selection:
+            from ..skill_review import link_radar_version
+
+            result["radar_link"] = link_radar_version(
+                store,
+                organization_id,
+                result["asset_id"],
+                {
+                    "version_id": result["asset_version_id"],
+                    "repo": radar_repo,
+                    "skill_path": skill_path,
+                    "commit_sha": pinned,
+                    "package_sha256": skill_package["package_sha256"],
+                },
+                created_by=requested_by or "existing-import-worker",
+            )["link"]
+    return result

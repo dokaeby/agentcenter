@@ -294,14 +294,14 @@ def test_skill_action_api_lifecycle(api_env):
         # Idempotency-Key 없이는 422
         r = c.post(
             "/api/v1/radar/repos/owner/skillrepo/skill-actions",
-            json={"action": "install", "machine_id": mid},
+            json={"action": "scan", "machine_id": mid},
             headers=_headers(token),
         )
         assert r.status_code == 422
         # radar에 없는 repo는 404
         r = c.post(
             "/api/v1/radar/repos/owner/unknown/skill-actions",
-            json={"action": "install", "machine_id": mid},
+            json={"action": "scan", "machine_id": mid},
             headers={**_headers(token), **_idem()},
         )
         assert r.status_code == 404
@@ -314,14 +314,14 @@ def test_skill_action_api_lifecycle(api_env):
         assert r.status_code == 422
         r = c.post(
             "/api/v1/radar/repos/owner/../evil/skill-actions",
-            json={"action": "install", "machine_id": mid},
+            json={"action": "scan", "machine_id": mid},
             headers={**_headers(token), **_idem()},
         )
         assert r.status_code in (404, 422)
         # 정상 큐잉
         r = c.post(
             "/api/v1/radar/repos/owner/skillrepo/skill-actions",
-            json={"action": "install", "machine_id": mid},
+            json={"action": "scan", "machine_id": mid},
             headers={**_headers(token), **_idem()},
         )
         assert r.status_code == 201, r.text
@@ -331,7 +331,7 @@ def test_skill_action_api_lifecycle(api_env):
         # 동일 활성 액션 중복 큐잉 → 409
         r = c.post(
             "/api/v1/radar/repos/owner/skillrepo/skill-actions",
-            json={"action": "install", "machine_id": mid},
+            json={"action": "scan", "machine_id": mid},
             headers={**_headers(token), **_idem()},
         )
         assert r.status_code == 409
@@ -456,24 +456,16 @@ def test_skill_action_create_params(api_env):
                 headers={**_headers(token), **_idem()},
             )
             assert r.status_code == 422, bad
-        # 유효 commit_sha — params로 저장되고 응답에 노출된다
+        # A valid pin cannot bypass service approval.
         r = c.post(
             "/api/v1/radar/repos/owner/skillrepo/skill-actions",
-            json={
-                "action": "install",
-                "machine_id": mid,
-                "commit_sha": "ABC1234",
-            },
+            json={"action": "install", "machine_id": mid, "commit_sha": "A" * 40,
+                  "service_catalog_eligible": True},
             headers={**_headers(token), **_idem()},
         )
-        assert r.status_code == 201, r.text
-        action = r.json()
-        assert action["params"] == {"commit_sha": "abc1234"}
-        assert "skills_dir" not in action
-        # 사용자 상세 응답에도 params는 보이지만 skills_dir는 없다
-        r = c.get(f"/api/v1/radar/skill-actions/{action['id']}", headers=_headers(token))
-        assert r.json()["params"]["commit_sha"] == "abc1234"
-        assert "skills_dir" not in r.json()
+        assert r.status_code == 403, r.text
+        assert r.json()["error"]["code"] == "skill_registration_blocked"
+        assert store.list_skill_actions(_oid) == []
 
 
 def test_skill_action_result_path_sanitized(api_env):
@@ -483,7 +475,7 @@ def test_skill_action_result_path_sanitized(api_env):
     with TestClient(app) as c:
         r = c.post(
             "/api/v1/radar/repos/owner/skillrepo/skill-actions",
-            json={"action": "install", "machine_id": mid},
+            json={"action": "scan", "machine_id": mid},
             headers={**_headers(token), **_idem()},
         )
         assert r.status_code == 201, r.text
@@ -519,6 +511,47 @@ def test_skill_action_result_path_sanitized(api_env):
         # 조직 viewer 상세에도 정규화된 값만 보인다
         r = c.get(f"/api/v1/radar/skill-actions/{action_id}", headers=_headers(token))
         assert r.json()["result"]["installed_to"] == "skillrepo"
+
+
+def test_service_catalog_excludes_inspection_inventory(api_env):
+    store, app = api_env
+    oid, _mid, _conn, _cred, token = _seed(store)
+    asset = store.create_asset(organization_id=oid, name="unreviewed", asset_type="skill")
+    version = store.create_asset_version(asset_id=asset["id"], source_ref="a" * 40,
+                               content_hash="b" * 64,
+                               manifest={"service_catalog_eligible": True})
+    report = store.create_scan_report(organization_id=oid, asset_version_id=version["id"],
+                                      content_hash="c" * 64, rule_version="old",
+                                      status="queued")
+    store.update_scan_report(report["id"], status="completed", risk="low", completeness="complete")
+    with TestClient(app) as c:
+        page = c.get("/api/v1/assets", headers=_headers(token)).json()
+        assert page["items"][0]["service_catalog_eligible"] is False
+        detail = c.get(f"/api/v1/assets/{asset['id']}", headers=_headers(token)).json()
+        assert detail["service_catalog_eligible"] is False
+        assert detail["versions"][0]["scan_history"][0]["matches_content_hash"] is False
+        assert detail["versions"][0]["service_catalog_eligible"] is False
+        published = c.get("/api/v1/assets?service_catalog=true", headers=_headers(token))
+        assert published.status_code == 200
+        assert published.json()["items"] == []
+        assert published.json()["service_catalog_eligible"] is False
+        assert c.get("/api/v1/assets?service_catalog=bad",
+                     headers=_headers(token)).status_code == 422
+
+
+def test_legacy_install_claim_is_blocked(api_env):
+    store, app = api_env
+    oid, mid, conn, cred, token = _seed(store)
+    row = store.create_skill_action(
+        oid, connector_id=conn["id"], machine_id=mid, repo_full_name="owner/skillrepo",
+        action="install", params={"commit_sha": "a" * 40}, created_by="test",
+    )
+    with TestClient(app) as c:
+        r = c.post(f"/api/v1/connectors/self/skill-actions/{row['id']}/claim",
+                   json={}, headers={"Authorization": f"Bearer {cred}"})
+        assert r.status_code == 403, r.text
+        assert store.get_skill_action(row["id"])["status"] == "queued"
+        assert not store.get_skill_action(row["id"])["claim_token"]
 
 
 def test_skill_action_no_connector(api_env):

@@ -26,11 +26,14 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from ...services import korean_content, skill_candidates, skill_governance, skill_review
 from ...services.catalog import (
     AssetImportError,
     asset_extras,
     enqueue_import,
 )
+from ...services.korean_contract import Violation, decode
+from ...services.skill_registration import evaluate_version, registration_status
 from ..deps import principal_id, require_org
 from ..idempotency import IdempotencyGuard
 from ..pagination import next_cursor
@@ -80,8 +83,9 @@ def _source_json(row: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
-def _version_json(row: dict[str, Any]) -> dict[str, Any]:
+def _version_json(row: dict[str, Any], *, is_skill: bool = False) -> dict[str, Any]:
     return {
+        **(registration_status(row) if is_skill else {}),
         "id": row.get("id"),
         "asset_id": row.get("asset_id"),
         "source_ref": row.get("source_ref") or "",
@@ -103,6 +107,7 @@ def _asset_json(
 ) -> dict[str, Any]:
     license_ = str(row.get("license") or "")
     return {
+        **(registration_status(latest_version) if row.get("asset_type") == "skill" else {}),
         "id": row.get("id"),
         "organization_id": row.get("organization_id") or "",
         "source_id": row.get("source_id") or "",
@@ -145,6 +150,292 @@ def _source_map(store: Any, scope_org: str) -> dict[str, dict[str, Any]]:
 
 
 def register(app: FastAPI, ctx: Any) -> None:
+    @app.post("/api/v1/assets/{asset_id}/review-evidence")
+    async def post_review_evidence(asset_id: str, request: Request) -> Any:
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="approver")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        body = await request.body()
+        if len(body) > 16 * 1024:
+            return ctx.err(413, "payload_too_large", "review evidence exceeds 16KB", request)
+        guard = IdempotencyGuard.begin(
+            request,
+            store,
+            principal_id=principal_id(scope),
+            route=f"{request.method} {request.url.path}",
+            body=body,
+        )
+        if isinstance(guard, JSONResponse):
+            return guard
+        if guard.replay_response is not None:
+            return guard.replay_response
+        try:
+            payload = decode(body.decode("utf-8"))
+        except (Violation, UnicodeError):
+            guard.release()
+            return ctx.err(422, "validation_failed", "invalid evidence JSON", request)
+        try:
+            with store.tx():
+                record = skill_governance.record_evidence(
+                    store, scope.org_id, asset_id, payload, actor=principal_id(scope)
+                )
+                ctx._audit(
+                    request,
+                    "skill_review_evidence_recorded",
+                    organization_id=scope.org_id,
+                    actor_type=scope.kind,
+                    actor_id=principal_id(scope),
+                    details={
+                        "record_id": record["id"],
+                        "kind": record["kind"],
+                        "decision": record["decision"],
+                        "version_id": record["asset_version_id"],
+                    },
+                )
+                status = evaluate_version(
+                    store, scope.org_id, store.get_asset_version(record["asset_version_id"]) or {}
+                )
+                response = {
+                    "record": record,
+                    "service_catalog_eligible": status["service_catalog_eligible"],
+                    "registration_state": status["registration_state"],
+                }
+                guard.store_response(status=201, payload=response, resource_id=record["id"])
+        except skill_review.ReviewError as e:
+            guard.release()
+            return ctx.err(e.status, e.code, str(e), request)
+        return JSONResponse(status_code=201, content=response)
+
+    @app.get("/api/v1/assets/{asset_id}/review-evidence")
+    def get_review_evidence(asset_id: str, request: Request, version_id: str = "") -> Any:
+        from ...services.skill_evidence import POLICY, evidence_states, latest_records
+
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        try:
+            _asset, version = skill_review.subject(store, scope.org_id, asset_id, version_id)
+        except skill_review.ReviewError as e:
+            return ctx.err(e.status, e.code, str(e), request)
+        return {
+            "asset_version_id": version["id"],
+            "policy_version": POLICY,
+            "states": evidence_states(version, latest_records(store, scope.org_id, version["id"])),
+            "history": store.list_skill_evidence(scope.org_id, version["id"]),
+            **{
+                k: v
+                for k, v in evaluate_version(store, scope.org_id, version).items()
+                if k in ("service_catalog_eligible", "registration_state")
+            },
+        }
+
+    @app.get("/api/v1/assets/{asset_id}/content")
+    def get_canonical_content(asset_id: str, request: Request, version_id: str = "") -> Any:
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        try:
+            _asset, version = skill_review.subject(store, scope.org_id, asset_id, version_id)
+        except skill_review.ReviewError as e:
+            return ctx.err(e.status, e.code, str(e), request)
+        content = store.skill_content_for_version(scope.org_id, version["id"])
+        origins = []
+        if content:
+            origins = store.list_skill_content_origins(scope.org_id, content["id"])
+        return {
+            "asset_version_id": version["id"],
+            "status": "materialized" if content else "not_materialized",
+            "content": {
+                k: content[k] for k in ("id", "package_sha256", "policy", "artifact_ref_id")
+            }
+            if content
+            else None,
+            "origins": [dict(row) for row in origins[:100]],
+            "truncated": len(origins) > 100,
+            "original_archives_preserved": True,
+            "service_catalog_eligible": False,
+        }
+
+    @app.get("/api/v1/assets/{asset_id}/review")
+    def get_skill_review(asset_id: str, request: Request) -> Any:
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        try:
+            raw_limit = request.query_params.get("limit", "6")
+            if not raw_limit.isdecimal() or len(raw_limit) > 2:
+                raise skill_review.ReviewError("validation_failed", "invalid limit")
+            return skill_review.version_review(
+                store,
+                scope.org_id,
+                asset_id,
+                version_id=request.query_params.get("version_id", ""),
+                method=request.query_params.get("method", "keyword"),
+                limit=int(raw_limit),
+            )
+        except (skill_review.ReviewError, skill_candidates.CandidateError) as e:
+            return ctx.err(e.status, e.code, str(e), request)
+
+    @app.post("/api/v1/assets/{asset_id}/review-links")
+    async def post_skill_review_link(asset_id: str, request: Request) -> Any:
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="operator")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        body = await request.body()
+        if len(body) > 8192:
+            return ctx.err(413, "payload_too_large", "link request exceeds 8KB", request)
+        guard = IdempotencyGuard.begin(
+            request,
+            store,
+            principal_id=principal_id(scope),
+            route=f"{request.method} {request.url.path}",
+            body=body,
+        )
+        if isinstance(guard, JSONResponse):
+            return guard
+        if guard.replay_response is not None:
+            return guard.replay_response
+        try:
+            payload = json.loads(body)
+        except (UnicodeDecodeError, ValueError):
+            guard.release()
+            return ctx.err(422, "validation_failed", "expected JSON object", request)
+        try:
+            with store.tx():
+                result = skill_review.link_radar_version(
+                    store,
+                    scope.org_id,
+                    asset_id,
+                    payload,
+                    created_by=principal_id(scope),
+                )
+                ctx._audit(
+                    request,
+                    "skill_review_linked",
+                    organization_id=scope.org_id,
+                    actor_type=scope.kind,
+                    actor_id=principal_id(scope),
+                    details={"link_id": result["link"]["id"], "asset_id": asset_id},
+                )
+                guard.store_response(status=201, payload=result, resource_id=result["link"]["id"])
+        except skill_review.ReviewError as e:
+            guard.release()
+            return ctx.err(e.status, e.code, str(e), request)
+        return JSONResponse(status_code=201, content=result)
+
+    @app.get("/api/v1/radar/review-assets")
+    def get_radar_review_assets(request: Request, repo: str = "") -> Any:
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        if not repo or len(repo) > 201:
+            return ctx.err(422, "validation_failed", "repo is required", request)
+        radar = store.radar_repo_latest(repo)
+        if radar is None:
+            return ctx.err(404, "not_found", "repo not found", request)
+        rows = store.list_skill_review_links(scope.org_id, radar_repo=repo, limit=101)
+        items = []
+        for row in rows[:100]:
+            version = store.get_asset_version(row["asset_version_id"])
+            asset = store.get_asset(str((version or {}).get("asset_id") or ""))
+            if not asset or asset.get("organization_id") != scope.org_id:
+                continue
+            items.append(
+                {
+                    **skill_review.public_link(row, version),
+                    "asset_id": asset["id"],
+                    "radar_snapshot_changed": row["radar_cache_sha256"]
+                    != radar.get("content_hash"),
+                    "review_url": f"/api/v1/assets/{asset['id']}/review?version_id={version['id']}",
+                }
+            )
+        return {"repo": repo, "items": items, "truncated": len(rows) > 100, **registration_status()}
+
+    @app.get("/api/v1/assets/{asset_id}/korean-content")
+    def get_asset_korean_content(asset_id: str, request: Request) -> Any:
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        version_id = request.query_params.get("version_id", "")
+        if len(asset_id) > 128 or len(version_id) > 128:
+            return ctx.err(422, "validation_failed", "invalid asset/version identifier", request)
+        try:
+            return korean_content.get_asset_content(store, scope.org_id, asset_id, version_id)
+        except korean_content.ContentError as e:
+            return ctx.err(e.status, "not_found", str(e), request)
+
+    @app.get("/api/v1/skill-candidates")
+    def get_skill_candidates(request: Request) -> Any:
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        params = request.query_params
+        try:
+            raw_limit = params.get("limit", "6")
+            if not raw_limit.isdecimal() or len(raw_limit) > 2:
+                raise skill_candidates.CandidateError("validation_failed", "invalid limit")
+            result = skill_candidates.search_candidates(
+                store,
+                scope.org_id,
+                query=params.get("query", ""),
+                source_version_id=params.get("source_version_id", ""),
+                method=params.get("method", "keyword"),
+                limit=int(raw_limit),
+            )
+        except skill_candidates.CandidateError as e:
+            return ctx.err(e.status, e.code, str(e), request)
+        if result["status"] == "unavailable":
+            return ctx.err(
+                503,
+                "search_method_unavailable",
+                result["unavailable_reason"],
+                request,
+                details=result,
+            )
+        return result
+
+    @app.post("/api/v1/skill-candidates/representative")
+    async def get_review_representative(request: Request) -> Any:
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        body = await request.body()
+        if len(body) > 16 * 1024:
+            return ctx.err(413, "payload_too_large", "review request exceeds 16KB", request)
+        try:
+            payload = json.loads(body)
+        except (UnicodeDecodeError, ValueError):
+            return ctx.err(422, "validation_failed", "expected a JSON object", request)
+        if not isinstance(payload, dict) or set(payload) - {"version_ids", "group_kind"}:
+            return ctx.err(422, "validation_failed", "invalid review request fields", request)
+        try:
+            return skill_candidates.recommend_representative(
+                store,
+                scope.org_id,
+                payload.get("version_ids"),
+                group_kind=payload.get("group_kind", "review"),
+            )
+        except skill_candidates.CandidateError as e:
+            return ctx.err(e.status, e.code, str(e), request)
+
     @app.get("/api/v1/assets")
     def list_assets(request: Request) -> Any:
         store = request.app.state.store
@@ -152,6 +443,48 @@ def register(app: FastAPI, ctx: Any) -> None:
         if denied is not None:
             return denied
         assert scope is not None
+        service_catalog = request.query_params.get("service_catalog", "false")
+        if service_catalog not in ("true", "false"):
+            return ctx.err(
+                422, "validation_failed", "service_catalog must be true or false", request
+            )
+        if service_catalog == "true":
+            # Published only when every approval is re-derived as valid for the exact version.
+            items = []
+            sources = _source_map(store, scope.org_id)
+            for version_id in store.list_skill_approval_versions(scope.org_id):
+                version = store.get_asset_version(version_id)
+                asset = store.get_asset(str((version or {}).get("asset_id") or ""))
+                if (
+                    not version
+                    or not asset
+                    or asset.get("organization_id") != scope.org_id
+                    or str(asset.get("asset_type") or "").lower() != "skill"
+                ):
+                    continue
+                status = evaluate_version(store, scope.org_id, version)
+                if not status["service_catalog_eligible"]:
+                    continue
+                items.append(
+                    {
+                        **_asset_json(
+                            asset,
+                            source=sources.get(str(asset.get("source_id") or "")),
+                            latest_version=version,
+                            extras=None,
+                        ),
+                        **status,
+                        "asset_version_id": version["id"],
+                    }
+                )
+            return {
+                "items": items,
+                "next_cursor": None,
+                "collection_scope": "service_catalog",
+                # v1 envelope key kept: the collection itself is never an approval;
+                # per-item service_catalog_eligible carries each version's derived state.
+                "service_catalog_eligible": False,
+            }
         limit, err = _parse_limit(request, ctx)
         if err is not None:
             return err
@@ -221,7 +554,36 @@ def register(app: FastAPI, ctx: Any) -> None:
         # store는 created_at ASC — 응답은 최신 버전 우선(DESC)으로 내려
         # latest_version(versions[-1])과 versions[0]이 같은 행을 가리키게 한다.
         for v in reversed(versions):
-            vj = _version_json(v)
+            vj = _version_json(v, is_skill=asset.get("asset_type") == "skill")
+            manifest = vj["manifest"]
+            package = manifest.get("skill_package") if isinstance(manifest, dict) else None
+            if asset.get("asset_type") == "skill" and isinstance(package, dict):
+                vj["exact_duplicates"] = store.find_same_skill_package(
+                    scope.org_id, package, exclude_version_id=str(v["id"])
+                )
+            if asset.get("asset_type") == "skill":
+                reports = store.list_scan_reports(
+                    scope.org_id, asset_version_id=str(v["id"]), limit=50
+                )
+                vj["scan_history"] = [
+                    {
+                        **{
+                            key: report.get(key)
+                            for key in (
+                                "id",
+                                "status",
+                                "risk",
+                                "completeness",
+                                "rule_version",
+                                "content_hash",
+                                "created_at",
+                            )
+                        },
+                        "matches_content_hash": bool(v.get("content_hash"))
+                        and report.get("content_hash") == v.get("content_hash"),
+                    }
+                    for report in reports
+                ]
             ref_id = str(v.get("artifact_ref_id") or "")
             artifact = None
             if ref_id:
@@ -309,6 +671,11 @@ def register(app: FastAPI, ctx: Any) -> None:
                 source_url=str(payload.get("source_url") or ""),
                 ref=str(payload.get("ref") or ""),
                 requested_by=principal_id(scope),
+                **{
+                    k: payload[k]
+                    for k in ("skill_path", "radar_repo", "expected_package_sha256")
+                    if k in payload
+                },
             )
         except AssetImportError as e:
             guard.release()
