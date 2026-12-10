@@ -34,6 +34,21 @@ from .base import ArtifactDenied, ArtifactIntegrityError, ArtifactNotFound
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 
+def _os_path(path: Path) -> str:
+    """OS 호출용 경로 문자열 — Windows에서는 확장 길이 경로 접두사를 붙인다.
+
+    LongPathsEnabled=0 호스트에서 깊은 승인 루트 아래 대상 경로가 MAX_PATH(260)를
+    넘으면 open/replace/unlink가 실패한다. 경로 검증(_resolve: 조직 접두어, `..`,
+    심볼릭 링크, 루트 내부 확인)은 접두사 없는 Path로 끝낸 뒤 OS 호출에만 쓴다.
+    """
+    text = str(path)
+    if os.name != "nt" or not path.is_absolute() or text.startswith("\\\\?\\"):
+        return text
+    if text.startswith("\\\\"):  # UNC \\server\share\...
+        return "\\\\?\\UNC\\" + text[2:]
+    return "\\\\?\\" + text
+
+
 def _check_org_id(organization_id: str) -> None:
     if (
         not organization_id
@@ -88,17 +103,32 @@ class LocalArtifactStore:
             raise ArtifactDenied("storage_key escapes approved root")
 
         # 경로상 기존 컴포넌트의 심볼릭 링크 검사 — 디렉터리든 파일이든.
+        # 확장 길이 경로로 lstat해 깊은 루트에서도 검사를 건너뛰지 않는다.
         cur = self._root
         for part in parts:
             cur = cur / part
             try:
-                if cur.is_symlink():
-                    raise ArtifactDenied("storage path contains a symlink")
+                info = os.lstat(_os_path(cur))
+            except (FileNotFoundError, NotADirectoryError):
+                break  # 더 깊은 컴포넌트는 존재할 수 없다
             except OSError as e:
                 raise ArtifactDenied("storage path cannot be inspected") from e
-            if not cur.exists():
-                break  # 더 깊은 컴포넌트는 존재할 수 없다
+            if stat.S_ISLNK(info.st_mode):
+                raise ArtifactDenied("storage path contains a symlink")
         return target
+
+    def _make_parents(self, directory: Path) -> None:
+        """mkdir(parents=True)와 같되 확장 길이 경로로 만든다(깊은 루트 대응)."""
+        missing: list[Path] = []
+        cur = directory
+        while not os.path.isdir(_os_path(cur)) and cur.parent != cur:
+            missing.append(cur)
+            cur = cur.parent
+        for item in reversed(missing):
+            try:
+                os.mkdir(_os_path(item))
+            except FileExistsError:
+                pass
 
     def path_for(self, organization_id: str, storage_key: str) -> Path:
         """검증된 경로 반환 — 스트리밍 등 구현체 내부/고급 용도 전용.
@@ -113,20 +143,20 @@ class LocalArtifactStore:
         digest = hashlib.sha256(data).hexdigest()
         storage_key = f"{organization_id}/{digest[:2]}/{digest}"
         target = self._resolve(organization_id, storage_key)
-        target.parent.mkdir(parents=True, exist_ok=True)
+        self._make_parents(target.parent)
 
-        tmp = target.parent / f".tmp-{uuid.uuid4().hex}"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        tmp = target.parent / f".t-{uuid.uuid4().hex[:16]}"
+        fd = os.open(_os_path(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
             with os.fdopen(fd, "wb") as f:
                 f.write(data)
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp, target)
+            os.replace(_os_path(tmp), _os_path(target))
         except BaseException:
             try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
+                os.unlink(_os_path(tmp))
+            except OSError:  # 이미 없거나 지울 수 없음 — 원래 예외를 우선한다
                 pass
             raise
         return {
@@ -142,7 +172,7 @@ class LocalArtifactStore:
         O_NOFOLLOW로 최종 컴포넌트의 심볼릭 링크 교체(TOCTOU)를 차단한다."""
         target = self._resolve(organization_id, storage_key)
         try:
-            fd = os.open(target, os.O_RDONLY | _O_NOFOLLOW)
+            fd = os.open(_os_path(target), os.O_RDONLY | _O_NOFOLLOW)
         except FileNotFoundError as e:
             raise ArtifactNotFound(storage_key) from e
         except (IsADirectoryError, PermissionError, OSError) as e:
@@ -186,7 +216,7 @@ class LocalArtifactStore:
     def delete(self, organization_id: str, storage_key: str) -> None:
         target = self._resolve(organization_id, storage_key)
         try:
-            target.unlink()
+            os.unlink(_os_path(target))
         except FileNotFoundError as e:
             raise ArtifactNotFound(storage_key) from e
         except IsADirectoryError as e:
