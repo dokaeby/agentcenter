@@ -44,6 +44,7 @@ class RuntimeRunsStoreMixin:
         runtime_session_id: str,
         external_run_id: str = "",
         requested_model: str | None = None,
+        created_by: str = "",
     ) -> dict[str, Any]:
         """런타임 run 생성 — runs 행(origin='runtime', status='queued').
 
@@ -79,8 +80,8 @@ class RuntimeRunsStoreMixin:
             # create_run은 origin 컬럼을 모르므로(공용 INSERT) 여기서
             # 마킹한다 — spec 012 runs.origin='runtime'.
             c.execute(
-                "UPDATE runs SET origin='runtime' WHERE id=?",
-                (run["id"],),
+                "UPDATE runs SET origin='runtime', created_by=? WHERE id=?",
+                (created_by, run["id"]),
             )
         row = self.get_run(str(run["id"]))
         assert row is not None

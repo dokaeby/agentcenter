@@ -41,7 +41,7 @@ export interface TopicStat {
   bySource: Map<string, number>;
 }
 
-/** 그룹별 통계 — 총계 내림차순, "기타"는 항상 마지막(cylMatrix와 동일 규칙). */
+/** 그룹별 통계 — 총계 내림차순, "기타"는 항상 마지막. */
 export function groupStats(items: SkillItem[]): TopicStat[] {
   const byGroup = new Map<string, TopicStat>();
   for (const it of items) {
@@ -73,8 +73,8 @@ export function groupHex(key: string): string {
   return GROUP_HEX[i < 0 ? TOPIC_GROUPS.length - 1 : i % GROUP_HEX.length];
 }
 
-/** 아틀라스 슬롯 — TOPIC_GROUPS 고정 순서 12칸을 채운다(원통 행렬·3D 그래프와
- *  같은 12개 분류). 데이터가 없는 그룹도 0으로 포함해 격자가 항상 4×3이다. */
+/** 아틀라스 슬롯 — TOPIC_GROUPS 고정 순서 12칸을 채운다. 데이터가 없는
+ *  그룹도 0으로 포함해 격자가 항상 4×3이다. */
 export function groupAtlasCells(items: SkillItem[]): TopicStat[] {
   const stats = new Map(groupStats(items).map((row) => [row.key, row]));
   return TOPIC_GROUPS.map(
@@ -206,7 +206,13 @@ export function sourceLabel(src: SkillSource): string {
   return src.id;
 }
 
-/* ---------------- 소스 색상 (barchart/graph3d 공용) ---------------- */
+/* ---------------- 그룹/소스 색상 (barchart/graph3d 공용) ---------------- */
+
+/** 그룹별 고정 팔레트 — TOPIC_GROUPS 순서의 12색. */
+export const GROUP_HEX = [
+  "#2563eb", "#7c3aed", "#059669", "#d97706", "#dc2626", "#0891b2",
+  "#db2777", "#4f46e5", "#ca8a04", "#0d9488", "#ea580c", "#64748b",
+];
 
 /** 소스별 고정 팔레트 — 어두운 대시보드 배경에서 구분되는 채도 있는 색.
  *  jobMate는 CSS var 기반이었으나 agentcenter는 고정 색 체계라 hex로 통일. */
@@ -222,68 +228,4 @@ export function assignSourceColors(sourceIds: string[]): Map<string, string> {
     map.set(id, SOURCE_HEX[i % SOURCE_HEX.length]);
   });
   return map;
-}
-
-/* ---------------- 원통 행렬 (주제 그룹 × 소스) ---------------- */
-
-/** 그룹별 고정 팔레트 — 원통 행 색상. 밝은 차트 배경에서 구분되는 선명한 12색. */
-export const GROUP_HEX = [
-  "#2563eb", "#7c3aed", "#059669", "#d97706", "#dc2626", "#0891b2",
-  "#db2777", "#4f46e5", "#ca8a04", "#0d9488", "#ea580c", "#64748b",
-];
-
-export interface CylRow {
-  key: string;
-  total: number;
-  enabled: number;
-}
-
-export interface CylCell {
-  count: number;
-  enabled: number;
-}
-
-export interface CylMatrix {
-  /** 그룹 행 — 총계 내림차순, "기타"는 항상 마지막. */
-  rows: CylRow[];
-  /** 소스 열 — 총계 내림차순(동률은 id 오름차순). */
-  cols: string[];
-  /** `${group}|${source}` → 셀 값. 없는 조합은 0 취급. */
-  cells: Map<string, CylCell>;
-  max: number;
-}
-
-export function cylCellKey(group: string, source: string): string {
-  return `${group}|${source}`;
-}
-
-/** 주제 그룹 × 소스 원통 행렬 집계 — 12개 그룹 전부 행에 포함(0이어도). */
-export function cylMatrix(items: SkillItem[]): CylMatrix {
-  const rows = new Map<string, CylRow>();
-  const colTotals = new Map<string, number>();
-  const cells = new Map<string, CylCell>();
-  for (const g of TOPIC_GROUPS) rows.set(g.key, { key: g.key, total: 0, enabled: 0 });
-  for (const it of items) {
-    const g = groupOf(skillTopic(it));
-    const row = rows.get(g) ?? rows.get("other")!;
-    const key = cylCellKey(g, it.source_id);
-    const cell = cells.get(key) ?? { count: 0, enabled: 0 };
-    cell.count += 1;
-    if (skillEnabled(it)) {
-      cell.enabled += 1;
-      row.enabled += 1;
-    }
-    cells.set(key, cell);
-    row.total += 1;
-    colTotals.set(it.source_id, (colTotals.get(it.source_id) ?? 0) + 1);
-  }
-  const sortedRows = [...rows.values()].sort((a, b) =>
-    a.key === "other" ? 1 : b.key === "other" ? -1 : b.total - a.total,
-  );
-  const cols = [...colTotals.keys()].sort(
-    (a, b) => (colTotals.get(b)! - colTotals.get(a)!) || a.localeCompare(b),
-  );
-  let max = 0;
-  for (const c of cells.values()) if (c.count > max) max = c.count;
-  return { rows: sortedRows, cols, cells, max };
 }

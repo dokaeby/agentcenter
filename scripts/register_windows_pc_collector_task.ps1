@@ -48,13 +48,15 @@ if (-not (Test-Path -LiteralPath $cfg)) {
     Set-Content -LiteralPath $cfg -Value $json -Encoding ascii
 }
 
-# 기존 작업과 같은 방식: 파이썬을 직접 실행하고 env 경로·회전 로그는 -c 안에서 설정한다.
+# 기존 작업과 같은 방식: 파이썬을 직접 실행한다.
 # (pc_collector.main 은 logging.basicConfig 만 호출하므로 먼저 파일 핸들러를 달아 둔다.)
-$envFwd = $envPath.Replace('\', '/')
-$logFwd = $log.Replace('\', '/')
+# 경로는 -c 소스에 넣지 않는다 — 작은따옴표가 든 경로(O'Brien 등)가 Python 구문을 깨고
+# 코드 주입 통로가 되기 때문이다. User 범위 env로 넘겨야 AtLogOn 작업이 로그온 시점에
+# 값을 상속한다(등록 셸의 $env:는 예약 작업 프로세스로 전달되지 않는다).
+[Environment]::SetEnvironmentVariable('AGENTCENTER_PC_COLLECTOR_ENV', $envPath.Replace('\', '/'), 'User')
+[Environment]::SetEnvironmentVariable('AGENTCENTER_PC_COLLECTOR_LOG', $log.Replace('\', '/'), 'User')
 $code = "import os,sys,logging; from connector.source_registry import rotating_log_handler; " +
-    "os.environ.setdefault('AGENTCENTER_PC_COLLECTOR_ENV','$envFwd'); " +
-    "logging.basicConfig(handlers=[rotating_log_handler('$logFwd')],level=logging.INFO,format='%(asctime)s %(levelname)s %(name)s %(message)s'); " +
+    "logging.basicConfig(handlers=[rotating_log_handler(os.environ['AGENTCENTER_PC_COLLECTOR_LOG'])],level=logging.INFO,format='%(asctime)s %(levelname)s %(name)s %(message)s'); " +
     "from connector.pc_collector import main; sys.exit(main())"
 # 창이 뜨지 않게 conhost --headless로 감싼다(보이는 터미널 창을 닫으면 수집기가 종료되기 때문).
 $conhost = Join-Path $env:WINDIR 'System32\conhost.exe'

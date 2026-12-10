@@ -52,7 +52,7 @@ flowchart LR
 | `src/agentcenter/services/` | Observability, skills, approvals, conflicts, usage, installer services |
 | `src/agentcenter/store/` | Shared SQLite/PostgreSQL store and migrations |
 | `src/agentcenter/workers/` | Radar, analysis, and background jobs |
-| `web/src/` | React SPA: dashboard, runs, sessions, monitor, approvals, device, operations, audit, infra, skills, radar, usage |
+| `web/src/` | React SPA: dashboard, runs, sessions, monitor, device, operations, audit, infra, skills, radar, usage |
 | `v2/collector/` | Rust workspace: collector binary and `ac-*` crates |
 | `connector/` | Legacy Python collectors and platform adapters |
 | `deploy/`, `scripts/` | Docker Compose, deployment, backup, and restore |

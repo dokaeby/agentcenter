@@ -70,7 +70,9 @@ def atomic_json(root: Path, path: Path, value: dict[str, Any]) -> None:
     text = json.dumps(value, ensure_ascii=False, sort_keys=True)
     if len(text.encode("utf-8")) > 1024 * 1024:
         raise ValueError("recovery metadata exceeds limit")
-    temp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
+    # Short sibling name: target name + uuid suffix pushed deep receipt paths past
+    # Windows MAX_PATH (260); a fixed 21-char sibling name keeps the temp path short.
+    temp = path.with_name("." + uuid.uuid4().hex[:16] + ".tmp")
     with temp.open("x", encoding="utf-8") as stream:
         stream.write(text)
         stream.flush()

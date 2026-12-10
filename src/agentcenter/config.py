@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     llm_judge_model: str = ""  # AGENTCENTER_LLM_JUDGE_MODEL — 분류/검증용 (비우면 llm_model)
     # /embeddings용 모델 — 비우면 의미 유사도(임베딩) 비활성, 규칙 점수만 사용
     llm_embedding_model: str = ""  # AGENTCENTER_LLM_EMBEDDING_MODEL
+    # 임베딩 전용 엔드포인트·키 — 채팅(LLM_*)과 분리한다(22번 D24). 폴백 없음.
+    embedding_base_url: str = ""  # AGENTCENTER_EMBEDDING_BASE_URL
+    embedding_api_key: str = ""  # AGENTCENTER_EMBEDDING_API_KEY — 로그 출력 금지
     github_token: str = ""  # AGENTCENTER_GITHUB_TOKEN — GitHub API 인증 (로그 출력 금지)
     radar_platforms: str = "claude,chatgpt,gemini"  # 쉼표 구분 수집 플랫폼
     radar_per_query: int = 10  # GitHub search 쿼리당 결과 수

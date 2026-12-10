@@ -133,18 +133,22 @@ class FakeRuntimeService:
             "organization_id": organization_id,
             "agent_id": agent_id,
             "title": title,
+            "created_by": actor,
             "created_at": "2026-01-01T00:00:00+00:00",
         }
         self.sessions[sid] = row
         self.messages[sid] = []
         return dict(row)
 
-    def list_sessions(self, store, organization_id, *, agent_id=None, limit=50, cursor=None):
+    def list_sessions(
+        self, store, organization_id, *, agent_id=None, created_by=None, limit=50, cursor=None
+    ):
         rows = [
             r
             for r in self.sessions.values()
             if r["organization_id"] == organization_id
             and (agent_id is None or r.get("agent_id") == agent_id)
+            and (created_by is None or r.get("created_by") == created_by)
         ]
         rows.sort(key=lambda r: (r.get("created_at") or "", r.get("id") or ""))
         return [dict(r) for r in rows[:limit]]
@@ -170,6 +174,7 @@ class FakeRuntimeService:
             "session_id": session_id or "",
             "task": task,
             "status": "queued",
+            "created_by": actor,
             "created_at": "2026-01-01T00:00:00+00:00",
         }
         self.runs[rid] = row

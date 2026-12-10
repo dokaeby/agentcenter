@@ -26,6 +26,9 @@ if TYPE_CHECKING:
 # services/tenancy.py의 ROLE_RANK와 동일 값 — 여기서 독립 정의(중복 허용).
 ROLE_RANK = {"viewer": 0, "approver": 1, "operator": 2}
 
+# 전역 사용자 역할(users.role) → 멤버십 RBAC 역할.
+USER_ROLE_TO_RBAC = {"admin": "operator", "lead": "approver", "member": "viewer"}
+
 
 @dataclass
 class OrgScope:
@@ -86,6 +89,12 @@ def resolve_scope(request: Request, ctx: Any, store: Store) -> OrgScope | None:
                     break
         if not org_id:
             return None
+        user_role = str((store.get_user_by_id(uid) or {}).get("role") or "")
+        # 전역 역할은 승격에만 쓴다 — admin/lead는 operator/approver로 올리지만,
+        # 기본값 'member'가 기존 membership(operator/approver)을 강등하면 안 된다.
+        promoted = USER_ROLE_TO_RBAC.get(user_role)
+        if promoted and ROLE_RANK.get(promoted, -1) > ROLE_RANK.get(role, -1):
+            role = promoted
         return OrgScope(org_id=org_id, kind="session", role=role, user_id=uid)
 
     if kind == "connector":

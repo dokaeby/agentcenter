@@ -1,4 +1,4 @@
-/** Skill Manager — 로컬 스킬 인벤토리 목록/주제 차트/3D 그래프 + 관리 ops.
+/** Skill Manager — 로컬 스킬 인벤토리 목록/주제 필터/3D 그래프 + 관리 ops.
  *  spec 010 US2+US3 — workmateboard v2/features/skills/index.tsx 이식.
  *  모든 변경은 POST /api/v1/skills/ops로 op를 큐잉하고 수집기가 비동기
  *  적용한다. 작업 완료 후 인벤토리 반영 지연도 확인하도록 10초 간격으로 재조회한다. */
@@ -20,9 +20,6 @@ import { RadarTopics } from "../radar/RadarTopics";
 // three.js는 무거우므로 3D 탭을 열 때만 로드한다.
 const SkillsGraph3D = lazy(() =>
   import("./graph3d").then((m) => ({ default: m.SkillsGraph3D })),
-);
-const SkillsCylMatrix = lazy(() =>
-  import("./cylmatrix").then((m) => ({ default: m.SkillsCylMatrix })),
 );
 import {
   applyFilters,
@@ -49,7 +46,7 @@ import { parseDeleteConfirmation, resolveDeleteTarget, type LocalSkillTarget } f
 
 const ENABLED_FILTERS = ["all", "true", "false"] as const;
 type EnabledFilter = (typeof ENABLED_FILTERS)[number];
-type Tab = "list" | "graph" | "cyl";
+type Tab = "list" | "graph";
 type DialogKind = "install" | "upload" | null;
 
 /** 해시 진입 판정 — 서버/테스트(Node) 렌더에는 location이 없다. */
@@ -255,7 +252,6 @@ export default function SkillManager() {
   const tabs: { key: Tab; label: string }[] = [
     { key: "list", label: t("skills.tab.list") },
     { key: "graph", label: t("skills.tab.graph") },
-    { key: "cyl", label: t("skills.tab.cyl") },
   ];
 
   return (
@@ -465,25 +461,19 @@ export default function SkillManager() {
             </>
           )}
 
-          {tab !== "list" && (
+          {tab === "graph" && (
             loading ? <p className="empty" role="status">{t("skills.loading")}</p>
               : status === 401 ? <p className="notice" role="status"><a href="/api/v1/auth/oidc/login">{t("common.login")}</a>{t("skills.loginPost")}</p>
               : error ? <p className="empty" role="status">{t("skills.listFail")}</p>
               : (
-                <div className="skills-chart-col">
-                  {tab === "cyl" ? (
-                    <Suspense fallback={<p className="empty">{t("common.loading")}</p>}>
-                      <SkillsCylMatrix items={items} />
-                    </Suspense>
-                  ) : (
-                    <Suspense fallback={<p className="empty">{t("common.loading")}</p>}>
-                      <SkillsGraph3D
-                        items={items}
-                        selectedKey={selectedKey}
-                        onSelect={(it) => selectSkill(skillKey(it))}
-                      />
-                    </Suspense>
-                  )}
+                <div className="skills-graph-col">
+                  <Suspense fallback={<p className="empty">{t("common.loading")}</p>}>
+                    <SkillsGraph3D
+                      items={items}
+                      selectedKey={selectedKey}
+                      onSelect={(it) => selectSkill(skillKey(it))}
+                    />
+                  </Suspense>
                 </div>
               )
           )}

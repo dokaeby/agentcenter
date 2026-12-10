@@ -77,6 +77,8 @@ def handle_runtime_run(store: Any, settings: Any, job: dict[str, Any]) -> None:
     from ..llm.provider import OpenAICompatAgentProvider
 
     provider = OpenAICompatAgentProvider(settings)
+    from .conversation.identity import run_actor
+
     result = engine.run_agent_loop(
         store=store,
         settings=settings,
@@ -86,6 +88,7 @@ def handle_runtime_run(store: Any, settings: Any, job: dict[str, Any]) -> None:
         agent_def=agent_def,
         task=task,
         resume=resume,
+        actor=run_actor(store, org, run_id),
     )
     logger.info(
         "runtime_run finished run=%s status=%s steps=%s",

@@ -66,8 +66,7 @@ export interface OperationListItem {
   target_count?: number;
 }
 
-/** OperationsPage의 풍부한 형태를 superset으로 채택 — ApprovalsPage는
- *  targets의 필드를 읽지 않고 개수만 사용한다. */
+/** OperationsPage의 풍부한 형태를 superset으로 채택. */
 export interface OperationTarget {
   id: string;
   machine_id: string;
@@ -107,8 +106,7 @@ export interface ScopeSnapshot {
   targets?: ScopeSnapshotTarget[];
 }
 
-/** ApprovalsPage 정의를 superset으로 채택(organization_id/updated_at/
- *  scope_snapshot 추가 — OperationsPage는 이 필드를 읽지 않는다). */
+/** 서버 approval 응답의 superset. */
 export interface Approval {
   id: string;
   organization_id?: string;

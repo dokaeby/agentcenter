@@ -202,7 +202,14 @@ class Store(
         self._run_migration(14, "runtime_feedback", self._migrate_runtime_feedback)
         self._run_migration(15, "conversation_turns", self._migrate_conversation_turns)
         self._run_migration(16, "conversation_vectors", self._migrate_conversation_vectors)
+        self._renumber_legacy_user_role_migration()
         self._run_migration(17, "skill_package_identity", self._migrate_skill_package_identity)
+        self._run_migration(18, "user_role", self._migrate_user_role)
+        self._run_migration(19, "runtime_creator", self._migrate_runtime_creator)
+        self._run_migration(20, "machine_owner", self._migrate_machine_owner)
+        self._run_migration(
+            21, "conversation_vector_hash", self._migrate_conversation_vector_hash
+        )
 
     @property
     def _conn(self) -> Any:
