@@ -85,6 +85,14 @@
 
 /* Preserve toggle tracks, destructive colors, and the pinned topic toggle geometry. */
 .skill-ui .radar-topics-more > summary { width: 80px; }
+/* 로컬 스킬 카드 상세보기·삭제 버튼 높이를 토글 트랙(24px)에 맞춘다 */
+.skill-ui .skills-local-grid .skills-card-foot button:not(.skill-switch),
+.skill-ui .skills-local-grid .skills-card-foot .panel-link {
+  min-height: 24px; padding-block: 0; font-size: 12px;
+}
+/* 주제별 필터 버튼 높이 30% 축소 (44px -> 31px) */
+.skill-ui .skills-topic-filter .radar-topics-bar .topic-item { min-height: 31px; padding-block: 4px; }
+.skill-ui .skills-topic-filter .radar-topics-more > summary { min-height: 31px; padding-block: 4px; }
 .skill-ui .radar-topics-more > summary::before { content: none; }
 .skill-ui .skills-tabs, .skill-ui .skill-tabs { gap: 8px; border-bottom: 0; }
 .skill-ui .dialog-close, .skill-ui .skill-close { padding: 8px; }
