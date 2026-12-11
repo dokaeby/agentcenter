@@ -12,9 +12,7 @@ op 종류:
 - ``write_file`` — 스킬 내 파일 쓰기(512KB, 기존 파일은 .bak 백업)
 - ``install_git`` — https git clone → SKILL.md 포함 트리를 스킬로 설치
 - ``upload`` — 파일 목록 payload로 스킬 설치(파일 수·합계 크기 상한)
-- ``uninstall`` — ``<root>/.trash/<name>-<backup_id>`` 이동(삭제 아님, 휴지통)
-- ``list_trash`` — 휴지통 항목 조회(읽기 전용)
-- ``purge_trash`` — 휴지통 항목 1건 영구삭제(명시 확인 필수, manifest는 tombstone으로 보존)
+- ``uninstall`` — ``<root>/.trash/<name>-<backup_id>`` 이동(삭제 아님)
 
 경로 안전: 모든 쓰기/읽기는 ``_safe_join``/``_child_dir``/
 ``_valid_skill_name``으로 스킬 디렉터리 이탈(``..``, 절대경로,
@@ -33,7 +31,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-import time
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -41,7 +38,7 @@ from urllib.parse import urlparse
 
 from connector import skill_backup as recovery
 from connector.skill_actions import _TREE_MAX_BYTES, _check_tree_limits
-from connector.skill_inventory import SkillInventorySync, parse_skill_dirs_env
+from connector.skill_inventory import SkillInventorySync, package_digest, parse_skill_dirs_env
 
 logger = logging.getLogger("agentcenter.skill_ops")
 
@@ -53,6 +50,8 @@ WRITE_MAX_BYTES = 512 * 1024
 # 상한 초과 파일이 result POST 413으로 op를 영구 queued에 묶는
 # poison-pill을 방지한다.
 RESULT_CONTENT_MAX_BYTES = 128 * 1024
+# korean-content-v2 read_skill_doc — SKILL.md only, same bound as the server source limit.
+SKILL_DOC_MAX_BYTES = 64 * 1024
 UPLOAD_MAX_FILES = 200
 UPLOAD_MAX_BYTES = 512 * 1024
 # 스킬 디렉터리명 — 단일 경로 세그먼트만 허용(name 경로 탈출 차단).
@@ -64,9 +63,6 @@ _DEFAULT_GIT_HOSTS = frozenset({"github.com"})
 _MAX_PENDING_PER_CYCLE = 10
 # 서버 pending 응답의 op 목록 키 — 계약은 "ops", 구형/변형은 "items" 허용.
 _PENDING_KEYS = ("ops", "items")
-# 휴지통 30일 자동정리 — 기본 꺼짐. 운영 활성화는 별도 승인 후 env로만 켠다.
-_TRASH_AUTO_PURGE_ENV = "AGENTCENTER_SKILL_TRASH_AUTO_PURGE"
-_TRASH_PURGE_INTERVAL_SECONDS = 6 * 60 * 60
 
 
 def _safe_join(root: Path, rel: str) -> Path | None:
@@ -260,6 +256,42 @@ class SkillOpsEngine:
             out["size_bytes"] = size
         return out
 
+    def _op_read_skill_doc(self, p: dict[str, Any]) -> dict[str, Any]:
+        """korean-content-v2: SKILL.md text only, with the package digest before and after.
+
+        Read-only. No other file is read. The server refuses the text when either digest
+        differs from the digest the user consented to, so a folder changing during the read
+        is never translated under the old identity."""
+        source_id = str(p.get("source_id") or "")
+        name = str(p.get("name") or "")
+        skill = self._find_skill_dir(source_id, name)
+        if skill is None:
+            raise ValueError("skill not found")
+        before = package_digest(skill) or ""
+        target = skill / "SKILL.md"
+        recovery.checked(self._dirs[source_id], target)
+        if target.is_symlink() or not target.is_file():
+            raise ValueError("SKILL.md missing or not a regular file")
+        if target.stat().st_size > SKILL_DOC_MAX_BYTES:
+            raise ValueError("SKILL.md exceeds the translation size limit")
+        with target.open("rb") as f:
+            data = f.read(SKILL_DOC_MAX_BYTES + 1)
+        if len(data) > SKILL_DOC_MAX_BYTES or _looks_binary(data):
+            raise ValueError("SKILL.md is not a bounded text file")
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("SKILL.md is not utf-8 text") from None
+        after = package_digest(skill) or ""
+        return {
+            "source_id": source_id,
+            "name": name,
+            "text": text,
+            "bytes": len(data),
+            "package_sha256_before": before,
+            "package_sha256_after": after,
+        }
+
     def _op_write_file(self, p: dict[str, Any]) -> dict[str, Any]:
         skill = self._find_skill_dir(str(p.get("source_id") or ""), str(p.get("name") or ""))
         if skill is None:
@@ -444,40 +476,6 @@ class SkillOpsEngine:
             root, str(p.get("backup_id") or ""), confirmed=p.get("confirmed") is True
         )
 
-    def _op_list_trash(self, p: dict[str, Any]) -> dict[str, Any]:
-        source_id = str(p.get("source_id") or "")
-        root = self._dirs.get(source_id)
-        if root is None:
-            raise ValueError("unknown source_id")
-        listing = recovery.trash_items(root)
-        for item in listing["items"]:
-            item["source_id"] = source_id
-        return {**listing, "source_id": source_id, "service_catalog_eligible": False}
-
-    def _op_purge_trash(self, p: dict[str, Any]) -> dict[str, Any]:
-        root = self._dirs.get(str(p.get("source_id") or ""))
-        if root is None:
-            raise ValueError("unknown source_id")
-        return recovery.purge_trash(
-            root,
-            str(p.get("backup_id") or ""),
-            name=str(p.get("name") or ""),
-            confirmed=p.get("confirmed") is True,
-        )
-
-    def purge_expired_trash(self) -> dict[str, int]:
-        """Retention cleanup over every configured source; per-source failures are counted."""
-        totals = {"purged": 0, "failed": 0}
-        for root in self._dirs.values():
-            try:
-                outcome = recovery.purge_expired_trash(root)
-            except (OSError, ValueError):
-                totals["failed"] += 1
-                continue
-            totals["purged"] += outcome["purged"]
-            totals["failed"] += outcome["failed"]
-        return totals
-
     def _op_list_backups(self, p: dict[str, Any]) -> dict[str, Any]:
         root = self._dirs.get(str(p.get("source_id") or ""))
         if root is None:
@@ -629,6 +627,7 @@ class SkillOpsEngine:
         handler: Callable[[dict[str, Any]], dict[str, Any]] | None = {
             "set_enabled": self._op_set_enabled,
             "read_file": self._op_read_file,
+            "read_skill_doc": self._op_read_skill_doc,
             "write_file": self._op_write_file,
             "install_git": self._op_install_git,
             "upload": self._op_upload,
@@ -636,8 +635,6 @@ class SkillOpsEngine:
             "backup": self._op_backup,
             "restore": self._op_restore,
             "list_backups": self._op_list_backups,
-            "list_trash": self._op_list_trash,
-            "purge_trash": self._op_purge_trash,
             "recovery_status": self._op_recovery_status,
             "reconcile": self._op_reconcile,
         }.get(op)
@@ -646,15 +643,7 @@ class SkillOpsEngine:
         receipt = None
         started_here = False
         try:
-            if op in {
-                "set_enabled",
-                "write_file",
-                "uninstall",
-                "backup",
-                "restore",
-                "reconcile",
-                "purge_trash",
-            }:
+            if op in {"set_enabled", "write_file", "uninstall", "backup", "restore", "reconcile"}:
                 root = self._dirs.get(str(payload.get("source_id") or ""))
                 if root is None:
                     raise ValueError("unknown source_id")
@@ -769,27 +758,6 @@ class SkillOpsRunner:
         # 마지막 poll_once가 관측한 pending 큐 깊이 — status reporter가
         # 큐 요약을 보고할 때 사용. 미수집/응답 깨짐이면 None(0이 아님).
         self.last_pending: int | None = None
-        self._trash_purge_due = 0.0
-
-    def _maybe_purge_expired_trash(self) -> None:
-        """Opt-in retention cleanup, at most once per interval, never on the request path."""
-        if os.environ.get(_TRASH_AUTO_PURGE_ENV, "").strip() != "1":
-            return
-        now = time.monotonic()
-        if now < self._trash_purge_due:
-            return
-        self._trash_purge_due = now + _TRASH_PURGE_INTERVAL_SECONDS
-        try:
-            totals = self._engine.purge_expired_trash()
-        except Exception:  # noqa: BLE001 — cleanup must never stop op polling
-            logger.warning("skill trash retention cleanup failed")
-            return
-        if totals["purged"] or totals["failed"]:
-            logger.info(
-                "skill trash retention cleanup purged=%d failed=%d",
-                totals["purged"],
-                totals["failed"],
-            )
 
     def _get(self, path: str) -> dict[str, Any] | None:
         get = getattr(self._http, "get_json", None)
@@ -805,7 +773,6 @@ class SkillOpsRunner:
 
     def poll_once(self) -> dict[str, int]:
         """pending 조회 → 순차 실행·보고. {"done": n, "failed": n} 반환."""
-        self._maybe_purge_expired_trash()
         if self._pending_sources:
             try:
                 observed = self._inventory.sync_once(force=True)

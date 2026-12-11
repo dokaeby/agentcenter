@@ -399,13 +399,16 @@ def register(app: FastAPI, ctx: Any) -> None:
             },
             operation_id=None,
         )
-        return {
+        out = {
             "command_id": command_id,
             "name": package["name"],
             "package_sha256": package["package_sha256"],
             "media_type": "application/zip",
             "archive_b64": base64.b64encode(data).decode("ascii"),
         }
+        if package.get("skill_source_id"):
+            out["skill_source_id"] = package["skill_source_id"]
+        return out
 
     @app.post("/api/v1/commands/{command_id}/authorize-write")
     async def authorize_write_route(command_id: str, request: Request) -> Any:

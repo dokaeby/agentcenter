@@ -54,6 +54,23 @@ def _filename_from_url(url: str) -> str:
     return name[:255]
 
 
+def _import_filename(final_url: str, source_url: str, content_type: str) -> str:
+    """Keep archive format across redirects to extensionless GitHub commit URLs."""
+    final_name = _filename_from_url(final_url)
+    original_name = _filename_from_url(source_url)
+    for candidate in (final_name, original_name):
+        if candidate.lower().endswith((".zip", ".tar.gz", ".tgz", ".tar")):
+            return candidate
+    suffix = {
+        "application/zip": ".zip",
+        "application/x-zip-compressed": ".zip",
+        "application/gzip": ".tar.gz",
+        "application/x-gzip": ".tar.gz",
+        "application/x-tar": ".tar",
+    }.get(content_type.partition(";")[0].strip().lower(), "")
+    return (final_name or original_name or "asset") + suffix
+
+
 def _find_manifest(files: list[ExtractedFile]) -> tuple[str, dict[str, Any]]:
     """manifest.json/package.json 탐색 — 루트 우선, 그다음 단일 디렉터리
     깊이까지. 반환 (경로, 파싱 dict). 없으면 ("", {})."""
@@ -321,7 +338,7 @@ def run_import(
     data: bytes = result.data
     final_url = str(getattr(result, "final_url", "") or url)
     content_type = str(getattr(result, "content_type", "") or "")
-    filename = _filename_from_url(final_url) or _filename_from_url(url)
+    filename = _import_filename(final_url, url, content_type)
 
     try:
         files = extractor.extract_archive(data, filename or "asset")

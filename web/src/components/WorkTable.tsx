@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import { terminal, type Run } from "../api/metrics";
 import { runHref } from "../features/runs/model";
+import { cleanSessionTitle } from "../features/sessions/model";
 import { labelMap, t } from "../i18n";
 import { RUN_STATUS_LABELS, modelWithEffort, runPillClass } from "./common";
 import { Icon } from "./icons";
@@ -60,7 +61,7 @@ export function toWorkRow(run: Run, machine?: string): WorkRow {
   return {
     id: run.id,
     shortId: run.id.length > 8 ? run.id.slice(0, 7) : run.id,
-    label: (run as { title?: string | null }).title?.trim() || run.external_run_id || run.session_external_id || run.id,
+    label: cleanSessionTitle((run as { title?: string | null }).title) || t("sessions.untitled"),
     agent,
     model,
     rawStatus: effectiveStatus,

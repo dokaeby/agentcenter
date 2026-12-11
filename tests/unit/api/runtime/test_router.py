@@ -5,6 +5,8 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from agentcenter.runtime import router
+from agentcenter.runtime.assistant_graph import ASSISTANT_NAME
+from agentcenter.runtime.assistant_graph import OWN_TOOLS as ASSISTANT_OWN_TOOLS
 from agentcenter.runtime.router import Candidate, Route, candidates_for, choose_route
 
 from ._helpers import RUNS_URL, _cookie, _create_agent, _idem, _seed
@@ -73,7 +75,8 @@ def _no_auto_prepare(monkeypatch) -> None:
 
 
 def _fake_ensure(svc, oid: str, calls: list[str]):
-    """실제 ensure 대신 fake 서비스에 기본 네 에이전트를 만든다(호출 기록 포함)."""
+    """실제 ensure 대신 fake 서비스에 기본 에이전트를 만든다(호출 기록 포함) —
+    실제 ensure_builtin_agents와 같이 레거시 네 종 + 단일 챗봇."""
 
     def ensure(store, org_id, model):
         calls.append(model)
@@ -82,6 +85,7 @@ def _fake_ensure(svc, oid: str, calls: list[str]):
             ("Conversation Administrator", ADMIN_TOOLS),
             ("Monitoring Assistant", MONITOR_TOOLS),
             ("Monitoring Administrator", MONITOR_ADMIN_TOOLS),
+            (ASSISTANT_NAME, list(ASSISTANT_OWN_TOOLS)),
         ):
             svc.create_agent_definition(
                 store,
@@ -108,9 +112,10 @@ def test_auto_prepares_builtin_agents_on_first_use(api_env, monkeypatch) -> None
     with TestClient(app) as c:
         r = _auto(c, vw, "어제 클로드가 한 세션 제목")  # 첫 질문 — 서버가 도우미를 준비한다
         assert r.status_code == 202, r.text
-        assert r.json()["route"] == {"route": "monitoring_own", "method": "llm"}
-        monitor = next(a for a in svc.agents.values() if a["name"] == "Monitoring Assistant")
-        assert svc.runs[r.json()["run_id"]]["agent_id"] == monitor["id"]
+        # 준비된 단일 챗봇이 있으면 영역 분류 없이 그 하나로 간다(레거시 분류는 후순위).
+        assert r.json()["route"] == {"route": "assistant", "method": "single"}
+        assistant = next(a for a in svc.agents.values() if a["name"] == ASSISTANT_NAME)
+        assert svc.runs[r.json()["run_id"]]["agent_id"] == assistant["id"]
         assert len(calls) == 1
         assert _auto(c, vw).status_code == 202
         assert len(calls) == 1  # 이미 있으면 다시 준비하지 않는다
@@ -174,6 +179,87 @@ def test_candidates_exclude_disabled_unprepared_and_unauthorized_agents() -> Non
     ]
     assert candidates_for([{**own, "enabled": 0}], role="viewer", scope_kind="session") == []
     assert candidates_for([], role="operator", scope_kind="session") == []
+
+
+def test_auto_prefers_single_assistant_without_calling_the_model(api_env, monkeypatch) -> None:
+    """단일 챗봇 에이전트가 있으면 레거시 도우미가 함께 있어도 분류 없이 그 하나로 간다."""
+    store, app, svc = api_env
+    _oid, op, vw = _seed(store)
+    calls: list[str] = []
+    monkeypatch.setattr(router, "_llm_choice", lambda *a: calls.append("x") or "conversation_org")
+    _no_auto_prepare(monkeypatch)
+    with TestClient(app) as c:
+        ids = _prepare(c, op)
+        assistant = _create_agent(c, op, name=ASSISTANT_NAME, tools=list(ASSISTANT_OWN_TOOLS))
+        for who in (vw, op):
+            r = _auto(c, who, "조직 전체 대화에서 찾아줘")
+            assert r.status_code == 202, r.text
+            body = r.json()
+            assert body["route"] == {"route": "assistant", "method": "single"}
+            assert svc.runs[body["run_id"]]["agent_id"] == assistant["id"]
+        assert calls == []  # 후보가 하나라 영역 분류 모델을 부르지 않는다
+        assert svc.runs[body["run_id"]]["agent_id"] != ids["own"]["id"]
+
+
+def test_auto_prepares_assistant_when_only_legacy_agents_exist(api_env, monkeypatch) -> None:
+    """레거시 도우미만 있는 조직 — 첫 auto 요청이 단일 챗봇까지 준비하고 그쪽으로 라우팅한다."""
+    from agentcenter.api.routers.runtime import runs as runs_module
+
+    store, app, svc = api_env
+    oid, op, vw = _seed(store)
+
+    def ensure(store_, org_id, model):
+        # 실제 ensure는 멱등이라 없는 것만 만든다 — 여기서는 빠진 단일 챗봇만 추가한다.
+        svc.create_agent_definition(
+            store_,
+            organization_id=org_id,
+            actor="t",
+            name=ASSISTANT_NAME,
+            tools=list(ASSISTANT_OWN_TOOLS),
+            system_prompt="p",
+            model=model,
+        )
+        return {}
+
+    with TestClient(app) as c:
+        _prepare(c, op)
+        # 레거시 관제 도우미도 있는 상태 — 단일 챗봇만 없는 조직이라도 자동 준비가 돌아야 한다.
+        _create_agent(c, op, name="Monitoring Assistant", tools=MONITOR_TOOLS)
+        _create_agent(c, op, name="Monitoring Administrator", tools=MONITOR_ADMIN_TOOLS)
+        monkeypatch.setattr(runs_module, "ensure_builtin_agents", ensure)
+        monkeypatch.setattr(router, "_llm_choice", lambda *a: "conversation_own")
+        r = _auto(c, vw, "어제 클로드가 한 세션 제목")
+        assert r.status_code == 202, r.text
+        assert r.json()["route"] == {"route": "assistant", "method": "single"}
+        assistant = next(a for a in svc.agents.values() if a["name"] == ASSISTANT_NAME)
+        assert svc.runs[r.json()["run_id"]]["agent_id"] == assistant["id"]
+
+
+def test_candidates_for_prefers_assistant_and_falls_back_to_legacy() -> None:
+    import json
+
+    def agent(name: str, tools: list[str], **over) -> dict:
+        return {"id": f"id-{name}", "name": name, "tools": json.dumps(tools), **over}
+
+    own = agent("Conversation Assistant", ["conversation_read_own", "conversation_search_own"])
+    adm = agent("Conversation Administrator", ["conversation_read_admin", "rag_search"])
+    assistant = agent(ASSISTANT_NAME, list(ASSISTANT_OWN_TOOLS))
+    keys = lambda cs: [c.route.key for c in cs]  # noqa: E731
+    # 단일 챗봇이 시작 가능하면 후보는 그 하나 — viewer·operator 모두 분류 없이 그래프가 처리한다.
+    for role in ("viewer", "operator"):
+        cs = candidates_for([own, adm, assistant], role=role, scope_kind="session")
+        assert keys(cs) == ["assistant"]
+        assert cs[0].agent_id == f"id-{ASSISTANT_NAME}"
+    # 신원 없는 API 키는 단일 챗봇(본인 범위 도구)을 시작할 수 없어 레거시 후보로 떨어진다.
+    assert keys(
+        candidates_for([own, adm, assistant], role="operator", scope_kind="api_key")
+    ) == ["conversation_org"]
+    # 꺼 둔 단일 챗봇은 없는 것으로 본다 — 레거시 라우팅을 유지한다.
+    assert keys(
+        candidates_for([own, adm, {**assistant, "enabled": 0}], role="viewer", scope_kind="session")
+    ) == ["conversation_own"]
+    # 자동 준비 트리거가 단일 챗봇을 포함해야 레거시만 있는 조직도 첫 요청에서 마련한다.
+    assert ASSISTANT_NAME in router.BUILTIN_AGENT_NAMES
 
 
 def test_classifier_model_falls_back_to_candidate_agent_model(monkeypatch) -> None:

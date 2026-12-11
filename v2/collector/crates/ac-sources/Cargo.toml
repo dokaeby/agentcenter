@@ -21,9 +21,9 @@ tracing.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# Windows 전용 — PowerShell -EncodedCommand용 UTF-16LE base64.
+# Windows 전용 — Win32 API로 프로세스·호스트 지표 수집(PowerShell spawn 제거).
 [target.'cfg(windows)'.dependencies]
-base64 = "0.22"
+sysinfo = "0.33"
 
 [dev-dependencies]
 tempfile.workspace = true

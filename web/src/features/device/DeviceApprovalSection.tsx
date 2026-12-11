@@ -37,13 +37,14 @@ function LoginNotice({ kind, code }: { kind: "auth" | "forbidden"; code: string 
   );
 }
 
-/** 기기 코드 승인 — 설치기기가 표시한 XXXX-XXXX 코드를 운영자가 확인·승인한다.
+/** 기기 코드 승인 섹션 — 설치기기가 표시한 XXXX-XXXX 코드를 운영자가 확인·승인한다.
+ * 인프라 페이지의 섹션으로 렌더링된다(독립 메뉴 없음).
  *
- * 코드는 `#device?code=...` 해시 쿼리로 들어오거나 입력 필드로 받는다.
- * 조회는 세션(operator+)이 필요하고, 승인은 요청 org 스코프에 귀속된다.
- * 승인 후 기기는 /device/token으로 커넥터를 만들며 이 화면은 상태만 갱신한다.
+ * 코드는 `#infra?code=...`(또는 구형 `#device?code=...`) 해시 쿼리로 들어오거나
+ * 입력 필드로 받는다. 조회는 세션(operator+)이 필요하고, 승인은 요청 org 스코프에
+ * 귀속된다. 승인 후 기기는 /device/token으로 커넥터를 만들며 이 화면은 상태만 갱신한다.
  */
-export default function DevicePage() {
+export default function DeviceApprovalSection() {
   const [input, setInput] = useState(() => deviceCodeFromHash(location.hash));
   const [target, setTarget] = useState(() => {
     const code = deviceCodeFromHash(location.hash);
@@ -77,7 +78,7 @@ export default function DevicePage() {
     setNotice(null);
     setTick((value) => value + 1);
     // 새로고침·링크 공유에도 코드가 남도록 해시 쿼리를 맞춘다.
-    history.replaceState(null, "", `#device?code=${encodeURIComponent(code)}`);
+    history.replaceState(null, "", `#infra?code=${encodeURIComponent(code)}`);
   };
 
   const approve = async (code: string) => {
@@ -109,11 +110,6 @@ export default function DevicePage() {
 
   return (
     <>
-      <div className="page-head">
-        <h1>{t("device.titlePre")}<em>{t("device.titleEm")}</em></h1>
-        <p>{t("device.desc")}</p>
-      </div>
-
       <section className="panel" aria-label={t("device.sectionAria")}>
         <header className="panel-head">
           <h2>{t("device.section")} <small>{t("device.sectionSub")}</small></h2>
@@ -173,13 +169,14 @@ export default function DevicePage() {
               />
               {d.status === "pending" ? (
                 <div className="work-controls" style={{ padding: 0 }}>
-                  <button type="button" disabled={approving} onClick={() => void approve(target)}>
+                  <button type="button" className="btn-primary" disabled={approving} onClick={() => void approve(target)}>
                     {approving ? t("device.approving") : t("device.approve")}
                   </button>
                 </div>
               ) : d.status === "expired" ? (
                 <p className="notice" role="status">{t("device.expiredNote")}</p>
-              ) : (
+              ) : notice ? null : (
+                // 승인 성공 직후에는 성공 안내가 있으므로 "대기 중인 요청이 아닙니다"를 띄우지 않는다.
                 <p className="empty">{t("device.alreadyApproved")}</p>
               )}
             </>

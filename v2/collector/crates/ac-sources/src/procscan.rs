@@ -7,12 +7,15 @@
 //! Linux는 `/proc/<pid>/comm`(+stat/status/cwd), 그 외는
 //! `ps -axo pid=,%cpu=,%mem=,rss=,etime=,comm=`.
 
+#[cfg(not(windows))]
 use std::process::Command;
+#[cfg(not(windows))]
 use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
 
+#[cfg(not(windows))]
 const PS_TIMEOUT: Duration = Duration::from_secs(5);
 const PROC_SUMMARY_MAX_NAMES: usize = 6;
 const PROJECT_MAX_NAMES: usize = 4;
@@ -136,8 +139,9 @@ fn parse_ps_detail_line(line: &str) -> Option<PsRow> {
     Some((pid, cpu, mem, rss_kb, etime, rest.to_string()))
 }
 
-/// 캡처 출력 상한 — ps/powershell 출력은 보통 수십~수백KB.
+/// 캡처 출력 상한 — ps 출력은 보통 수십~수백KB.
 /// 상한에 걸리면 자식을 종료하고 지금까지의 출력만 돌려준다.
+#[cfg(not(windows))]
 const CAPTURE_MAX_BYTES: u64 = 1024 * 1024;
 
 /// 외부 명령 실행 — Python `timeout=5` 대응. 타임아웃 시 kill하고 None.
@@ -145,16 +149,12 @@ const CAPTURE_MAX_BYTES: u64 = 1024 * 1024;
 /// 즉시 반환하고, 그 외에는 자식 종료(EOF)까지 기다린다. 메인 스레드는
 /// `PS_TIMEOUT` 데드라인으로 자식을 감시해 stdout을 닫지 않는 자식이
 /// 호출을 무기한 블록하지 못하게 한다.
+#[cfg(not(windows))]
 pub(crate) fn run_capture(program: &str, args: &[&str]) -> Option<String> {
     use std::io::Read;
     use std::sync::mpsc;
     let mut command = Command::new(program);
     command.args(args).stdout(std::process::Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
     let mut child = command.spawn().ok()?;
     let pipe = child.stdout.take()?;
     let (tx, rx) = mpsc::channel();
@@ -180,7 +180,7 @@ pub(crate) fn run_capture(program: &str, args: &[&str]) -> Option<String> {
     // 자식 종료/kill 후 파이프는 EOF가 되지만, 손자가 fd를 물려받은 경우를
     // 대비해 짧은 상한을 둔다.
     // shortcut: 손자가 파이프를 계속 잡으면 읽기 스레드가 잔류한다 — 호출당
-    // 최대 1MiB 버퍼 1개라 누수는 작고, ps/powershell은 손자를 남기지 않는다.
+    // 최대 1MiB 버퍼 1개라 누수는 작고, ps는 손자를 남기지 않는다.
     let buf = rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
     if buf.len() as u64 >= CAPTURE_MAX_BYTES {
         // 상한 도달 — 지금까지의 출력만 돌려준다(종료 여부 무관).
@@ -195,25 +195,6 @@ pub(crate) fn run_capture(program: &str, args: &[&str]) -> Option<String> {
 #[cfg(not(windows))]
 fn run_ps(args: &[&str]) -> Option<String> {
     run_capture("ps", args)
-}
-
-/// PowerShell 한 번 호출 — Windows는 `ps`가 없으므로 Get-Process/CIM을
-/// JSON으로 받아 파싱한다. 스크립트는 -EncodedCommand로 넘겨 인용 문제를
-/// 원천 차단한다(이름 목록은 JSON으로 이스케이프해 스크립트에 삽입).
-#[cfg(windows)]
-pub(crate) fn powershell_json(script: &str) -> Option<serde_json::Value> {
-    use base64::Engine;
-    // -EncodedCommand는 UTF-16LE base64를 요구한다.
-    let mut bytes = Vec::new();
-    for u in script.encode_utf16() {
-        bytes.extend_from_slice(&u.to_le_bytes());
-    }
-    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-    let out = run_capture(
-        "powershell",
-        &["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded],
-    )?;
-    serde_json::from_str(out.trim()).ok()
 }
 
 /// 비Linux ps 경로 — metrics=False면 comm 전용 스캔.
@@ -263,82 +244,51 @@ fn ps_process_details(allowed: &[String], metrics: bool) -> Vec<AgentProcessInfo
     infos
 }
 
-/// Windows — `Get-Process` JSON 스캔. ps가 없으므로 PowerShell 한 번 호출로
-/// 이름/지표를 받는다. cpu_pct는 CPU초/경과초의 생애 평균(ps %cpu와 같은
-/// 근사치), mem_pct는 총메모리 조회 비용을 피해 생략(rss_mb만).
+/// Windows — sysinfo(Win32 API) 스캔. PowerShell 자식 프로세스를 띄우지
+/// 않으므로 콘솔 없는 수집기에서 창 깜빡임이 원천적으로 생기지 않는다.
+/// cpu_pct는 두 스냅샷 사이의 구간 사용률(200ms) — ps의 생애 평균과는
+/// 다른 근사치지만 지표는 best-effort다. mem_pct는 생략(rss_mb만).
 #[cfg(windows)]
 fn windows_process_details(allowed: &[String], metrics: bool) -> Vec<AgentProcessInfo> {
-    // env/설정에서 온 이름이 스크립트에 들어간다 — 제어문자만 거부하고
-    // 나머지는 허용하되, PS 작은따옴표 리터럴 안에 넣으므로 '는 ''로
-    // 이스케이프한다(base64 인코딩 자체는 임의 바이트를 안전하게 운반).
-    let names: Vec<&str> = allowed
-        .iter()
-        .map(String::as_str)
-        .filter(|n| !n.is_empty() && n.len() <= 260 && !n.chars().any(|c| c.is_control()))
-        .collect();
-    if names.is_empty() {
-        return Vec::new();
+    use sysinfo::{ProcessesToUpdate, System};
+    let mut sys = System::new();
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+    if metrics {
+        // cpu_usage는 직전 refresh와의 구간 사용률이라 두 번 읽어야 채워진다.
+        // 200ms 대기는 이전 PowerShell spawn(수백ms~)보다 여전히 빠르다.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        sys.refresh_processes(ProcessesToUpdate::All, true);
     }
-    let names_json = serde_json::to_string(&names).unwrap_or_else(|_| "[]".into());
-    // JSON 안의 '만 PS 리터럴 이스케이프 — 나머지 문자는 '...' 안에서 안전.
-    let names_json = names_json.replace('\'', "''");
-    let (fields, collect_st) = if metrics {
-        ("cpu=$_.CPU; ws=$_.WorkingSet64", "$true")
-    } else {
-        ("cpu=$null; ws=$null", "$false")
-    };
-    let script = format!(
-        "$names = ConvertFrom-Json '{names_json}'; \
-         $collectSt = {collect_st}; \
-         Get-Process | Where-Object {{ $n = $_.Name.ToLower(); $names -contains $n }} | \
-         ForEach-Object {{ $st = $null; if ($collectSt) {{ try {{ $st = $_.StartTime }} catch {{}} }}; \
-         [pscustomobject]@{{ n=$_.Name.ToLower(); id=$_.Id; {fields}; st=$st }} }} | \
-         ConvertTo-Json -Compress"
-    );
-    let Some(json) = powershell_json(&script) else {
-        return Vec::new();
-    };
-    // ConvertTo-Json은 단일 항목이면 객체, 복수면 배열, 없으면 null.
-    let items: Vec<&serde_json::Value> = match &json {
-        serde_json::Value::Array(a) => a.iter().collect(),
-        serde_json::Value::Object(_) => vec![&json],
-        _ => Vec::new(),
-    };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
     let mut infos = Vec::new();
-    for item in items {
-        let name = item
-            .get("n")
-            .and_then(|v| v.as_str())
-            .map(comm_basename)
-            .unwrap_or_default();
-        let pid = item.get("id").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-        if name.is_empty() || pid == 0 {
+    for (pid, proc) in sys.processes() {
+        // sysinfo는 "node.exe" 형태 — comm_basename이 확장자를 벗긴다.
+        let name = comm_basename(&proc.name().to_string_lossy());
+        if name.is_empty() || !allowed.iter().any(|a| a == &name) {
             continue;
         }
-        let cpu_s = item.get("cpu").and_then(|v| v.as_f64());
-        let ws = item.get("ws").and_then(|v| v.as_f64());
-        // StartTime은 ISO 문자열 — 파싱 실패 시 지표는 생략(best-effort).
-        let start_epoch = item
-            .get("st")
-            .and_then(|v| v.as_str())
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-            .map(|d| d.timestamp() as f64);
-        let (cpu_pct, etime) = match (cpu_s, start_epoch) {
-            (Some(c), Some(st)) if now > st + 1.0 => (
-                Some((c / (now - st) * 100.0 * 10.0).round() / 10.0),
-                Some(now - st),
-            ),
-            _ => (None, None),
+        let start = proc.start_time() as f64;
+        let etime = if metrics && start > 0.0 && now > start + 1.0 {
+            Some(now - start)
+        } else {
+            None
         };
         infos.push(AgentProcessInfo {
             name,
-            pid,
-            cpu_pct,
-            rss_mb: ws.map(|b| b / (1024.0 * 1024.0)),
+            pid: pid.as_u32(),
+            cpu_pct: if metrics {
+                Some(((proc.cpu_usage() as f64) * 10.0).round() / 10.0)
+            } else {
+                None
+            },
+            rss_mb: if metrics {
+                Some(proc.memory() as f64 / (1024.0 * 1024.0))
+            } else {
+                None
+            },
             etime_seconds: etime,
             ..Default::default()
         });

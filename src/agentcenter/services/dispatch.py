@@ -484,8 +484,15 @@ def apply_operation(
         if asset and str(asset.get("asset_type") or "").lower() == "skill":
             # Re-derived at apply time: stale/expired/revoked approvals fail closed.
             status = evaluate_version(store, organization_id, version or {})
+            # radar-install-v1: a valid personal consent bound to this operation (owner,
+            # machine, digest, current scan) authorizes it instead of catalog approval.
+            from .personal_install import consent_for_operation
+
+            authorized = status["service_catalog_eligible"] or (
+                consent_for_operation(store, organization_id, op) is not None
+            )
             if (
-                not status["service_catalog_eligible"]
+                not authorized
                 or str(asset.get("organization_id") or "") != organization_id
             ):
                 raise DispatchError(

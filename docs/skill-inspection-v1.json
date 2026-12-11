@@ -140,12 +140,10 @@
     "request_semantics": "Accepted is not completed for ops; existing async queue, idempotency and CAS contracts apply"
   },
   "trash_link": {
-    "policy_source": "User decision 2026-12-10 (trash, up to 30 days retention, explicit restore or permanent delete); trash API itself is skill-trash-v1",
-    "delete_choice": "Review-queue delete = move to trash via existing uninstall; permanent delete only by a separate explicit request from the trash",
-    "records_kept": "Decision rows are kept while the Skill is in trash; on restore the Skill is re-evaluated by the binding (restore keeps the name)",
-    "retention_cleanup": "30-day cleanup removes trash files only; inspection decisions, audit log and execution receipts are not deleted",
-    "duplicates": "Trashed Skills are excluded from duplicate group computation; showing 'same Skill in trash' is a UI decision",
-    "wording": "User-facing text says trash (휴지통), not .trash"
+    "status": "removed 2026-12-11 by user decision: the trash feature (skill-trash-v1: list_trash, purge_trash, 30-day retention cleanup) is withdrawn",
+    "delete_choice": "Review-queue delete uses the existing uninstall op only; no trash list, permanent-delete or retention API exists",
+    "collector_semantics": "Python connector uninstall moves to .trash with a backup manifest (existing recovery_status/restore); the deployed Rust collector (v2/collector) deletes immediately with no backup",
+    "records_kept": "Decision rows, audit log and execution receipts are not deleted by uninstall"
   },
   "revisions": {
     "r1": "2026-12-10 user-approved decisions 1-6",

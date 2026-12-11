@@ -257,6 +257,20 @@ def test_ensure_is_idempotent_and_refuses_different_definition(store) -> None:
         ag.ensure_assistant_agent(store, d["oid"], "m")
 
 
+def test_ensure_builtin_agents_prepares_single_assistant(store) -> None:
+    """기본 제공 에이전트 준비(ensure_builtin_agents)가 단일 챗봇도 함께 만든다 — 없으면
+    auto 라우팅의 자동 준비가 레거시 도우미만 만들어 단일 챗봇에 영원히 도달하지 못한다."""
+    from agentcenter.runtime.conversation.setup import ensure_builtin_agents
+
+    oid = str(store.create_organization("BuiltinOrg")["id"])
+    ids = ensure_builtin_agents(store, oid, "m")
+    row = store.get_agent_definition(ids["agent_assistant"])
+    assert row["name"] == ag.ASSISTANT_NAME
+    assert json.loads(row["tools"]) == ag.OWN_TOOLS
+    again = ensure_builtin_agents(store, oid, "m")
+    assert again == ids  # 멱등 — 같은 id를 돌려준다
+
+
 def test_ensure_upgrades_untouched_first_prompt_only(store) -> None:
     d = _seed(store)
     store.update_agent_definition(d["agent"], fields={"system_prompt": ag._PROMPT_V1})

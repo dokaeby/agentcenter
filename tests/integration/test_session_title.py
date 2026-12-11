@@ -132,3 +132,43 @@ def test_agent_session_title_migration_adds_column_to_legacy_db(tmp_path):
         assert "title" in cols
     finally:
         store.close()
+
+
+def test_session_title_backfilled_from_event_payloads(env):
+    """title 컬럼 도입 전에 수집된 세션은 이벤트 payload의 최신 title로 채운다."""
+    store, client = env
+    client, session_headers = _setup_client(store, client)
+    headers = {"Authorization": f"Bearer {CONNECTOR_CREDENTIAL}", "Idempotency-Key": "idem-bf-1"}
+    events = [
+        {"id": f"ev-bf-{i}", "type": "run_state_changed", "occurred_at": f"2026-12-09T00:0{i}:00Z",
+         "session_id": "codex-sess-bf", "run_id": "codex-run-bf",
+         "payload": {"client_name": "codex", "status": "running", "title": t}}
+        for i, t in enumerate(["First Title", "Latest Title"])
+    ] + [
+        {"id": "ev-bf-notitle", "type": "run_state_changed", "occurred_at": "2026-12-09T00:09:00Z",
+         "session_id": "codex-sess-nt", "run_id": "codex-run-nt",
+         "payload": {"client_name": "codex", "status": "running"}},
+    ]
+    res = client.post("/api/v1/events/batch", headers=headers, json={"events": events})
+    assert res.status_code == 200
+    store._conn.execute("UPDATE agent_sessions SET title=''")
+    store._conn.commit()
+
+    assert store._migrate_session_title_backfill() is True
+
+    titles = {
+        s["external_session_id"]: s["title"]
+        for s in client.get("/api/v1/sessions", headers=session_headers).json()["items"]
+    }
+    assert titles == {"codex-sess-bf": "Latest Title", "codex-sess-nt": ""}
+
+    # 이미 제목이 있는 세션은 덮어쓰지 않는다.
+    store._conn.execute(
+        "UPDATE agent_sessions SET title='User Renamed' WHERE external_session_id='codex-sess-bf'"
+    )
+    store._conn.commit()
+    store._migrate_session_title_backfill()
+    row = store._conn.execute(
+        "SELECT title FROM agent_sessions WHERE external_session_id='codex-sess-bf'"
+    ).fetchone()
+    assert row["title"] == "User Renamed"

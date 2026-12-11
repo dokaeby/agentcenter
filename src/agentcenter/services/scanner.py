@@ -297,6 +297,23 @@ def _load_scan_inputs(
         result.fatal = "extraction_failed"
         return result
 
+    # Imported subtree packages must be scanned at the same scope as installation.
+    from .conflict_rules import manifest_of
+    from .skill_package import package_snapshot
+    from .skill_selection import select_files
+
+    manifest = manifest_of(version)
+    provenance = manifest.get("provenance")
+    if isinstance(provenance, dict) and "selected_skill_path" in provenance:
+        try:
+            files, _ = select_files(files, provenance["selected_skill_path"])
+            if package_snapshot(files) != manifest.get("skill_package"):
+                result.fatal = "artifact_integrity"
+                return result
+        except (ExtractionError, ValueError, TypeError):
+            result.fatal = "extraction_failed"
+            return result
+
     # ---- 파일별 디코딩 + 한도 적용 ----
     inputs = result.inputs
     scanned_bytes = 0

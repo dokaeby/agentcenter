@@ -20,7 +20,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from ...radar.service import RADAR_JOB_KIND, radar_platforms
-from ...services import korean_content
+from ...services import korean_content, korean_generation, radar_install
 from ...services.skill_registration import registration_status
 from ..deps import principal_id, require_org
 from ..idempotency import IdempotencyGuard
@@ -56,8 +56,15 @@ def _summary_lines(
 
 
 def _radar_item_json(
-    row: dict[str, Any], lang: str, *, translate: bool = True, deadline: float | None = None
+    row: dict[str, Any],
+    lang: str,
+    *,
+    translate: bool = True,
+    deadline: float | None = None,
+    detail: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    content = korean_content.get_radar_content(row, detail)
+    summary_state = (content.get("field_states") or {}).get("summary")
     return {
         **registration_status(),
         "duplicate_basis": "summary-cache-sha256",
@@ -76,10 +83,23 @@ def _radar_item_json(
         "taxonomy": row.get("taxonomy"),
         "rank_score": row.get("rank_score"),
         "summary_status": row.get("summary_status"),
-        "korean_content_state": korean_content.get_radar_content(row)["content_state"],
+        "korean_content_state": content["content_state"],
+        # The stored summary can be an untranslated fallback; tell the card whether it is Korean
+        # and offer the generated Korean description (if any) instead of silently showing English.
+        "summary_is_korean": summary_state in {"korean_present", "original_korean"},
+        "description_ko": content.get("description_ko") or None,
         "platform": row.get("platform"),
         "summary": _summary_lines(row, lang, translate=translate, deadline=deadline),
     }
+
+
+def _radar_item_for(
+    store: Any, row: dict[str, Any], lang: str, *, translate: bool, deadline: float | None
+) -> dict[str, Any]:
+    detail = store.latest_radar_korean_detail(
+        str(row.get("repo_full_name") or ""), korean_generation.CONFIG_VERSION
+    )
+    return _radar_item_json(row, lang, translate=translate, deadline=deadline, detail=detail)
 
 
 def _check_lang(lang: str, request: Request, ctx: Any) -> JSONResponse | None:
@@ -100,7 +120,214 @@ def register(app: FastAPI, ctx: Any) -> None:
         row = store.radar_repo_latest(repo)
         if row is None:
             return ctx.err(404, "not_found", "repo not found", request)
-        return korean_content.get_radar_content(row)
+        detail = store.latest_radar_korean_detail(repo, korean_generation.CONFIG_VERSION)
+        return korean_content.get_radar_content(row, detail)
+
+    @app.post("/api/v1/radar/korean-content/generate")
+    async def post_radar_korean_generate(request: Request) -> Any:
+        """한국어 설명·사용법 생성 요청(korean-content-v2, 버튼 요청 전용).
+
+        operator+. 같은 저장소의 진행 중 요청이나 7일 내 결과가 있으면 그 행을
+        200으로 돌려준다(새 모델 호출 없음). 새 요청은 202 + job."""
+        store = request.app.state.store
+        settings = request.app.state.settings
+        scope, denied = require_org(request, ctx, store, min_role="operator")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        body = await request.body()
+        if len(body) > 4096:
+            return ctx.err(413, "payload_too_large", "request exceeds 4KB", request)
+        try:
+            payload = json.loads(body.decode("utf-8") or "{}")
+        except (UnicodeDecodeError, ValueError):
+            return ctx.err(422, "validation_failed", "expected JSON object", request)
+        repo = payload.get("repo") if isinstance(payload, dict) else None
+        if not isinstance(repo, str) or len(repo) > 200 or len(repo.split("/")) != 2:
+            return ctx.err(
+                422,
+                "validation_failed",
+                "repo must be owner/name",
+                request,
+                details={"field": "repo"},
+            )
+        try:
+            row, created = korean_generation.enqueue_radar(
+                store,
+                settings,
+                organization_id=scope.org_id,
+                repo=repo,
+                requested_by=principal_id(scope),
+            )
+        except korean_generation.GenerationError as e:
+            return ctx.err(e.status, e.code, str(e), request, details=e.details)
+        out = {
+            "repo": repo,
+            "created": created,
+            "request": korean_content._details_json(row),
+            "status_url": f"/api/v1/radar/korean-content?repo={repo}",
+        }
+        if created:
+            ctx._audit(
+                request,
+                "radar_korean_generation_requested",
+                organization_id=scope.org_id,
+                actor_type=scope.kind,
+                actor_id=principal_id(scope),
+                details={"request_id": row.get("id"), "repo": repo, "job_id": row.get("job_id")},
+            )
+            return JSONResponse(status_code=202, content=out)
+        return out
+
+    def _repo_param(value: Any) -> str | None:
+        if not isinstance(value, str) or len(value) > 200:
+            return None
+        parts = value.split("/")
+        return value if len(parts) == 2 and all(parts) else None
+
+    @app.post("/api/v1/radar/install-candidates")
+    async def post_radar_install_candidates(request: Request) -> Any:
+        """설치 후보 폴더 조회 요청(radar-install-v1 stage 1, operator+).
+
+        기본 브랜치 HEAD commit에 고정된 SKILL.md 폴더 목록을 job으로 읽는다. 진행 중
+        요청이나 10분 내 완료 결과가 있으면 그 행을 200으로 돌려준다. 새 요청은 202."""
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="operator")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        body = await request.body()
+        if len(body) > 4096:
+            return ctx.err(413, "payload_too_large", "request exceeds 4KB", request)
+        try:
+            payload = json.loads(body.decode("utf-8") or "{}")
+        except (UnicodeDecodeError, ValueError):
+            return ctx.err(422, "validation_failed", "expected JSON object", request)
+        repo = _repo_param(payload.get("repo") if isinstance(payload, dict) else None)
+        if repo is None:
+            return ctx.err(
+                422,
+                "validation_failed",
+                "repo must be owner/name",
+                request,
+                details={"field": "repo"},
+            )
+        try:
+            row, created = radar_install.enqueue_candidates(
+                store, organization_id=scope.org_id, repo=repo, requested_by=principal_id(scope)
+            )
+        except radar_install.CandidatesError as e:
+            return ctx.err(e.status, e.code, str(e), request)
+        out = {
+            "created": created,
+            "request": radar_install.candidates_json(row),
+            "status_url": f"/api/v1/radar/install-candidates?repo={repo}",
+        }
+        if created:
+            ctx._audit(
+                request,
+                "radar_install_candidates_requested",
+                organization_id=scope.org_id,
+                actor_type=scope.kind,
+                actor_id=principal_id(scope),
+                details={"request_id": row.get("id"), "repo": repo, "job_id": row.get("job_id")},
+            )
+            return JSONResponse(status_code=202, content=out)
+        return out
+
+    @app.get("/api/v1/radar/install-candidates")
+    def get_radar_install_candidates(request: Request, repo: str = "") -> Any:
+        """최근 설치 후보 요청 상태/결과(viewer+, 읽기 전용 — GitHub 호출·job 생성 없음)."""
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        name = _repo_param(repo)
+        if name is None:
+            return ctx.err(
+                422,
+                "validation_failed",
+                "repo must be owner/name",
+                request,
+                details={"field": "repo"},
+            )
+        row = store.latest_radar_install_candidates(name)
+        if row is None:
+            return ctx.err(404, "not_found", "no install candidates request", request)
+        return radar_install.candidates_json(row)
+
+    @app.get("/api/v1/radar/published-skills")
+    def radar_published_skills(request: Request, repos: str = "", machine_id: str = "") -> Any:
+        from ...services.radar_skill_cards import published_lists
+
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        names = repos.split(",") if repos else []
+        if len(names) > 40 or any(_repo_param(name) is None for name in names):
+            return ctx.err(422, "validation_failed", "invalid repository list", request)
+        if machine_id:
+            machine = store.get_machine(machine_id)
+            if not machine or machine.get("organization_id") != scope.org_id:
+                return ctx.err(404, "not_found", "machine not found", request)
+        return published_lists(store, scope.org_id, names, machine_id)
+
+    @app.post("/api/v1/radar/prepare", status_code=202)
+    async def radar_prepare(request: Request) -> Any:
+        from ...services.radar_prepare import enqueue
+
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="operator")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        try:
+            body = await request.json()
+            names = body.get("repos")
+        except (ValueError, AttributeError):
+            names = None
+        if (
+            not isinstance(names, list)
+            or not 1 <= len(names) <= 40
+            or any(_repo_param(name) is None for name in names)
+        ):
+            return ctx.err(422, "validation_failed", "repos must be a repository list", request)
+        if any(store.radar_repo_latest(name) is None for name in names):
+            return ctx.err(404, "not_found", "repository not found", request)
+        repos = sorted(set(names))
+        jobs = [enqueue(store, scope.org_id, name) for name in repos]
+        ctx._audit(
+            request,
+            "radar_publish_prepare_requested",
+            organization_id=scope.org_id,
+            actor_type=scope.kind,
+            actor_id=principal_id(scope),
+            details={"repos": repos, "job_ids": [job["id"] for job in jobs]},
+        )
+        return {"job_ids": [job["id"] for job in jobs]}
+
+    @app.get("/api/v1/radar/skill-list")
+    def radar_skill_list(request: Request, repo: str = "", machine_id: str = "") -> Any:
+        from ...services.radar_skill_cards import skill_cards
+
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        name = _repo_param(repo)
+        if name is None:
+            return ctx.err(422, "validation_failed", "repo must be owner/name", request)
+        if store.radar_repo_latest(name) is None:
+            return ctx.err(404, "not_found", "repo not found", request)
+        if machine_id:
+            machine = store.get_machine(machine_id)
+            if not machine or machine.get("organization_id") != scope.org_id:
+                return ctx.err(404, "not_found", "machine not found", request)
+        return skill_cards(store, scope.org_id, name, machine_id)
 
     @app.get("/api/v1/radar/status")
     def radar_status(request: Request) -> Any:
@@ -177,9 +404,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                             "content_state"
                         ],
                         **registration_status(),
-                        "summary": _summary_lines(
-                            i, lang, translate=translate, deadline=deadline
-                        ),
+                        "summary": _summary_lines(i, lang, translate=translate, deadline=deadline),
                     }
                     for i in items
                 ],
@@ -262,7 +487,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 "date": datetime.now(_KST).date().isoformat(),
                 "lang": lang,
                 "items": [
-                    _radar_item_json(r, lang, translate=translate, deadline=deadline)
+                    _radar_item_for(store, r, lang, translate=translate, deadline=deadline)
                     for r in ranked
                 ],
             }
@@ -339,7 +564,9 @@ def register(app: FastAPI, ctx: Any) -> None:
         deadline = _read_deadline()
         items = []
         for idx, a in enumerate(ranked, 1):
-            payload = _radar_item_json(a["row"], lang, translate=translate, deadline=deadline)
+            payload = _radar_item_for(
+                store, a["row"], lang, translate=translate, deadline=deadline
+            )
             payload["rank"] = idx
             payload["appearances"] = a["appearances"]
             items.append(payload)
@@ -376,7 +603,7 @@ def register(app: FastAPI, ctx: Any) -> None:
         related = [t for t, _c in sorted(co.items(), key=lambda kv: (-kv[1], kv[0]))[:8]]
         translate = bool(getattr(request.app.state.settings, "mymemory_translate", True))
         deadline = _read_deadline()
-        payload = _radar_item_json(row, lang, translate=translate, deadline=deadline)
+        payload = _radar_item_for(store, row, lang, translate=translate, deadline=deadline)
         en_lines = payload["summary"]
         if lang != "en":
             en_lines = _summary_lines(row, "en", translate=translate, deadline=deadline)
@@ -392,9 +619,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                 "collected_date": row.get("collected_date"),
                 "snapshot_platform": row.get("platform"),
                 "content_hash": row.get("content_hash"),
-                "duplicates": store.radar_same_content(
-                    row.get("content_hash") or "", full_name
-                ),
+                "duplicates": store.radar_same_content(row.get("content_hash") or "", full_name),
             }
         )
         return JSONResponse(content={"item": payload})

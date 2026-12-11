@@ -50,19 +50,36 @@ def test_store_lifecycle(tmp_path):
         )
         assert a is not None and a["status"] == "queued"
         assert json.loads(a["params_json"]) == {"commit_sha": "abc1234"}
-        assert [x["id"] for x in store.list_pending_skill_actions(cid)] == [a["id"]]
-        # 다른 커넥터에는 보이지 않는다
-        assert store.list_pending_skill_actions("other") == []
+        assert [x["id"] for x in store.list_pending_skill_actions(oid, mid)] == [a["id"]]
+        # 큐는 머신 스코프 — 다른 머신에는 보이지 않는다
+        assert store.list_pending_skill_actions(oid, "other-machine") == []
 
-        claimed = store.claim_skill_action(a["id"], organization_id=oid, connector_id=cid)
+        claimed = store.claim_skill_action(
+            a["id"], organization_id=oid, machine_id=mid, connector_id=cid
+        )
         assert claimed is not None and claimed["status"] == "running"
         token = claimed["claim_token"]
         assert token
         # 재claim은 CAS로 거부
-        assert store.claim_skill_action(a["id"], organization_id=oid, connector_id=cid) is None
-        # 다른 조직/커넥터 claim도 거부
-        assert store.claim_skill_action(a["id"], organization_id="bad", connector_id=cid) is None
-        assert store.claim_skill_action(a["id"], organization_id=oid, connector_id="bad") is None
+        assert (
+            store.claim_skill_action(
+                a["id"], organization_id=oid, machine_id=mid, connector_id=cid
+            )
+            is None
+        )
+        # 다른 조직/머신 claim도 거부
+        assert (
+            store.claim_skill_action(
+                a["id"], organization_id="bad", machine_id=mid, connector_id=cid
+            )
+            is None
+        )
+        assert (
+            store.claim_skill_action(
+                a["id"], organization_id=oid, machine_id="bad", connector_id=cid
+            )
+            is None
+        )
 
         # fencing — 틀린 토큰은 None
         assert (
@@ -105,7 +122,7 @@ def test_store_lifecycle(tmp_path):
                 status="running",
             )
         # pending 목록에서 빠진다
-        assert store.list_pending_skill_actions(cid) == []
+        assert store.list_pending_skill_actions(oid, mid) == []
         assert len(store.list_skill_actions(oid, repo_full_name="o/r")) == 1
         # 활성 중복 탐지 — 새 액션은 활성, 종료된 것은 비활성
         b = store.create_skill_action(
@@ -155,7 +172,9 @@ def test_store_active_dedupe_index(tmp_path):
         )
         assert other_machine is not None
         # 종료된 행은 활성으로 치지 않는다 — a를 끝내면 재삽입 가능
-        claimed = store.claim_skill_action(a["id"], organization_id=oid, connector_id=cid)
+        claimed = store.claim_skill_action(
+            a["id"], organization_id=oid, machine_id=mid, connector_id=cid
+        )
         assert claimed is not None
         store.finish_skill_action(
             a["id"],
@@ -182,7 +201,9 @@ def test_store_claim_token_fencing_across_requeue(tmp_path):
             oid, connector_id=cid, machine_id=mid, repo_full_name="o/r", action="install"
         )
         assert a is not None
-        first = store.claim_skill_action(a["id"], organization_id=oid, connector_id=cid)
+        first = store.claim_skill_action(
+            a["id"], organization_id=oid, machine_id=mid, connector_id=cid
+        )
         assert first is not None
         token1 = first["claim_token"]
         # claimed_at을 과거로 돌려 stale 회수 대상 만든다
@@ -191,7 +212,7 @@ def test_store_claim_token_fencing_across_requeue(tmp_path):
             (a["id"],),
         )
         store._conn.commit()
-        assert store.requeue_stale_skill_actions(cid, older_than_seconds=60) == 1
+        assert store.requeue_stale_skill_actions(oid, mid, older_than_seconds=60) == 1
         row = store.get_skill_action(a["id"])
         assert row is not None and row["status"] == "queued"
         # claim_token은 보존 — stale 토큰은 여전히 저장값과 일치하지만
@@ -208,7 +229,9 @@ def test_store_claim_token_fencing_across_requeue(tmp_path):
             is None
         )
         # 재claim → 새 토큰. 이전 토큰은 더 이상 유효하지 않다.
-        second = store.claim_skill_action(a["id"], organization_id=oid, connector_id=cid)
+        second = store.claim_skill_action(
+            a["id"], organization_id=oid, machine_id=mid, connector_id=cid
+        )
         assert second is not None and second["status"] == "running"
         token2 = second["claim_token"]
         assert token2 and token2 != token1
@@ -230,6 +253,94 @@ def test_store_claim_token_fencing_across_requeue(tmp_path):
             status="succeeded",
         )
         assert done is not None and done["status"] == "succeeded"
+    finally:
+        store.close()
+
+
+
+
+def test_machine_scoped_queue_survives_connector_reregistration(tmp_path):
+    """머신 스코프 큐 — 커넥터 재등록(신규 credential)과 무관하게 같은
+    머신의 어떤 커넥터든 같은 큐를 보고 claim할 수 있다.
+
+    구 설계는 생성 시점의 connector_id에 큐가 고정돼 재등록 시 stuck queued가
+    됐다. 큐를 머신 스코프로 바꾸면 회수 로직 자체가 필요 없다 — 재배정할
+    것이 없고 claim CAS만이 실행 배정을 확정한다."""
+    store = _mk_store(tmp_path)
+    try:
+        oid, mid, cid = _fixture(store)
+        # 같은 머신에 두 번째 커넥터 — 재등록 시뮬레이션.
+        conn2 = store.create_connector(oid, mid, "cred-hash-newer")
+        cid2 = str(conn2["id"])
+        a = store.create_skill_action(
+            oid, connector_id=cid, machine_id=mid, repo_full_name="o/r", action="scan"
+        )
+        assert a is not None
+        # 신규 커넥터는 첫 폴링부터 같은 큐를 본다 — 나이·소유자 상태 무관.
+        assert [r["id"] for r in store.list_pending_skill_actions(oid, mid)] == [a["id"]]
+        # 신규 커넥터가 claim하면 실행 배정이 cid2로 기록된다.
+        claimed = store.claim_skill_action(
+            a["id"], organization_id=oid, machine_id=mid, connector_id=cid2
+        )
+        assert claimed is not None and claimed["status"] == "running"
+        assert claimed["connector_id"] == cid2
+        # finish는 배정된 커넥터+토큰으로만 성공한다.
+        done = store.finish_skill_action(
+            a["id"],
+            organization_id=oid,
+            connector_id=cid2,
+            claim_token=claimed["claim_token"],
+            status="succeeded",
+        )
+        assert done is not None and done["status"] == "succeeded"
+        # 다른 머신의 큐는 완전히 분리된다.
+        machine2 = store.create_machine(oid, "other-host")
+        conn3 = store.create_connector(oid, str(machine2["id"]), "cred-hash-other")
+        b = store.create_skill_action(
+            oid,
+            connector_id=str(conn3["id"]),
+            machine_id=str(machine2["id"]),
+            repo_full_name="o/r",
+            action="scan",
+        )
+        assert b is not None
+        assert store.list_pending_skill_actions(oid, mid) == []
+        assert [r["id"] for r in store.list_pending_skill_actions(oid, str(machine2["id"]))] == [
+            b["id"]
+        ]
+        # 같은 조직이라도 다른 머신의 행은 claim되지 않는다.
+        assert (
+            store.claim_skill_action(
+                b["id"], organization_id=oid, machine_id=mid, connector_id=cid2
+            )
+            is None
+        )
+    finally:
+        store.close()
+
+
+def test_claim_race_single_winner(tmp_path):
+    """같은 머신의 두 커넥터가 동시에 claim해도 CAS로 한쪽만 성공한다 —
+    중복 실행 불가. 패자는 None(라우터에서 409로 매핑)."""
+    store = _mk_store(tmp_path)
+    try:
+        oid, mid, cid = _fixture(store)
+        conn2 = store.create_connector(oid, mid, "cred-hash-newer")
+        cid2 = str(conn2["id"])
+        a = store.create_skill_action(
+            oid, connector_id=cid, machine_id=mid, repo_full_name="o/r", action="scan"
+        )
+        assert a is not None
+        first = store.claim_skill_action(
+            a["id"], organization_id=oid, machine_id=mid, connector_id=cid
+        )
+        assert first is not None
+        loser = store.claim_skill_action(
+            a["id"], organization_id=oid, machine_id=mid, connector_id=cid2
+        )
+        assert loser is None
+        # 배정은 승자에게만 — 패자의 토큰 없는 finish도 막힌다.
+        assert store.get_skill_action(a["id"])["connector_id"] == cid
     finally:
         store.close()
 
@@ -285,6 +396,57 @@ def _idem() -> dict[str, str]:
     import secrets
 
     return {"Idempotency-Key": "k-" + secrets.token_hex(8)}
+
+
+def test_connector_poll_recovers_orphaned_queued_action(api_env):
+    """API 수준 — 큐잉 후 머신이 재등록돼 credential이 바뀌어도(액션은 구
+    connector_id에 고정) 새 커넥터의 폴링이 queued 행을 회수해 claim까지
+    가능하다. 이전에는 폴링 목록이 영구히 비어 scan이 stuck queued가 됐다."""
+    store, app = api_env
+    oid, mid, conn, cred, token = _seed(store)
+    with TestClient(app) as c:
+        r = c.post(
+            "/api/v1/radar/repos/owner/skillrepo/skill-actions",
+            json={"action": "scan", "machine_id": mid},
+            headers={**_headers(token), **_idem()},
+        )
+        assert r.status_code == 201, r.text
+        action = r.json()
+        # 머신 재등록 — 새 connector 행·credential(구 행은 비철회로 남는다).
+        cred2 = "conn-tok-" + "z" * 16
+        conn2 = store.create_connector(oid, mid, hash_token(cred2))
+        assert str(conn2["id"]) != str(conn["id"])
+        bearer2 = {"Authorization": f"Bearer {cred2}"}
+        # stuck 행은 오래된 행이다 — 회수 임계(30분)를 넘기 위해 과거로 돌린다.
+        store._conn.execute(
+            "UPDATE skill_actions SET updated_at='2000-01-01T00:00:00+00:00' WHERE id=?",
+            (action["id"],),
+        )
+        store._conn.commit()
+        # 새 커넥터의 폴링이 orphan queued 행을 회수해 보여준다.
+        r = c.get("/api/v1/connectors/self/skill-actions", headers=bearer2)
+        assert r.status_code == 200
+        assert [i["id"] for i in r.json()["items"]] == [action["id"]]
+        # claim·result까지 새 credential로 완결된다.
+        r = c.post(
+            f"/api/v1/connectors/self/skill-actions/{action['id']}/claim",
+            json={},
+            headers=bearer2,
+        )
+        assert r.status_code == 200, r.text
+        token_claim = r.json()["claim_token"]
+        r = c.post(
+            f"/api/v1/connectors/self/skill-actions/{action['id']}/result",
+            json={
+                "status": "succeeded",
+                "claim_token": token_claim,
+                "result": {"files_scanned": 3},
+            },
+            headers=bearer2,
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["status"] == "succeeded"
+
 
 
 def test_skill_action_api_lifecycle(api_env):

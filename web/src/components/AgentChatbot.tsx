@@ -68,20 +68,18 @@ export default function AgentChatbot() {
   const [sending, setSending] = useState(false);
   const account = useApi<{
     user?: { display_name?: string; email?: string; role?: string };
-    role?: string;
-    memberships?: Array<{ role?: string }>;
+    current_org_id?: string;
+    organizations?: { id: string; role: string }[];
   }>("/api/v1/me", false);
   const userName =
     account.data?.user?.display_name ||
     account.data?.user?.email ||
     t("chatbot.defaultUser");
-  const userRole = account.data?.user?.role ?? account.data?.role;
-  const isAdminPath = typeof window !== "undefined" && window.location.pathname.startsWith("/admin");
-  const isAdmin =
-    isAdminPath ||
-    userRole === "operator" ||
-    userRole === "admin" ||
-    (account.data?.memberships ?? []).some((m) => m.role === "operator" || m.role === "admin");
+  // App.tsx와 같은 판정 — 조직 멤버십 operator 또는 전역 admin.
+  const orgRole = account.data?.organizations?.find(
+    (o) => o.id === account.data?.current_org_id,
+  )?.role;
+  const isAdmin = orgRole === "operator" || account.data?.user?.role === "admin";
   const welcomeText = isAdmin
     ? t("chatbot.welcomeAdmin", { name: userName })
     : t("chatbot.welcome", { name: userName });

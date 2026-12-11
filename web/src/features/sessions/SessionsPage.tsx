@@ -16,6 +16,7 @@ import { runsApi } from "../runs/api";
 import { sessionsApi, SESSIONS_LIMIT, SESSIONS_POLL_MS, type SessionView } from "./api";
 import {
   agentLabel,
+  cleanSessionTitle,
   currentSession,
   fmtSessionTime,
   latestModelBySession,
@@ -33,6 +34,29 @@ type HistoryMode = "sessions" | "runs";
 
 function modeFromHash(): HistoryMode {
   return location.hash === "#runs" || location.hash.startsWith("#runs?") ? "runs" : "sessions";
+}
+
+export function SessionDetailHeading({
+  session,
+  titleMap,
+  hostName,
+}: {
+  session: SessionView;
+  titleMap: Map<string, string>;
+  hostName?: string | null;
+}) {
+  const matched =
+    titleMap.get(session.id) ||
+    (session.external_session_id ? titleMap.get(session.external_session_id) : undefined);
+  const label =
+    cleanSessionTitle(session.title, hostName) ||
+    cleanSessionTitle(matched, hostName) ||
+    sessionLabel(session);
+  return (
+    <h2>
+      {t("sessions.detailTitle")} <small>– {label}</small>
+    </h2>
+  );
 }
 
 export default function SessionsPage() {
@@ -338,9 +362,11 @@ export default function SessionsPage() {
       {current && (
         <section className="panel">
           <header className="panel-head">
-            <h2>
-              {t("sessions.detailTitle")} <small>– {sessionLabel(current)}</small>
-            </h2>
+            <SessionDetailHeading
+              session={current}
+              titleMap={titleMap}
+              hostName={current.machine_id ? machinesById.get(current.machine_id)?.name ?? null : null}
+            />
             <button
               className="panel-link"
               type="button"

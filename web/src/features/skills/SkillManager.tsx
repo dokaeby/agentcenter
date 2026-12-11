@@ -1,3 +1,4 @@
+import { SkillCardDescription } from "./components/SkillCardDescription";
 /** Skill Manager — 로컬 스킬 인벤토리 목록/주제 필터/3D 그래프 + 관리 ops.
  *  spec 010 US2+US3 — workmateboard v2/features/skills/index.tsx 이식.
  *  모든 변경은 POST /api/v1/skills/ops로 op를 큐잉하고 수집기가 비동기
@@ -41,7 +42,6 @@ import { SkillHistory } from "./components/SkillHistory";
 import { SkillInspectionTags } from "./components/SkillInspectionTags";
 import { SkillLibrary } from "./components/SkillLibrary";
 import { SkillCollectorStatus } from "./components/SkillCollectorStatus";
-import { SkillTrash } from "./components/SkillTrash";
 import { parseDeleteConfirmation, resolveDeleteTarget, type LocalSkillTarget } from "./installConflict";
 
 const ENABLED_FILTERS = ["all", "true", "false"] as const;
@@ -54,6 +54,8 @@ const libraryHashOpen = () =>
   typeof window !== "undefined" && window.location.hash.startsWith("#skills?section=");
 
 export default function SkillManager() {
+  const localSkillManage = import.meta.env.AGENTCENTER_LOCAL_SKILL_MANAGE === "true";
+  const readOnlyPreview = import.meta.env.AGENTCENTER_READ_ONLY_PREVIEW === "true";
   const [libraryOpen, setLibraryOpen] = useState(libraryHashOpen);
   useEffect(() => {
     const change = () => setLibraryOpen(libraryHashOpen());
@@ -67,7 +69,6 @@ export default function SkillManager() {
   const [machineId, setMachineId] = useState("");
   const [selectedTopic, setSelectedTopic] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
-  const [showTrash, setShowTrash] = useState(false);
   const [operations, setOperations] = useState<Record<string, SkillOpRecord>>({});
   const controllers = useRef(new Map<string, AbortController>());
   useEffect(() => () => { controllers.current.forEach((ctrl) => ctrl.abort()); }, []);
@@ -152,6 +153,7 @@ export default function SkillManager() {
     op: Parameters<typeof createSkillOp>[0],
     payload: Record<string, unknown>,
   ): Promise<SkillOpRecord | null> => {
+    if (readOnlyPreview && !(localSkillManage && (op === "set_enabled" || op === "uninstall"))) { setNotice(t("skills.previewReadOnly")); return null; }
     const key = skillKey({ source_id: String(payload.source_id ?? ""), name: String(payload.name ?? ""),
       machine_id: String(payload.machine_id ?? "") });
     if (controllers.current.has(key)) return null;
@@ -178,9 +180,9 @@ export default function SkillManager() {
       if (ctrl.signal.aborted) return null;
       const uncertain = created?.id != null || !(e instanceof ApiError) || e.status >= 500;
       update({ ...created, op, status: uncertain && created?.status !== "failed" ? "unknown" : "failed",
-        error: e instanceof Error ? e.message : String(e) });
+        error: e instanceof ApiError ? `${e.message}${e.code ? ` (${e.code})` : ""}` : e instanceof Error ? e.message : String(e) });
       if (e instanceof ApiError && e.status === 403) {
-        setNotice(t("skills.op.forbidden"));
+        setNotice(`${t("skills.op.forbidden")}${e.code ? ` (${e.code})` : ""}`);
         return null;
       }
       throw e;
@@ -201,7 +203,8 @@ export default function SkillManager() {
       <SkillDetail
         key={`${skillKey(selected)}:${deleteRequested ? "delete" : "detail"}`}
         item={selected}
-        disabledReason={!sources.some((s) => s.id === selected.source_id && s.machine_id === selected.machine_id && s.reachable === true)
+        fileActionsDisabled={readOnlyPreview}
+        disabledReason={readOnlyPreview && !localSkillManage ? t("skills.previewReadOnly") : !sources.some((s) => s.id === selected.source_id && s.machine_id === selected.machine_id && s.reachable === true)
           ? t("skills.sourceUnavailable") : undefined}
         operation={operations[skillKey(selected)]}
         initialConfirmDelete={deleteRequested}
@@ -256,11 +259,9 @@ export default function SkillManager() {
 
   return (
     <div className="skill-ui">
+      {readOnlyPreview && <p className="notice" role="status">{t(localSkillManage ? "skills.previewManage" : "skills.previewReadOnly")}</p>}
       <div className="page-head">
         <div className="skills-page-heading"><h1>{t("skills.title")}</h1>
-          <button type="button" aria-label={t("skills.trash.title")} title={t("skills.trash.title")} onClick={() => setShowTrash(true)}>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7" /></svg>
-          </button>
         </div>
         <p>{t("skills.desc")}</p>
       </div>
@@ -384,7 +385,7 @@ export default function SkillManager() {
                       return (
                         <article className="skills-card" key={key}>
                           <header className="skills-card-head">
-                            <div className="skills-card-title">
+                            <h2 className="skills-card-title">
                               <button
                                 type="button"
                                 className="skills-card-name"
@@ -392,15 +393,14 @@ export default function SkillManager() {
                               >
                                 {it.name}
                               </button>
-                              <span className="pill">{topicLabel(skillTopic(it))}</span>
-                            </div>
+                            </h2>
                             <div className="skills-card-tags">
                               {it.version && <span className="mono skills-card-ver">{it.version}</span>}
-                              <span className="pill start">{it.source_id}</span>
                             </div>
                           </header>
-                          {it.description && <p className="skills-card-desc">{it.description}</p>}
                           <div className="skills-card-chips">
+                            <span className="pill start">{it.source_id}</span>
+                            <span className="pill">{topicLabel(skillTopic(it))}</span>
                             <span className={`pill ${enabled ? "online" : "stale"}`}>
                               {enabled ? t("skills.filterEnabled") : t("skills.filterDisabled")}
                             </span>
@@ -409,19 +409,20 @@ export default function SkillManager() {
                             {(it.file_count ?? 0) > 1 && <span className="pill">{t("skills.detail.files", { n: it.file_count ?? 0 })}</span>}
                             {it.machine_name && <span className="pill">{it.machine_name}</span>}
                           </div>
-                          <SkillInspectionTags />
+                          <SkillCardDescription item={it} />
+                          <SkillInspectionTags neutral />
                           <footer className="skills-card-foot">
                             <span className="skills-card-actions">
                               <button
                                 type="button"
-                                className="panel-link"
+                                className="panel-link skills-card-detail"
                                 onClick={() => selectSkill(key)}
                               >
                                 {t("skills.card.detail")}
                               </button>
                               <EnabledSwitch
                                 enabled={enabled}
-                                disabled={pending || !available}
+                                disabled={(readOnlyPreview && !localSkillManage) || pending || !available}
                                 label={it.name}
                                 onToggle={() => {
                                   void (async () => {
@@ -439,7 +440,7 @@ export default function SkillManager() {
                                   })();
                                 }}
                               />
-                              <button type="button" className="skill-danger" disabled={pending || !available}
+                              <button type="button" className="skill-danger" disabled={(readOnlyPreview && !localSkillManage) || pending || !available}
                                 onClick={() => setConfirmKey(key)}>{t("skills.detail.delete")}</button>
                             </span>
                           </footer>
@@ -498,7 +499,6 @@ export default function SkillManager() {
         <UploadDialog sources={sources} onClose={() => setDialog(null)} onOp={runOp} onDone={bump} />
       )}
       {detailModal}
-      {showTrash && <SkillTrash machineId={machineId} close={() => setShowTrash(false)} />}
       {confirmModal}
       <details className="panel" onToggle={(e) => setShowHistory(e.currentTarget.open)}>
         <summary>{t("skills.serverHistory")}</summary>
@@ -507,3 +507,8 @@ export default function SkillManager() {
     </div>
   );
 }
+
+
+
+
+

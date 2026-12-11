@@ -31,7 +31,8 @@ MAX_FILES = 10000
 MAX_TOTAL_BYTES = 200 * 1024 * 1024
 MAX_PER_CYCLE = 10
 
-Stager = Callable[[dict[str, Any]], "tuple[Path, str]"]
+# (staging, name) or (staging, name, skill_source_id) for a personal install.
+Stager = Callable[[dict[str, Any]], "tuple[Path, str] | tuple[Path, str, str]"]
 
 
 class InstallCommandError(Exception):
@@ -188,6 +189,10 @@ class ServerPackageStager:
         root = Path(tempfile.mkdtemp(prefix="skill-stage-", dir=self._workdir))
         self._temps.append(root)
         self._extract(raw, root)
+        source = data.get("skill_source_id")
+        if isinstance(source, str) and source:
+            # Personal install (radar-install-v1): the server names the consented source.
+            return root, _resolve_name(str(data.get("name") or "")), source
         return root, _resolve_name(str(data.get("name") or ""))
 
     @staticmethod
@@ -244,18 +249,24 @@ class SkillInstallCommandRunner:
         self,
         http: Any,
         connector_id: str,
-        skills_dir: str | os.PathLike[str],
+        skills_dir: str | os.PathLike[str] | None,
         *,
         stage: Stager | None = None,
         purpose: str = "apply",
         step_key: str = "install",
+        source_dirs: dict[str, str | os.PathLike[str]] | None = None,
+        after_install: Callable[[], Any] | None = None,
     ) -> None:
         self._http = http
         self._connector_id = str(connector_id or "")
-        self._skills_dir = Path(skills_dir)
+        # skills_dir: default target for packages that name no source (catalog path).
+        self._skills_dir = Path(skills_dir) if skills_dir else None
         self._stage = stage
         self._purpose = purpose
         self._step_key = step_key
+        # radar-install-v1 R3: sources a package may name (AGENTCENTER_SKILL_INSTALL_SOURCES).
+        self._source_dirs = {k: Path(v) for k, v in (source_dirs or {}).items()}
+        self._after_install = after_install
 
     def _get(self, path: str) -> dict[str, Any] | None:
         get = getattr(self._http, "get_json", None)
@@ -322,7 +333,9 @@ class SkillInstallCommandRunner:
                 command, claim, reason="no_stager", detail="no stager is configured"
             )
         try:
-            staging, name = self._stage(command)
+            staged = self._stage(command)
+            staging, name = staged[0], staged[1]
+            source = staged[2] if len(staged) > 2 else ""
             name = _resolve_name(name)
             staging = Path(staging)
             package_sha256 = package_inventory(staging)[0]
@@ -331,8 +344,21 @@ class SkillInstallCommandRunner:
             return self._report_failure(
                 command, claim, reason="stage_failed", detail=str(e)
             )
-        target = self._skills_dir / name
-        if _occupied(self._skills_dir, name):
+        skills_dir = self._source_dirs.get(source) if source else self._skills_dir
+        if skills_dir is None:
+            # 허용 목록 밖 소스(또는 기본 소스 미설정) — 쓰기 0건으로 멈춘다.
+            return {
+                **self._report_failure(
+                    command,
+                    claim,
+                    reason="source_not_allowed",
+                    detail=f"install source {source or '(default)'} is not allowed here",
+                    name=name,
+                ),
+                "package_sha256": package_sha256,
+            }
+        target = skills_dir / name
+        if _occupied(skills_dir, name):
             # 기존 Skill(활성·비활성)은 사용자 승인 없이 덮어쓰거나 지우지 않는다.
             # grant를 요청하기 전에 멈추므로 쓰기 0건, skipped로 보고한다.
             unchanged = _safe_tree_hash(target)
@@ -400,6 +426,12 @@ class SkillInstallCommandRunner:
                 "package_sha256": package_sha256,
             }
 
+        if self._after_install is not None:
+            # 설치 직후 인벤토리 1회 강제 동기화 — 확인 단계가 다음 주기를 기다리지 않게.
+            try:
+                self._after_install()
+            except Exception:  # noqa: BLE001, S110 — sync failure never undoes the install
+                pass
         result_code = self._submit(
             command_id,
             claim,

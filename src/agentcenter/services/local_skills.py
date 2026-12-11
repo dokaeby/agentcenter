@@ -57,13 +57,11 @@ _SKILL_OPS = frozenset(
         "list_backups",
         "recovery_status",
         "reconcile",
-        "list_trash",
-        "purge_trash",
     }
 )
 # 읽기 계열 op 분류. 생성 권한은 라우터 기준 operator+ (2026-12-10 결정: viewer는
 # 복구 상태·백업 목록을 조회하지 않는다). 이 집합은 권한 완화에 쓰지 않는다.
-READ_OPS = frozenset({"read_file", "list_backups", "recovery_status", "list_trash"})
+READ_OPS = frozenset({"read_file", "list_backups", "recovery_status"})
 WRITE_OPS = _SKILL_OPS - READ_OPS
 
 # 스킬 디렉터리명 — 단일 경로 세그먼트만 허용(name 경로 탈출 차단).
@@ -205,10 +203,17 @@ def normalize_skill_row(raw: Any) -> dict[str, Any] | None:
     if len(relpath) > _PATH_MAX:
         relpath = ""
     package_sha256 = _clean_package_sha256(raw.get("package_sha256"))
+    enabled = _clean_bool(raw.get("enabled"))
+    # 비활성 스킬의 유일한 진실은 파일시스템 위치다 — relpath가 .disabled/
+    # 아래면 커넥터의 enabled 보고(구버전·경합으로 어긋날 수 있다)와 무관하게
+    # 비활성으로 강제한다(.disabled/apk-redteam-pipeline인데 enabled=1로
+    # 저장된 운영 결함).
+    if relpath.split("/", 1)[0] == ".disabled":
+        enabled = False
     return {
         "name": name,
         "relpath": relpath,
-        "enabled": _clean_bool(raw.get("enabled")),
+        "enabled": enabled,
         "description": _clean_str(raw.get("description"), max_len=_DESCRIPTION_MAX),
         "version": _clean_str(raw.get("version"), max_len=_VERSION_MAX),
         "allowed_tools": _clean_allowed_tools(raw.get("allowed_tools")),
@@ -383,17 +388,6 @@ def _validate_restore(payload: dict[str, Any]) -> dict[str, Any]:
     return {**out, "backup_id": backup_id, "confirmed": True}
 
 
-def _validate_purge_trash(payload: dict[str, Any]) -> dict[str, Any]:
-    """Permanent delete of one trash item: exact backup_id + name + explicit confirmation."""
-    out = _validate_list_backups(payload)
-    backup_id = payload.get("backup_id")
-    if not isinstance(backup_id, str) or not re.fullmatch(r"[0-9a-f]{32}", backup_id):
-        raise SkillValidationError("invalid backup_id")
-    if payload.get("confirmed") is not True:
-        raise SkillValidationError("purge confirmation required")
-    return {**out, "backup_id": backup_id, "name": _skill_ref(payload)["name"], "confirmed": True}
-
-
 def _validate_recovery_status(payload: dict[str, Any]) -> dict[str, Any]:
     out = _validate_list_backups(payload)
     for key, pattern in (("operation_id", r"[A-Za-z0-9_-]{1,128}"), ("backup_id", r"[0-9a-f]{32}")):
@@ -450,8 +444,6 @@ _OP_VALIDATORS = {
     "list_backups": _validate_list_backups,
     "recovery_status": _validate_recovery_status,
     "reconcile": _validate_reconcile,
-    "list_trash": _validate_list_backups,
-    "purge_trash": _validate_purge_trash,
 }
 
 
