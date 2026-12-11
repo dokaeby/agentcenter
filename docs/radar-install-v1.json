@@ -77,6 +77,7 @@
       "status": "IMPLEMENTED r5 (implemented_unverified)",
       "what": "verified_installed only when the inventory row (machine, source, planned_folder_name) exists with package_sha256 == consented digest and enabled=true",
       "states": "awaiting_inventory | verified_installed | inventory_mismatch (manual review, no auto-retry)",
+      "skill_manager_license": "r6 2026-12-11 (implemented_unverified): GET /api/v1/skills items[].asset_matches[] gains license_state (declared license of the exact-digest matched version, or 'unknown' when undeclared). Display only: not an approval, not a gate; unmatched local Skills have no matches and therefore no license (UI keeps 'not provided').",
       "skill_manager": "Installed Skill appears with its exact-digest link to the imported version (existing asset_matches), its static inspection (skill-inspection-v1) and 'personal install' basis",
       "api_r5": "GET /api/v1/skills/personal-installs/{id} and GET /api/v1/skills/personal-installs (own consents) carry install:{state not_started | <operation status> | awaiting_inventory | verified_installed | inventory_mismatch, operation_id, operation_status}; verified only when an inventory row (machine, source, planned_folder_name) has package_sha256 == consented digest and enabled"
     }

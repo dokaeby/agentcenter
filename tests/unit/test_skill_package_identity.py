@@ -88,6 +88,7 @@ def test_asset_match_is_exact_digest_and_same_organization_only(env):
     _attach_asset_matches(store, org, items)
     assert [m["version_id"] for m in items[0]["asset_matches"]] == [version["id"]]
     assert items[0]["package_identity"] == "computed"
+    assert items[0]["asset_matches"][0]["license_state"] == "unknown"  # undeclared, never guessed
     assert items[1]["asset_matches"] == [] and items[1]["package_identity"] == "unavailable"
     assert items[2]["asset_matches"] == []
     assert all(m["asset_id"] != other_asset["id"] for i in items for m in i["asset_matches"])

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
+from radar_gate_helpers import connect_seeded
 from test_local_skills import _cookie, _seed
 
 from agentcenter.api.app import create_app
@@ -82,6 +83,7 @@ def test_unsafe_parent_segments_are_skipped():
 def test_candidates_flow_roles_reuse_and_cache(env):
     store, app, settings, calls = env
     _oid, _mid, _cid, _cred, op, vw = _seed(store)
+    connect_seeded(store, _oid)
     _radar(store)
     with TestClient(app) as c:
         assert c.post(URL, json={"repo": REPO}, headers=_cookie(vw)).status_code == 403
@@ -125,6 +127,7 @@ def test_candidates_flow_roles_reuse_and_cache(env):
 def test_github_failure_and_no_skill_md_are_recorded_not_guessed(env, monkeypatch):
     store, app, settings, _calls = env
     _oid, _mid, _cid, _cred, op, vw = _seed(store)
+    connect_seeded(store, _oid)
     _radar(store)
     monkeypatch.setattr(ri, "_fetch_tree", lambda _s, _r: None)
     with TestClient(app) as c:

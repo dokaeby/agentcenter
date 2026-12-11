@@ -2,6 +2,7 @@
 
 import pytest
 from fastapi.testclient import TestClient
+from radar_gate_helpers import connect_seeded
 from test_local_skills import _cookie, _seed
 from test_radar_install import REPO, SHA, TREE, _radar, _run
 
@@ -35,6 +36,7 @@ def cards_environment(tmp_path, monkeypatch):
 def test_skill_list_read_is_read_only_and_scoped(env):
     store, app, _settings, calls = env
     oid, mid, _cid, _cred, _op, viewer = _seed(store)
+    connect_seeded(store, oid)
     _radar(store)
     with TestClient(app) as c:
         before = len(store.list_jobs(oid, limit=100))
@@ -57,6 +59,7 @@ def test_skill_list_read_is_read_only_and_scoped(env):
 def test_skill_list_persisted_scans_exact_duplicates_and_installation(env):
     store, app, settings, _calls = env
     oid, mid, _cid, _cred, op, viewer = _seed(store)
+    connect_seeded(store, oid)
     _radar(store)
     request, _ = ri.enqueue_candidates(store, organization_id=oid, repo=REPO, requested_by="test")
     _run(store, settings, request["id"])
@@ -174,6 +177,7 @@ def test_automatic_preparation_scans_all_candidates_and_groups_exact_duplicates(
     )
     monkeypatch.setattr(kg, "_make_provider", lambda _settings: provider)
     oid, mid, _cid, _cred, op, viewer = _seed(store)
+    connect_seeded(store, oid)
     _radar(store)
     store.create_source(organization_id=oid, source_url="https://github.com", allowed=True)
     buffer = io.BytesIO()
@@ -261,6 +265,7 @@ def test_known_pinned_candidates_can_be_prepared_while_head_refresh_is_rate_limi
 
     store, _app, settings, calls = env
     oid, _mid, _cid, _cred, _op, _viewer = _seed(store)
+    connect_seeded(store, oid)
     _radar(store)
     request, _ = ri.enqueue_candidates(store, organization_id=oid, repo=REPO, requested_by="test")
     _run(store, settings, request["id"])
@@ -279,6 +284,7 @@ def test_known_pinned_candidates_can_be_prepared_while_head_refresh_is_rate_limi
 def test_prepare_request_is_audited(env):
     store, app, _settings, _calls = env
     oid, _mid, _cid, _cred, op, _viewer = _seed(store)
+    connect_seeded(store, oid)
     _radar(store)
     with TestClient(app) as c:
         response = c.post("/api/v1/radar/prepare", json={"repos": [REPO]}, headers=_cookie(op))
@@ -298,6 +304,7 @@ def test_scheduled_radar_job_prepares_for_organizations_with_machines(env, monke
 
     store, _app, settings, _calls = env
     oid = _seed(store)[0]
+    connect_seeded(store, oid)
     empty_org = str(store.create_organization("NoMachines")["id"])
     _radar(store)
     monkeypatch.setattr(
