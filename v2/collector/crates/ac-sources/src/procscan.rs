@@ -148,11 +148,14 @@ const CAPTURE_MAX_BYTES: u64 = 1024 * 1024;
 pub(crate) fn run_capture(program: &str, args: &[&str]) -> Option<String> {
     use std::io::Read;
     use std::sync::mpsc;
-    let mut child = Command::new(program)
-        .args(args)
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .ok()?;
+    let mut command = Command::new(program);
+    command.args(args).stdout(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = command.spawn().ok()?;
     let pipe = child.stdout.take()?;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {

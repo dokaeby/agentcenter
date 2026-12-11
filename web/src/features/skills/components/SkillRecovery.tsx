@@ -8,8 +8,12 @@ import { SkillOperationStatus } from "./SkillOperationStatus";
 import { SkillRequestState } from "./SkillRequestState";
 
 /** Checking recovery is an explicit collector command; opening this dialog only reads inventory. */
-export function SkillRecovery({ record, close }: { record: SkillOpRecord; close: () => void }) {
-  const template = record.recovery_status_request;
+export function SkillRecovery({ record, backupTarget, close }: { record?: SkillOpRecord;
+  backupTarget?: { machineId: string; sourceId: string; backupId: string; name: string }; close: () => void }) {
+  const template: SkillOpRecord["recovery_status_request"] = backupTarget ? {
+    op: "recovery_status", machine_id: backupTarget.machineId,
+    payload: { source_id: backupTarget.sourceId, backup_id: backupTarget.backupId },
+  } : record?.recovery_status_request;
   const inventory = useApi<SkillsResponse>(template ? skillsApi.list({ machineId: template.machine_id }) : null, 10_000);
   const [operation, setOperation] = useState<SkillOpRecord>();
   const [verified, setVerified] = useState<SkillOpRecord>();
@@ -21,13 +25,16 @@ export function SkillRecovery({ record, close }: { record: SkillOpRecord; close:
   useEffect(() => () => { controller.current?.abort(); }, []);
   const available = !!template && !inventory.loading && !inventory.error && inventory.data?.sources?.some((source) =>
     source.id === template.payload.source_id && source.machine_id === template.machine_id && source.reachable === true);
-  const validTemplate = !!template && template.op === "recovery_status" && template.machine_id === record.machine_id
-    && String(template.payload.operation_id) === String(record.id) && template.payload.source_id === record.payload?.source_id;
+  const validTemplate = !!template && template.op === "recovery_status" && (backupTarget
+    ? !!backupTarget.machineId && !!backupTarget.sourceId && /^[a-f0-9]{32}$/.test(backupTarget.backupId)
+    : template.machine_id === record?.machine_id && String(template.payload.operation_id) === String(record?.id)
+      && template.payload.source_id === record?.payload?.source_id);
   const result = verified?.result;
   const restorable = (op?: SkillOpRecord) => op?.status !== "failed" && op?.result?.restore_available === true
     && op.result.backup_state === "ready" && op.result.manual_review_required === false
     && op.result.restore_requires_confirmation === true && op.result.restore_enabled === false
-    && typeof op.result.backup_id === "string" && /^[a-f0-9]{32}$/i.test(op.result.backup_id);
+    && typeof op.result.backup_id === "string" && /^[a-f0-9]{32}$/i.test(op.result.backup_id)
+    && (!backupTarget || op.result.backup_id === backupTarget.backupId);
   const run = async (restore: boolean) => {
     if (!template || !validTemplate || !available || controller.current || locked || (restore && (!confirm || !restorable(verified)))) return;
     const ctrl = new AbortController(); controller.current = ctrl; setBusy(true); setMessage(""); setConfirm(false);
@@ -44,7 +51,8 @@ export function SkillRecovery({ record, close }: { record: SkillOpRecord; close:
     };
     try {
       // Recheck integrity and conflicts immediately before an explicitly confirmed restore.
-      const checked = await execute("recovery_status", { ...template.payload, operation_id: String(template.payload.operation_id) });
+      const checked = await execute("recovery_status", { ...template.payload,
+        ...(template.payload.operation_id != null ? { operation_id: String(template.payload.operation_id) } : {}) });
       if (ctrl.signal.aborted) return;
       setVerified(checked); setOperation(checked);
       if (restore) {
@@ -64,7 +72,8 @@ export function SkillRecovery({ record, close }: { record: SkillOpRecord; close:
   return <Modal title={t("skillFlow.recovery")} close={close}>
     <div className="panel-body skill-form">
       <FieldTable rows={[[t("skillFlow.device"), template?.machine_id || "—"], [t("skillFlow.source"), template?.payload.source_id || "—"],
-        [t("skillFlow.operation"), String(record.id ?? "—")], [t("skillFlow.backup"), String(result?.backup_id ?? template?.payload.backup_id ?? "—")]]} />
+        [t("skillFlow.operation"), String(record?.id ?? "—")], [t("skillFlow.backup"), String(result?.backup_id ?? template?.payload.backup_id ?? "—")],
+        ...(backupTarget ? [[t("skills.col.name"), backupTarget.name] as [string, string]] : [])]} />
       <SkillRequestState loading={inventory.loading} error={inventory.error} status={inventory.status} />
       {(!available || !validTemplate) && <p className="notice">{t("skills.sourceUnavailable")}</p>}
       <p>{t("skillFlow.recoveryCheckNotice")}</p>

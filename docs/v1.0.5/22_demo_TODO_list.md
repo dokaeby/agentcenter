@@ -886,7 +886,7 @@ T19~23은 이미 구현하기로 확정된 기능이 아니다. 정책 결정 �
 |---|---|---|
 | D4 | **벡터 저장소는 Supabase(PostgreSQL + pgvector)로 통합.** 내부 DB(SQLite 대체)와 벡터 DB를 모두 Supabase에서 관리한다. | SV05: `corpus_chunks.embedding`(현재 JSON TEXT)을 `vector(1536)`로 전환하는 작업 추가. 대화 벡터 `conversation_turn_vectors`는 유지. 두 저장소의 관계(미결정 4) 해소 |
 | D5 | **관리자 역할은 기존 `operator`를 쓴다.** 별도 `admin` 역할은 만들지 않는다. | 관리자 에이전트 접근 기준 = operator+. 17번 가이드 "admin 역할은 없다"와 일치. 대화 열람자를 따로 두게 되면 그때 역할 분리 |
-| D6 | **소유자 매핑은 설치 키 `created_by` 기반으로 한다.** 웹 설치 때 발급되는 설치 키의 생성자(로그인 사용자)를 등록되는 머신의 소유자로 자동 기록한다. | SV04-P: 등록 시 `machines.owner_user_id`(신규 컬럼)에 복사, 대화 조회는 `connector → machine → owner` 경로. 소유자 없음은 일반 사용자에게 비공개(fail-closed). 기존 PC·기존 70세션은 관리자가 한 번 지정 |
+| D6 | **소유자 매핑은 등록 경로의 승인·발급 주체 기반으로 한다.** 수동 install key 등록은 키 생성자(로그인 사용자)를, device-code 등록은 승인 사용자를 등록 머신의 소유자로 기록한다. | SV04-P: 등록 시 `machines.owner_user_id`(신규 컬럼)에 복사, 대화 조회는 `connector → machine → owner` 경로. 소유자 없음은 일반 사용자에게 비공개(fail-closed). 기존 PC·기존 70세션은 관리자가 한 번 지정. **2026-12-10 정정:** 웹 원클릭 설치는 install key 대신 device-code 승인을 사용하므로 소유자는 승인 사용자다 |
 | D7 | **감사 기록은 넣는다.** (D2를 대체) 단, 최소 범위: 조회 도구가 `ctx._audit` 한 줄로 **누가·어떤 세션을 조회했는지(id)** 만 기록한다. 대화 본문·질문 원문은 기록하지 않는다. 감사 조회 화면·보관 정책은 이번 범위 밖. | SV04 도구 구현에 포함. 21번 `SV04-V06` |
 | D8 | **에이전트 도구 범위는 "조회 + 변경 계획 + 승인 요청"까지, 실행(apply) 영역은 남겨 둔다.** | 아래 「D8 해석」 참고 |
 
@@ -1272,3 +1272,10 @@ Supabase `agentcenter` 스키마에서 대화 조회·소유자 조인·감사·
 | SV06-S1 진행 이벤트·스트리밍 / SV07-U1 채팅 화면 | 미착수 | D25 |
 | 1208-T24 문서 정합성 | 대기 | 코드 동결 후 |
 | 커밋 | **전부 미커밋** | 커밋은 사용자가 직접. Codex 변경과 Claude 변경이 작업 트리에 섞여 있음 |
+
+
+### 2026-12-10 원클릭 설치 device-code 정정 기록
+
+사용자 보고로 확인한 문제: 웹 설치 모달은 기기 코드 승인을 안내했지만 `/collector/installer`가 실제로는 install key를 내장해 `enroll --token`을 실행했으므로 설치 화면에 기기 코드가 출력되지 않았다. 이번 정정으로 스크립트는 install key 없이 `enroll --device`를 실행하고 user code를 출력한다. install key 자체와 `POST /install-keys` API는 무인 배포용으로 유지한다. 같은 점검에서 서비스 실행용 `collector.toml`에 `base_url`이 기록되지 않던 두 번째 설치 결함도 수정했다 — 이 값이 없으면 등록 후 서비스 수집기가 서버에 연결하지 못한다.
+
+후속 운영 메모: 기존에 install key로 등록된 머신을 같은 fingerprint로 device-code 재등록할 때 소유자가 비어 있으면 승인자를 소유자로 기록하며 재사용한다. 이미 다른 사용자 소유면 등록은 거부된다. 서버는 이 충돌을 500이 아니라 422 `validation_failed`로 반환해 수집기가 만료까지 재폴링하지 않게 했다. 실제 운영 로그에서 확인한 `/connectors/enroll` 422도 owner 도입 전 Windows 머신의 빈 소유자와 새 install key 생성자가 달라 생긴 이 충돌이었다.

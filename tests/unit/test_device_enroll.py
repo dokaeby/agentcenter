@@ -323,6 +323,69 @@ def test_token_rejects_malformed_credential(store: Store, tmp_path, bad) -> None
         assert r.json()["error"]["details"]["field"] == "credential"
 
 
+def test_token_ownerless_legacy_machine_is_claimed_by_approver(store: Store, tmp_path) -> None:
+    """소유자 미지정 레거시 머신은 재등록 시 승인자 소유로 이어준다 —
+    owner 도입 전 설치분이 422로 영구히 막히지 않게 한다."""
+    org, user, sess = _operator(store, org_name="OrgLegacyClaim", sub="op-legacy-claim")
+    legacy = store.create_machine(
+        str(org["id"]),
+        "legacy-pc",
+        os="windows",
+        fingerprint="fp-device-1",
+        owner_user_id="",
+    )
+    app = _make_app(store, tmp_path)
+    with TestClient(app, raise_server_exceptions=False) as c:
+        started = _start(c).json()
+        c.cookies.set(SESSION_COOKIE, sess)
+        assert c.post(_VERIFY_PATH, json={"user_code": started["user_code"]}).status_code == 200
+        c.cookies.clear()
+
+        r = c.post(
+            "/api/v1/collector/device/token",
+            json={"device_code": started["device_code"]},
+        )
+        assert r.status_code == 200
+        assert r.json()["machine_id"] == str(legacy["id"])
+
+    machine = store.get_machine(str(legacy["id"]))
+    assert machine is not None
+    assert machine["owner_user_id"] == str(user["id"])
+
+
+def test_token_owner_conflict_returns_422_instead_of_500(store: Store, tmp_path) -> None:
+    """같은 fingerprint라도 소유자가 다른 기존 머신이면 소비 tx는 롤백하고
+    클라이언트는 만료까지 재폴링하지 않도록 명확한 422를 받는다."""
+    org, _user, sess = _operator(store, org_name="OrgOwnerConflict", sub="op-owner-conflict")
+    other = store.upsert_oidc_user("https://idp.test", "other-owner")
+    store.create_machine(
+        str(org["id"]),
+        "legacy-pc",
+        os="windows",
+        fingerprint="fp-device-1",
+        owner_user_id=str(other["id"]),
+    )
+    app = _make_app(store, tmp_path)
+    with TestClient(app, raise_server_exceptions=False) as c:
+        started = _start(c).json()
+        c.cookies.set(SESSION_COOKIE, sess)
+        assert c.post(_VERIFY_PATH, json={"user_code": started["user_code"]}).status_code == 200
+        c.cookies.clear()
+
+        r = c.post(
+            "/api/v1/collector/device/token",
+            json={"device_code": started["device_code"]},
+        )
+        assert r.status_code == 422
+        assert r.json()["error"]["code"] == "validation_failed"
+        assert r.json()["error"]["details"]["field"] == "machine.fingerprint"
+
+    row = store.get_device_enrollment_by_user_code(started["user_code"])
+    assert row is not None
+    assert row["status"] == "approved"
+    assert row["connector_id"] is None
+
+
 # ---------- expiry ----------
 
 

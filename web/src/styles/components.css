@@ -25,6 +25,8 @@
 .kpi-grid, .main-grid, .metrics-grid, .bottom-grid { display: grid; gap: var(--gap); }
 .kpi-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
 .kpi-grid.kpi-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.kpi-grid.kpi-grid-5 { grid-template-columns: repeat(10, minmax(0, 1fr)); }
+.kpi-grid.kpi-grid-5 .kpi-card { grid-column: span 2; }
 .kpi-card {
   display: flex;
   flex-direction: column;
@@ -340,6 +342,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
 @media (max-width: 1340px) {
   .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .kpi-grid.kpi-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpi-grid.kpi-grid-5 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .kpi-grid.kpi-grid-5 .kpi-card:nth-child(n+4) { grid-column: span 3; }
   .topbar { gap: 12px; }
   .office { padding-left: 12px; font-size: 15px; }
   .topbar-right { gap: 6px; }
@@ -366,6 +370,10 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
 }
 @media (max-width: 760px) {
   .kpi-grid, .kpi-grid.kpi-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpi-grid.kpi-grid-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpi-grid.kpi-grid-5 .kpi-card,
+  .kpi-grid.kpi-grid-5 .kpi-card:nth-child(n+4) { grid-column: span 1; }
+  .kpi-grid.kpi-grid-5 .kpi-card:last-child { grid-column: span 2; }
   .kpi-value { font-size: 20px; }
   .hud-group-members { padding-left: 0; }
   .main-grid, .metrics-grid { grid-template-columns: minmax(0, 1fr); }
