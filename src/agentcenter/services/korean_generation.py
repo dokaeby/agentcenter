@@ -18,6 +18,7 @@ Reads never call a model (korean_content). Generated content is never an approva
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
@@ -32,10 +33,10 @@ from ..llm.provider import AnalysisProvider, OpenAICompatProvider
 from ..radar.pipeline import sanitize_readme
 from ..redaction import REDACTED, redact_secrets
 from ..store.db import Store
-from ..workers.jobs import register_handler
+from ..workers.jobs import is_final_attempt, register_handler
 from . import korean_content
 from .korean_contract import Violation, decode
-from .readme_analysis import _as_dict, _untrusted, external_transfer_allowed
+from .readme_analysis import _as_dict, _untrusted
 from .skill_inspection import inspection_view
 
 logger = logging.getLogger("agentcenter.services.korean_generation")
@@ -112,8 +113,26 @@ def _older_than(iso: Any, days: int) -> bool:
     return _now() - created >= timedelta(days=days)
 
 
+def korean_transfer_allowed(settings: Any) -> bool:
+    """Korean generation transfer gate — dedicated model counts as configuration."""
+    model = str(
+        getattr(settings, "korean_llm_model", "") or getattr(settings, "llm_model", "") or ""
+    )
+    return bool(model.strip())
+
+
 def _make_provider(settings: Any) -> AnalysisProvider:
     """Production provider; tests monkeypatch this with FakeProvider."""
+    overrides = {
+        "llm_base_url": str(getattr(settings, "korean_llm_base_url", "") or ""),
+        "llm_api_key": str(getattr(settings, "korean_llm_api_key", "") or ""),
+        "llm_model": str(getattr(settings, "korean_llm_model", "") or ""),
+    }
+    if any(overrides.values()):
+        settings = copy.copy(settings)
+        for key, value in overrides.items():
+            if value:
+                setattr(settings, key, value)
     return OpenAICompatProvider(settings)
 
 
@@ -214,7 +233,7 @@ def enqueue_radar(
     """Return (request row, created). Existing active or recent results are reused."""
     if store.radar_repo_latest(repo) is None:
         raise GenerationError(404, "not_found", "repo not found in Radar")
-    if not external_transfer_allowed(settings):
+    if not korean_transfer_allowed(settings):
         raise GenerationError(409, "llm_not_configured", "model transfer is not configured")
     active = store.latest_radar_korean_detail(repo, CONFIG_VERSION, statuses=("queued", "running"))
     if active is not None:
@@ -261,6 +280,7 @@ def handle_radar_job(store: Store, settings: Any, job: dict[str, Any]) -> None:
     if cached is not None:
         store.update_radar_korean_detail(
             rid,
+            if_active=True,
             status=cached["status"],
             source_sha256=sha,
             source_text=text,
@@ -291,8 +311,9 @@ def handle_radar_job(store: Store, settings: Any, job: dict[str, Any]) -> None:
     except Exception:
         store.update_radar_korean_detail(rid, status="failed", failure_reason="generation_error")
         raise
-    store.update_radar_korean_detail(
+    applied = store.update_radar_korean_detail(
         rid,
+        if_active=True,
         status=result["status"],
         description_ko=result["description_ko"],
         usage_ko=result["usage_ko"],
@@ -300,6 +321,8 @@ def handle_radar_job(store: Store, settings: Any, job: dict[str, Any]) -> None:
         validation_reasons_json=json.dumps(result["validation_reasons"]),
         model_version=result["model_version"],
     )
+    if not applied:
+        logger.info("radar korean %s completion discarded — row reaped mid-run", rid)
 
 
 # ---------------------------------------------------------------- local Skills
@@ -348,7 +371,7 @@ def enqueue_local(
     if not (isinstance(consent, dict) and consent.get("external_model") is True):
         raise GenerationError(422, "validation_failed", "consent.external_model must be true",
                               {"field": "consent"})
-    if not external_transfer_allowed(settings):
+    if not korean_transfer_allowed(settings):
         raise GenerationError(409, "llm_not_configured", "model transfer is not configured")
     skill = store.get_local_skill(
         organization_id, machine_id=machine_id, source_id=source_id, name=name
@@ -451,7 +474,7 @@ def handle_skill_job(store: Store, settings: Any, job: dict[str, Any]) -> None:
     if row.get("status") in _DONE:
         return
     if not text:
-        # Text is dropped on any failure, so a redelivered job never resends it.
+        # Legacy rows may already have dropped text; those cannot be retried.
         store.update_local_korean(rid, status="failed", failure_reason="source_missing")
         return
     store.update_local_korean(rid, status="running")
@@ -469,12 +492,17 @@ def handle_skill_job(store: Store, settings: Any, job: dict[str, Any]) -> None:
         )
         return
     except Exception:
-        store.update_local_korean(
-            rid, status="failed", failure_reason="generation_error", pending_source_text=""
-        )
+        if is_final_attempt(job):
+            try:
+                store.update_local_korean(
+                    rid, status="failed", failure_reason="generation_error", pending_source_text=""
+                )
+            except Exception:
+                logger.warning("local korean %s final-failure mark failed", rid, exc_info=True)
         raise
-    store.update_local_korean(
+    applied = store.update_local_korean(
         rid,
+        if_active=True,
         status=result["status"],
         description_ko=result["description_ko"],
         description_en=result["description_en"],
@@ -485,6 +513,59 @@ def handle_skill_job(store: Store, settings: Any, job: dict[str, Any]) -> None:
         model_version=result["model_version"],
         pending_source_text="",
     )
+    if not applied:
+        # 실행 중 reaper가 회수한 행 — 결과를 버린다(재접수된 새 요청이 생성한다).
+        logger.info("local korean %s completion discarded — row reaped mid-run", rid)
+
+
+# ---------------------------------------------------------------- orphan reaper
+
+_TERMINAL_JOB_STATES = frozenset({"completed", "failed", "cancelled"})
+
+
+def reap_orphaned_requests(store: Store) -> int:
+    """backing job이 종료/소실됐는데 queued·running으로 남은 생성 요청을 정리한다.
+
+    핸들러의 최종 정리 경로가 실행되지 않는 죽음 — lease_exhausted(워커 반복
+    크래시), 최종 실패 마킹 UPDATE 자체의 실패 — 이면 요청 행이 source text를
+    가진 채 영구히 running으로 남아 사생활 설계(text 비보관)를 깨고 재생성도
+    영구 차단한다. worker 사이클에서 주기적으로 호출해 text를 지우고
+    failed(job_interrupted)로 전이한다.
+
+    job 종료 상태는 역행하지 않으므로(release는 running→queued뿐) 종료로 보인
+    job이 다시 살아나는 오인 정리는 없다. radar 행은 공개 README라 text를
+    유지하는 기존 실패 경로와 같게 상태만 전이한다. 반환: 정리한 행 수."""
+    reaped = 0
+    for row in store.list_active_local_korean():
+        job = store.get_job(str(row.get("job_id") or ""))
+        if job is not None and str(job.get("state") or "") not in _TERMINAL_JOB_STATES:
+            continue
+        try:
+            applied = store.update_local_korean(
+                str(row["id"]),
+                if_active=True,
+                status="failed",
+                failure_reason="job_interrupted",
+                pending_source_text="",
+            )
+        except Exception:
+            logger.warning("local korean %s reap failed", row.get("id"), exc_info=True)
+            continue
+        # 읽기와 쓰기 사이 핸들러 완료가 먼저 끝나면 가드가 막는다 — 완료 결과가 우선.
+        reaped += int(applied)
+    for row in store.list_active_radar_korean():
+        job = store.get_job(str(row.get("job_id") or ""))
+        if job is not None and str(job.get("state") or "") not in _TERMINAL_JOB_STATES:
+            continue
+        try:
+            applied = store.update_radar_korean_detail(
+                str(row["id"]), if_active=True, status="failed", failure_reason="job_interrupted"
+            )
+        except Exception:
+            logger.warning("radar korean %s reap failed", row.get("id"), exc_info=True)
+            continue
+        reaped += int(applied)
+    return reaped
 
 
 # ---------------------------------------------------------------- reads (no model calls)

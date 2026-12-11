@@ -10,6 +10,7 @@ The model is a FakeProvider and GitHub is monkeypatched: no network, no real mod
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 
 import connector.skill_inventory as si
 import pytest
@@ -25,6 +26,8 @@ from agentcenter.llm.provider import FakeProvider
 from agentcenter.services import korean_generation as kg
 from agentcenter.services.rules import RULE_SET_VERSION
 from agentcenter.store.db import Store
+from agentcenter.store.util import _iso, _now
+from agentcenter.workers.dispatcher import run_dispatch_cycle
 
 RADAR_GEN = "/api/v1/radar/korean-content/generate"
 RADAR_READ = "/api/v1/radar/korean-content"
@@ -118,6 +121,62 @@ def test_generator_drops_oversized_fields_instead_of_truncating():
     assert "description_invalid_text" in out["validation_reasons"]
 
 
+def test_korean_llm_env_keys_and_timeout_are_settings(monkeypatch):
+    monkeypatch.setenv("AGENTCENTER_KOREAN_LLM_BASE_URL", "http://codex-bridge.test/v1")
+    monkeypatch.setenv("AGENTCENTER_KOREAN_LLM_API_KEY", "bridge-key")
+    monkeypatch.setenv("AGENTCENTER_KOREAN_LLM_MODEL", "bridge-model")
+    monkeypatch.setenv("AGENTCENTER_LLM_TIMEOUT_SECONDS", "12.5")
+    settings = Settings()
+    assert settings.korean_llm_base_url == "http://codex-bridge.test/v1"
+    assert settings.korean_llm_api_key == "bridge-key"
+    assert settings.korean_llm_model == "bridge-model"
+    assert settings.llm_timeout_seconds == 12.5
+
+
+def test_make_provider_uses_dedicated_keys_per_key_with_global_fallback(monkeypatch):
+    seen = {}
+
+    class CaptureProvider:
+        def __init__(self, settings):
+            seen["settings"] = settings
+
+    monkeypatch.setattr(kg, "OpenAICompatProvider", CaptureProvider)
+    settings = Settings(
+        llm_base_url="https://global.test/v1",
+        llm_api_key="global-key",
+        llm_model="global-model",
+        korean_llm_base_url="http://codex-bridge.test/v1",
+        korean_llm_model="bridge-model",
+    )
+    kg._make_provider(settings)
+    effective = seen["settings"]
+    assert effective is not settings
+    assert effective.llm_base_url == "http://codex-bridge.test/v1"
+    assert effective.llm_api_key == "global-key"
+    assert effective.llm_model == "bridge-model"
+
+
+def test_make_provider_keeps_global_settings_when_dedicated_keys_are_unset(monkeypatch):
+    seen = {}
+
+    class CaptureProvider:
+        def __init__(self, settings):
+            seen["settings"] = settings
+
+    monkeypatch.setattr(kg, "OpenAICompatProvider", CaptureProvider)
+    settings = Settings(
+        llm_base_url="https://global.test/v1", llm_api_key="global-key", llm_model="global-model"
+    )
+    kg._make_provider(settings)
+    assert seen["settings"] is settings
+
+
+def test_korean_transfer_is_allowed_by_either_global_or_dedicated_model():
+    assert kg.korean_transfer_allowed(Settings(llm_model="global-model"))
+    assert kg.korean_transfer_allowed(Settings(llm_model="", korean_llm_model="bridge-model"))
+    assert not kg.korean_transfer_allowed(Settings(llm_model="", korean_llm_model=""))
+
+
 # ---------------------------------------------------------------- Radar
 
 
@@ -169,6 +228,58 @@ def test_radar_same_readme_is_served_from_cache(make_env, fake):
     latest = store.latest_radar_korean_detail(REPO, kg.CONFIG_VERSION)
     assert latest["cache_reused"] == 1 and latest["description_ko"] == GOOD["description_ko"]
     assert len(fake.calls) == 1
+
+
+def test_radar_enqueue_accepts_dedicated_model_without_global_model(make_env):
+    store, _app, settings = make_env(llm_model="", korean_llm_model="bridge-model")
+    _radar(store)
+    row, created = kg.enqueue_radar(
+        store, settings, organization_id="o", repo=REPO, requested_by="u"
+    )
+    assert created is True and row["status"] == "queued"
+
+
+def test_radar_skill_describe_follows_the_same_dedicated_korean_config(monkeypatch):
+    from agentcenter.services import radar_skill_korean as rsk
+
+    class RadarKoreanStore:
+        def __init__(self):
+            self.rows = []
+
+        def list_radar_skill_korean(self, *_args):
+            return {}
+
+        def find_radar_skill_korean_by_digest(self, *_args):
+            return None
+
+        def count_radar_skill_korean_since(self, *_args):
+            return 0
+
+        def upsert_radar_skill_korean(self, organization_id, version_id, digest, config, **fields):
+            self.rows.append({
+                "organization_id": organization_id,
+                "version_id": version_id,
+                "package_sha256": digest,
+                "config_version": config,
+                **fields,
+            })
+
+    store = RadarKoreanStore()
+    settings = Settings(llm_model="", korean_llm_model="bridge-model")
+    monkeypatch.setattr(rsk, "skill_md_text", lambda *_args, **_kwargs: "# Demo\nUse it.")
+    monkeypatch.setattr(kg, "_make_provider", lambda _settings: FakeProvider([GOOD]))
+    outcome = rsk.describe(
+        store,
+        settings,
+        organization_id="o",
+        repo="demo/repo",
+        commit="c" * 40,
+        skill_path="skills/demo",
+        version={"id": "v1"},
+        package_sha256="p" * 64,
+    )
+    assert outcome == "generated"
+    assert store.rows[0]["description_ko"] == GOOD["description_ko"]
 
 
 def test_radar_refusals_and_failure_state(make_env, fake, monkeypatch):
@@ -231,6 +342,23 @@ def _sync_skill(c: TestClient, cred: str, digest: str, inspection: dict | None) 
 def _request(mid: str, digest: str, **over) -> dict:
     return {"machine_id": mid, "source_id": "claude", "name": "demo", "package_sha256": digest,
             "consent": {"external_model": True}, **over}
+
+
+def _queued_skill_job(store: Store, text: str = "# Demo\nUse it."):
+    row, _op = store.create_local_korean_request(
+        "org1",
+        machine_id="m1",
+        source_id="claude",
+        name="demo",
+        package_sha256="a" * 64,
+        config_version=kg.CONFIG_VERSION,
+        requested_by="u",
+    )
+    job = store.create_job(kg.SKILL_JOB_KIND, organization_id="org1", resource_id=row["id"])
+    store.update_local_korean(
+        row["id"], status="queued", pending_source_text=text, job_id=str(job["id"])
+    )
+    return row, job
 
 
 def _collector_report(c: TestClient, cred: str, op_id: str, text: str, before: str,
@@ -300,6 +428,288 @@ def test_local_generation_full_flow_redacts_and_drops_text(make_env, fake):
         assert audits["n"] == 1
         assert store.list_local_korean_latest(oid, config_version=kg.CONFIG_VERSION)
     assert len(fake.calls) == 1
+
+
+def test_skill_generation_retry_keeps_source_until_later_attempt_succeeds(make_env, monkeypatch):
+    store, _app, settings = make_env()
+    row, job = _queued_skill_job(store)
+
+    class FlakyProvider:
+        def __init__(self):
+            self.calls = 0
+
+        def complete(self, **_kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("transient model failure")
+            return GOOD, {"tokens_in": 0, "tokens_out": 0}, "flaky-model"
+
+    provider = FlakyProvider()
+    monkeypatch.setattr(kg, "_make_provider", lambda _settings: provider)
+
+    with pytest.raises(RuntimeError, match="transient model failure"):
+        kg.handle_skill_job(store, settings, {**job, "attempts": 1})
+    retriable = store.get_local_korean(row["id"])
+    assert retriable["status"] == "running"
+    assert retriable["pending_source_text"] == "# Demo\nUse it."
+
+    kg.handle_skill_job(store, settings, {**job, "attempts": 2})
+    completed = store.get_local_korean(row["id"])
+    assert completed["status"] == "completed"
+    assert completed["description_ko"] == GOOD["description_ko"]
+    assert completed["pending_source_text"] == ""
+    assert provider.calls == 2
+
+
+def test_skill_generation_final_attempt_failure_marks_failed_and_drops_source(
+    make_env, monkeypatch
+):
+    store, _app, settings = make_env()
+    row, job = _queued_skill_job(store)
+
+    class FailingProvider:
+        def complete(self, **_kwargs):
+            raise RuntimeError("still down")
+
+    monkeypatch.setattr(kg, "_make_provider", lambda _settings: FailingProvider())
+    with pytest.raises(RuntimeError, match="still down"):
+        kg.handle_skill_job(store, settings, {**job, "attempts": 3})
+    failed = store.get_local_korean(row["id"])
+    assert failed["status"] == "failed"
+    assert failed["failure_reason"] == "generation_error"
+    assert failed["pending_source_text"] == ""
+
+
+def test_skill_generation_budget_failure_still_finalizes_without_retry(make_env, monkeypatch):
+    store, _app, settings = make_env()
+    row, job = _queued_skill_job(store)
+
+    class BudgetProvider:
+        def complete(self, **_kwargs):
+            raise kg.BudgetExhausted("llm_calls")
+
+    monkeypatch.setattr(kg, "_make_provider", lambda _settings: BudgetProvider())
+    kg.handle_skill_job(store, settings, {**job, "attempts": 1})
+    failed = store.get_local_korean(row["id"])
+    assert failed["status"] == "failed"
+    assert failed["failure_reason"] == "budget_exhausted:llm_calls"
+    assert failed["pending_source_text"] == ""
+
+
+# ------------------------------------------------------- orphaned rows (job dies
+# without the handler's final-attempt path running)
+
+
+def _skill_handlers(store: Store, settings) -> dict:
+    return {kg.SKILL_JOB_KIND: lambda job: kg.handle_skill_job(store, settings, job)}
+
+
+def test_first_failure_is_final_when_dispatch_max_attempts_is_one(make_env, monkeypatch):
+    """dispatcher max_attempts=1이면 첫 실패가 마지막 시도 — text를 그 시점에 버려야 한다.
+
+    is_final_attempt가 하드코딩된 3을 쓰면 attempts=1 < 3이라 text를 유지한 채
+    rethrow하고, dispatcher는 job을 종료 failed로 보낸다 — 행은 running+text로 고립."""
+    store, _app, settings = make_env()
+    row, _job = _queued_skill_job(store)
+
+    class FailingProvider:
+        def complete(self, **_kwargs):
+            raise RuntimeError("still down")
+
+    monkeypatch.setattr(kg, "_make_provider", lambda _settings: FailingProvider())
+    stats = run_dispatch_cycle(store, _skill_handlers(store, settings), max_attempts=1)
+    assert stats["failed"] == 1
+    failed = store.get_local_korean(row["id"])
+    assert failed["status"] == "failed"
+    assert failed["pending_source_text"] == ""
+
+
+def test_reaper_cleans_orphan_when_final_marking_update_fails(make_env, monkeypatch):
+    """최종 실패 마킹 UPDATE 자체가 터지면 job만 죽고 행은 running+text로 남는다.
+
+    주기적 reaper가 backing job이 종료된 고립 행을 찾아 text를 지우고 failed로 전이한다."""
+    store, _app, settings = make_env()
+    row, _job = _queued_skill_job(store)
+
+    class FailingProvider:
+        def complete(self, **_kwargs):
+            raise RuntimeError("still down")
+
+    monkeypatch.setattr(kg, "_make_provider", lambda _settings: FailingProvider())
+    real_update = store.update_local_korean
+    tripped = {"hit": False}
+
+    def flaky_update(request_id, **fields):
+        if fields.get("failure_reason") == "generation_error" and not tripped["hit"]:
+            tripped["hit"] = True
+            raise RuntimeError("database is locked")
+        return real_update(request_id, **fields)
+
+    monkeypatch.setattr(store, "update_local_korean", flaky_update)
+    stats = run_dispatch_cycle(store, _skill_handlers(store, settings), max_attempts=1)
+    assert stats["failed"] == 1
+    assert tripped["hit"], "final-attempt failure marking was never attempted"
+    orphan = store.get_local_korean(row["id"])
+    assert orphan["status"] == "running"
+    assert orphan["pending_source_text"], "orphan repro: source text must survive"
+
+    assert kg.reap_orphaned_requests(store) == 1
+    cleaned = store.get_local_korean(row["id"])
+    assert cleaned["status"] == "failed"
+    assert cleaned["failure_reason"] == "job_interrupted"
+    assert cleaned["pending_source_text"] == ""
+
+
+def test_reaper_cleans_orphan_after_lease_exhausted(make_env):
+    """워커 반복 크래시 → requeue_expired_jobs가 lease_exhausted로 job을 종료.
+
+    핸들러는 어느 시도에서도 마지막 정리를 못 했으므로 행은 running+text로 남는다."""
+    store, _app, _settings = make_env()
+    row, job = _queued_skill_job(store)
+    store.update_local_korean(row["id"], status="running")
+    claimed = store.claim_job(kind=kg.SKILL_JOB_KIND, lease_seconds=1, owner="w1")
+    assert claimed is not None
+    # 크래시 누적 시뮬레이션 — attempts 한계 도달 + lease 만료.
+    past = _iso(_now() - timedelta(seconds=10))
+    with store.tx() as conn:
+        conn.execute(
+            "UPDATE jobs SET attempts=10, lease_until=? WHERE id=?", (past, job["id"])
+        )
+    store.requeue_expired_jobs(kinds={kg.SKILL_JOB_KIND})
+    jrow = store.get_job(job["id"])
+    assert jrow is not None
+    assert jrow["state"] == "failed" and jrow["error_code"] == "lease_exhausted"
+    orphan = store.get_local_korean(row["id"])
+    assert orphan["status"] == "running" and orphan["pending_source_text"]
+
+    assert kg.reap_orphaned_requests(store) == 1
+    cleaned = store.get_local_korean(row["id"])
+    assert cleaned["status"] == "failed"
+    assert cleaned["failure_reason"] == "job_interrupted"
+    assert cleaned["pending_source_text"] == ""
+
+
+def test_reaper_cleans_orphan_with_missing_job(make_env):
+    """backing job 행 자체가 없으면(보존 정책 purge 등) 고립으로 간주한다."""
+    store, _app, _settings = make_env()
+    row, _job = _queued_skill_job(store)
+    store.update_local_korean(row["id"], job_id="f" * 32)
+    assert kg.reap_orphaned_requests(store) == 1
+    cleaned = store.get_local_korean(row["id"])
+    assert cleaned["status"] == "failed"
+    assert cleaned["pending_source_text"] == ""
+
+
+def test_reaper_leaves_rows_with_live_jobs_untouched(make_env):
+    store, _app, _settings = make_env()
+    row, job = _queued_skill_job(store)
+    # job이 아직 queued(재시도 대기) — 고립 아님.
+    assert kg.reap_orphaned_requests(store) == 0
+    # 실행 중(running lease)이어도 마찬가지.
+    claimed = store.claim_job(kind=kg.SKILL_JOB_KIND, lease_seconds=300, owner="w1")
+    assert claimed is not None
+    assert kg.reap_orphaned_requests(store) == 0
+    live = store.get_local_korean(row["id"])
+    assert live["status"] == "queued"
+    assert live["pending_source_text"] == "# Demo\nUse it."
+    assert store.get_job(job["id"])["state"] == "running"  # type: ignore[index]
+
+
+def test_reaper_cleans_orphaned_radar_rows(make_env):
+    """radar 요청 행도 같은 고립 결함 — running으로 남으면 재생성이 영구 차단된다."""
+    store, _app, _settings = make_env()
+    row, job = store.create_radar_korean_request(
+        REPO,
+        config_version=kg.CONFIG_VERSION,
+        organization_id="org1",
+        requested_by="u",
+        job_kind=kg.RADAR_JOB_KIND,
+    )
+    store.update_radar_korean_detail(row["id"], status="running")
+    claimed = store.claim_job(kind=kg.RADAR_JOB_KIND, lease_seconds=60, owner="w1")
+    assert claimed is not None
+    store.finish_job(
+        job["id"], fencing_token=int(claimed["fencing_token"]), state="failed",
+        error_code="RuntimeError",
+    )
+    assert kg.reap_orphaned_requests(store) == 1
+    cleaned = store.get_radar_korean_detail(row["id"])
+    assert cleaned is not None
+    assert cleaned["status"] == "failed"
+    assert cleaned["failure_reason"] == "job_interrupted"
+
+
+def test_local_completion_discarded_when_row_reaped_mid_run(make_env, monkeypatch):
+    """생성 도중 reaper가 회수한 행을 늦게 끝난 핸들러가 completed로 덮어쓰면 안 된다.
+
+    lease_exhausted로 job이 종료돼 reaper가 회수한 뒤 사용자가 재접수하면,
+    옛 핸들러의 성공 기록이 회수 상태를 되돌리는 이중 생성 혼란이 된다."""
+    store, _app, settings = make_env()
+    row, job = _queued_skill_job(store)
+
+    class ReapingProvider:
+        def complete(self, **_kwargs):
+            # 생성 도중 reaper가 돌았다고 가정 — job 종료 + 행 회수.
+            with store.tx() as conn:
+                conn.execute("UPDATE jobs SET state='failed' WHERE id=?", (job["id"],))
+            assert kg.reap_orphaned_requests(store) == 1
+            return GOOD, {"tokens_in": 0, "tokens_out": 0}, "reap-model"
+
+    monkeypatch.setattr(kg, "_make_provider", lambda _settings: ReapingProvider())
+    kg.handle_skill_job(store, settings, {**job, "attempts": 1})
+    final = store.get_local_korean(row["id"])
+    assert final["status"] == "failed"
+    assert final["failure_reason"] == "job_interrupted"
+    assert not final["description_ko"]
+    assert final["pending_source_text"] == ""
+
+
+def test_update_local_korean_if_active_fencing(make_env):
+    store, _app, _settings = make_env()
+    row, _job = _queued_skill_job(store)
+    assert store.update_local_korean(row["id"], if_active=True, status="running") is True
+    store.update_local_korean(row["id"], status="failed", failure_reason="job_interrupted")
+    assert store.update_local_korean(row["id"], if_active=True, status="completed") is False
+    final = store.get_local_korean(row["id"])
+    assert final["status"] == "failed"
+
+
+def test_radar_completion_discarded_when_row_reaped_mid_run(make_env, monkeypatch):
+    store, _app, settings = make_env()
+    _radar(store)
+    row, job = store.create_radar_korean_request(
+        REPO, config_version=kg.CONFIG_VERSION, organization_id="org1",
+        requested_by="u", job_kind=kg.RADAR_JOB_KIND,
+    )
+
+    class ReapingProvider:
+        def complete(self, **_kwargs):
+            with store.tx() as conn:
+                conn.execute("UPDATE jobs SET state='failed' WHERE id=?", (str(row["job_id"]),))
+            assert kg.reap_orphaned_requests(store) == 1
+            return GOOD, {"tokens_in": 0, "tokens_out": 0}, "reap-model"
+
+    monkeypatch.setattr(kg, "_make_provider", lambda _settings: ReapingProvider())
+    monkeypatch.setattr(kg, "_fetch_readme", lambda _settings, _repo: README)
+    kg.handle_radar_job(store, settings, {**job, "attempts": 1})
+    final = store.get_radar_korean_detail(row["id"])
+    assert final["status"] == "failed"
+    assert final["failure_reason"] == "job_interrupted"
+    assert not (final["description_ko"] or "")
+
+
+def test_reaper_leaves_completed_results_untouched(make_env, monkeypatch):
+    """정상 완료된 행(job completed, status completed)은 reaper 대상이 아니다."""
+    store, _app, settings = make_env()
+    row, _job = _queued_skill_job(store)
+    provider = FakeProvider([GOOD])
+    monkeypatch.setattr(kg, "_make_provider", lambda _settings: provider)
+    stats = run_dispatch_cycle(store, _skill_handlers(store, settings), max_attempts=1)
+    assert stats["completed"] == 1
+    assert kg.reap_orphaned_requests(store) == 0
+    done = store.get_local_korean(row["id"])
+    assert done["status"] == "completed"
+    assert done["description_ko"] == GOOD["description_ko"]
 
 
 def test_local_generation_refusals(make_env, fake):

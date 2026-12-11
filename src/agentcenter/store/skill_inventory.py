@@ -384,22 +384,41 @@ class SkillInventoryStoreMixin:
         ).fetchone()
         return dict(row) if row else None
 
+    def list_active_local_korean(self) -> list[dict[str, Any]]:
+        """queued/running인 전 조직 행의 경량 목록 — worker의 고립 행 reaper용.
+
+        본문 컬럼(pending_source_text)은 읽지 않는다 — reaper는 어차피
+        지우는 쪽이라 내용을 볼 필요가 없다."""
+        rows = self._conn.execute(
+            "SELECT id, job_id, status FROM local_skill_korean_content"
+            " WHERE status IN ('queued','running')"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     def get_local_korean_by_op(self, op_id: str) -> dict[str, Any] | None:
         row = self._conn.execute(
             "SELECT * FROM local_skill_korean_content WHERE read_op_id=?", (op_id,)
         ).fetchone()
         return dict(row) if row else None
 
-    def update_local_korean(self, request_id: str, **fields: Any) -> None:
+    def update_local_korean(
+        self, request_id: str, *, if_active: bool = False, **fields: Any
+    ) -> bool:
+        """if_active=True면 활성 상태(reading/queued/running)인 행만 갱신한다.
+
+        reaper가 회수한(failed/job_interrupted) 행을 늦게 끝난 핸들러가
+        덮어쓰는 것을 막는 fencing. 반환: 갱신 적용 여부."""
         cols = [k for k in fields if k in self._LOCAL_KOREAN_UPDATABLE]
         if not cols:
-            return
+            return False
         sets = ",".join(f"{k}=?" for k in cols)
+        guard = " AND status IN ('reading','queued','running')" if if_active else ""
         with self.tx() as c:
-            c.execute(
-                f"UPDATE local_skill_korean_content SET {sets},updated_at=? WHERE id=?",  # noqa: S608 — 화이트리스트 컬럼
+            cur = c.execute(
+                f"UPDATE local_skill_korean_content SET {sets},updated_at=? WHERE id=?{guard}",  # noqa: S608 — 화이트리스트 컬럼
                 (*[fields[k] for k in cols], _iso(_now()), request_id),
             )
+        return cur.rowcount > 0
 
     def latest_local_korean(
         self,

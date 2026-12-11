@@ -193,6 +193,19 @@ def run_forever(
                     _maybe_enqueue_daily_radar(store, settings, state)
                     _maybe_purge_conversations(store, state)
                     _maybe_embed_conversations(store, settings, state)
+                # 고립 korean 요청 정리 — backing job이 종료/소실됐는데
+                # running+text로 남은 행을 회수한다(사생활: text 비보관).
+                # 첫 사이클은 즉시(배포 시 기존 고립 회복), 이후 60초 간격 —
+                # 매 사이클 전 조직 테이블 스캔은 이력이 커지면 부하가 된다.
+                from ..services.korean_generation import reap_orphaned_requests
+
+                now = time.monotonic()
+                last_reap = state.get("korean_reap_at")
+                if last_reap is None or now - float(last_reap) >= 60.0:
+                    state["korean_reap_at"] = now
+                    reaped = reap_orphaned_requests(store)
+                    if reaped:
+                        logger.info("orphaned korean requests reaped count=%d", reaped)
                 # outbox 발행은 대화형 lane 한쪽만 — 이중 발행 방지.
                 stats = run_dispatch_cycle(
                     store, batch_handlers, max_jobs_per_kind=per_kind, outbox=False

@@ -54,6 +54,11 @@ class Settings(BaseSettings):
     llm_base_url: str = ""  # AGENTCENTER_LLM_BASE_URL — OpenAI 호환 엔드포인트
     llm_api_key: str = ""  # AGENTCENTER_LLM_API_KEY — 로그 출력 금지
     llm_model: str = ""  # AGENTCENTER_LLM_MODEL — 요약(summarize)용 모델
+    llm_timeout_seconds: float = 60.0  # AGENTCENTER_LLM_TIMEOUT_SECONDS
+    # 한국어 번역/설명 생성 전용 엔드포인트 — 비우면 글로벌 llm_* 설정을 그대로 쓴다.
+    korean_llm_base_url: str = ""  # AGENTCENTER_KOREAN_LLM_BASE_URL
+    korean_llm_api_key: str = ""  # AGENTCENTER_KOREAN_LLM_API_KEY — 로그 출력 금지
+    korean_llm_model: str = ""  # AGENTCENTER_KOREAN_LLM_MODEL
     llm_judge_model: str = ""  # AGENTCENTER_LLM_JUDGE_MODEL — 분류/검증용 (비우면 llm_model)
     # /embeddings용 모델 — 비우면 의미 유사도(임베딩) 비활성, 규칙 점수만 사용
     llm_embedding_model: str = ""  # AGENTCENTER_LLM_EMBEDDING_MODEL

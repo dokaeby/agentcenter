@@ -196,16 +196,29 @@ class RadarStoreMixin:
         ).fetchone()
         return dict(row) if row else None
 
-    def update_radar_korean_detail(self, request_id: str, **fields: Any) -> None:
+    def list_active_radar_korean(self) -> list[dict[str, Any]]:
+        """queued/running인 전 조직 행의 경량 목록 — worker의 고립 행 reaper용."""
+        rows = self._conn.execute(
+            "SELECT id, job_id, status FROM radar_korean_details"
+            " WHERE status IN ('queued','running')"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def update_radar_korean_detail(
+        self, request_id: str, *, if_active: bool = False, **fields: Any
+    ) -> bool:
+        """if_active=True면 활성 상태(queued/running)인 행만 갱신 — reaper 회수 행 덮어쓰기 방지."""
         cols = [k for k in fields if k in self._RADAR_KOREAN_UPDATABLE]
         if not cols:
-            return
+            return False
         sets = ",".join(f"{k}=?" for k in cols)
+        guard = " AND status IN ('queued','running')" if if_active else ""
         with self.tx() as c:
-            c.execute(
-                f"UPDATE radar_korean_details SET {sets},updated_at=? WHERE id=?",  # noqa: S608 — 화이트리스트 컬럼
+            cur = c.execute(
+                f"UPDATE radar_korean_details SET {sets},updated_at=? WHERE id=?{guard}",  # noqa: S608 — 화이트리스트 컬럼
                 (*[fields[k] for k in cols], _iso(_now()), request_id),
             )
+        return cur.rowcount > 0
 
     def latest_radar_korean_detail(
         self, repo_full_name: str, config_version: str, *, statuses: tuple[str, ...] = ()
