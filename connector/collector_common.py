@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import re
+import socket
 import threading
 import time
 import urllib.error
@@ -816,7 +817,11 @@ class CollectorHTTP:
 
         try:
             status, _ = self._post_json(
-                "/api/v1/heartbeats", {"runtime_observations": observe_runtime()}
+                "/api/v1/heartbeats",
+                {
+                    "runtime_observations": observe_runtime(),
+                    "hostname": socket.gethostname().split(".")[0],
+                },
             )
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             logger.warning("heartbeats network error: %s", e)

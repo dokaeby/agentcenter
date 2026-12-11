@@ -502,3 +502,30 @@ def register(app: FastAPI, ctx: Any) -> None:
         )
         guard.store_response(status=200, payload=resp, resource_id=machine_id)
         return resp
+
+    @app.delete("/api/v1/machines/{machine_id}")
+    def delete_machine(request: Request, machine_id: str) -> Any:
+        """머신 삭제 — 커넥터 자격증명 전부 폐기 후 행 제거.
+
+        멱등: 이미 없으면 404. 관제·감사 이력의 machine_id 참조는 이력으로
+        남긴다 — 행 삭제가 과거 기록을 지우지 않는다."""
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="operator")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        existing = org_resource(store, scope.org_id, "machine", machine_id)
+        if existing is None:
+            return ctx.err(404, "not_found", "machine not found", request)
+        revoked = store.revoke_machine_connectors(machine_id)
+        store.consume_machine_enrollments(machine_id)
+        store.delete_machine(machine_id)
+        ctx._audit(
+            request,
+            "machine_deleted",
+            organization_id=scope.org_id,
+            actor_type=scope.kind,
+            actor_id=principal_id(scope),
+            details={"machine_id": machine_id, "revoked_connectors": revoked},
+        )
+        return {"deleted": True, "machine_id": machine_id, "revoked_connectors": revoked}
