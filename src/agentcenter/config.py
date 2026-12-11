@@ -95,6 +95,12 @@ class Settings(BaseSettings):
     analysis_max_llm_calls: int = 20
     analysis_max_cost_usd: float = 1.0
 
+    # 한국어 설명·사용법 생성(korean-content-v2). 레이더는 공개 README라 서버 전역
+    # 하루 상한, 로컬 스킬(비공개 가능)은 기본 꺼짐 — "allow"일 때만 요청별 동의로 전송.
+    korean_radar_daily_cap: int = 50  # AGENTCENTER_KOREAN_RADAR_DAILY_CAP
+    korean_private_skills: str = ""  # AGENTCENTER_KOREAN_PRIVATE_SKILLS=allow
+    korean_private_daily_cap: int = 20  # AGENTCENTER_KOREAN_PRIVATE_DAILY_CAP (조직별)
+
     # 가입/로그인 허용 이메일 allowlist — 비어 있으면 전체 허용
     # (services.oidc가 아니라 security.email_allowed가 os.environ을 읽는다)
     allowed_emails: str = ""  # AGENTCENTER_ALLOWED_EMAILS

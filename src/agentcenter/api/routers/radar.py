@@ -20,7 +20,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from ...radar.service import RADAR_JOB_KIND, radar_platforms
-from ...services import korean_content
+from ...services import korean_content, korean_generation
 from ...services.skill_registration import registration_status
 from ..deps import principal_id, require_org
 from ..idempotency import IdempotencyGuard
@@ -100,7 +100,61 @@ def register(app: FastAPI, ctx: Any) -> None:
         row = store.radar_repo_latest(repo)
         if row is None:
             return ctx.err(404, "not_found", "repo not found", request)
-        return korean_content.get_radar_content(row)
+        detail = store.latest_radar_korean_detail(repo, korean_generation.CONFIG_VERSION)
+        return korean_content.get_radar_content(row, detail)
+
+    @app.post("/api/v1/radar/korean-content/generate")
+    async def post_radar_korean_generate(request: Request) -> Any:
+        """한국어 설명·사용법 생성 요청(korean-content-v2, 버튼 요청 전용).
+
+        operator+. 같은 저장소의 진행 중 요청이나 7일 내 결과가 있으면 그 행을
+        200으로 돌려준다(새 모델 호출 없음). 새 요청은 202 + job."""
+        store = request.app.state.store
+        settings = request.app.state.settings
+        scope, denied = require_org(request, ctx, store, min_role="operator")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        body = await request.body()
+        if len(body) > 4096:
+            return ctx.err(413, "payload_too_large", "request exceeds 4KB", request)
+        try:
+            payload = json.loads(body.decode("utf-8") or "{}")
+        except (UnicodeDecodeError, ValueError):
+            return ctx.err(422, "validation_failed", "expected JSON object", request)
+        repo = payload.get("repo") if isinstance(payload, dict) else None
+        if not isinstance(repo, str) or len(repo) > 200 or len(repo.split("/")) != 2:
+            return ctx.err(
+                422, "validation_failed", "repo must be owner/name", request,
+                details={"field": "repo"},
+            )
+        try:
+            row, created = korean_generation.enqueue_radar(
+                store,
+                settings,
+                organization_id=scope.org_id,
+                repo=repo,
+                requested_by=principal_id(scope),
+            )
+        except korean_generation.GenerationError as e:
+            return ctx.err(e.status, e.code, str(e), request, details=e.details)
+        out = {
+            "repo": repo,
+            "created": created,
+            "request": korean_content._details_json(row),
+            "status_url": f"/api/v1/radar/korean-content?repo={repo}",
+        }
+        if created:
+            ctx._audit(
+                request,
+                "radar_korean_generation_requested",
+                organization_id=scope.org_id,
+                actor_type=scope.kind,
+                actor_id=principal_id(scope),
+                details={"request_id": row.get("id"), "repo": repo, "job_id": row.get("job_id")},
+            )
+            return JSONResponse(status_code=202, content=out)
+        return out
 
     @app.get("/api/v1/radar/status")
     def radar_status(request: Request) -> Any:

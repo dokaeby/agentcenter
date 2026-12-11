@@ -42,6 +42,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from ...services import korean_generation
 from ...services import local_skills as svc
 from ...services import skill_inspection as inspection_svc
 from ...services.rules import RULE_SET_VERSION
@@ -560,6 +561,10 @@ def register(app: FastAPI, ctx: Any) -> None:
                 "status": status,
             },
         )
+        if fresh.get("op") == "read_skill_doc":
+            # korean-content-v2: verify digests, redact, queue generation, drop the text.
+            korean_generation.on_skill_doc_result(store, fresh)
+            fresh = store.get_skill_op(op_id) or fresh
         return _op_json(fresh)
 
     # ---- 조직 경로 ------------------------------------------------------
@@ -604,6 +609,7 @@ def register(app: FastAPI, ctx: Any) -> None:
         items = [_skill_row_json(r) for r in rows]
         _attach_asset_matches(store, org_id, items)
         inspection_svc.attach_inspection(store, org_id, items)
+        korean_generation.attach_korean(store, org_id, items)
 
         # 소스 요약 — skill_sources 행 + (machine,source)별 집계.
         # 집계에만 있고 소스 행이 없는 과도기 데이터도 노출한다
@@ -799,6 +805,99 @@ def register(app: FastAPI, ctx: Any) -> None:
             )
         out = {"decision": inspection_svc.decision_json(record), "created": created}
         return out if created else JSONResponse(out, status_code=200)
+
+    # ---- 조직 경로: 로컬 스킬 한국어 설명·사용법 (korean-content-v2) ----
+
+    @app.post("/api/v1/skills/korean-content/generate")
+    async def post_skill_korean_generate(request: Request) -> Any:
+        """SKILL.md 한국어 설명·사용법 생성 요청 — 서버 스위치 + 요청별 동의 필수.
+
+        SKILL.md만 수집기 op(read_skill_doc)로 읽고, 비밀값을 가린 뒤 외부 모델로
+        보낸다. 정적 검사 high/critical 정보 접근 발견이 있으면 거부한다."""
+        store = request.app.state.store
+        settings = getattr(request.app.state, "settings", None)
+        scope, denied = require_org(request, ctx, store, min_role="operator")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        body = await request.body()
+        payload, err = _load_json_object(body, request, ctx, max_bytes=8 * 1024, what="request")
+        if err is not None:
+            return err
+        assert payload is not None
+        values: dict[str, str] = {}
+        for key, limit in (("machine_id", 128), ("source_id", 100), ("name", 128),
+                           ("package_sha256", 64)):
+            value = payload.get(key)
+            if not isinstance(value, str) or not value.strip() or len(value) > limit:
+                return ctx.err(
+                    422, "validation_failed", f"{key} is required", request,
+                    details={"field": key},
+                )
+            values[key] = value.strip()
+        try:
+            row, created = korean_generation.enqueue_local(
+                store,
+                settings,
+                organization_id=scope.org_id,
+                consent=payload.get("consent"),
+                requested_by=principal_id(scope),
+                **values,
+            )
+        except korean_generation.GenerationError as e:
+            return ctx.err(e.status, e.code, str(e), request, details=e.details)
+        out = {"created": created, "request": korean_generation.request_json(row)}
+        if created:
+            ctx._audit(
+                request,
+                "skill_korean_generation_requested",
+                organization_id=scope.org_id,
+                actor_type=scope.kind,
+                actor_id=principal_id(scope),
+                details={
+                    "request_id": row.get("id"),
+                    "machine_id": values["machine_id"],
+                    "source_id": values["source_id"],
+                    "name": values["name"],
+                    "package_sha256": values["package_sha256"],
+                    "read_op_id": row.get("read_op_id"),
+                    "consent_external_model": True,
+                },
+            )
+            return JSONResponse(status_code=202, content=out)
+        return out
+
+    @app.get("/api/v1/skills/korean-content")
+    def get_skill_korean_content(
+        request: Request, machine_id: str = "", source_id: str = "", name: str = ""
+    ) -> Any:
+        """로컬 스킬 한국어 콘텐츠 조회 — 저장된 결과만(모델 호출 없음)."""
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        if (
+            not machine_id or not source_id or not name
+            or len(machine_id) > 128 or len(source_id) > 100 or len(name) > 128
+        ):
+            return ctx.err(
+                422, "validation_failed", "machine_id, source_id and name are required", request
+            )
+        skill = store.get_local_skill(
+            scope.org_id, machine_id=machine_id, source_id=source_id, name=name
+        )
+        if skill is None:
+            return ctx.err(404, "not_found", "skill not found", request)
+        return {
+            **korean_generation.local_content(store, scope.org_id, skill),
+            "machine_id": machine_id,
+            "source_id": source_id,
+            "name": name,
+            "private_generation_enabled": korean_generation.private_skills_allowed(
+                getattr(request.app.state, "settings", None)
+            ),
+        }
 
     # ---- 조직 경로: op 생성·조회 (operator+ — 파일 내용·FS 변경 관련) ----
     # read_file 결과에는 파일 본문이 실리므로 viewer에게도 열지 않는다.

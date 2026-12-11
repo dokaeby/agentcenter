@@ -156,7 +156,8 @@ class GitHubAPI:
             )
         return hits
 
-    def fetch_readme(self, full_name: str) -> str:
+    def fetch_readme(self, full_name: str, max_chars: int = MAX_README_CHARS) -> str:
+        """README 원문 — 수집은 기본 3000자, 한국어 상세 생성은 더 큰 상한을 넘긴다."""
         url = CONTENTS_URL.format(full_name=full_name)
         # raw 미디어 타입으로 요청 — 실패 시 JSON content(base64) 디코딩 폴백
         try:
@@ -166,7 +167,7 @@ class GitHubAPI:
                 follow_redirects=True,
             )
             if resp.status_code == 200 and resp.text:
-                return resp.text[:MAX_README_CHARS]
+                return resp.text[:max_chars]
         except httpx.HTTPError as e:
             logger.debug("github readme fetch error %s: %s", full_name, str(e)[:120])
         data = self._get_json(url)
@@ -174,7 +175,7 @@ class GitHubAPI:
             return ""
         try:
             return base64.b64decode(data.get("content") or "").decode("utf-8", errors="replace")[
-                :MAX_README_CHARS
+                :max_chars
             ]
         except Exception as e:
             logger.debug("github readme decode failed %s: %s", full_name, str(e)[:120])

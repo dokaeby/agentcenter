@@ -41,7 +41,7 @@ from urllib.parse import urlparse
 
 from connector import skill_backup as recovery
 from connector.skill_actions import _TREE_MAX_BYTES, _check_tree_limits
-from connector.skill_inventory import SkillInventorySync, parse_skill_dirs_env
+from connector.skill_inventory import SkillInventorySync, package_digest, parse_skill_dirs_env
 
 logger = logging.getLogger("agentcenter.skill_ops")
 
@@ -53,6 +53,8 @@ WRITE_MAX_BYTES = 512 * 1024
 # 상한 초과 파일이 result POST 413으로 op를 영구 queued에 묶는
 # poison-pill을 방지한다.
 RESULT_CONTENT_MAX_BYTES = 128 * 1024
+# korean-content-v2 read_skill_doc — SKILL.md only, same bound as the server source limit.
+SKILL_DOC_MAX_BYTES = 64 * 1024
 UPLOAD_MAX_FILES = 200
 UPLOAD_MAX_BYTES = 512 * 1024
 # 스킬 디렉터리명 — 단일 경로 세그먼트만 허용(name 경로 탈출 차단).
@@ -259,6 +261,42 @@ class SkillOpsEngine:
             out["truncated"] = True
             out["size_bytes"] = size
         return out
+
+    def _op_read_skill_doc(self, p: dict[str, Any]) -> dict[str, Any]:
+        """korean-content-v2: SKILL.md text only, with the package digest before and after.
+
+        Read-only. No other file is read. The server refuses the text when either digest
+        differs from the digest the user consented to, so a folder changing during the read
+        is never translated under the old identity."""
+        source_id = str(p.get("source_id") or "")
+        name = str(p.get("name") or "")
+        skill = self._find_skill_dir(source_id, name)
+        if skill is None:
+            raise ValueError("skill not found")
+        before = package_digest(skill) or ""
+        target = skill / "SKILL.md"
+        recovery.checked(self._dirs[source_id], target)
+        if target.is_symlink() or not target.is_file():
+            raise ValueError("SKILL.md missing or not a regular file")
+        if target.stat().st_size > SKILL_DOC_MAX_BYTES:
+            raise ValueError("SKILL.md exceeds the translation size limit")
+        with target.open("rb") as f:
+            data = f.read(SKILL_DOC_MAX_BYTES + 1)
+        if len(data) > SKILL_DOC_MAX_BYTES or _looks_binary(data):
+            raise ValueError("SKILL.md is not a bounded text file")
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("SKILL.md is not utf-8 text") from None
+        after = package_digest(skill) or ""
+        return {
+            "source_id": source_id,
+            "name": name,
+            "text": text,
+            "bytes": len(data),
+            "package_sha256_before": before,
+            "package_sha256_after": after,
+        }
 
     def _op_write_file(self, p: dict[str, Any]) -> dict[str, Any]:
         skill = self._find_skill_dir(str(p.get("source_id") or ""), str(p.get("name") or ""))
@@ -629,6 +667,7 @@ class SkillOpsEngine:
         handler: Callable[[dict[str, Any]], dict[str, Any]] | None = {
             "set_enabled": self._op_set_enabled,
             "read_file": self._op_read_file,
+            "read_skill_doc": self._op_read_skill_doc,
             "write_file": self._op_write_file,
             "install_git": self._op_install_git,
             "upload": self._op_upload,

@@ -243,6 +243,141 @@ class SkillInventoryStoreMixin:
         sql += " ORDER BY src.machine_id, src.source_id"
         return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
 
+    # ---- 로컬 스킬 한국어 설명·사용법 (korean-content-v2, 조직 전용) ----
+
+    _LOCAL_KOREAN_UPDATABLE = frozenset(
+        {
+            "status",
+            "description_ko",
+            "usage_ko",
+            "unverified_json",
+            "validation_reasons_json",
+            "failure_reason",
+            "redaction_count",
+            "source_sha256",
+            "pending_source_text",
+            "model_version",
+            "read_op_id",
+            "job_id",
+        }
+    )
+
+    def create_local_korean_request(
+        self,
+        organization_id: str,
+        *,
+        machine_id: str,
+        source_id: str,
+        name: str,
+        package_sha256: str,
+        config_version: str,
+        requested_by: str,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """요청 행(status=reading) + SKILL.md 조회 op(read_skill_doc)를 한 트랜잭션으로."""
+        rid = uuid.uuid4().hex
+        now = _iso(_now())
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO local_skill_korean_content(id,organization_id,machine_id,"
+                "source_id,name,package_sha256,config_version,status,requested_by,"
+                "created_at,updated_at) VALUES(?,?,?,?,?,?,?,'reading',?,?,?)",
+                (
+                    rid,
+                    organization_id,
+                    machine_id,
+                    source_id,
+                    name,
+                    package_sha256,
+                    config_version,
+                    requested_by,
+                    now,
+                    now,
+                ),
+            )
+            op = self.create_skill_op(
+                organization_id,
+                machine_id=machine_id,
+                op="read_skill_doc",
+                payload={"source_id": source_id, "name": name},
+                created_by=requested_by,
+            )
+            self.update_local_korean(rid, read_op_id=str(op["id"]))
+        row = self.get_local_korean(rid)
+        assert row is not None
+        return row, op
+
+    def get_local_korean(self, request_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM local_skill_korean_content WHERE id=?", (request_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def get_local_korean_by_op(self, op_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM local_skill_korean_content WHERE read_op_id=?", (op_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def update_local_korean(self, request_id: str, **fields: Any) -> None:
+        cols = [k for k in fields if k in self._LOCAL_KOREAN_UPDATABLE]
+        if not cols:
+            return
+        sets = ",".join(f"{k}=?" for k in cols)
+        with self.tx() as c:
+            c.execute(
+                f"UPDATE local_skill_korean_content SET {sets},updated_at=? WHERE id=?",  # noqa: S608 — 화이트리스트 컬럼
+                (*[fields[k] for k in cols], _iso(_now()), request_id),
+            )
+
+    def latest_local_korean(
+        self,
+        organization_id: str,
+        *,
+        machine_id: str,
+        source_id: str,
+        name: str,
+        config_version: str,
+    ) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM local_skill_korean_content WHERE organization_id=? AND machine_id=?"
+            " AND source_id=? AND name=? AND config_version=?"
+            " ORDER BY created_at DESC, id DESC LIMIT 1",
+            (organization_id, machine_id, source_id, name, config_version),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def list_local_korean_latest(
+        self, organization_id: str, *, config_version: str
+    ) -> list[dict[str, Any]]:
+        """조직의 (machine,source,name)별 최신 행 — 목록 표시용(본문 제외 컬럼만)."""
+        rows = self._conn.execute(
+            "SELECT id,machine_id,source_id,name,package_sha256,status,description_ko,"
+            "created_at FROM local_skill_korean_content WHERE organization_id=?"
+            " AND config_version=? ORDER BY created_at DESC, id DESC",
+            (organization_id, config_version),
+        ).fetchall()
+        latest: dict[tuple[str, str, str], dict[str, Any]] = {}
+        for r in rows:
+            key = (str(r["machine_id"]), str(r["source_id"]), str(r["name"]))
+            latest.setdefault(key, dict(r))
+        return list(latest.values())
+
+    def count_local_korean_requests_since(self, organization_id: str, since_iso: str) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM local_skill_korean_content WHERE organization_id=?"
+            " AND created_at>=?",
+            (organization_id, since_iso),
+        ).fetchone()
+        return int(row["n"] if row else 0)
+
+    def scrub_skill_op_result(self, op_id: str, result: dict[str, Any]) -> None:
+        """op 결과에서 본문을 지운 요약으로 교체한다(SKILL.md 원문 미보관)."""
+        with self.tx() as c:
+            c.execute(
+                "UPDATE skill_ops SET result_json=? WHERE id=?",
+                (json.dumps(result, ensure_ascii=False), op_id),
+            )
+
     # ---- 정적 검사 결과 · 검토 결정 (skill-inspection-v1 r2) ----
 
     def get_local_skill(

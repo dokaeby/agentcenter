@@ -343,6 +343,34 @@ CREATE TABLE IF NOT EXISTS radar_items (
 CREATE INDEX IF NOT EXISTS idx_radar_items_snapshot ON radar_items(snapshot_id);
 CREATE INDEX IF NOT EXISTS idx_radar_items_repo ON radar_items(repo_full_name, content_hash);
 
+-- radar_korean_details — korean-content-v2 한국어 설명·사용법 생성 기록(공개 README라
+-- 조직 공용). 요청 1건 = 행 1개(이력). source_text는 공개 README(<=64KB, 읽기 시 검증용).
+CREATE TABLE IF NOT EXISTS radar_korean_details (
+  id TEXT PRIMARY KEY,
+  repo_full_name TEXT NOT NULL,
+  config_version TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'queued',
+  source_sha256 TEXT NOT NULL DEFAULT '',
+  source_text TEXT NOT NULL DEFAULT '',
+  source_truncated INTEGER NOT NULL DEFAULT 0,
+  description_ko TEXT NOT NULL DEFAULT '',
+  usage_ko TEXT NOT NULL DEFAULT '',
+  unverified_json TEXT NOT NULL DEFAULT '[]',
+  validation_reasons_json TEXT NOT NULL DEFAULT '[]',
+  failure_reason TEXT NOT NULL DEFAULT '',
+  model_version TEXT NOT NULL DEFAULT '',
+  cache_reused INTEGER NOT NULL DEFAULT 0,
+  organization_id TEXT NOT NULL DEFAULT '',
+  requested_by TEXT NOT NULL DEFAULT '',
+  job_id TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_radar_korean_details_repo
+  ON radar_korean_details(repo_full_name, config_version, created_at);
+CREATE INDEX IF NOT EXISTS idx_radar_korean_details_created
+  ON radar_korean_details(created_at);
+
 -- ---- 자산 카탈로그·구성 (07_DB_설계서 §4, spec 002) ----
 -- sources.organization_id='' 는 공개 카탈로그(전 조직 공통 승인 출처).
 CREATE TABLE IF NOT EXISTS sources (
@@ -913,6 +941,36 @@ CREATE TABLE IF NOT EXISTS skill_inspection_decisions (
 );
 CREATE INDEX IF NOT EXISTS idx_skill_inspection_decisions_machine
   ON skill_inspection_decisions(organization_id, machine_id);
+
+-- local_skill_korean_content — 로컬 스킬 한국어 설명·사용법(korean-content-v2, 조직 전용).
+-- pending_source_text는 가림 처리된 SKILL.md를 작업 동안만 담고 작업 종료 시 비운다.
+CREATE TABLE IF NOT EXISTS local_skill_korean_content (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  machine_id TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  package_sha256 TEXT NOT NULL,
+  config_version TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'reading',
+  description_ko TEXT NOT NULL DEFAULT '',
+  usage_ko TEXT NOT NULL DEFAULT '',
+  unverified_json TEXT NOT NULL DEFAULT '[]',
+  validation_reasons_json TEXT NOT NULL DEFAULT '[]',
+  failure_reason TEXT NOT NULL DEFAULT '',
+  redaction_count INTEGER NOT NULL DEFAULT 0,
+  source_sha256 TEXT NOT NULL DEFAULT '',
+  pending_source_text TEXT NOT NULL DEFAULT '',
+  model_version TEXT NOT NULL DEFAULT '',
+  read_op_id TEXT NOT NULL DEFAULT '',
+  job_id TEXT NOT NULL DEFAULT '',
+  requested_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_local_skill_korean_subject
+  ON local_skill_korean_content(organization_id, machine_id, source_id, name, created_at);
+CREATE INDEX IF NOT EXISTS idx_local_skill_korean_op ON local_skill_korean_content(read_op_id);
 
 -- skill_ops — 로컬 FS 변경 op 큐. 서버가 op를 만들면 수집기가
 -- pending 폴링→실행→result 보고한다. status: queued|running|done|failed.
