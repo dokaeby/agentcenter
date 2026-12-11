@@ -28,6 +28,15 @@ class StrictStore:
         self.list_calls.append((organization_id, config_version))
         return [r for r in self._rows if r.get("organization_id", "org1") == organization_id]
 
+    radar_rows: dict[str, dict[str, Any]] = {}
+
+    def find_radar_skill_korean_by_digest(self, organization_id, package_sha256, config_version):
+        row = self.radar_rows.get(package_sha256)
+        return row if row and row.get("organization_id", "org1") == organization_id else None
+
+    def get_asset_version(self, version_id: str):
+        return {"id": version_id, "asset_id": "asset-" + version_id}
+
     def __getattr__(self, name: str):  # pragma: no cover - failure path
         raise AssertionError(f"unexpected store access: {name}")
 
@@ -164,3 +173,19 @@ def test_repeated_reads_make_no_side_effects(assets):
         items = [_item()]
         kg.attach_korean(store, "org1", items)  # type: ignore[arg-type]
     assert len(store.list_calls) == 3
+
+
+def test_radar_description_of_the_same_digest_is_reused_for_an_installed_skill(assets):
+    store = StrictStore([])
+    store.radar_rows = {D1: {"asset_version_id": "v1", "status": "completed", "description_ko": KO}}
+    items = [_item(), _item(name="other", package_sha256=D2)]
+    kg.attach_korean(store, "org1", items)  # type: ignore[arg-type]
+    first, other = (i["korean"] for i in items)
+    assert (first["basis"], first["description_ko"]) == ("asset_match", KO)
+    assert first["matched_asset_id"] == "asset-v1"
+    assert first["match_basis"] == "package-sha256-exact"
+    # A different digest never borrows it; other organizations never see it.
+    assert other["description_ko"] is None and other["basis"] == "none"
+    foreign: list[dict[str, Any]] = [_item()]
+    kg.attach_korean(store, "org2", foreign)  # type: ignore[arg-type]
+    assert foreign[0]["korean"]["description_ko"] is None
