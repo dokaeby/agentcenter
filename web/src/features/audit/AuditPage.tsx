@@ -217,16 +217,16 @@ export default function AuditPage() {
                         <td title={item.reason} style={{ maxWidth: 220, overflowWrap: "anywhere" }}>
                           {truncate(item.reason, 40)}
                         </td>
-                        <td title={item.request_id} style={{ fontFamily: "monospace", fontSize: 12 }}>
+                        <td title={item.request_id} style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>
                           {truncate(item.request_id, 14)}
                         </td>
-                        <td title={item.operation_id ?? ""} style={{ fontFamily: "monospace", fontSize: 12 }}>
+                        <td title={item.operation_id ?? ""} style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>
                           {truncate(item.operation_id, 14)}
                         </td>
                       </tr>
                       {open && (
                         <tr>
-                          <td colSpan={7} style={{ background: "#07131c", padding: "10px 14px" }}>
+                          <td colSpan={7} style={{ background: "var(--surface-low)", padding: "10px 14px" }}>
                             <table className="usage-table">
                               <tbody>
                                 <tr><th style={{ width: "18%" }}>{t("audit.f.recordId")}</th><td>{item.id}</td></tr>
@@ -236,8 +236,8 @@ export default function AuditPage() {
                                 <tr><th>{t("audit.f.action")}</th><td>{dash(item.action)}</td></tr>
                                 <tr><th>{t("audit.f.decision")}</th><td>{dash(item.decision)}</td></tr>
                                 <tr><th>{t("audit.f.reason")}</th><td style={{ overflowWrap: "anywhere" }}>{dash(item.reason)}</td></tr>
-                                <tr><th>{t("audit.f.requestId")}</th><td style={{ fontFamily: "monospace", fontSize: 12 }}>{dash(item.request_id)}</td></tr>
-                                <tr><th>{t("audit.f.operationId")}</th><td style={{ fontFamily: "monospace", fontSize: 12 }}>{dash(item.operation_id)}</td></tr>
+                                <tr><th>{t("audit.f.requestId")}</th><td style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>{dash(item.request_id)}</td></tr>
+                                <tr><th>{t("audit.f.operationId")}</th><td style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>{dash(item.operation_id)}</td></tr>
                                 <tr><th>{t("audit.f.recordedAt")}</th><td>{fmtTime(item.recorded_at)}</td></tr>
                               </tbody>
                             </table>

@@ -40,7 +40,8 @@ describe("approval center removal", () => {
   it("does not expose the approval center even when its old hash is opened", () => {
     vi.stubGlobal("location", { hash: "#approvals" });
     const html = renderToStaticMarkup(createElement(App));
-    expect(html).toContain('href="#ops"');
+    expect(html).not.toContain('href="#ops"');
+    expect(html).not.toContain('href="#assistant"');
     expect(html).not.toContain('href="#approvals"');
     expect(html).not.toContain("승인 센터");
     expect(html).not.toContain("Approval Center");

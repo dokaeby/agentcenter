@@ -16,10 +16,11 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import storeio
 
@@ -38,6 +39,8 @@ class ToolOutcome(BaseModel):
     error: str = ""
     needs_approval: bool = False
     latency_ms: float = 0.0
+    usage: dict[str, int] = Field(default_factory=dict)
+    usage_model: str = ""
 
     @property
     def message_content(self) -> str:
@@ -154,6 +157,9 @@ class ToolRegistry:
         self._org = organization_id
         self._agent = agent_def
         self._granted = set(granted_scopes or ())
+        self._conversation_search: dict[str, Any] | None = None
+        self._conversation_sessions: set[str] = set()
+        self._conversation_sources: list[dict[str, Any]] = []
         # agent_def의 명시 scope 필드가 있으면 baseline에 합산한다.
         for extra in _as_list(agent_def.get("scopes") or agent_def.get("permission_scopes")):
             self._granted.add(str(extra))
@@ -169,6 +175,61 @@ class ToolRegistry:
             name = str(row.get("name") or "")
             if name:
                 self._tools[name] = row
+
+    def ground_conversation_answer(self, answer: str) -> str:
+        """대화 답변은 실제 조회한 원문의 세션·턴·정확한 인용이 있어야 반환한다."""
+        if self._conversation_search is None and not self._conversation_sources:
+            return answer
+        sources = [
+            source for source in self._conversation_sources
+            if (
+                not self._conversation_sessions
+                or source["session_id"] in self._conversation_sessions
+            )
+        ]
+        checked = 0
+        lines = answer.splitlines()
+        for index, line in enumerate(lines):
+            cite = re.search(r"세션\s+`?([\w-]+)`?\s*[·,]?\s*턴\s*(\d+)(?!\d)", line)
+            if not cite:
+                continue
+            matching = [s for s in sources if s["session_id"] == cite[1]
+                        and str(s["turn_no"]) == cite[2]]
+            quotes = re.findall(r'["“]([^"”]{2,500})["”]', line)
+            if not matching or not quotes:
+                break
+            for quote in quotes:
+                literal = None
+                for source in matching:
+                    for field in ("user_text", "final_answer_text"):
+                        text = str(source.get(field) or "")
+                        if len(quote.strip()) < 8 and quote.strip() != text.strip():
+                            continue
+                        if quote in text:
+                            literal = quote
+                            break
+                        # Only restore omitted Markdown backticks; never repair words or facts.
+                        plain = quote.replace("`", "")
+                        pattern = r"`*" + r"`*".join(re.escape(c) for c in plain) + r"`*"
+                        found = re.search(pattern, text) if plain else None
+                        if found:
+                            literal = found[0]
+                            break
+                    if literal is not None:
+                        break
+                if literal is None:
+                    break
+                lines[index] = lines[index].replace(quote, literal, 1)
+            else:
+                checked += 1
+                continue
+            break
+        else:
+            if checked:
+                return "\n".join(lines)
+        if self._conversation_search and self._conversation_search.get("error"):
+            return "지금은 대화 기록을 검색할 수 없습니다."
+        return "질문에 답하는 원문 근거를 확인하지 못해 답변할 수 없습니다."
 
     # ---- LLM 노출 ----
 
@@ -271,6 +332,13 @@ class ToolRegistry:
                 latency_ms=(time.monotonic() - t0) * 1000,
             )
         else:
+            rerank = (
+                content.get("rerank", {}) if isinstance(content, dict)
+                and executor in {
+                    "builtin:conversation_search_own", "builtin:conversation_search_admin"
+                }
+                else {}
+            )
             text = (
                 content
                 if isinstance(content, str)
@@ -281,6 +349,8 @@ class ToolRegistry:
                 tool=tool_name,
                 content=text,
                 latency_ms=(time.monotonic() - t0) * 1000,
+                usage=rerank.get("usage", {}),
+                usage_model=str(rerank.get("model") or ""),
             )
         return out
 
@@ -300,18 +370,34 @@ class ToolRegistry:
         if executor in {"builtin:conversation_read_own", "builtin:conversation_read_admin"}:
             from .conversation.queries import read_conversation
 
-            return read_conversation(
+            session_id = str(args.get("session_id") or "")
+            turn_ids = args.get("turn_ids")
+            candidates = [r["turn_id"] for r in (self._conversation_search or {}).get("results", [])
+                          if r["session_id"] == session_id]
+            if self._conversation_search is not None and not candidates:
+                return {"session_id": session_id, "turns": [], "has_more": False}
+            if candidates:
+                if turn_ids is None:
+                    turn_ids = candidates
+                elif any(t not in candidates for t in turn_ids):
+                    raise ValueError("read the searched candidate turn_ids only")
+            result = read_conversation(
                 self._store,
                 self._org,
                 str(run_ctx.get("actor") or ""),
-                str(args.get("session_id") or ""),
+                session_id,
                 admin=executor.endswith("_admin"),
+                turn_ids=turn_ids,
             )
+            self._conversation_sources.extend(
+                {**turn, "session_id": result["session_id"]} for turn in result.get("turns", [])
+            )
+            return result
         if executor in {"builtin:conversation_search_own", "builtin:conversation_search_admin"}:
             from ..config import get_settings
             from .conversation.search import search_conversations
 
-            return search_conversations(
+            result = search_conversations(
                 self._store,
                 get_settings(),
                 self._org,
@@ -319,6 +405,9 @@ class ToolRegistry:
                 args,
                 admin=executor.endswith("_admin"),
             )
+            self._conversation_search = result
+            self._conversation_sessions.update(r["session_id"] for r in result.get("results", []))
+            return result
         if executor in _MONITOR_EXECUTORS:
             from .monitoring import queries as monitoring
 

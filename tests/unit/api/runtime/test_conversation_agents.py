@@ -17,6 +17,7 @@ def test_viewer_cannot_prepare_and_sees_nothing_before_setup(api_env) -> None:
         assert r.status_code == 200
         assert r.json() == {
             "own": None, "admin": None, "monitor": None, "monitor_admin": None,
+            "assistant": None,
             "can_prepare": False,
             "personal_available": True,
         }  # fmt: skip

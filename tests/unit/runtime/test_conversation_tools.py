@@ -68,6 +68,61 @@ def test_operator_can_read_but_viewer_cannot_use_admin_tool():
         read_conversation(store, "org", "user:a", "session", admin=True)
 
 
+def test_search_answer_requires_source_read_and_literal_citation(monkeypatch):
+    from agentcenter.runtime.conversation import search
+
+    store = populated_store()
+    store._conn.execute(
+        "INSERT INTO conversation_turns SELECT 'unrelated',organization_id,agent_session_id,"
+        "connector_id,2,'unrelated private content','',final_answer_text,status,expires_at "
+        "FROM conversation_turns LIMIT 1"
+    )
+    store.list_runtime_tools = lambda **kwargs: []
+    registry = ToolRegistry(store, organization_id="org", agent_def={"tools": []})
+    monkeypatch.setattr(search, "search_conversations", lambda *args, **kwargs: {
+        "results": [{"session_id": "session", "turn_id": "turn", "score": 0.5}],
+        "has_more": False,
+    })
+    registry._dispatch("builtin:conversation_search_own", {"query": "q"}, {}, {"actor": "user:a"})
+    answer = '답변입니다. 근거: 세션 session · 턴 1 · "answer"'
+    assert registry.ground_conversation_answer(answer) != answer
+    selected = registry._dispatch("builtin:conversation_read_own", {"session_id": "session"}, {},
+                                 {"actor": "user:a"})
+    assert [t["id"] for t in selected["turns"]] == ["turn"]
+    assert registry.ground_conversation_answer(answer) == answer
+    invented = '답변입니다. 근거: 세션 session · 턴 1 · "invented quote"'
+    assert registry.ground_conversation_answer(invented) != invented
+    wrong_turn = answer.replace("턴 1", "턴 11")
+    assert registry.ground_conversation_answer(wrong_turn) != wrong_turn
+    extra = answer + '\n근거: 세션 session · 턴 1 · "invented second quotation"'
+    assert "원문 근거를 확인하지 못해" in registry.ground_conversation_answer(extra)
+
+
+def test_citation_restores_only_original_markdown_backticks():
+    store = populated_store()
+    store.list_runtime_tools = lambda **kwargs: []
+    registry = ToolRegistry(store, organization_id="org", agent_def={"tools": []})
+    registry._conversation_sources = [{"session_id": "session", "turn_no": 1,
+                                       "final_answer_text": "`src/db.py`에서 번호가 충돌했습니다."}]
+    answer = '근거: 세션 session · 턴 1 · "src/db.py에서 번호가 충돌했습니다."'
+    fixed = registry.ground_conversation_answer(answer)
+    assert '"`src/db.py`에서 번호가 충돌했습니다."' in fixed
+    invented = answer.replace("충돌했습니다", "해결했습니다")
+    assert "원문 근거를 확인하지 못해" in registry.ground_conversation_answer(invented)
+
+
+def test_selected_turns_do_not_bypass_session_owner_boundary():
+    store = populated_store()
+    assert read_conversation(store, "org", "user:a", "session", admin=False,
+                             turn_ids=["turn"])["turns"]
+    assert read_conversation(store, "org", "user:b", "session", admin=False,
+                             turn_ids=["turn"])["turns"] == []
+    assert read_conversation(store, "org", "user:a", "another-session", admin=False,
+                             turn_ids=["turn"])["turns"] == []
+    with pytest.raises(ValueError):
+        read_conversation(store, "org", "user:a", "session", admin=False, turn_ids=[])
+
+
 @pytest.mark.parametrize("owner", ["", "deleted"])
 def test_missing_owner_is_hidden_from_viewer(owner):
     store = populated_store(owner)

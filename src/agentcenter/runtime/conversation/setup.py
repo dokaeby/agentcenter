@@ -11,15 +11,24 @@ from ..tool_policy import PERSONAL_TOOLS  # noqa: F401 — 기존 import 경로 
 
 _READ_SCHEMA = {
     "type": "object",
-    "properties": {"session_id": {"type": "string"}},
+    "properties": {
+        "session_id": {"type": "string"},
+        "turn_ids": {"type": "array", "items": {"type": "string", "minLength": 1},
+                     "minItems": 1, "maxItems": 5,
+                     "description": "검색 결과의 turn_id를 지정해 해당 원문 턴만 읽습니다."},
+    },
     "required": ["session_id"],
     "additionalProperties": False,
 }
 
 _SEARCH_PROPS: dict[str, Any] = {
     "query": {"type": "string", "minLength": 1, "maxLength": 500},
-    "top_k": {"type": "integer", "minimum": 1, "maximum": 10, "default": 5},
+    "top_k": {"type": "integer", "minimum": 1, "maximum": 5, "default": 5},
     "since": {"type": "string", "description": "ISO 날짜 — 이 시각 이후 대화만"},
+    "until": {"type": "string", "description": "ISO 날짜 — 이 시각 미만 대화만"},
+    "day_offset": {"type": "integer", "minimum": 0, "maximum": 90,
+                   "description": "한국 시간 하루: 0=오늘, 1=어제. "
+                                  "since/until과 함께 쓰지 마세요."},
     "agent": {"type": "string", "description": "수집 도구 종류(예: claude, codex)"},
 }
 _SEARCH_SCHEMA_OWN = {
@@ -66,6 +75,20 @@ _PROMPT_COMMON_D30 = _PROMPT_COMMON.replace(
     " 언제 다시 될지는 알 수 없으므로 잠시 후 다시 시도하라거나 재시도하겠다고 말하지 마세요.", ""
 )
 _PROMPT_D30_ADMIN_BASE = _PROMPT_COMMON_D30.format(owner_rule=_OWNER_RULE_ADMIN)
+
+_PROMPT_BEFORE_TARGETED_OWN = _PROMPT_OWN
+_PROMPT_BEFORE_TARGETED_ADMIN = _PROMPT_ADMIN
+_PROMPT_COMMON += (
+    "\n추가 규칙: 오늘/어제/그제는 검색 도구에 day_offset=0/1/2를 반드시 전달하세요. "
+    "날짜 범위는 since(포함)와 until(미포함)을 함께 전달하세요. 날짜를 모르면 추측하지 마세요. "
+    "검색 후보 중 관련성이 높은 최대 3개 턴을 turn_ids에 지정해 조회하세요. "
+    "세션 전체를 읽지 마세요. "
+    "답변은 핵심 최대 3항목, 800자 이내로 간결하게 쓰고 근거도 최대 3개만 나열하세요. "
+    "각 근거에 정확한 세션 ID·턴 번호와 원문 그대로의 짧은 문장(큰따옴표)을 붙이세요."
+)
+_PROMPT_OWN = _PROMPT_COMMON.format(owner_rule="")
+_PROMPT_ADMIN_BASE = _PROMPT_COMMON.format(owner_rule=_OWNER_RULE_ADMIN)
+_PROMPT_ADMIN = _PROMPT_ADMIN_BASE + _RAG_RULE
 
 # D30 이전에 설치된 검색 에이전트만 식별한다. 운영자가 수정한 프롬프트는 보존한다.
 _PROMPT_PRE_D30 = (
@@ -342,6 +365,7 @@ def ensure_conversation_agents(store: Any, organization_id: str, model: str) -> 
             elif current != wanted:
                 raise ValueError(f"existing agent tool list differs: {agent_name}")
             elif agent.get("system_prompt") in {
+                _PROMPT_BEFORE_TARGETED_ADMIN if admin else _PROMPT_BEFORE_TARGETED_OWN,
                 _PROMPT_PRE_D30.format(owner_rule=_OWNER_RULE_ADMIN if admin else ""),
                 *(
                     [_PROMPT_ADMIN_BASE, _PROMPT_D30_ADMIN_BASE, _PROMPT_D30_ADMIN_BASE + _RAG_RULE]
