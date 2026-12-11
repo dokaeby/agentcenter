@@ -159,28 +159,47 @@ class QueueStoreMixin:
             )
         return int(getattr(cur, "rowcount", 0) or 0) > 0
 
-    def requeue_expired_jobs(self, *, max_attempts: int = 10) -> int:
+    def requeue_expired_jobs(self, *, max_attempts: int = 10, kinds=None) -> int:
         """lease_until이 지난 running job 복구 — 워커 크래시 복구.
 
         attempts가 max_attempts 이상인 job은 재큐 대신 failed
         (lease_exhausted)로 전이한다 — 핸들러는 정상이나 워커 프로세스가
-        반복 크래시하는 poison job이 무한 재시도되지 않게 한다."""
+        반복 크래시하는 poison job이 무한 재시도되지 않게 한다.
+
+        kinds가 주어지면 그 kind의 job만 복구한다 — 레인 분리 워커에서
+        다른 레인이 실행 중인 job을 중복 실행하지 않기 위함이다."""
         now_iso = _iso(_now())
+        # 만료 running을 읽어 kind는 Python에서 거른다 — SQL 문자열 연결을
+        # 만들지 않기 위함(정적 SQL + 값 바인딩만). lane별 kind 수는 작다.
+        total = 0
         with self.tx() as c:
-            c.execute(
-                "UPDATE jobs SET state='failed', error_code='lease_exhausted',"
-                " lease_owner=NULL, lease_until=NULL, updated_at=?"
-                " WHERE state='running' AND lease_until IS NOT NULL"
-                " AND lease_until<? AND attempts>=?",
-                (now_iso, now_iso, max_attempts),
-            )
-            cur = c.execute(
-                "UPDATE jobs SET state='queued', lease_owner=NULL, lease_until=NULL,"
-                " updated_at=? WHERE state='running' AND lease_until IS NOT NULL"
-                " AND lease_until<? AND attempts<?",
-                (now_iso, now_iso, max_attempts),
-            )
-        return int(getattr(cur, "rowcount", 0) or 0)
+            rows = c.execute(
+                "SELECT id, kind, attempts FROM jobs"
+                " WHERE state='running' AND lease_until IS NOT NULL AND lease_until<?",
+                (now_iso,),
+            ).fetchall()
+            for row in rows:
+                # kinds=None은 전체 복구(단일 프로세스), 빈 집합은 복구 없음
+                # (프로세스 분리 배포에서 빈 lane이 다른 lane의 job을 집지 않게).
+                if kinds is not None and row["kind"] not in kinds:
+                    continue
+                # CAS — 조회 후 다른 워커가 재claim한 job을 되돌리지 않게
+                # 갱신 조건에 state='running'을 유지한다(다중 프로세스 배포).
+                if int(row["attempts"]) >= max_attempts:
+                    c.execute(
+                        "UPDATE jobs SET state='failed', error_code='lease_exhausted',"
+                        " lease_owner=NULL, lease_until=NULL, updated_at=?"
+                        " WHERE id=? AND state='running'",
+                        (now_iso, row["id"]),
+                    )
+                else:
+                    cur = c.execute(
+                        "UPDATE jobs SET state='queued', lease_owner=NULL,"
+                        " lease_until=NULL, updated_at=? WHERE id=? AND state='running'",
+                        (now_iso, row["id"]),
+                    )
+                    total += int(getattr(cur, "rowcount", 0) or 0)
+        return total
 
     # ---- outbox ----
 

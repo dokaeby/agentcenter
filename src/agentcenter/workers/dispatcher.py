@@ -26,6 +26,17 @@ logger = logging.getLogger("agentcenter.workers.dispatcher")
 # attempts < MAX_ATTEMPTS 동안 release(지수 백오프), 도달 시 failed.
 _MAX_ATTEMPTS = 3
 
+# LLM fan-out/장시간 배치 kind — scan/import 등 대화형 kind보다 뒤에 시도한다.
+BATCH_JOB_KINDS = frozenset(
+    {
+        "radar_collect",
+        "radar_publish_prepare",
+        "radar_korean_details",
+        "radar_korean_describe",
+        "skill_korean_details",
+    }
+)
+
 
 def dispatch_outbox_once(
     store: Store,
@@ -110,6 +121,7 @@ def run_dispatch_cycle(
     publish: Callable[[dict[str, Any]], None] | None = None,
     max_attempts: int = _MAX_ATTEMPTS,
     max_jobs_per_kind: int | None = None,
+    outbox: bool = True,
 ) -> dict[str, int]:
     """디스패치 1사이클 — 만료 lease 복구 → job claim/처리 → outbox 발행.
 
@@ -125,22 +137,33 @@ def run_dispatch_cycle(
 
     반환 stats: claimed/completed/failed/requeued(lease 만료 복구 + 재시도
     release 합계)/outbox_published."""
-    requeued = store.requeue_expired_jobs()
+    # 이 디스패처가 다루는 kind만 복구한다 — 레인 분리 워커에서 다른 lane이
+    # 실행 중인 job을 만료로 오인해 중복 실행하는 것을 막는다.
+    requeued = store.requeue_expired_jobs(kinds=set(handlers))
     claimed = completed = failed = released = 0
     owner_id = owner or _default_owner()
 
     # 등록된 kind만 claim한다 — 미등록 kind를 집어 no_handler로 failed
     # 처리하면 핸들러를 가진 다른 워커의 job까지 파괴한다.
-    for kind in handlers:
-        if not kind:
-            continue
-        kind_claimed = 0
-        while max_jobs_per_kind is None or kind_claimed < max(1, max_jobs_per_kind):
+    # kind당 1건씩 순회하고 배치 kind를 뒤로 미룬다 — 긴 radar backlog가
+    # scan/import 같은 대화형 kind를 기아시키지 못한다.
+    kinds = sorted(
+        (kind for kind in handlers if kind),
+        key=lambda kind: kind in BATCH_JOB_KINDS,
+    )
+    per_kind_limit = None if max_jobs_per_kind is None else max(1, max_jobs_per_kind)
+    kind_claimed = dict.fromkeys(kinds, 0)
+    while True:
+        progressed = False
+        for kind in kinds:
+            if per_kind_limit is not None and kind_claimed[kind] >= per_kind_limit:
+                continue
             job = store.claim_job(kind=kind, lease_seconds=lease_seconds, owner=owner_id)
             if job is None:
-                break
+                continue
+            progressed = True
             claimed += 1
-            kind_claimed += 1
+            kind_claimed[kind] += 1
             job_id = str(job["id"])
             fence = int(job.get("fencing_token") or 0)
             attempts = int(job.get("attempts") or 0)
@@ -185,8 +208,10 @@ def run_dispatch_cycle(
                 logger.warning("stale fencing token rejected finish job=%s kind=%s", job_id, kind)
             else:
                 completed += 1
+        if not progressed:
+            break
 
-    outbox_published = dispatch_outbox_once(store, publish or _log_only_publish)
+    outbox_published = dispatch_outbox_once(store, publish or _log_only_publish) if outbox else 0
     return {
         "claimed": claimed,
         "completed": completed,
