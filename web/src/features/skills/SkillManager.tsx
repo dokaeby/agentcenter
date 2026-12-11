@@ -152,6 +152,7 @@ export default function SkillManager() {
   const runOp = async (
     op: Parameters<typeof createSkillOp>[0],
     payload: Record<string, unknown>,
+    onAccepted?: (record: SkillOpRecord) => void,
   ): Promise<SkillOpRecord | null> => {
     if (readOnlyPreview && !(localSkillManage && (op === "set_enabled" || op === "uninstall"))) { setNotice(t("skills.previewReadOnly")); return null; }
     const key = skillKey({ source_id: String(payload.source_id ?? ""), name: String(payload.name ?? ""),
@@ -162,19 +163,22 @@ export default function SkillManager() {
     const ctrl = new AbortController();
     controllers.current.set(key, ctrl);
     const update = (rec: SkillOpRecord) => {
-      if (!ctrl.signal.aborted) setOperations((old) => ({ ...old, [key]: rec }));
+      if (!ctrl.signal.aborted) setOperations((old) => ({ ...old, [key]: { ...rec, op: rec.op ?? op } }));
     };
-    update({ op, status: "queued" });
+    update({ op, status: "submitting" });
     let created: SkillOpRecord | undefined;
     try {
       const rec = await createSkillOp(op, payload);
       created = rec;
+      if (ctrl.signal.aborted) return null;
       if (rec.id == null) throw new Error(t("skills.operationMissing"));
       update(rec);
+      if (rec.status !== "failed") onAccepted?.(rec);
       const done = skillOpSettled(rec) ? rec : await waitSkillOp(rec.id, ctrl.signal, update);
       created = done;
       bump();
       if (done.status === "failed") throw new Error(done.error || t("skills.operation.failed"));
+      if (op === "uninstall" && !ctrl.signal.aborted) setNotice(t("skills.delete.completed", { name: String(payload.name ?? "") }));
       return done;
     } catch (e) {
       if (ctrl.signal.aborted) return null;
@@ -208,7 +212,9 @@ export default function SkillManager() {
           ? t("skills.sourceUnavailable") : undefined}
         operation={operations[skillKey(selected)]}
         initialConfirmDelete={deleteRequested}
-        onOp={runOp}
+        onOp={(op,payload)=>runOp(op,payload,op === "uninstall" ? () => {
+          setSelectedKey(current => current === skillKey(selected) ? null : current); setDeleteRequested(false);
+        } : undefined)}
         onNotice={setNotice}
         onDeleted={() => { setSelectedKey(null); bump(); }}
         onClose={() => setSelectedKey(null)}
@@ -219,15 +225,21 @@ export default function SkillManager() {
   const confirmDelete = async () => {
     if (!confirmItem || confirmBusy) return;
     setConfirmBusy(true);
+    let accepted = false;
     try {
-      const rec = await runOp("uninstall", {
+      // Only wait for POST acceptance in the dialog. runOp continues tracking in this Manager.
+      await runOp("uninstall", {
         source_id: confirmItem.source_id, name: confirmItem.name, machine_id: confirmItem.machine_id,
+      }, () => {
+        accepted = true;
+        setConfirmKey(null);
+        setConfirmBusy(false);
       });
-      if (rec) { setNotice(t("skills.operation.completed")); setConfirmKey(null); bump(); }
     } catch (e) {
       setNotice(e instanceof ApiError ? `HTTP ${e.status}` : String(e));
     } finally {
-      setConfirmBusy(false);
+      // An older background delete must not change a newly opened dialog's submitting state.
+      if (!accepted) setConfirmBusy(false);
     }
   };
   const confirmModal = confirmItem ? (
@@ -389,6 +401,7 @@ export default function SkillManager() {
                               <button
                                 type="button"
                                 className="skills-card-name"
+                                disabled={pending}
                                 onClick={() => selectSkill(key)}
                               >
                                 {it.name}
@@ -416,6 +429,7 @@ export default function SkillManager() {
                               <button
                                 type="button"
                                 className="panel-link skills-card-detail"
+                                disabled={pending}
                                 onClick={() => selectSkill(key)}
                               >
                                 {t("skills.card.detail")}

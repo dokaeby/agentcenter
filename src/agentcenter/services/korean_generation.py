@@ -614,6 +614,32 @@ def _card_asset_description(
     return cache[digest]
 
 
+def _radar_description(
+    store: Store, org_id: str, digest: str, cache: dict[str, dict[str, Any] | None]
+) -> dict[str, Any] | None:
+    """Radar per-Skill Korean description of the exact same package digest (same organization).
+
+    A Skill installed from Radar has the imported version's digest, so the description already
+    generated for the Radar list is reused without another model call. Reads only."""
+    key = "radar:" + digest
+    if key not in cache:
+        from .radar_skill_korean import USABLE
+
+        row = store.find_radar_skill_korean_by_digest(org_id, digest, CONFIG_VERSION)
+        text = str((row or {}).get("description_ko") or "").strip()
+        asset_id = ""
+        if row and text and korean_content._field(text, None) in USABLE:
+            version = store.get_asset_version(str(row.get("asset_version_id") or "")) or {}
+            asset_id = str(version.get("asset_id") or "")
+        cache[key] = (
+            {"state": str(row.get("status") or "completed"), "matched_asset_id": asset_id,
+             "description_ko": text}
+            if asset_id
+            else None
+        )
+    return cache[key]
+
+
 def _card_reason(row: dict[str, Any] | None, digest: str) -> str:
     if not digest:
         return "package_hash_unavailable"
@@ -664,6 +690,8 @@ def attach_korean(store: Store, org_id: str, items: list[dict[str, Any]]) -> Non
                               "description_ko": row["description_ko"], "reason": None, **common}
             continue
         matched = _card_asset_description(store, org_id, digest, asset_cache) if digest else None
+        if matched is None and digest:
+            matched = _radar_description(store, org_id, digest, asset_cache)
         if matched is not None:
             item["korean"] = {"state": matched["state"], "basis": "asset_match",
                               "match_basis": "package-sha256-exact",

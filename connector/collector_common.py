@@ -1740,6 +1740,11 @@ class CollectorEngine:
 
     # -- heartbeat / run -------------------------------------------------
 
+    def idle_tick(self) -> None:
+        """Called about once a second while waiting for the next cycle (default: nothing).
+
+        Subclasses use it for work that must react faster than ``poll_seconds``."""
+
     def maybe_heartbeat(self) -> None:
         now = self._clock()
         if (now - self._last_heartbeat) >= self.heartbeat_seconds:
@@ -1790,5 +1795,6 @@ class CollectorEngine:
                 if _stopped():
                     break
                 time.sleep(1)
+                self.idle_tick()
         self._maybe_save()
         self._log.info("%s collector stopped", self.tool)
