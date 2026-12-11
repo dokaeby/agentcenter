@@ -17,8 +17,17 @@ from ..redaction import redact_secrets
 from ..store.util import _iso, _now
 from . import ingestion
 
+# in_progress: 수집기가 아직 끝났는지 확정하지 못한 세션의 마지막 턴을 먼저 보낸 것.
+# 확정되면 같은 turn_key로 원래 상태가 다시 와서 덮어쓴다. 검색·임베딩은 complete만 쓴다.
 TURN_STATUSES = frozenset(
-    {"complete", "aborted", "no_final", "incomplete_tool", "no_final_incomplete_tool"}
+    {
+        "complete",
+        "aborted",
+        "no_final",
+        "incomplete_tool",
+        "no_final_incomplete_tool",
+        "in_progress",
+    }
 )
 _ID_MAX = 256
 

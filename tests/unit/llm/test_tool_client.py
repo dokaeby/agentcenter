@@ -66,7 +66,7 @@ def _fake_httpx(monkeypatch, responses: list):
             return False
 
         def post(self, url, headers=None, json=None):
-            calls.append({"url": url, "headers": headers, "json": json})
+            calls.append({"url": url, "headers": headers, "json": dict(json)})
             item = responses.pop(0) if len(responses) > 1 else responses[0]
             return item
 
@@ -138,9 +138,7 @@ def test_complete_with_tools_bad_arguments_json_keeps_empty_dict(monkeypatch):
 def test_complete_with_tools_no_tool_calls(monkeypatch):
     message = {"role": "assistant", "content": "done"}
     calls = _fake_httpx(monkeypatch, [_chat_response(message)])
-    result, usage = OpenAICompatClient().complete_with_tools(
-        model=MODEL, messages=MESSAGES
-    )
+    result, usage = OpenAICompatClient().complete_with_tools(model=MODEL, messages=MESSAGES)
     assert result.content == "done"
     assert result.tool_calls == []
     assert result.raw_message == message
@@ -152,9 +150,7 @@ def test_complete_with_tools_no_tool_calls(monkeypatch):
 
 def test_complete_with_tools_retries_on_500(monkeypatch):
     ok = _chat_response({"role": "assistant", "content": "ok"})
-    calls = _fake_httpx(
-        monkeypatch, [_chat_response({}, status_code=500), ok]
-    )
+    calls = _fake_httpx(monkeypatch, [_chat_response({}, status_code=500), ok])
     client = OpenAICompatClient(max_retries=2, backoff=0)
     result, _ = client.complete_with_tools(model=MODEL, messages=MESSAGES)
     assert result.content == "ok"
@@ -252,10 +248,40 @@ def test_openai_compat_agent_provider_delegates(monkeypatch):
     assert seen["model"] is explicit
 
     # model 미설정 + override 없음 → ValueError
-    empty = SimpleNamespace(
-        llm_model="", llm_base_url="", llm_api_key="", llm_timeout_seconds=60.0
-    )
+    empty = SimpleNamespace(llm_model="", llm_base_url="", llm_api_key="", llm_timeout_seconds=60.0)
     with pytest.raises(ValueError):
-        OpenAICompatAgentProvider(empty, client=_Client()).complete_with_tools(
-            messages=MESSAGES
+        OpenAICompatAgentProvider(empty, client=_Client()).complete_with_tools(messages=MESSAGES)
+
+
+def test_temperature_rejected_is_dropped_and_remembered(monkeypatch):
+    """claude-haiku-5-5처럼 temperature를 더는 받지 않는 모델 — 400이면 빼고 재시도한다."""
+    from agentcenter.llm import client as client_mod
+
+    model = ModelConfig(model="m-notemp", base_url="https://llm.notemp/v1", api_key="k")
+    client_mod._NO_TEMPERATURE.discard((model.base_url, model.model))
+    rejected = _chat_response({}, status_code=400)
+    rejected.text = '{"error":{"message":"`temperature` is deprecated for this model."}}'
+    ok = _chat_response({"content": "안녕", "tool_calls": []})
+    calls = _fake_httpx(monkeypatch, [rejected, ok])
+    result, _ = OpenAICompatClient(max_retries=2, backoff=0).complete_with_tools(
+        model=model, messages=MESSAGES, tools=TOOLS
+    )
+    assert result.content == "안녕"
+    assert "temperature" in calls[0]["json"] and "temperature" not in calls[1]["json"]
+    # 기억했으므로 다음 호출은 처음부터 빼고 보낸다
+    calls2 = _fake_httpx(monkeypatch, [ok])
+    OpenAICompatClient(max_retries=2, backoff=0).complete_with_tools(
+        model=model, messages=MESSAGES, tools=TOOLS
+    )
+    assert "temperature" not in calls2[0]["json"]
+    client_mod._NO_TEMPERATURE.discard((model.base_url, model.model))
+
+
+def test_other_400_is_still_an_error(monkeypatch):
+    bad = _chat_response({}, status_code=400)
+    bad.text = '{"error":{"message":"invalid model"}}'
+    _fake_httpx(monkeypatch, [bad])
+    with pytest.raises(LLMError):
+        OpenAICompatClient(max_retries=0, backoff=0).complete_with_tools(
+            model=MODEL, messages=MESSAGES, tools=TOOLS
         )

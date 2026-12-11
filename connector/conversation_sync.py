@@ -6,8 +6,13 @@
 동작 규칙(1209-SV02 결정):
 - **기본은 꺼짐**(opt-in). 켜려면 ``AGENTCENTER_CONV_UPLOAD=1``. 대화 본문이 PC를 떠나므로
   사용자가 명시적으로 켜야 한다.
-- **확정된 턴만 전송**: 세션의 마지막 턴은 파일이 ``settle_seconds``(기본 300초) 동안
-  바뀌지 않았을 때만 보낸다. 마지막 이전 턴은 바로 보낸다.
+- **마지막 턴은 진행 중으로 먼저 전송**(1211 변경, 1209-SV02 보완): 세션의 마지막 턴은
+  파일이 ``settle_seconds``(기본 90초, 1211에 300초에서 단축) 동안 바뀌지 않아야
+  끝난 것으로 본다. 그 전에는
+  ``status=in_progress``로 먼저 보내 저장만 해 두고(서버 검색·임베딩은 complete만 사용),
+  확정되면 원래 상태로 다시 보내 덮어쓴다. 마지막 이전 턴은 바로 원래 상태로 보낸다.
+  세션 파일에 턴 종료 신호가 있으면(추출기 ``last_turn_ended``, 1211) 대기 없이 바로 확정한다.
+  이미 확정해 보낸 턴은 파일에 메타데이터만 덧붙어도 진행 중으로 되돌리지 않는다.
 - 마스킹은 추출 단계에서 끝낸다(`conversation_extract.mask`). 서버가 한 번 더 확인한다.
 - 오프라인·서버 오류 시 상태 파일에 보낸 턴을 기록해 두고 다음 주기에 이어서 보낸다.
   세션별 지수 백오프(최대 1시간). 큰 세션은 턴 수·바이트 상한으로 나눠 보낸다.
@@ -43,12 +48,13 @@ MAX_TURNS_ENV = "AGENTCENTER_CONV_MAX_TURNS"
 MAX_BYTES_ENV = "AGENTCENTER_CONV_MAX_BYTES"
 
 DEFAULT_SECONDS = 60.0
-DEFAULT_SETTLE_SECONDS = 300.0
+DEFAULT_SETTLE_SECONDS = 90.0  # 1211 사용자 결정(300초 → 90초). 저장은 진행 중 상태로 먼저 된다
 DEFAULT_MAX_TURNS = 50  # 서버 conversation_batch_max_turns 기본값과 같다
 DEFAULT_MAX_BYTES = 900_000
 BACKOFF_CAP_SECONDS = 3600.0
 STATE_FILENAME = "conversations.json"
 PATH = "/api/v1/conversations/turns"
+IN_PROGRESS_STATUS = "in_progress"  # 확정 전 마지막 턴 — 서버 TURN_STATUSES와 같은 값
 
 # 서버 계약의 도구별 식별(source_registry와 같은 값 — 서버가 이벤트로 이미 만든 세션이 있으면
 # 그 세션의 agent를 재사용하므로 fallback 용도다).
@@ -262,8 +268,11 @@ class ConversationSync:
         rec = self._state["sessions"].setdefault(skey, {"fp": None, "sent": {}, "fail": 0,
                                                          "retry_after": 0.0})
         fp = _fingerprint(src.path)
-        settled = (now - fp[0] / 1e9) >= self._settle
-        if rec["fp"] == fp and not rec.get("pending") and settled == rec.get("settled", settled):
+        # 시간 기준 확정 — 상태에는 이 값만 기록한다(종료 신호로 확정한 뒤에도 매 주기
+        # 다시 읽지 않도록). 종료 신호는 파일을 읽은 뒤에 반영한다.
+        settled_by_time = (now - fp[0] / 1e9) >= self._settle
+        if (rec["fp"] == fp and not rec.get("pending")
+                and settled_by_time == rec.get("settled", settled_by_time)):
             return
         if rec.get("retry_after", 0.0) > now:
             stats["deferred"] += 1
@@ -280,10 +289,19 @@ class ConversationSync:
             return
         stats["sessions"] += 1
         wire = cx.to_wire_turns(session)
-        # 확정된 턴만: 마지막 턴은 파일이 settle_seconds 동안 멈춘 뒤에만 보낸다.
-        ready = wire if settled else wire[:-1]
-        if len(ready) < len(wire):
-            stats["deferred"] += 1
+        settled = settled_by_time or bool(session.get("last_turn_ended"))
+        # 마지막 턴은 종료 신호가 있거나 파일이 settle_seconds 동안 멈춰야 확정이다.
+        # 그 전에는 진행 중으로 먼저 보내 저장해 두고, 확정되면 원래 상태로 다시 보낸다
+        # (상태가 해시에 들어가 재전송됨).
+        # 이미 원래 상태로 보낸 턴이 그대로면(메타데이터만 덧붙음) 진행 중으로 되돌리지 않는다.
+        ready = list(wire)
+        held = False
+        if wire and not settled:
+            last = wire[-1]
+            if rec["sent"].get(last["turn_key"]) != _turn_hash(last):
+                ready[-1] = dict(last, status=IN_PROGRESS_STATUS)
+                held = True
+                stats["deferred"] += 1
         todo = [t for t in ready if rec["sent"].get(t["turn_key"]) != _turn_hash(t)]
         stats["unchanged"] += len(ready) - len(todo)
         ok = True
@@ -295,8 +313,8 @@ class ConversationSync:
             rec["fail"] = 0
             rec["retry_after"] = 0.0
             rec["fp"] = fp
-            rec["settled"] = settled
-            rec["pending"] = len(ready) < len(wire)
+            rec["settled"] = settled_by_time
+            rec["pending"] = held
         else:
             rec["fail"] = int(rec.get("fail", 0)) + 1
             rec["retry_after"] = now + min(BACKOFF_CAP_SECONDS, 30.0 * (2 ** min(rec["fail"], 7)))

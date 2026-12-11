@@ -24,11 +24,17 @@ def authorize_user(store: Any, organization_id: str, actor: str, *, admin: bool)
 
 
 def read_conversation(
-    store: Any, organization_id: str, actor: str, session_id: str, *, admin: bool
+    store: Any, organization_id: str, actor: str, session_id: str, *, admin: bool,
+    turn_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     if not session_id:
         raise PermissionError("authenticated user and session_id required")
     user_id = authorize_user(store, organization_id, actor, admin=admin)
+    if turn_ids is not None and (
+        not isinstance(turn_ids, list) or not 1 <= len(turn_ids) <= 5
+        or any(not isinstance(t, str) or not t for t in turn_ids)
+    ):
+        raise ValueError("turn_ids must contain 1 to 5 turn IDs")
 
     # 허용된 조회 시도는 결과가 비어 있어도 기록한다. 내용은 남기지 않는다.
     storeio.record_audit(
@@ -52,6 +58,7 @@ def read_conversation(
             return {"session_id": session_id, "turns": []}
 
     # 같은 세션의 여러 턴은 같은 커넥터가 보낸다. 조직·세션 조건을 SQL에 둔다.
+    selected = " AND t.id IN (" + ",".join("?" for _ in turn_ids) + ")" if turn_ids else ""
     rows = store._conn.execute(
         "SELECT t.id,t.turn_no,t.user_text,t.commentary_text,t.final_answer_text,"
         "t.status,t.connector_id,m.owner_user_id "
@@ -60,8 +67,8 @@ def read_conversation(
         "LEFT JOIN machines m ON m.id=c.machine_id AND m.organization_id=t.organization_id "
         "WHERE t.organization_id=? AND t.agent_session_id=? "
         "AND t.expires_at>? "
-        "ORDER BY t.turn_no,t.id LIMIT 201",
-        (organization_id, session_id, _iso(_now())),
+        + selected + " ORDER BY t.turn_no,t.id LIMIT 201",
+        (organization_id, session_id, _iso(_now()), *(turn_ids or [])),
     ).fetchall()
     if not rows:
         return {"session_id": session_id, "turns": []}

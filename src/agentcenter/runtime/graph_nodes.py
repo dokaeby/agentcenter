@@ -448,6 +448,7 @@ def _node_llm(
         tokens_out=int(step_usage.get("tokens_out") or 0) if isinstance(step_usage, dict) else 0,
     )
 
+    content = state["registry"].ground_conversation_answer(content)
     outputs = dict(state.get("outputs") or {})
     outputs[node_id] = content
     msg = {"role": "assistant", "content": content}
@@ -598,6 +599,21 @@ def _node_tool(
     else:
         outcome = registry.execute(name, arguments, run_ctx=run_ctx)
 
+    tool_usage = getattr(outcome, "usage", {})
+    if tool_usage:
+        seq += 1
+        _emit(
+            store, org=org, run_id=run_id, session_id=session_id, seq=seq,
+            event_type="runtime.llm_call", payload={
+                "node": node_id, "stage": "conversation_rerank",
+                "model": getattr(outcome, "usage_model", ""), **tool_usage,
+            },
+        )
+        storeio.record_run_usage(
+            store, organization_id=org, run_id=run_id, event_seq=seq,
+            tokens_in=int(tool_usage.get("tokens_in") or 0),
+            tokens_out=int(tool_usage.get("tokens_out") or 0),
+        )
     content = outcome.message_content
     seq += 1
     _emit(
@@ -642,6 +658,8 @@ def _node_tool(
         "outputs": outputs,
         "condition_result": None,
     }
+    if tool_usage:
+        result["usage"] = _usage_add(dict(state.get("usage") or _TERMINAL_USAGE), tool_usage)
     if approved_exec:
         # 승인 소비 — 동일 툴 재호출은 새 승인을 요구한다 (A-F6)
         result["approved_tools"] = []

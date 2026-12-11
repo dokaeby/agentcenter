@@ -227,7 +227,7 @@ class CatalogAssetsStoreMixin:
             sql += " AND radar_repo=?"
             params.append(radar_repo)
         sql += " ORDER BY created_at DESC,id DESC LIMIT ?"
-        params.append(min(max(limit, 1), 101))
+        params.append(min(max(limit, 1), 2001))
         return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
 
     def find_same_skill_package(

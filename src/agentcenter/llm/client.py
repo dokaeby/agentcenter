@@ -61,6 +61,13 @@ class ToolCallResult(BaseModel):
 # 지원을 추가해도 프로세스 재시작 전까지는 json_object로 간다(기능
 # 저하는 없고 스키마 강제만 약해진다 — model_validate가 최종 방어선).
 _NO_STRICT_SCHEMA: set[tuple[str, str]] = set()
+# `temperature`를 더는 받지 않는 모델(예: claude-haiku-5-5, 400 "temperature is deprecated")은
+# 한 번 거절당하면 기억해 이후 호출부터 파라미터를 뺀다.
+_NO_TEMPERATURE: set[tuple[str, str]] = set()
+
+
+def _temperature_rejected(status: int, body: str) -> bool:
+    return status == 400 and "temperature" in body.lower()
 
 
 class LLMClient(Protocol):
@@ -148,6 +155,8 @@ class OpenAICompatClient:
             "temperature": model.temperature,
             "max_tokens": model.max_tokens,
         }
+        if (model.base_url, model.model) in _NO_TEMPERATURE:
+            payload.pop("temperature")
         # schema가 있으면 strict json_schema를 우선 시도한다 — 제공자가
         # 지원하지 않으면(400) json_object로 내려간다. 두 형식 모두
         # 최종 출력은 extract_json + schema.model_validate로 검증한다.
@@ -170,18 +179,19 @@ class OpenAICompatClient:
             try:
                 with httpx.Client(timeout=model.timeout_seconds) as client:
                     resp = client.post(url, headers=headers, json=payload)
-                if (
-                    resp.status_code in (400, 404, 422)
-                    and used_strict_schema
-                ):
+                if "temperature" in payload and _temperature_rejected(resp.status_code, resp.text):
+                    logger.info("llm %s rejects temperature — retrying without it", model.model)
+                    _NO_TEMPERATURE.add((model.base_url, model.model))
+                    payload.pop("temperature")
+                    continue
+                if resp.status_code in (400, 404, 422) and used_strict_schema:
                     # 구형/비OpenAI 호환 제공자는 json_schema 미지원 —
                     # 게이트웨이에 따라 400 외 404/422로도 거절하므로
                     # 셋 다 폴백한다. 거부를 기억해 다음 호출부터
                     # json_object로 바로 간다(폴백 재시도는 attempt
                     # 1회를 소비 — max_retries=2 기준 최대 3회 호출).
                     logger.info(
-                        "llm %s rejected json_schema (http %s) — "
-                        "falling back to json_object",
+                        "llm %s rejected json_schema (http %s) — falling back to json_object",
                         model.model,
                         resp.status_code,
                     )
@@ -259,6 +269,8 @@ class OpenAICompatClient:
             "temperature": model.temperature,
             "max_tokens": model.max_tokens,
         }
+        if (model.base_url, model.model) in _NO_TEMPERATURE:
+            payload.pop("temperature")
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = tool_choice
@@ -268,6 +280,11 @@ class OpenAICompatClient:
             try:
                 with httpx.Client(timeout=model.timeout_seconds) as client:
                     resp = client.post(url, headers=headers, json=payload)
+                if "temperature" in payload and _temperature_rejected(resp.status_code, resp.text):
+                    logger.info("llm %s rejects temperature — retrying without it", model.model)
+                    _NO_TEMPERATURE.add((model.base_url, model.model))
+                    payload.pop("temperature")
+                    continue
                 if resp.status_code in (429, 500, 502, 503, 504) and attempt < self._max_retries:
                     logger.warning(
                         "llm %s attempt %d/%d http %s — retrying",

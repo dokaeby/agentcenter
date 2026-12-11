@@ -118,6 +118,24 @@ def test_aborted_status_and_partial_rejection(env):
     assert store.list_conversation_turns(sid)[0]["status"] == "aborted"
 
 
+def test_in_progress_turn_is_stored_then_finalized(env):
+    store, c, _ = env
+    _setup(store)
+    r = _post(c, _body([_turn(1, status="in_progress", final_answer_text="중간 답변")]), "k1")
+    assert r.status_code == 200, r.text
+    assert r.json()["summary"]["inserted"] == 1
+    sid = r.json()["agent_session_id"]
+    row = store.list_conversation_turns(sid)[0]
+    assert row["status"] == "in_progress" and row["final_answer_text"] == "중간 답변"
+    # 확정되면 같은 turn_key로 원래 상태가 와서 덮어쓴다(새 행 아님)
+    r2 = _post(c, _body([_turn(1, final_answer_text="최종 답변")]), "k2")
+    assert r2.json()["summary"]["updated"] == 1
+    rows = store.list_conversation_turns(sid)
+    assert len(rows) == 1 and rows[0]["status"] == "complete"
+    assert rows[0]["final_answer_text"] == "최종 답변"
+    assert rows[0]["content_hash"] != row["content_hash"]  # 벡터가 다시 만들어지는 기준
+
+
 def test_envelope_errors_and_binding_claim(env):
     store, c, _ = env
     _setup(store)

@@ -873,6 +873,104 @@ class MigrationStoreMixin:
             "conversation_turn_vectors", {"content_hash": "TEXT NOT NULL DEFAULT ''"}
         )
 
+    def _migrate_session_search_metadata(self) -> bool:
+        """검색용 세션 요약과 근거·원문 해시를 원문과 별도로 보관한다."""
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS agent_session_metadata ("
+            " session_id TEXT PRIMARY KEY, organization_id TEXT NOT NULL,"
+            " summary_text TEXT NOT NULL, topics_json TEXT NOT NULL DEFAULT '[]',"
+            " evidence_json TEXT NOT NULL DEFAULT '[]', source_hashes_json TEXT NOT NULL,"
+            " model TEXT NOT NULL, prompt_version TEXT NOT NULL,"
+            " validation_status TEXT NOT NULL, created_at TEXT NOT NULL,"
+            " updated_at TEXT NOT NULL)"
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_session_metadata_org"
+            " ON agent_session_metadata(organization_id)"
+        )
+        return True
+
+    def _migrate_runtime_run_agent(self) -> bool:
+        """run이 실행할 에이전트 정의 id(SV08 라우팅). 기존 행은 빈 값 — 세션의 에이전트로 대체."""
+        return self._ensure_columns("runs", {"runtime_agent_id": "TEXT NOT NULL DEFAULT ''"})
+
+    def _migrate_run_reasoning_effort(self) -> bool:
+        """run의 추론 강도(low|medium|high). 수집기가 관측한 값만 저장하며 기존 행은 NULL."""
+        return self._ensure_columns("runs", {"reasoning_effort": "TEXT"})
+
+    def _migrate_corpus_vectors(self) -> bool:
+        """corpus_chunks를 pgvector로 확장한다(22번 D4·D9) — PostgreSQL 전용.
+
+        `embedding_vec vector(1536)`·`embedding_model`을 추가하고, 기존 JSON 임베딩 중
+        1536차원인 행만 값 변환한다(재임베딩 없음). 다른 차원·빈 값 행은 그대로 둔다.
+        기존 `embedding` JSON 컬럼은 보존한다(SQLite 경로·되돌리기용). pgvector 확장이
+        없으면 경고 후 False — 다음 기동에 재시도한다."""
+        if not self._pg:
+            return True
+        if "corpus_chunks" not in self._existing_tables():
+            return True
+        try:
+            self._conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
+        except Exception as e:
+            logger.warning("corpus vector extension ensure failed: %s", e)
+            return False
+        if not self._ensure_columns(
+            "corpus_chunks",
+            {"embedding_vec": "vector(1536)", "embedding_model": "TEXT NOT NULL DEFAULT ''"},
+        ):
+            return False
+        try:
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_corpus_chunks_hnsw"
+                " ON corpus_chunks USING hnsw (embedding_vec vector_cosine_ops)"
+            )
+            return self._convert_corpus_embeddings()
+        except Exception as e:
+            logger.warning("corpus vector index/convert failed: %s", e)
+            return False
+
+    def _convert_corpus_embeddings(self, batch: int = 500) -> bool:
+        """JSON 임베딩 → embedding_vec 값 변환(1536차원만, 멱등)."""
+        import json
+
+        converted = skipped = 0
+        while True:
+            rows = self._conn.execute(
+                "SELECT id,embedding FROM corpus_chunks"
+                " WHERE embedding<>'' AND embedding_vec IS NULL AND embedding_model=''"
+                " ORDER BY id LIMIT ?",
+                (batch,),
+            ).fetchall()
+            if not rows:
+                break
+            progressed = 0
+            for r in rows:
+                vec: list[float] = []
+                model = ""
+                try:
+                    data = json.loads(r["embedding"])
+                    model = str(data.get("model") or "") if isinstance(data, dict) else ""
+                    raw = data.get("vector") if isinstance(data, dict) else data
+                    vec = [float(x) for x in raw] if isinstance(raw, list) else []
+                except (ValueError, TypeError):
+                    vec = []
+                if len(vec) == 1536:
+                    literal = "[" + ",".join(repr(x) for x in vec) + "]"
+                    self._conn.execute(
+                        "UPDATE corpus_chunks SET embedding_vec=?::vector,"
+                        "embedding_model=? WHERE id=?",
+                        (literal, model or "unknown", r["id"]),
+                    )
+                    converted += 1
+                    progressed += 1
+                else:
+                    skipped += 1
+            if progressed == 0:
+                break  # 남은 행은 변환 불가(차원 불일치) — 무한 루프 방지
+        if converted or skipped:
+            logger.info("corpus embeddings converted=%d not_convertible=%d", converted, skipped)
+        return True
+
     def _migrate_runtime_observations(self) -> bool:
         return self._ensure_columns(
             "connectors", {"runtime_observations": "TEXT", "runtime_observed_at": "TEXT"}
@@ -880,6 +978,39 @@ class MigrationStoreMixin:
 
     def _migrate_agent_session_title(self) -> bool:
         return self._ensure_columns("agent_sessions", {"title": "TEXT NOT NULL DEFAULT ''"})
+
+    def _migrate_session_title_backfill(self) -> bool:
+        """title 컬럼 도입 전에 수집된 세션을 이벤트 payload의 최신 title로 채운다.
+
+        제목이 비어 있는 세션만 대상이고, 이미 있는 제목은 덮어쓰지 않는다."""
+        empty = {
+            r["id"]
+            for r in self._conn.execute("SELECT id FROM agent_sessions WHERE title=''").fetchall()
+        }
+        if not empty:
+            return True
+        titles: dict[str, str] = {}
+        rows = self._conn.execute(
+            "SELECT resolved_session_id AS sid, payload FROM events"
+            " WHERE resolved_session_id<>'' AND payload LIKE '%\"title\"%'"
+            " ORDER BY receive_cursor"
+        ).fetchall()
+        for r in rows:
+            if r["sid"] not in empty:
+                continue
+            try:
+                title = json.loads(r["payload"]).get("title")
+            except (ValueError, TypeError, AttributeError):
+                continue
+            if isinstance(title, str) and title.strip():
+                titles[r["sid"]] = title.strip()[:200]
+        with self.tx():
+            for sid, title in titles.items():
+                self._conn.execute(
+                    "UPDATE agent_sessions SET title=? WHERE id=? AND title=''", (title, sid)
+                )
+        logger.info("session titles backfilled from events: %d", len(titles))
+        return True
 
     def _migrate_usage_response_model(self) -> bool:
         return self._ensure_columns("usage_records", {"response_model": "TEXT"})
@@ -988,6 +1119,44 @@ class MigrationStoreMixin:
             logger.warning("conversation vector tables ensure failed: %s", e)
             return False
         return True
+
+    # develop 병합 후 확정된 번호 — 병합 전(17 runtime_creator·18 machine_owner·19 hash)이나
+    # 번호가 뒤섞인 장부를 이 표로 맞춘다. 스킵 판단은 name 기준이라 실행에는 영향이 없고
+    # version PK 충돌로 새 기록이 실패하지 않게 하는 정리다.
+    _MIGRATION_NUMBERS = {
+        "skill_package_identity": 17,
+        "user_role": 18,
+        "runtime_creator": 19,
+        "machine_owner": 20,
+        "conversation_vector_hash": 21,
+        "corpus_vectors": 22,
+        "runtime_run_agent": 23,
+    }
+
+    def _renumber_pre_merge_runtime_migrations(self) -> None:
+        """장부에서 위 이름의 행 번호가 다르면 삭제 후 올바른 번호로 다시 넣는다(적용 시각 유지).
+        대상 이름이 아닌 행은 건드리지 않는다. 해당 행이 없으면 아무 일도 하지 않는다."""
+        try:
+            self._ensure_migrations_table()
+            names = list(self._MIGRATION_NUMBERS)
+            marks = ",".join("?" * len(names))
+            rows = self._conn.execute(
+                f"SELECT version,name,applied_at FROM schema_migrations WHERE name IN ({marks})",  # noqa: S608
+                tuple(names),
+            ).fetchall()
+            wrong = [r for r in rows if int(r["version"]) != self._MIGRATION_NUMBERS[r["name"]]]
+            if not wrong:
+                return
+            with self.tx() as c:
+                for r in wrong:
+                    c.execute("DELETE FROM schema_migrations WHERE name=?", (r["name"],))
+                for r in wrong:
+                    c.execute(
+                        "INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)",
+                        (self._MIGRATION_NUMBERS[r["name"]], r["name"], r["applied_at"]),
+                    )
+        except Exception as e:
+            logger.warning("migration ledger renumber failed: %s", e)
 
     def _renumber_legacy_user_role_migration(self) -> None:
         """로컬 v17 user_role 장부를 v18로 옮겨 원격 v17과의 충돌을 해소한다."""

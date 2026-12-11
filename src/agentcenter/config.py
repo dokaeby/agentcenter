@@ -60,6 +60,17 @@ class Settings(BaseSettings):
     # 임베딩 전용 엔드포인트·키 — 채팅(LLM_*)과 분리한다(22번 D24). 폴백 없음.
     embedding_base_url: str = ""  # AGENTCENTER_EMBEDDING_BASE_URL
     embedding_api_key: str = ""  # AGENTCENTER_EMBEDDING_API_KEY — 로그 출력 금지
+    # 대화 검색 하한(코사인 유사도, 22번 D28·D30) — 이 미만은 결과에서 뺀다.
+    # 관련 여부의 최종 판정은 에이전트의 원문 확인이 맡는다.
+    conversation_search_min_score: float = 0.4  # AGENTCENTER_CONVERSATION_SEARCH_MIN_SCORE
+    # 원문 재정렬: 최대 20후보·최종 5건. 시간 초과 시 원문 확인이 필요한 기존 후보로 복귀.
+    conversation_rerank_timeout_seconds: float = 5.0
+    conversation_rerank_model: str = ""  # 비우면 llm_judge_model → llm_model
+    # 실행 진행 안내 SSE(SV06-S1-a) — DB 조회 주기와 연결 유지 한도(초)
+    runtime_stream_poll_seconds: float = 0.4  # AGENTCENTER_RUNTIME_STREAM_POLL_SECONDS
+    runtime_stream_max_seconds: float = 900.0  # AGENTCENTER_RUNTIME_STREAM_MAX_SECONDS
+    runtime_router_timeout_seconds: float = 8.0  # AGENTCENTER_RUNTIME_ROUTER_TIMEOUT_SECONDS
+    runtime_router_model: str = ""  # AGENTCENTER_RUNTIME_ROUTER_MODEL (비면 LLM 모델→에이전트 모델)
     github_token: str = ""  # AGENTCENTER_GITHUB_TOKEN — GitHub API 인증 (로그 출력 금지)
     radar_platforms: str = "claude,chatgpt,gemini"  # 쉼표 구분 수집 플랫폼
     radar_per_query: int = 10  # GitHub search 쿼리당 결과 수
@@ -100,6 +111,7 @@ class Settings(BaseSettings):
     korean_radar_daily_cap: int = 50  # AGENTCENTER_KOREAN_RADAR_DAILY_CAP
     korean_private_skills: str = ""  # AGENTCENTER_KOREAN_PRIVATE_SKILLS=allow
     korean_private_daily_cap: int = 20  # AGENTCENTER_KOREAN_PRIVATE_DAILY_CAP (조직별)
+    korean_skill_daily_cap: int = 100  # AGENTCENTER_KOREAN_SKILL_DAILY_CAP (서버 전역)
     # radar-install-v1: 기기 소유자 본인의 개인 스킬 설치(관리자 승인 없음). 기본 꺼짐,
     # 팀 승인·Freebuff 검증 후에만 운영에서 켠다(R4).
     personal_skill_install: bool = False  # AGENTCENTER_PERSONAL_SKILL_INSTALL=1

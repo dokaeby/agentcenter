@@ -23,10 +23,13 @@
 .empty { color: var(--on-surface-variant); font-size: 13px; padding: 16px 12px; }
 
 .kpi-grid, .main-grid, .metrics-grid, .bottom-grid { display: grid; gap: var(--gap); }
-.kpi-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+.kpi-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
 .kpi-grid.kpi-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .kpi-grid.kpi-grid-5 { grid-template-columns: repeat(10, minmax(0, 1fr)); }
 .kpi-grid.kpi-grid-5 .kpi-card { grid-column: span 2; }
+.kpi-grid.kpi-grid-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.kpi-grid.kpi-grid-6 .kpi-card { padding: 12px 14px; min-height: 76px; }
+.kpi-grid.kpi-grid-6 .kpi-value { font-size: 20px; line-height: 28px; }
 .kpi-card {
   display: flex;
   flex-direction: column;
@@ -37,7 +40,7 @@
   height: 100%;
   padding: 16px;
   border: 1px solid var(--outline-variant);
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--surface-container);
 }
 .kpi-label { font-size: 11px; font-weight: 500; letter-spacing: .2px; color: var(--on-surface-variant); line-height: 16px; }
@@ -50,13 +53,13 @@
   min-width: 0; display: flex; flex-direction: column; position: relative;
   background: var(--surface-low);
   border: 1px solid var(--outline-variant);
-  border-radius: 12px;
+  border-radius: 10px;
 }
 .panel-section {
   background: var(--surface-low);
   border: 1px solid var(--outline-variant);
-  border-radius: 12px;
-  padding: 24px;
+  border-radius: 10px;
+  padding: 18px 20px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -410,4 +413,266 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   .chart-legend { flex-wrap: wrap; gap: 2px 6px; }
   .work-controls button { padding-inline: 10px; }
   .model-body li { gap: 5px; font-size: 11px; }
+}
+
+/* Floating Agent Chatbot (1209-SV07) */
+.chatbot-dock {
+  position: fixed;
+  bottom: 24px;
+  right: 24px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 16px;
+}
+.chatbot-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-radius: 9999px;
+  background: var(--primary-container, #004E5A);
+  border: 1px solid var(--primary, #8AEBFF);
+  color: var(--on-primary-container, #A2EEFF);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease-out;
+}
+.chatbot-trigger:hover {
+  background: var(--surface-high, #242B2D);
+}
+.chatbot-popover {
+  width: 384px;
+  max-width: calc(100vw - 32px);
+  background: var(--surface-low, #161D1E);
+  border: 1px solid var(--primary, #8AEBFF);
+  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+.chatbot-header {
+  background: var(--surface-container, #1A2122);
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--outline-variant, #263335);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.chatbot-header-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.chatbot-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--primary-container, #004E5A);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.chatbot-header-text {
+  display: flex;
+  flex-direction: column;
+}
+.chatbot-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--on-surface, #DDE4E5);
+}
+.chatbot-status {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--success, #34D399);
+}
+.chatbot-close {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--on-surface-variant, #A0AEB1);
+  font-size: 18px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.chatbot-close:hover {
+  color: var(--on-surface, #DDE4E5);
+  background: var(--surface-high, #242B2D);
+}
+.chatbot-messages {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: var(--surface-lowest, #090F11);
+  max-height: 320px;
+  overflow-y: auto;
+}
+.chatbot-bubble {
+  border-radius: 10px;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.chatbot-bubble-assistant {
+  background: var(--surface-container, #1A2122);
+  border: 1px solid var(--outline-variant, #263335);
+  align-self: flex-start;
+}
+.chatbot-bubble-error {
+  background: var(--error-container, #93000A);
+  border: 1px solid var(--error, #FFB4AB);
+  color: var(--on-error-container, #FFDAD6);
+  align-self: flex-start;
+}
+.chatbot-bubble-user {
+  background: var(--primary-container, #004E5A);
+  color: var(--on-primary-container, #A2EEFF);
+  align-self: flex-end;
+  max-width: 85%;
+}
+.chatbot-bubble-sender {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--primary, #8AEBFF);
+}
+.chatbot-bubble-text {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: inherit;
+}
+.chatbot-quick-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chatbot-quick-chip {
+  padding: 4px 10px;
+  border-radius: 9999px;
+  background: var(--surface-container, #1A2122);
+  border: 1px solid var(--outline-variant, #263335);
+  font-size: 11px;
+  color: var(--on-surface-variant, #A0AEB1);
+  cursor: pointer;
+}
+.chatbot-quick-chip:hover:not(:disabled) {
+  color: var(--primary, #8AEBFF);
+  border-color: var(--primary, #8AEBFF);
+}
+.chatbot-footer {
+  padding: 8px 10px;
+  background: var(--surface-container, #1A2122);
+  border-top: 1px solid var(--outline-variant, #263335);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.chatbot-input {
+  flex: 1;
+  background: var(--surface-lowest, #090F11);
+  border: 1px solid var(--outline-variant, #263335);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--on-surface, #DDE4E5);
+}
+.chatbot-input:focus {
+  outline: none;
+  border-color: var(--primary, #8AEBFF);
+}
+.chatbot-send {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: none;
+  background: var(--primary, #8AEBFF);
+  color: var(--on-primary, #00363E);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.chatbot-send:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 챗봇 응답 경량 마크다운 */
+.md-body { display: flex; flex-direction: column; gap: 6px; }
+.md-para { margin: 0; line-height: 1.5; }
+.md-heading { margin: 4px 0 2px; font-size: 13px; font-weight: 600; color: var(--primary); }
+.md-list { margin: 2px 0; padding-left: 18px; line-height: 1.5; }
+.md-list li + li { margin-top: 2px; }
+.md-inline-code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  background: var(--surface-high);
+  color: var(--on-surface);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+/* 폼 입력·셀렉트 박스 통일 (인프라·감사 로그·실행 분석 등) */
+.ops-form input:not([type="checkbox"]):not([type="radio"]),
+.ops-form select,
+.panel-body input:not([type="checkbox"]):not([type="radio"]),
+.panel-body select,
+.work-controls input:not([type="checkbox"]):not([type="radio"]) {
+  background: var(--surface-container);
+  color: var(--on-surface);
+  border: 1px solid var(--outline-variant);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-family: var(--font-body);
+  font-size: 13px;
+}
+
+/* 실행 분석 - 모델 수동 등록 폼 간격 및 폰트 통일 */
+.manual-agent-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+.manual-agent-form > p {
+  flex-basis: 100%;
+  margin: 0 0 4px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--on-surface-variant);
+}
+.manual-agent-form label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--on-surface-variant);
+  font-family: var(--font-body);
+}
+.manual-agent-form button[type="submit"] {
+  padding: 6px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--outline-variant);
+  background: var(--primary);
+  color: var(--on-primary);
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.manual-agent-form button[type="submit"]:disabled {
+  background: var(--surface-high);
+  color: var(--on-surface-variant);
+  cursor: not-allowed;
 }

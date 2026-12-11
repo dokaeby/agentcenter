@@ -165,7 +165,7 @@ export default function MonitorPage() {
             <p className="notice" role="status">{t("monitor.staleSome")}</p>
           )}
 
-          <section className="kpi-grid" aria-label={t("monitor.kpiAria")}>
+          <section className="kpi-grid kpi-grid-6" aria-label={t("monitor.kpiAria")}>
             <KpiCard icon="play" tone="blue" label={t("monitor.kpiTotalRuns", { period: periodLabel })} value={String(totalRuns)} />
             <KpiCard icon="ring" tone="green" label={t("monitor.kpiActive")} value={String(activeCount)} />
             <KpiCard

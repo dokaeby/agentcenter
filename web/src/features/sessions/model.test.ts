@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { EventView, RunView } from "../../api/types";
+import { t } from "../../i18n";
 import type { SessionView } from "./api";
 import {
   SESSION_STATUS_LABELS,
@@ -141,7 +142,15 @@ describe("sessionTitleParts & summarizeSessions & latestModelBySession", () => {
     ).toEqual({ title: "agentcenter", shortId: "321c40e7" });
     expect(
       sessionTitleParts(session({ id: "abcdef123456", external_session_id: null, project_id: null })),
-    ).toEqual({ title: "abcdef123456", shortId: "abcdef12" });
+    ).toEqual({ title: t("sessions.untitled"), shortId: "abcdef12" });
+  });
+
+  it("uses the uuid tail as short id for codex rollout keys", () => {
+    expect(
+      sessionTitleParts(
+        session({ id: "x", external_session_id: "rollout-2026-12-11T09-57-05-01a2629a-8e32-7400-803c-19ccc198d7aa" }),
+      ).shortId,
+    ).toBe("01a2629a");
   });
 
   it("summarizes total, active, ended, and run counts", () => {
@@ -180,6 +189,7 @@ describe("sessionTitleParts & summarizeSessions & latestModelBySession", () => {
     expect(cleanSessionTitle("<environment_context>cwd</environment_context>")).toBeNull();
     expect(cleanSessionTitle("The following is the Codex prompt")).toBeNull();
     expect(cleanSessionTitle("DESKTOP-PSRU51G")).toBeNull();
+    expect(cleanSessionTitle("[Request interrupted by user]")).toBeNull();
     expect(cleanSessionTitle("Windows demo host", "Windows demo host")).toBeNull();
     expect(cleanSessionTitle("Connector 코드 검증 및 기획 검토")).toBe("Connector 코드 검증 및 기획 검토");
 

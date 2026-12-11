@@ -137,3 +137,21 @@ def test_finish_job_wrong_fence_rejected(store: Store) -> None:
     assert store.finish_job(str(job["id"]), fencing_token=fence + 999, state="completed") is False
     # 올바른 fence는 통과.
     assert store.finish_job(str(job["id"]), fencing_token=fence, state="completed") is True
+
+
+def test_bounded_cycle_does_not_starve_preparation_behind_collection_backlog(store):
+    for _ in range(5):
+        store.create_job("collect", organization_id="org1")
+    ready = store.create_job("prepare", organization_id="org1")
+    seen = []
+    stats = run_dispatch_cycle(
+        store,
+        {
+            "collect": lambda job: seen.append(job["id"]),
+            "prepare": lambda job: seen.append(job["id"]),
+        },
+        max_jobs_per_kind=1,
+    )
+    assert stats["completed"] == 2
+    assert ready["id"] in seen
+    assert len(store.list_jobs("org1", state="queued")) == 4

@@ -335,6 +335,11 @@ fn op_install_git(dirs: &BTreeMap<String, PathBuf>, payload: &Value) -> OpOutcom
     }
     cmd.arg("--").arg(&url).arg(&tmp);
     cmd.env("GIT_TERMINAL_PROMPT", "0");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
     let out = match cmd.output() {
         Ok(o) => o,
         Err(e) => return OpOutcome::failed(format!("git not available: {e}")),

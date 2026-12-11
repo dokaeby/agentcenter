@@ -35,6 +35,28 @@ function modeFromHash(): HistoryMode {
   return location.hash === "#runs" || location.hash.startsWith("#runs?") ? "runs" : "sessions";
 }
 
+export function SessionDetailHeading({
+  session,
+  titleMap,
+  hostName,
+}: {
+  session: SessionView;
+  titleMap: Map<string, string>;
+  hostName?: string | null;
+}) {
+  const title = sessionTitleParts(
+    session,
+    titleMap.get(session.id) ||
+      (session.external_session_id ? titleMap.get(session.external_session_id) : undefined),
+    hostName,
+  ).title;
+  return (
+    <h2>
+      {t("sessions.detailTitle")} <small>– {title}</small>
+    </h2>
+  );
+}
+
 export default function SessionsPage() {
   const [mode, setMode] = useState<HistoryMode>(modeFromHash);
   const [status, setStatus] = useState("");
@@ -131,7 +153,11 @@ export default function SessionsPage() {
   }
 
   const items = (list.data?.items ?? []).filter(
-    (s) => s.client_name !== "local-agent" && !s.external_session_id?.startsWith("host:"),
+    (s) =>
+      s.client_name !== "local-agent" &&
+      s.client_name !== "agentcenter-runtime" &&
+      !s.external_session_id?.startsWith("host:") &&
+      !s.external_session_id?.startsWith("runtime:"),
   );
   const next = list.data?.next_cursor ?? null;
   const runItems = runs.data?.items ?? [];
@@ -150,15 +176,15 @@ export default function SessionsPage() {
       <section className="kpi-grid kpi-grid-4" aria-label={t("sessions.kpiAria")}>
         <article className="kpi-card">
           <span className="kpi-label">{t("sessions.kpiTotal")}</span>
-          <div className="kpi-value">{list.data ? `${summary.total}${next ? "+" : ""}` : "–"}</div>
+          <div className="kpi-value">{list.data ? summary.total : "–"}</div>
         </article>
         <article className="kpi-card primary">
           <span className="kpi-label">{t("sessions.kpiActive")}</span>
-          <div className="kpi-value">{list.data ? `${summary.active}${next ? "+" : ""}` : "–"}</div>
+          <div className="kpi-value">{list.data ? summary.active : "–"}</div>
         </article>
         <article className="kpi-card">
           <span className="kpi-label">{t("sessions.kpiEnded")}</span>
-          <div className="kpi-value">{list.data ? `${summary.ended}${next ? "+" : ""}` : "–"}</div>
+          <div className="kpi-value">{list.data ? summary.ended : "–"}</div>
         </article>
         <article className="kpi-card green">
           <span className="kpi-label">{t("sessions.kpiRuns")}</span>
@@ -305,9 +331,11 @@ export default function SessionsPage() {
       {current && (
         <section className="panel">
           <header className="panel-head">
-            <h2>
-              {t("sessions.detailTitle")} <small>– {sessionLabel(current)}</small>
-            </h2>
+            <SessionDetailHeading
+              session={current}
+              titleMap={titleMap}
+              hostName={current.machine_id ? machinesById.get(current.machine_id)?.name ?? null : null}
+            />
             <button
               className="panel-link"
               type="button"

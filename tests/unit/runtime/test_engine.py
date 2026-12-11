@@ -178,6 +178,30 @@ def _run(store, provider, agent_def=None, task="do it", session_id="sess-1", run
     )
 
 
+def test_nested_rerank_usage_is_included_in_run_total(monkeypatch) -> None:
+    original = engine.ToolRegistry.execute
+
+    def execute(self, *args, **kwargs):
+        outcome = original(self, *args, **kwargs)
+        outcome.usage = {"tokens_in": 7, "tokens_out": 3}
+        outcome.usage_model = "synthetic-reranker"
+        return outcome
+
+    monkeypatch.setattr(engine.ToolRegistry, "execute", execute)
+    store = FakeStore([_echo_tool()])
+    provider = FakeProvider([
+        _tool_result(tool_calls=[_call("echo", {"text": "hi"})]),
+        _tool_result(content="done"),
+    ])
+    result = _run(store, provider)
+    assert result["usage"] == {"tokens_in": 27, "tokens_out": 13}
+    payloads = [
+        json.loads(event["payload"]) if isinstance(event["payload"], str) else event["payload"]
+        for event in store.events if event["type"] == "runtime.llm_call"
+    ]
+    assert any(p.get("stage") == "conversation_rerank" for p in payloads)
+
+
 def test_happy_path_tool_loop() -> None:
     store = FakeStore([_echo_tool()])
     provider = FakeProvider([

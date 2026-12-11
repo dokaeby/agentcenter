@@ -25,13 +25,30 @@ pub fn hostname_short() -> String {
     )
 }
 
+/// 호스트명은 프로세스 수명 동안 한 번만 조회한다 — 틱마다 `hostname`을 spawn하면
+/// 콘솔 없는 Windows 프로세스에서 창이 주기적으로 깜빡인다.
 fn raw_hostname() -> String {
+    static RAW: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    RAW.get_or_init(detect_hostname).clone()
+}
+
+fn detect_hostname() -> String {
     std::env::var("HOSTNAME")
         .ok()
         .filter(|h| !h.trim().is_empty())
         .or_else(|| {
-            std::process::Command::new("hostname")
-                .output()
+            std::env::var("COMPUTERNAME")
+                .ok()
+                .filter(|h| !h.trim().is_empty())
+        })
+        .or_else(|| {
+            let mut cmd = std::process::Command::new("hostname");
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW — 콘솔 없는 프로세스에서 창 깜빡임 방지
+            }
+            cmd.output()
                 .ok()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 .filter(|h| !h.is_empty())

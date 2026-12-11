@@ -11,6 +11,7 @@ export interface RunView {
   id: string;
   session_id: string | null;
   session_external_id: string | null;
+  session_title?: string | null;
   external_run_id: string | null;
   snapshot_id: string | null;
   project_id: string | null;
@@ -19,6 +20,7 @@ export interface RunView {
   client_name: string | null;
   requested_model: string | null;
   response_model: string | null;
+  reasoning_effort?: string | null;
   model_evidence: string | null;
   status: string;
   last_source_epoch: string | null;

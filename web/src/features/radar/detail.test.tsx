@@ -91,3 +91,14 @@ describe("stored Radar action history", () => {
     expect(apiPost).not.toHaveBeenCalled();
   });
 });
+
+it("places the tab toolbar and selected content before the folded checked Skill list",()=>{
+ vi.mocked(useApi).mockImplementation(path=>({loading:false,error:false,data:path?.includes("/radar/skill-list?")?{
+  repo:"org/demo",discovery:{status:"completed"},inventory_available:false,sources:[],items:[{skill_path:"demo",folder_name:"demo",commit_sha:"a".repeat(40),version_id:"v",package_sha256:"b".repeat(64),scan:{id:"s",status:"completed",current:true,risk:"low",completeness:"complete",finding_count:0},duplicates:{versions:0,basis:"exact-package-sha256"},installed:[],conflicts:[]}]
+ }:content}));
+ const html=renderToStaticMarkup(<RepoDetail item={{repo:"org/demo"}} lang="ko" machineId="pc" noMachine={false} onBack={()=>{}} onTopic={()=>{}}/>);
+ expect(html.indexOf('role="tablist"')).toBeLessThan(html.indexOf('role="tabpanel"'));
+ expect(html.indexOf('role="tabpanel"')).toBeLessThan(html.indexOf('class="radar-skill-list"'));
+ expect(html).toContain('aria-expanded="false"');
+ expect(html).not.toContain('class="radar-skill-row"');
+});

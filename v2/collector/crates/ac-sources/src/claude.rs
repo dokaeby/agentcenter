@@ -15,6 +15,7 @@ pub const PREFIX: &str = "claude-";
 pub const CLIENT_NAME: &str = "claude-code";
 const ACTIVE_WINDOW: Duration = Duration::from_secs(600);
 const TAIL_BYTES: u64 = 512 * 1024;
+const HEAD_BYTES: u64 = 128 * 1024;
 const DECISION_TOOLS: [&str; 2] = ["AskUserQuestion", "ExitPlanMode"];
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -64,13 +65,24 @@ fn parse_time(value: &Value) -> Option<DateTime<Utc>> {
 /// 호출부는 첫/마지막 유효 요소만 필요로 하므로 Vec 수집 없이
 /// `next()`/`next_back()`으로 조기 종료한다.
 fn texts_of(content: &Value) -> impl DoubleEndedIterator<Item = String> + '_ {
-    content.as_array().into_iter().flatten().filter_map(|item| {
-        item.get("text")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map(str::to_string)
-    })
+    // Claude Code는 일반 프롬프트의 user content를 배열이 아닌 문자열로 쓴다.
+    let plain = content
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string);
+    content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            item.get("text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string)
+        })
+        .chain(plain)
 }
 
 /// (pattern, replacement) — 적용 순서는 Python _redact_secrets와 동일.
@@ -234,7 +246,7 @@ pub fn parse_claude_lines<'a>(
             "user" => {
                 if snap.title.is_empty() {
                     if let Some(text) = texts_of(&content).next() {
-                        if !text.starts_with('<') {
+                        if !text.starts_with('<') && !text.starts_with("[Request interrupted") {
                             snap.title = crate::localdb::clip(&text, 60);
                         }
                     }
@@ -323,6 +335,18 @@ pub fn parse_claude_lines<'a>(
     snap
 }
 
+fn head_title(path: &Path) -> String {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let read = fs::File::open(path).and_then(|f| f.take(HEAD_BYTES).read_to_end(&mut bytes));
+    if read.is_err() {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    // 머리 구간 끝줄은 잘렸을 수 있으나 파싱 실패 줄은 무시된다.
+    parse_claude_lines("", path, text.lines(), None).title
+}
+
 pub fn scan_claude_dir(root: &Path) -> std::io::Result<Vec<Snapshot>> {
     let now = SystemTime::now();
     let mut out = Vec::new();
@@ -366,7 +390,12 @@ pub fn scan_claude_dir(root: &Path) -> std::io::Result<Vec<Snapshot>> {
                 .and_then(|s| s.to_str())
                 .unwrap_or("session")
                 .to_string();
-            out.push(parse_claude_lines(&key, &path, text.lines(), mtime));
+            let mut snap = parse_claude_lines(&key, &path, text.lines(), mtime);
+            // 꼬리 구간에서 잘려 나간 첫 프롬프트 — 긴 세션은 머리 구간에서 제목을 찾는다.
+            if snap.title.is_empty() && meta.len() > TAIL_BYTES {
+                snap.title = head_title(&path);
+            }
+            out.push(snap);
         }
     }
     Ok(out)
@@ -676,6 +705,40 @@ mod tests {
         assert_eq!(snap.tokens_out, Some(5));
         assert_eq!(snap.doing, "working on it");
         assert_eq!(snap.requests, Some(1));
+    }
+
+    #[test]
+    fn title_from_plain_string_user_content() {
+        let snap = parse(&[
+            r#"{"type":"user","message":{"role":"user","content":"  fix the login bug  "}}"#,
+        ]);
+        assert_eq!(snap.title, "fix the login bug");
+    }
+
+    #[test]
+    fn title_skips_interrupt_marker_and_markup() {
+        let snap = parse(&[
+            r#"{"type":"user","message":{"content":"[Request interrupted by user]"}}"#,
+            r#"{"type":"user","message":{"content":"<command-name>/clear</command-name>"}}"#,
+            r#"{"type":"user","message":{"content":"real prompt"}}"#,
+        ]);
+        assert_eq!(snap.title, "real prompt");
+    }
+
+    #[test]
+    fn title_survives_transcript_longer_than_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let mut body =
+            String::from("{\"type\":\"user\",\"message\":{\"content\":\"first prompt title\"}}\n");
+        let filler = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"x\"}]}}\n";
+        while (body.len() as u64) < TAIL_BYTES * 2 {
+            body.push_str(filler);
+        }
+        std::fs::write(proj.join("sess-long.jsonl"), body).unwrap();
+        let snaps = scan_claude_dir(dir.path()).unwrap();
+        assert_eq!(snaps[0].title, "first prompt title");
     }
 
     #[test]

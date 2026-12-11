@@ -334,6 +334,32 @@ CREATE INDEX IF NOT EXISTS idx_radar_korean_details_repo
 CREATE INDEX IF NOT EXISTS idx_radar_korean_details_created
   ON radar_korean_details(created_at);
 
+-- radar_skill_korean — Radar Skill(폴더)별 한국어 설명. 서버 준비 작업이 해당 skill_path의
+-- SKILL.md로만 생성해 (조직, 자산 버전, 패키지 해시, 설정 버전)에 결합해 저장한다.
+CREATE TABLE IF NOT EXISTS radar_skill_korean (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  repo_full_name TEXT NOT NULL DEFAULT '',
+  commit_sha TEXT NOT NULL DEFAULT '',
+  skill_path TEXT NOT NULL DEFAULT '',
+  asset_version_id TEXT NOT NULL,
+  package_sha256 TEXT NOT NULL,
+  config_version TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'failed',
+  source_sha256 TEXT NOT NULL DEFAULT '',
+  description_ko TEXT NOT NULL DEFAULT '',
+  validation_reasons_json TEXT NOT NULL DEFAULT '[]',
+  failure_reason TEXT NOT NULL DEFAULT '',
+  model_version TEXT NOT NULL DEFAULT '',
+  cache_reused INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_radar_skill_korean_subject
+  ON radar_skill_korean(organization_id, asset_version_id, package_sha256, config_version);
+CREATE INDEX IF NOT EXISTS idx_radar_skill_korean_digest
+  ON radar_skill_korean(organization_id, package_sha256, config_version);
+
 -- radar_install_candidates — radar-install-v1 stage 1(pick). 요청 1건 = 행 1개.
 -- 저장소 기본 브랜치 HEAD commit(40 hex)에 고정된 SKILL.md 폴더 목록(파일 본문 없음).
 CREATE TABLE IF NOT EXISTS radar_install_candidates (
@@ -726,6 +752,23 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
   updated_at TEXT NOT NULL,
   UNIQUE(agent_id, external_session_id)
 );
+-- 검색용 세션 파생 메타데이터: 원문과 별도 보관, source_hashes_json으로 변경 확인.
+CREATE TABLE IF NOT EXISTS agent_session_metadata (
+  session_id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  summary_text TEXT NOT NULL,
+  topics_json TEXT NOT NULL DEFAULT '[]',
+  evidence_json TEXT NOT NULL DEFAULT '[]',
+  source_hashes_json TEXT NOT NULL,
+  model TEXT NOT NULL,
+  prompt_version TEXT NOT NULL,
+  validation_status TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_session_metadata_org
+  ON agent_session_metadata(organization_id);
+
 CREATE INDEX IF NOT EXISTS idx_agent_sessions_agent
   ON agent_sessions(organization_id, agent_id);
 

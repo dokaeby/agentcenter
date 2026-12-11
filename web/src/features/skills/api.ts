@@ -20,6 +20,12 @@ export interface SkillSource {
 }
 
 export interface SkillItem {
+  korean?: {
+    state: string; basis: "none" | "generated" | "asset_match" | "original_korean";
+    description_ko?: string | null; reason?: string | null; review_status?: string;
+    generation?: {status: string; request_id?: string} | null;
+    match_basis?: string; matched_asset_id?: string;
+  };
   id?: string;
   machine_id?: string;
   source_id: string;
@@ -91,8 +97,6 @@ export type SkillOpType =
   | "upload"
   | "uninstall"
   | "recovery_status"
-  | "list_trash"
-  | "purge_trash"
   | "restore";
 
 export type SkillOpPayload = Record<string, unknown>;
@@ -172,3 +176,6 @@ export async function getSkillOp(opId: number | string, signal?: AbortSignal): P
   const res = await apiGet<{ op?: SkillOpRecord } & SkillOpRecord>(skillsApi.op(opId), undefined, signal);
   return res.op ?? res;
 }
+
+
+

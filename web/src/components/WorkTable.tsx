@@ -1,8 +1,9 @@
 import { useCallback, useState } from "react";
 import { terminal, type Run } from "../api/metrics";
 import { runHref } from "../features/runs/model";
+import { cleanSessionTitle } from "../features/sessions/model";
 import { labelMap, t } from "../i18n";
-import { RUN_STATUS_LABELS, runPillClass } from "./common";
+import { RUN_STATUS_LABELS, modelWithEffort, runPillClass } from "./common";
 import { Icon } from "./icons";
 
 const columnKeys = [
@@ -14,7 +15,7 @@ const columnKeys = [
   "work.col.elapsed",
 ] as const;
 
-const filterKeys = ["active", "all", "running", "start", "end"] as const;
+const filterKeys = ["running", "start", "end"] as const;
 const filterLabels: Record<string, string> = labelMap(filterKeys, "work.filter");
 
 export interface WorkRow {
@@ -54,17 +55,18 @@ export function toWorkRow(run: Run, machine?: string): WorkRow {
   const working = !ended && (run.status === "running" || run.status === "waiting_approval");
   const client = formatClientName(run.client_name);
   const agent = [client, machine].filter(Boolean).join(" · ") || "–";
-  const model = run.response_model || run.requested_model || "–";
-  const statusLabel = RUN_STATUS_LABELS[run.status] ?? t("runStatus.unknown");
+  const model = modelWithEffort(run);
+  const effectiveStatus = ended && !terminal.has(run.status) ? "completed" : run.status;
+  const statusLabel = RUN_STATUS_LABELS[effectiveStatus] ?? t("runStatus.unknown");
   return {
     id: run.id,
     shortId: run.id.length > 8 ? run.id.slice(0, 7) : run.id,
-    label: (run as { title?: string | null }).title?.trim() || run.external_run_id || run.session_external_id || run.id,
+    label: cleanSessionTitle((run as { title?: string | null }).title) || t("sessions.untitled"),
     agent,
     model,
-    rawStatus: run.status,
+    rawStatus: effectiveStatus,
     statusLabel,
-    pillClass: runPillClass(run.status),
+    pillClass: runPillClass(effectiveStatus),
     status: ended ? "end" : working ? "running" : "start",
     progress: run.status === "completed" ? 100 : null,
     elapsed: elapsed(run.created_at, ended ? run.last_observed_at || run.updated_at : Date.now()),
@@ -73,11 +75,9 @@ export function toWorkRow(run: Run, machine?: string): WorkRow {
 
 export default function WorkTable({ rows, hasMore }: { rows: WorkRow[]; hasMore: boolean }) {
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<(typeof filterKeys)[number]>("active");
+  const [filter, setFilter] = useState<(typeof filterKeys)[number]>("running");
   const matchesFilter = useCallback(
-    (row: WorkRow) =>
-      filter === "all" ||
-      (filter === "active" ? row.status === "running" || row.status === "start" : filter === row.status),
+    (row: WorkRow) => filter === row.status,
     [filter],
   );
   const visible = rows.filter((row) => matchesFilter(row) &&
@@ -85,10 +85,9 @@ export default function WorkTable({ rows, hasMore }: { rows: WorkRow[]; hasMore:
   const count = (status: WorkRow["status"]) => rows.filter((row) => row.status === status).length;
   const columns = columnKeys.map((key) => t(key));
   const totalText = `${rows.length}${hasMore ? "+" : ""}`;
-  const activeCount = count("running") + count("start");
   const statusFilterLabels = filterKeys.map((key) => ({
     key,
-    label: `${filterLabels[key]} ${key === "all" ? totalText : key === "active" ? activeCount : count(key)}`,
+    label: `${filterLabels[key]} ${count(key)}`,
   }));
 
   return (

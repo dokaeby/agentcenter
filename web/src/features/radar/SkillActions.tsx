@@ -85,8 +85,10 @@ function Findings({ result }: { result?: Record<string, unknown> }) {
   );
 }
 
-export function SkillActionButtons({ repo, machineId, noMachine = false, compact = false }: {
-  repo: string; machineId: string; noMachine?: boolean; compact?: boolean;
+export type ScanResultHandler = (repo: string, machineId: string, result: Record<string, unknown> | undefined) => void;
+
+export function SkillActionButtons({ repo, machineId, noMachine = false, compact = false, onScanResult }: {
+  repo: string; machineId: string; noMachine?: boolean; compact?: boolean; onScanResult?: ScanResultHandler;
 }) {
   const [watchedId, setWatchedId] = useState<string | null>(null);
   const [busy, setBusy] = useState<ActionKind | null>(null);
@@ -101,6 +103,11 @@ export function SkillActionButtons({ repo, machineId, noMachine = false, compact
   );
   const shown = detailQ.data ?? null;
   const shownStatus = shown?.status ?? "";
+  useEffect(() => {
+    if (shown?.action === "scan") onScanResult?.(repo, machineId,
+      shown.status === "succeeded" ? shown.result : undefined);
+    if (shown?.action === "delete" && shown.status === "succeeded") onScanResult?.(repo, machineId, undefined);
+  }, [shown, repo, machineId, onScanResult]);
   useEffect(() => {
     setLastStatus(shownStatus);
   }, [shownStatus]);

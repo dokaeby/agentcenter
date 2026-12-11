@@ -2,7 +2,7 @@ import { t } from "../../i18n";
 import type { Page, Run } from "../../api/metrics";
 
 /** StalePanel 순수 로직 — API 경로·표시 라벨·무활동 시간 계산.
- *  서버 측 판정 규칙은 api/routers/observability/runs.py의
+ *  서버 측 판정 규칙은 services/run_projection.py의
  *  STALE_RUN_INACTIVE_MINUTES/STALE_RUN_STATUSES와 동일해야 한다 —
  *  여기는 표시용 상수·포맷만 담당한다. */
 

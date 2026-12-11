@@ -162,7 +162,7 @@ export default function UsagePage() {
         </section>
       ) : (
         <>
-          <section className="kpi-grid" aria-label={t("usage.kpiAria")}>
+          <section className="kpi-grid kpi-grid-6" aria-label={t("usage.kpiAria")}>
             <KpiCard icon="message" tone="blue" label={t("usage.inputTokens")} value={fmtTokens(totals.input_tokens)} />
             <KpiCard icon="spark" tone="purple" label={t("usage.outputTokens")} value={fmtTokens(totals.output_tokens)} />
             <KpiCard icon="refresh" tone="green" label={t("usage.cacheTokens")} value={fmtTokens(totals.cached_tokens)} />
