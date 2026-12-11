@@ -146,7 +146,7 @@ def run_forever(
             _maybe_enqueue_daily_radar(store, settings, state)
             _maybe_purge_conversations(store, state)
             _maybe_embed_conversations(store, settings, state)
-            stats = run_dispatch_cycle(store, handlers)
+            stats = run_dispatch_cycle(store, handlers, max_jobs_per_kind=1)
             if any(stats.values()):
                 logger.info("dispatch cycle stats=%s", stats)
         except Exception:

@@ -242,3 +242,58 @@ def test_runner_refuses_source_outside_allowlist(tmp_path) -> None:
     assert out["reason"] == "source_not_allowed"
     assert not any(p.endswith("/authorize-write") for p, _ in http.posts)
     assert not (tmp_path / "claude").exists()
+
+
+@pytest.mark.parametrize("changed_version", [False, True])
+def test_personal_plan_binds_snapshot_client_for_exact_capability(env, changed_version):
+    store, app, _settings = env
+    w, owner, _other = _world(store)
+    org, mid = w["org_id"], w["machine_ids"][0]
+    client = store.create_client_installation(
+        org, machine_id=mid, client_name="claude", provider_family="claude",
+        client_version="1.0.0",
+    )
+    snapshot = store.create_inventory_snapshot(
+        organization_id=org, machine_id=mid, client_id=client["id"],
+        scope="user", configuration_hash="cfg-snap", entries=[],
+    )
+    with store.tx() as cx:
+        cx.execute("DELETE FROM capability_records WHERE organization_id=?", (org,))
+    store.upsert_capability_record(
+        organization_id=org, client_family="claude", version_range="1.0.0",
+        os=store.get_machine(mid)["os"], asset_type="skill", action="install",
+        support_level="verified_auto", evidence_ref="exact-client-test", verified=True,
+    )
+    with TestClient(app) as c:
+        consent = _consent(c, w, owner)
+        assert consent.status_code == 201, consent.text
+        started = _start(c, consent.json()["id"], owner)
+        assert started.status_code == 201, started.text
+        plan = started.json()
+        targets = store.list_operation_targets(org, operation_id=plan["operation_id"])
+        assert targets[0]["client_id"] == client["id"]
+        assert targets[0]["expected_snapshot_id"] == snapshot["id"]
+        if changed_version:
+            store.update_client_installation_version(client["id"], client_version="2.0.0")
+        applied = _apply(c, plan, "exact-client-apply")
+        if changed_version:
+            assert applied.status_code == 409, applied.text
+            assert applied.json()["error"]["code"] == "unsupported_capability"
+        else:
+            assert applied.status_code == 202, applied.text
+
+
+def test_personal_plan_failure_is_a_conflict_not_a_server_error(env):
+    store, app, _settings = env
+    w, owner, _other = _world(store)
+    store.create_inventory_snapshot(
+        organization_id=w["org_id"], machine_id=w["machine_ids"][0], client_id="missing-client",
+        scope="user", configuration_hash="cfg-missing-client", entries=[],
+    )
+    with TestClient(app) as c:
+        consent = _consent(c, w, owner)
+        assert consent.status_code == 201, consent.text
+        started = _start(c, consent.json()["id"], owner)
+        assert started.status_code == 409, started.text
+        assert started.json()["error"]["code"] == "operation_plan_failed"
+        assert store.get_personal_install_consent(consent.json()["id"])["operation_id"] == ""

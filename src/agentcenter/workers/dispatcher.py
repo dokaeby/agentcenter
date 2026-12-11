@@ -109,6 +109,7 @@ def run_dispatch_cycle(
     owner: str = "",
     publish: Callable[[dict[str, Any]], None] | None = None,
     max_attempts: int = _MAX_ATTEMPTS,
+    max_jobs_per_kind: int | None = None,
 ) -> dict[str, int]:
     """디스패치 1사이클 — 만료 lease 복구 → job claim/처리 → outbox 발행.
 
@@ -133,11 +134,13 @@ def run_dispatch_cycle(
     for kind in handlers:
         if not kind:
             continue
-        while True:
+        kind_claimed = 0
+        while max_jobs_per_kind is None or kind_claimed < max(1, max_jobs_per_kind):
             job = store.claim_job(kind=kind, lease_seconds=lease_seconds, owner=owner_id)
             if job is None:
                 break
             claimed += 1
+            kind_claimed += 1
             job_id = str(job["id"])
             fence = int(job.get("fencing_token") or 0)
             attempts = int(job.get("attempts") or 0)

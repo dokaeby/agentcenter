@@ -23,6 +23,7 @@ from typing import Any
 
 from ..store.db import Store
 from .conflict_rules import manifest_of
+from .operations.common import OperationError
 from .rules import RULE_SET_VERSION
 from .scanner import scan_report_matches
 
@@ -321,15 +322,23 @@ def start_install(
 
     actor = f"user:{user_id}"
     with store.tx():
-        created = create_operation(
-            store,
-            organization_id=organization_id,
-            action="install",
-            asset_version_id=str(consent["asset_version_id"]),
-            expected_snapshot_id=str(snapshot["id"]),
-            targets=[{"machine_id": machine_id, "scope": "user"}],
-            created_by=actor,
-        )
+        try:
+            created = create_operation(
+                store,
+                organization_id=organization_id,
+                action="install",
+                asset_version_id=str(consent["asset_version_id"]),
+                expected_snapshot_id=str(snapshot["id"]),
+                targets=[{
+                    "machine_id": machine_id,
+                    "client_id": str(snapshot.get("client_id") or ""),
+                    "scope": "user",
+                }],
+                created_by=actor,
+            )
+        except OperationError as error:
+            # e.g. the snapshot's client was removed or belongs to another machine.
+            raise ConsentError(409, "operation_plan_failed", str(error) or error.reason) from error
         op = created["operation"]
         if not store.consume_personal_install_consent(consent_id, str(op["id"])):
             raise ConsentError(409, "consent_used", "consent was already used")
