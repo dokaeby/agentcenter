@@ -20,7 +20,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from ...radar.service import RADAR_JOB_KIND, radar_platforms
-from ...services import korean_content, korean_generation
+from ...services import korean_content, korean_generation, radar_install
 from ...services.skill_registration import registration_status
 from ..deps import principal_id, require_org
 from ..idempotency import IdempotencyGuard
@@ -155,6 +155,78 @@ def register(app: FastAPI, ctx: Any) -> None:
             )
             return JSONResponse(status_code=202, content=out)
         return out
+
+    def _repo_param(value: Any) -> str | None:
+        if not isinstance(value, str) or len(value) > 200:
+            return None
+        parts = value.split("/")
+        return value if len(parts) == 2 and all(parts) else None
+
+    @app.post("/api/v1/radar/install-candidates")
+    async def post_radar_install_candidates(request: Request) -> Any:
+        """설치 후보 폴더 조회 요청(radar-install-v1 stage 1, operator+).
+
+        기본 브랜치 HEAD commit에 고정된 SKILL.md 폴더 목록을 job으로 읽는다. 진행 중
+        요청이나 10분 내 완료 결과가 있으면 그 행을 200으로 돌려준다. 새 요청은 202."""
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="operator")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        body = await request.body()
+        if len(body) > 4096:
+            return ctx.err(413, "payload_too_large", "request exceeds 4KB", request)
+        try:
+            payload = json.loads(body.decode("utf-8") or "{}")
+        except (UnicodeDecodeError, ValueError):
+            return ctx.err(422, "validation_failed", "expected JSON object", request)
+        repo = _repo_param(payload.get("repo") if isinstance(payload, dict) else None)
+        if repo is None:
+            return ctx.err(
+                422, "validation_failed", "repo must be owner/name", request,
+                details={"field": "repo"},
+            )
+        try:
+            row, created = radar_install.enqueue_candidates(
+                store, organization_id=scope.org_id, repo=repo, requested_by=principal_id(scope)
+            )
+        except radar_install.CandidatesError as e:
+            return ctx.err(e.status, e.code, str(e), request)
+        out = {
+            "created": created,
+            "request": radar_install.candidates_json(row),
+            "status_url": f"/api/v1/radar/install-candidates?repo={repo}",
+        }
+        if created:
+            ctx._audit(
+                request,
+                "radar_install_candidates_requested",
+                organization_id=scope.org_id,
+                actor_type=scope.kind,
+                actor_id=principal_id(scope),
+                details={"request_id": row.get("id"), "repo": repo, "job_id": row.get("job_id")},
+            )
+            return JSONResponse(status_code=202, content=out)
+        return out
+
+    @app.get("/api/v1/radar/install-candidates")
+    def get_radar_install_candidates(request: Request, repo: str = "") -> Any:
+        """최근 설치 후보 요청 상태/결과(viewer+, 읽기 전용 — GitHub 호출·job 생성 없음)."""
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        name = _repo_param(repo)
+        if name is None:
+            return ctx.err(
+                422, "validation_failed", "repo must be owner/name", request,
+                details={"field": "repo"},
+            )
+        row = store.latest_radar_install_candidates(name)
+        if row is None:
+            return ctx.err(404, "not_found", "no install candidates request", request)
+        return radar_install.candidates_json(row)
 
     @app.get("/api/v1/radar/status")
     def radar_status(request: Request) -> Any:

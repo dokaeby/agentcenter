@@ -1,6 +1,6 @@
 {
   "contract_version": "radar-install-v1",
-  "status": "approved_by_user_2026-12-10 (r2: decisions R1-R4, P1-P3 settled); implementation not started; team alignment needed before production (R4)",
+  "status": "approved_by_user_2026-12-10 (r2); r3 2026-12-11: stage 1 implemented (implemented_unverified); stages 4-7 not started; team alignment needed before production (R4)",
   "scope": "A device user picks a Skill from Radar and installs it on their own machine without administrator approval. Flow: pick -> pinned import -> automatic static scan -> user confirmation (personal consent) -> install operation -> collector install -> inventory confirmation in Skill Manager. One Skill folder per request.",
   "model": {
     "personal_install": "Self-service install onto the requester's own machine. Replaces administrator approval with: machine ownership check, pinned source, automatic static scan with a block threshold, license display, explicit personal consent, exact digest delivery and post-install inventory confirmation.",
@@ -17,10 +17,10 @@
   ],
   "stages": {
     "1_pick": {
-      "status": "NEW",
-      "api": "POST /api/v1/radar/repos/{repo}/install-candidates (operator+, Idempotency-Key) -> job; result {commit_sha (40 hex HEAD of default branch), candidates:[{skill_path, folder_name}], truncated}; cached by (repo, commit_sha)",
-      "impl": "radar/github.py get_head_commit + list_skill_dirs (GitHub REST commits + git/trees recursive; public; <= 200 candidates; no file bodies)",
-      "errors": "404 repo not in Radar; 409 no_skill_md; 502 github_unavailable (never guessed)"
+      "status": "IMPLEMENTED r3 (implemented_unverified)",
+      "api": "POST /api/v1/radar/install-candidates {repo} (operator+) -> 202 {created, request, status_url} with a job, or 200 with the active request / one completed in the last 10 min (request-level dedupe instead of Idempotency-Key; repo in body because owner/name contains '/'); GET /api/v1/radar/install-candidates?repo= (viewer+, read-only, no GitHub call) -> {request_id, status queued|running|completed|failed, commit_sha, candidates:[{skill_path ('.' for root), folder_name}], truncated, failure_reason, cache_reused}",
+      "impl": "radar/github.py get_head_commit (repo default_branch -> commits/{branch}, 40 hex) + get_tree (git/trees recursive); services/radar_install.py (SKILL.md blobs only, single safe folder segment, no '.'/'..' parents, <= 200, cache by (repo, commit_sha)); store radar_install_candidates (SCHEMA table, no migration number)",
+      "errors": "POST: 404 not_found repo not in Radar, 422 validation_failed; job result: failed + failure_reason github_unavailable (never guessed, no automatic retry) | no_skill_md"
     },
     "2_import": {
       "status": "EXISTS (POST /api/v1/asset-imports, pinned archive + ref=commit_sha + skill_path + radar_repo)",
@@ -79,7 +79,7 @@
     "Only machines owned by the user are selectable; others show the reason",
     "Completion only on verified_installed; awaiting_inventory is pending; no POST on render, no auto-retry"
   ],
-  "storage": "radar_install_candidates (repo, commit_sha, candidates_json, fetched_at); personal_install_consents; operation_targets + skill_source_id, planned_folder_name (additive; migration number after 22, coordinate with origin/khj)",
+  "storage": "radar_install_candidates (implemented r3: created by SCHEMA, additive, no migration number); personal_install_consents; operation_targets + skill_source_id, planned_folder_name (additive; migration number after 22, coordinate with origin/khj)",
   "tests_planned": [
     "candidates pinned sha + SKILL.md dirs only; github failure not guessed",
     "consent: non-owner 403; stale scan/rules 409; P2 threshold; P3 unknown license ack; single use; expiry",

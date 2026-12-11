@@ -237,6 +237,70 @@ class RadarStoreMixin:
         ).fetchone()
         return int(row["n"] if row else 0)
 
+    # ---- radar-install-v1 stage 1 (install candidates) ----
+    _RADAR_INSTALL_CAND_UPDATABLE = frozenset(
+        {"status", "commit_sha", "candidates_json", "truncated", "failure_reason",
+         "cache_reused", "job_id"}
+    )
+
+    def create_radar_install_candidates_request(
+        self, repo_full_name: str, *, organization_id: str, requested_by: str, job_kind: str
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """요청 행 + job을 한 트랜잭션으로 만든다. 반환 (row, job)."""
+        rid = uuid.uuid4().hex
+        now = _iso(_now())
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO radar_install_candidates(id,repo_full_name,status,organization_id,"
+                "requested_by,created_at,updated_at) VALUES(?,?,'queued',?,?,?,?)",
+                (rid, repo_full_name, organization_id, requested_by, now, now),
+            )
+            job = self.create_job(job_kind, organization_id=organization_id, resource_id=rid)
+            self.update_radar_install_candidates(rid, job_id=str(job["id"]))
+        row = self.get_radar_install_candidates(rid)
+        assert row is not None
+        return row, job
+
+    def get_radar_install_candidates(self, request_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM radar_install_candidates WHERE id=?", (request_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def update_radar_install_candidates(self, request_id: str, **fields: Any) -> None:
+        cols = [k for k in fields if k in self._RADAR_INSTALL_CAND_UPDATABLE]
+        if not cols:
+            return
+        sets = ",".join(f"{k}=?" for k in cols)
+        with self.tx() as c:
+            c.execute(
+                f"UPDATE radar_install_candidates SET {sets},updated_at=? WHERE id=?",  # noqa: S608 — 화이트리스트 컬럼
+                (*[fields[k] for k in cols], _iso(_now()), request_id),
+            )
+
+    def latest_radar_install_candidates(
+        self, repo_full_name: str, *, statuses: tuple[str, ...] = ()
+    ) -> dict[str, Any] | None:
+        sql = "SELECT * FROM radar_install_candidates WHERE repo_full_name=?"
+        params: list[Any] = [repo_full_name]
+        if statuses:
+            sql += f" AND status IN ({','.join('?' for _ in statuses)})"
+            params.extend(statuses)
+        sql += " ORDER BY created_at DESC, id DESC LIMIT 1"
+        row = self._conn.execute(sql, params).fetchone()
+        return dict(row) if row else None
+
+    def find_radar_install_candidates_by_commit(
+        self, repo_full_name: str, commit_sha: str, *, exclude_id: str
+    ) -> dict[str, Any] | None:
+        """같은 (repo, commit_sha)로 이미 완료된 후보 목록(재사용 캐시)."""
+        row = self._conn.execute(
+            "SELECT * FROM radar_install_candidates WHERE repo_full_name=? AND commit_sha=?"
+            " AND status='completed' AND id<>? ORDER BY created_at DESC LIMIT 1",
+            (repo_full_name, commit_sha, exclude_id),
+        ).fetchone()
+        return dict(row) if row else None
+
     def radar_repo_latest(self, full_name: str) -> dict[str, Any] | None:
         """repo의 가장 최근 수집 item + platform/collected_date."""
         row = self._conn.execute(

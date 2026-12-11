@@ -8,6 +8,7 @@ import logging
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -15,6 +16,9 @@ logger = logging.getLogger("agentcenter.radar")
 
 SEARCH_URL = "https://api.github.com/search/repositories"
 CONTENTS_URL = "https://api.github.com/repos/{full_name}/readme"
+REPO_URL = "https://api.github.com/repos/{full_name}"
+COMMIT_URL = "https://api.github.com/repos/{full_name}/commits/{ref}"
+TREE_URL = "https://api.github.com/repos/{full_name}/git/trees/{sha}"
 MAX_README_CHARS = 3000
 
 DEFAULT_QUERIES: dict[str, list[str]] = {
@@ -180,6 +184,27 @@ class GitHubAPI:
         except Exception as e:
             logger.debug("github readme decode failed %s: %s", full_name, str(e)[:120])
             return ""
+
+    def get_head_commit(self, full_name: str) -> str | None:
+        """기본 브랜치 HEAD commit SHA(40 hex). 실패하면 None — 추측하지 않는다."""
+        repo = self._get_json(REPO_URL.format(full_name=full_name))
+        branch = (repo or {}).get("default_branch")
+        if not isinstance(branch, str) or not branch:
+            return None
+        data = self._get_json(COMMIT_URL.format(full_name=full_name, ref=quote(branch, safe="")))
+        sha = (data or {}).get("sha")
+        if isinstance(sha, str) and len(sha) == 40 and all(c in "0123456789abcdef" for c in sha):
+            return sha
+        return None
+
+    def get_tree(self, full_name: str, sha: str) -> tuple[list[dict[str, Any]], bool] | None:
+        """commit의 재귀 tree 항목(path/type만 사용)과 GitHub truncated 여부. 실패 시 None."""
+        data = self._get_json(
+            TREE_URL.format(full_name=full_name, sha=sha), params={"recursive": "1"}
+        )
+        if not data or not isinstance(data.get("tree"), list):
+            return None
+        return [e for e in data["tree"] if isinstance(e, dict)], bool(data.get("truncated"))
 
     def close(self) -> None:
         self._client.close()

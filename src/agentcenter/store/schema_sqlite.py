@@ -371,6 +371,26 @@ CREATE INDEX IF NOT EXISTS idx_radar_korean_details_repo
 CREATE INDEX IF NOT EXISTS idx_radar_korean_details_created
   ON radar_korean_details(created_at);
 
+-- radar_install_candidates — radar-install-v1 stage 1(pick). 요청 1건 = 행 1개.
+-- 저장소 기본 브랜치 HEAD commit(40 hex)에 고정된 SKILL.md 폴더 목록(파일 본문 없음).
+CREATE TABLE IF NOT EXISTS radar_install_candidates (
+  id TEXT PRIMARY KEY,
+  repo_full_name TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'queued',
+  commit_sha TEXT NOT NULL DEFAULT '',
+  candidates_json TEXT NOT NULL DEFAULT '[]',
+  truncated INTEGER NOT NULL DEFAULT 0,
+  failure_reason TEXT NOT NULL DEFAULT '',
+  cache_reused INTEGER NOT NULL DEFAULT 0,
+  organization_id TEXT NOT NULL DEFAULT '',
+  requested_by TEXT NOT NULL DEFAULT '',
+  job_id TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_radar_install_candidates_repo
+  ON radar_install_candidates(repo_full_name, created_at);
+
 -- ---- 자산 카탈로그·구성 (07_DB_설계서 §4, spec 002) ----
 -- sources.organization_id='' 는 공개 카탈로그(전 조직 공통 승인 출처).
 CREATE TABLE IF NOT EXISTS sources (
