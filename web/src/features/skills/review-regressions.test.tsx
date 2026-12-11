@@ -23,9 +23,12 @@ describe("review regressions", () => {
     expect(inventory?.[1]).toBe(10_000);
   });
 
-  it("offers only list, topic chart, and 3D graph views", () => {
+  it("offers only list and 3D graph views", () => {
     const html = renderToStaticMarkup(<SkillManager />);
-    expect(html.match(/role="tab"/g)).toHaveLength(3);
+    expect(html.match(/role="tab"/g)).toHaveLength(2);
+    expect(html).toContain("스킬 목록");
+    expect(html).toContain("3D 그래프");
+    expect(html).not.toContain("주제별 차트");
     expect(html).not.toContain("원통 그래프");
   });
 

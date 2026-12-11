@@ -100,13 +100,21 @@ class SkillInventoryStoreMixin:
                 if not name:
                     continue
                 seen_names.append(name)
+                # inspection — 서비스가 정규화한 dict(없으면 '' = 미보고).
+                # inspected_at은 같은 검사 결과가 다시 올라오면 최초 수신 시각을 유지한다.
+                inspection = row.get("inspection")
+                inspection_json = (
+                    json.dumps(inspection, ensure_ascii=False, sort_keys=True)
+                    if isinstance(inspection, dict)
+                    else ""
+                )
                 c.execute(
                     "INSERT INTO skills("
                     "id,organization_id,machine_id,source_id,name,relpath,"
                     "enabled,description,version,allowed_tools_json,"
                     "frontmatter_json,file_count,size_bytes,mtime,has_skill_md,"
-                    "parse_error,package_sha256,synced_at)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                    "parse_error,package_sha256,inspection_json,inspected_at,synced_at)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
                     " ON CONFLICT(organization_id,machine_id,source_id,name)"
                     " DO UPDATE SET"
                     " relpath=excluded.relpath,"
@@ -121,6 +129,9 @@ class SkillInventoryStoreMixin:
                     " has_skill_md=excluded.has_skill_md,"
                     " parse_error=excluded.parse_error,"
                     " package_sha256=excluded.package_sha256,"
+                    " inspected_at=CASE WHEN skills.inspection_json=excluded.inspection_json"
+                    " THEN skills.inspected_at ELSE excluded.inspected_at END,"
+                    " inspection_json=excluded.inspection_json,"
                     " synced_at=excluded.synced_at",
                     (
                         uuid.uuid4().hex,
@@ -140,6 +151,8 @@ class SkillInventoryStoreMixin:
                         1 if row.get("has_skill_md") else 0,
                         str(row.get("parse_error") or ""),
                         str(row.get("package_sha256") or ""),
+                        inspection_json,
+                        now if inspection_json else None,
                         now,
                     ),
                 )
@@ -229,6 +242,87 @@ class SkillInventoryStoreMixin:
             params.append(machine_id)
         sql += " ORDER BY src.machine_id, src.source_id"
         return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
+
+    # ---- 정적 검사 결과 · 검토 결정 (skill-inspection-v1 r2) ----
+
+    def get_local_skill(
+        self, organization_id: str, *, machine_id: str, source_id: str, name: str
+    ) -> dict[str, Any] | None:
+        """(org,machine,source,name) 스킬 행 1건 — 없으면 None."""
+        row = self._conn.execute(
+            "SELECT * FROM skills WHERE organization_id=? AND machine_id=?"
+            " AND source_id=? AND name=?",
+            (organization_id, machine_id, source_id, name),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def list_skill_digests(
+        self, organization_id: str, *, machine_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """중복 그룹 계산용 경량 목록 — package_sha256이 있는 행만."""
+        sql = (
+            "SELECT machine_id, source_id, name, enabled, package_sha256 FROM skills"
+            " WHERE organization_id=? AND package_sha256<>''"
+        )
+        params: list[Any] = [organization_id]
+        if machine_id:
+            sql += " AND machine_id=?"
+            params.append(machine_id)
+        sql += " ORDER BY machine_id, source_id, name"
+        return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
+
+    def list_skill_inspection_decisions(
+        self, organization_id: str, *, machine_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM skill_inspection_decisions WHERE organization_id=?"
+        params: list[Any] = [organization_id]
+        if machine_id:
+            sql += " AND machine_id=?"
+            params.append(machine_id)
+        return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
+
+    def create_skill_inspection_decision(
+        self,
+        organization_id: str,
+        *,
+        machine_id: str,
+        source_id: str,
+        name: str,
+        package_sha256: str,
+        rule_set_version: str,
+        decision: str,
+        decided_by: str,
+    ) -> tuple[dict[str, Any], bool]:
+        """결정 기록 — 같은 결합 키가 이미 있으면 기존 행을 그대로 반환(멱등).
+
+        반환: (행, 새로 만들었는지)."""
+        key = (organization_id, machine_id, source_id, name, package_sha256, rule_set_version)
+        where = (
+            "organization_id=? AND machine_id=? AND source_id=? AND name=?"
+            " AND package_sha256=? AND rule_set_version=?"
+        )
+        select = f"SELECT * FROM skill_inspection_decisions WHERE {where}"  # noqa: S608 — 상수 WHERE
+        try:
+            with self.tx(immediate=True) as c:
+                existing = c.execute(select, key).fetchone()
+                if existing is not None:
+                    return dict(existing), False
+                c.execute(
+                    "INSERT INTO skill_inspection_decisions("
+                    "id,organization_id,machine_id,source_id,name,package_sha256,"
+                    "rule_set_version,decision,decided_by,decided_at)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (uuid.uuid4().hex, *key, decision, decided_by, _iso(_now())),
+                )
+                row = c.execute(select, key).fetchone()
+        except Exception:
+            # 동시 요청이 같은 키를 먼저 넣은 경우(UNIQUE 위반) — 그 행이 결과다.
+            raced = self._conn.execute(select, key).fetchone()
+            if raced is None:
+                raise
+            return dict(raced), False
+        assert row is not None
+        return dict(row), True
 
     # ---- skill_ops (관리 op 큐) ----
 

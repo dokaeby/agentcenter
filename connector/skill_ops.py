@@ -12,7 +12,9 @@ op 종류:
 - ``write_file`` — 스킬 내 파일 쓰기(512KB, 기존 파일은 .bak 백업)
 - ``install_git`` — https git clone → SKILL.md 포함 트리를 스킬로 설치
 - ``upload`` — 파일 목록 payload로 스킬 설치(파일 수·합계 크기 상한)
-- ``uninstall`` — ``<root>/.trash/<name>-<ts>`` 이동(삭제 아님)
+- ``uninstall`` — ``<root>/.trash/<name>-<backup_id>`` 이동(삭제 아님, 휴지통)
+- ``list_trash`` — 휴지통 항목 조회(읽기 전용)
+- ``purge_trash`` — 휴지통 항목 1건 영구삭제(명시 확인 필수, manifest는 tombstone으로 보존)
 
 경로 안전: 모든 쓰기/읽기는 ``_safe_join``/``_child_dir``/
 ``_valid_skill_name``으로 스킬 디렉터리 이탈(``..``, 절대경로,
@@ -31,6 +33,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -61,6 +64,9 @@ _DEFAULT_GIT_HOSTS = frozenset({"github.com"})
 _MAX_PENDING_PER_CYCLE = 10
 # 서버 pending 응답의 op 목록 키 — 계약은 "ops", 구형/변형은 "items" 허용.
 _PENDING_KEYS = ("ops", "items")
+# 휴지통 30일 자동정리 — 기본 꺼짐. 운영 활성화는 별도 승인 후 env로만 켠다.
+_TRASH_AUTO_PURGE_ENV = "AGENTCENTER_SKILL_TRASH_AUTO_PURGE"
+_TRASH_PURGE_INTERVAL_SECONDS = 6 * 60 * 60
 
 
 def _safe_join(root: Path, rel: str) -> Path | None:
@@ -438,6 +444,40 @@ class SkillOpsEngine:
             root, str(p.get("backup_id") or ""), confirmed=p.get("confirmed") is True
         )
 
+    def _op_list_trash(self, p: dict[str, Any]) -> dict[str, Any]:
+        source_id = str(p.get("source_id") or "")
+        root = self._dirs.get(source_id)
+        if root is None:
+            raise ValueError("unknown source_id")
+        listing = recovery.trash_items(root)
+        for item in listing["items"]:
+            item["source_id"] = source_id
+        return {**listing, "source_id": source_id, "service_catalog_eligible": False}
+
+    def _op_purge_trash(self, p: dict[str, Any]) -> dict[str, Any]:
+        root = self._dirs.get(str(p.get("source_id") or ""))
+        if root is None:
+            raise ValueError("unknown source_id")
+        return recovery.purge_trash(
+            root,
+            str(p.get("backup_id") or ""),
+            name=str(p.get("name") or ""),
+            confirmed=p.get("confirmed") is True,
+        )
+
+    def purge_expired_trash(self) -> dict[str, int]:
+        """Retention cleanup over every configured source; per-source failures are counted."""
+        totals = {"purged": 0, "failed": 0}
+        for root in self._dirs.values():
+            try:
+                outcome = recovery.purge_expired_trash(root)
+            except (OSError, ValueError):
+                totals["failed"] += 1
+                continue
+            totals["purged"] += outcome["purged"]
+            totals["failed"] += outcome["failed"]
+        return totals
+
     def _op_list_backups(self, p: dict[str, Any]) -> dict[str, Any]:
         root = self._dirs.get(str(p.get("source_id") or ""))
         if root is None:
@@ -596,6 +636,8 @@ class SkillOpsEngine:
             "backup": self._op_backup,
             "restore": self._op_restore,
             "list_backups": self._op_list_backups,
+            "list_trash": self._op_list_trash,
+            "purge_trash": self._op_purge_trash,
             "recovery_status": self._op_recovery_status,
             "reconcile": self._op_reconcile,
         }.get(op)
@@ -604,7 +646,15 @@ class SkillOpsEngine:
         receipt = None
         started_here = False
         try:
-            if op in {"set_enabled", "write_file", "uninstall", "backup", "restore", "reconcile"}:
+            if op in {
+                "set_enabled",
+                "write_file",
+                "uninstall",
+                "backup",
+                "restore",
+                "reconcile",
+                "purge_trash",
+            }:
                 root = self._dirs.get(str(payload.get("source_id") or ""))
                 if root is None:
                     raise ValueError("unknown source_id")
@@ -719,6 +769,27 @@ class SkillOpsRunner:
         # 마지막 poll_once가 관측한 pending 큐 깊이 — status reporter가
         # 큐 요약을 보고할 때 사용. 미수집/응답 깨짐이면 None(0이 아님).
         self.last_pending: int | None = None
+        self._trash_purge_due = 0.0
+
+    def _maybe_purge_expired_trash(self) -> None:
+        """Opt-in retention cleanup, at most once per interval, never on the request path."""
+        if os.environ.get(_TRASH_AUTO_PURGE_ENV, "").strip() != "1":
+            return
+        now = time.monotonic()
+        if now < self._trash_purge_due:
+            return
+        self._trash_purge_due = now + _TRASH_PURGE_INTERVAL_SECONDS
+        try:
+            totals = self._engine.purge_expired_trash()
+        except Exception:  # noqa: BLE001 — cleanup must never stop op polling
+            logger.warning("skill trash retention cleanup failed")
+            return
+        if totals["purged"] or totals["failed"]:
+            logger.info(
+                "skill trash retention cleanup purged=%d failed=%d",
+                totals["purged"],
+                totals["failed"],
+            )
 
     def _get(self, path: str) -> dict[str, Any] | None:
         get = getattr(self._http, "get_json", None)
@@ -734,6 +805,7 @@ class SkillOpsRunner:
 
     def poll_once(self) -> dict[str, int]:
         """pending 조회 → 순차 실행·보고. {"done": n, "failed": n} 반환."""
+        self._maybe_purge_expired_trash()
         if self._pending_sources:
             try:
                 observed = self._inventory.sync_once(force=True)

@@ -885,6 +885,8 @@ CREATE TABLE IF NOT EXISTS skills (
   has_skill_md INTEGER NOT NULL DEFAULT 0,
   parse_error TEXT NOT NULL DEFAULT '',
   package_sha256 TEXT NOT NULL DEFAULT '',
+  inspection_json TEXT NOT NULL DEFAULT '',
+  inspected_at TEXT,
   synced_at TEXT,
   UNIQUE(organization_id, machine_id, source_id, name)
 );
@@ -892,6 +894,25 @@ CREATE INDEX IF NOT EXISTS idx_skills_org ON skills(organization_id);
 CREATE INDEX IF NOT EXISTS idx_skills_source
   ON skills(organization_id, machine_id, source_id);
 CREATE INDEX IF NOT EXISTS idx_skills_name ON skills(organization_id, name);
+
+-- skill_inspection_decisions — 검토 큐 keep/dismiss 결정(skill-inspection-v1 r2).
+-- 결합 키가 바뀌면(내용·규칙 버전) 결정은 비활성이 되고 스킬이 다시 큐에 뜬다.
+-- sync·휴지통·정리로 삭제하지 않는다.
+CREATE TABLE IF NOT EXISTS skill_inspection_decisions (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  machine_id TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  package_sha256 TEXT NOT NULL,
+  rule_set_version TEXT NOT NULL,
+  decision TEXT NOT NULL,
+  decided_by TEXT NOT NULL DEFAULT '',
+  decided_at TEXT NOT NULL,
+  UNIQUE(organization_id, machine_id, source_id, name, package_sha256, rule_set_version)
+);
+CREATE INDEX IF NOT EXISTS idx_skill_inspection_decisions_machine
+  ON skill_inspection_decisions(organization_id, machine_id);
 
 -- skill_ops — 로컬 FS 변경 op 큐. 서버가 op를 만들면 수집기가
 -- pending 폴링→실행→result 보고한다. status: queued|running|done|failed.

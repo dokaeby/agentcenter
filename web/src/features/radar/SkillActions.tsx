@@ -8,7 +8,7 @@ import {
 } from "./api";
 import { t } from "../../i18n";
 
-/** SkillRadar 카드의 머신 측 스킬 액션 버튼 — install/delete/scan.
+/** SkillRadar 상세 팝업의 머신 측 스킬 액션 버튼 — install/delete/scan.
  *
  * 액션은 서버 skill_actions 큐에 쌓이고 머신의 커넥터가 주기적으로 가져가
  * 실행한다. 생성 즉시 액션 id를 추적해 상세를 폴링하고, 종료 상태가
@@ -85,8 +85,8 @@ function Findings({ result }: { result?: Record<string, unknown> }) {
   );
 }
 
-export function SkillActionButtons({ repo, machineId, noMachine = false }: {
-  repo: string; machineId: string; noMachine?: boolean;
+export function SkillActionButtons({ repo, machineId, noMachine = false, compact = false }: {
+  repo: string; machineId: string; noMachine?: boolean; compact?: boolean;
 }) {
   const [watchedId, setWatchedId] = useState<string | null>(null);
   const [busy, setBusy] = useState<ActionKind | null>(null);
@@ -110,7 +110,7 @@ export function SkillActionButtons({ repo, machineId, noMachine = false }: {
 
   const submit = async (kind: ActionKind) => {
     if (!machineId || busy) return;
-    if (kind === "delete" && !window.confirm(t("radar.deleteConfirm", { repo }))) return;
+    if (kind === "delete" && !window.confirm(t("radarUi.deleteConfirm", { repo, machine: machineId }))) return;
     setBusy(kind);
     setMsg("");
     try {
@@ -137,6 +137,8 @@ export function SkillActionButtons({ repo, machineId, noMachine = false }: {
 
   return (
     <div className="work-controls skill-actions">
+      {!compact && <p className="radar-action-context">{t("radarUi.actionTarget")}: <code>{machineId || t("common.unknown")}</code>
+        <span className="panel-sub">{t("radarUi.localActionScope")}</span></p>}
       {ACTION_KINDS.map((kind) => (
         <button
           key={kind}
@@ -144,7 +146,7 @@ export function SkillActionButtons({ repo, machineId, noMachine = false }: {
           title={kind === "install" ? t("skills.installApprovalRequired") : undefined}
           onClick={() => void submit(kind)}
         >
-          {busy === kind ? "…" : kind === "install" ? t("radar.install") : kind === "scan" ? t("radar.scan") : t("radar.delete")}
+          {busy === kind ? "…" : kind === "install" ? t("radar.install") : kind === "scan" ? t("radar.scan") : compact ? t("radar.delete") : t("radarUi.deleteOnDevice")}
         </button>
       ))}
       {msg && <span className="panel-sub">{msg}</span>}

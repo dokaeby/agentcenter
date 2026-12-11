@@ -366,6 +366,8 @@ class MigrationStoreMixin:
   has_skill_md INTEGER NOT NULL DEFAULT 0,
   parse_error TEXT NOT NULL DEFAULT '',
   package_sha256 TEXT NOT NULL DEFAULT '',
+  inspection_json TEXT NOT NULL DEFAULT '',
+  inspected_at TEXT,
   synced_at TEXT,
   UNIQUE(organization_id, machine_id, source_id, name)
 )""",
@@ -548,6 +550,41 @@ class MigrationStoreMixin:
         Additive column only; existing rows stay '' (unavailable) until the next sync.
         No backfill or inference from names."""
         return self._ensure_columns("skills", {"package_sha256": "TEXT NOT NULL DEFAULT ''"})
+
+    _SKILL_INSPECTION_DDL: tuple[str, ...] = (
+        """CREATE TABLE IF NOT EXISTS skill_inspection_decisions (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  machine_id TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  package_sha256 TEXT NOT NULL,
+  rule_set_version TEXT NOT NULL,
+  decision TEXT NOT NULL,
+  decided_by TEXT NOT NULL DEFAULT '',
+  decided_at TEXT NOT NULL,
+  UNIQUE(organization_id, machine_id, source_id, name, package_sha256, rule_set_version)
+)""",
+        "CREATE INDEX IF NOT EXISTS idx_skill_inspection_decisions_machine"
+        " ON skill_inspection_decisions(organization_id, machine_id)",
+    )
+
+    def _migrate_skill_inspection(self) -> bool:
+        """Local Skill static inspection (skill-inspection-v1 r2).
+
+        Additive only: skills.inspection_json/inspected_at (existing rows stay '' =
+        not reported until the next sync) and the decisions table. No backfill."""
+        if not self._ensure_columns(
+            "skills", {"inspection_json": "TEXT NOT NULL DEFAULT ''", "inspected_at": "TEXT"}
+        ):
+            return False
+        try:
+            for stmt in self._SKILL_INSPECTION_DDL:
+                self._conn.execute(stmt)
+        except Exception as e:
+            logger.warning("skill_inspection tables ensure failed: %s", e)
+            return False
+        return True
 
     def _migrate_usage_hud(self) -> bool:
         """spec 011 — 토큰 사용량 HUD 11종 테이블 보장.

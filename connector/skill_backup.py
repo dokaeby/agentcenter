@@ -9,7 +9,7 @@ import re
 import stat
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -70,7 +70,9 @@ def atomic_json(root: Path, path: Path, value: dict[str, Any]) -> None:
     text = json.dumps(value, ensure_ascii=False, sort_keys=True)
     if len(text.encode("utf-8")) > 1024 * 1024:
         raise ValueError("recovery metadata exceeds limit")
-    temp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
+    # Short sibling name: target name + uuid suffix pushed deep receipt paths past
+    # Windows MAX_PATH (260); a fixed 21-char sibling name keeps the temp path short.
+    temp = path.with_name("." + uuid.uuid4().hex[:16] + ".tmp")
     with temp.open("x", encoding="utf-8") as stream:
         stream.write(text)
         stream.flush()
@@ -276,6 +278,32 @@ def observed_skill_state(root: Path, name: str) -> dict:
     }
 
 
+_REVIEW_RECORD = re.compile(r"[0-9a-f]{16}(?:[0-9a-f]{16})?\.json")
+
+
+def review_folders(root: Path, operation_id: str) -> tuple[Path, Path]:
+    """(current, legacy) reconciliation folders for one receipt.
+
+    Current: ``.rv-<16hex>`` next to the receipt (short, Windows MAX_PATH safe).
+    Legacy ``<64hex>.reviews`` (before 2026-12-10) is read only, never written.
+    """
+    receipt = receipt_path(root, operation_id)
+    current = checked(root, receipt.parent / (".rv-" + receipt.stem[:16]))
+    return current, receipt.with_suffix(".reviews")
+
+
+def _review_entries(root: Path, operation_id: str) -> list[Path]:
+    current, legacy = review_folders(root, operation_id)
+    entries = list(current.iterdir()) if current.exists() else []
+    try:
+        if checked(root, legacy).exists():
+            entries += list(legacy.iterdir())
+    except OSError:
+        # Legacy path may itself exceed MAX_PATH on deep roots: nothing readable there.
+        pass
+    return entries
+
+
 def reconcile_receipt(root: Path, payload: dict, *, actor: str, reconcile_id: str) -> dict:
     if payload.get("confirmed") is not True:
         raise ValueError("manual reconciliation confirmation required")
@@ -301,12 +329,12 @@ def reconcile_receipt(root: Path, payload: dict, *, actor: str, reconcile_id: st
     note = payload.get("note")
     if not isinstance(note, str) or not 1 <= len(note.strip()) <= 1000:
         raise ValueError("manual review note required")
-    folder = checked(root, receipt_path(root, operation_id).with_suffix(".reviews"))
-    folder.mkdir(exist_ok=True)
-    if sum(1 for _ in folder.iterdir()) >= 100:
+    folder = review_folders(root, operation_id)[0]
+    if len(_review_entries(root, operation_id)) >= 100:
         raise ValueError("reconciliation history limit")
+    folder.mkdir(exist_ok=True)
     record = {
-        "id": uuid.uuid4().hex,
+        "id": uuid.uuid4().hex[:16],
         "operation_id": operation_id,
         "reconcile_operation_id": reconcile_id,
         "receipt_sha256": metadata_sha256(data),
@@ -335,17 +363,10 @@ def reconcile_receipt(root: Path, payload: dict, *, actor: str, reconcile_id: st
 
 
 def receipt_reconciliation(root: Path, operation_id: str, data: dict) -> dict | None:
-    folder = checked(root, receipt_path(root, operation_id).with_suffix(".reviews"))
-    if not folder.exists():
-        return None
-    entries = list(folder.iterdir())
+    entries = _review_entries(root, operation_id)
     if len(entries) > 100:
         raise ValueError("reconciliation history limit")
-    rows = [
-        read_json(root, entry)
-        for entry in entries
-        if re.fullmatch(r"[0-9a-f]{32}\.json", entry.name)
-    ]
+    rows = [read_json(root, entry) for entry in entries if _REVIEW_RECORD.fullmatch(entry.name)]
     if not rows:
         return None
     latest = max(rows, key=lambda r: (r.get("created_at", ""), r.get("id", "")))
@@ -358,3 +379,251 @@ def receipt_reconciliation(root: Path, operation_id: str, data: dict) -> dict | 
     ):
         return None
     return latest
+
+
+# ---- Trash (deleted Skills) ------------------------------------------------
+# A trash item is a ".backups/<id>/manifest.json" whose content lives at
+# ".trash/<name>-<id>" (written by save_backup(remove=True)); plain backups keep
+# content under ".backups/<id>/content" and are never listed or purged here.
+# Purge keeps the manifest as a "purged" tombstone so receipts and audit stay
+# explainable; only the trashed Skill files are removed.
+
+TRASH_RETENTION = timedelta(days=30)
+TRASH_LIST_MAX = 200
+_TRASH_SCAN_MAX = 2000
+_DESCRIPTION_MAX = 1000
+_PURGE_STAGE = re.compile(r"\.trash/\.p-[0-9a-f]{16}")
+_BACKUP_ID = re.compile(r"[0-9a-f]{32}")
+_SKILL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def recorded_deleted_at(data: dict[str, Any]) -> datetime | None:
+    """Deletion time written by save_backup (UTC, timezone-aware); None if absent/invalid.
+
+    Never derived from file mtimes or folder names (legacy items stay unknown)."""
+    raw = data.get("created_at")
+    if not isinstance(raw, str):
+        return None
+    try:
+        value = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if value.tzinfo is None or value.utcoffset() != timedelta(0):
+        return None
+    return value
+
+
+def _is_trash_manifest(data: dict[str, Any], backup_id: str) -> bool:
+    name = data.get("name")
+    return (
+        data.get("backup_id") == backup_id
+        and isinstance(name, str)
+        and _SKILL_NAME.fullmatch(name) is not None
+        and data.get("content") == f".trash/{name}-{backup_id}"
+    )
+
+
+def _trash_description(root: Path, content: Path) -> str | None:
+    from connector import skill_inventory  # lazy: avoid import cycle at module load
+
+    checked(root, content / "SKILL.md")
+    text, _error, _mtime = skill_inventory._read_skill_md(content)
+    if text is None:
+        return None
+    fm, _ = skill_inventory._parse_frontmatter(text)
+    value = skill_inventory._fm_str(fm, "description", "summary", "desc").strip()
+    return value[:_DESCRIPTION_MAX] or None
+
+
+def trash_items(root: Path, *, now: datetime | None = None) -> dict[str, Any]:
+    """Read-only trash listing for one source root. Never changes files."""
+    now = now or datetime.now(UTC)
+    folder = checked(root, root / ".backups")
+    items: list[dict[str, Any]] = []
+    skipped = 0
+    records = sorted(folder.iterdir()) if folder.is_dir() else []
+    for record in records[:_TRASH_SCAN_MAX]:
+        backup_id = record.name
+        if not _BACKUP_ID.fullmatch(backup_id):
+            continue
+        try:
+            data = read_json(root, checked(root, record / "manifest.json"))
+        except (OSError, ValueError):
+            skipped += 1
+            continue
+        if not _is_trash_manifest(data, backup_id) or data.get("state") == "purged":
+            continue
+        name = data["name"]
+        state = {"ready": "ready", "purging": "purge_incomplete"}.get(
+            str(data.get("state")), "incomplete"
+        )
+        description = None
+        if state == "ready":
+            try:
+                _data, content = load_backup(root, backup_id)
+            except (OSError, ValueError):
+                try:
+                    present = checked(root, root / data["content"]).exists()
+                except (OSError, ValueError):
+                    present = True  # a link/reparse point is present but unusable
+                state = "integrity_unverified" if present else "content_missing"
+            if state == "ready":  # description only from verified content
+                try:
+                    description = _trash_description(root, content)
+                except (OSError, ValueError):
+                    description = None
+        deleted = recorded_deleted_at(data)
+        expires = deleted + TRASH_RETENTION if deleted else None
+        try:
+            conflict = (
+                checked(root, root / name).exists()
+                or checked(root, root / ".disabled" / name).exists()
+            )
+        except (OSError, ValueError):
+            conflict = True  # fail closed: an unusable target path blocks restore
+        restore_block: list[str] = []
+        if state != "ready":
+            restore_block.append(
+                "purge_in_progress"
+                if state == "purge_incomplete"
+                else "backup_integrity_unverified"
+            )
+        if conflict:
+            restore_block.append("target_exists")
+        purge_block = ["operation_incomplete"] if state == "incomplete" else []
+        items.append(
+            {
+                "trash_id": backup_id,
+                "backup_id": backup_id,
+                "name": name,
+                "description": description,
+                "description_state": "available" if description else "unavailable",
+                "deleted_at": deleted.isoformat() if deleted else None,
+                "deleted_at_state": "recorded" if deleted else "unavailable_legacy",
+                "expires_at": expires.isoformat() if expires else None,
+                "retention_days": TRASH_RETENTION.days,
+                "expired": bool(expires and now >= expires),
+                "state": state,
+                "original_enabled": data.get("original_enabled") is True,
+                "file_count": sum(
+                    isinstance(f, dict) and f.get("kind") != "directory"
+                    for f in data.get("files") or []
+                ),
+                "restore_available": not restore_block,
+                "restore_block_reasons": restore_block,
+                "restore_requires_confirmation": True,
+                "restore_enabled": False,
+                "purge_available": not purge_block,
+                "purge_block_reasons": purge_block,
+                "purge_requires_confirmation": True,
+            }
+        )
+    # Newest first; items without a recorded deletion time ("" sorts lowest) go last.
+    items.sort(key=lambda i: i["deleted_at"] or "", reverse=True)
+    return {
+        "items": items[:TRASH_LIST_MAX],
+        "truncated": len(items) > TRASH_LIST_MAX or len(records) > _TRASH_SCAN_MAX,
+        "unreadable_records": skipped,
+        "retention_days": TRASH_RETENTION.days,
+        "observed_at": now.isoformat(),
+    }
+
+
+def _remove_tree(root: Path, tree: Path) -> None:
+    """Delete a verified tree bottom-up; refuses links/reparse points at every entry."""
+    checked(root, tree)
+    files: list[Path] = []
+    dirs: list[Path] = [tree]
+
+    def fail(error: OSError) -> None:
+        raise error
+
+    for folder, subdirs, names in os.walk(tree, followlinks=False, onerror=fail):
+        for name in subdirs:
+            dirs.append(checked(root, Path(folder) / name))
+        for name in names:
+            files.append(checked(root, Path(folder) / name))
+    for path in files:
+        info = checked(root, path).lstat()
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("special files are not allowed")
+        path.unlink()
+    for directory in reversed(dirs):
+        checked(root, directory).rmdir()
+
+
+def purge_trash(
+    root: Path, backup_id: str, *, name: str, confirmed: bool, reason: str = "user_request"
+) -> dict[str, Any]:
+    """Permanently delete one trash item's files; the manifest stays as a tombstone.
+
+    Only ".trash/<name>-<id>" content is touched; plain backups, installed Skills and
+    other items are never selected by name. A crash mid-purge leaves state "purging",
+    and a retry resumes from the recorded stage folder."""
+    if confirmed is not True:
+        raise ValueError("purge confirmation required")
+    if not _BACKUP_ID.fullmatch(backup_id):
+        raise ValueError("invalid backup_id")
+    record = checked(root, root / ".backups" / backup_id / "manifest.json")
+    data = read_json(root, record)
+    if not _is_trash_manifest(data, backup_id):
+        raise ValueError("not a trash item")
+    if data["name"] != name:
+        raise ValueError("trash item name mismatch")
+    state = data.get("state")
+    if state == "purged":
+        return {"purged": name, "backup_id": backup_id, "already_purged": True}
+    if state not in ("ready", "purging"):
+        raise ValueError("trash item operation is incomplete; manual review required")
+    content = checked(root, root / data["content"])
+    stage_rel = data.get("purge_stage")
+    if state == "ready" or not isinstance(stage_rel, str):
+        stage_rel = ".trash/.p-" + uuid.uuid4().hex[:16]
+    if not _PURGE_STAGE.fullmatch(stage_rel):
+        raise ValueError("invalid purge stage")
+    stage = checked(root, root / stage_rel)
+    if content.exists():
+        inventory(root, content)  # refuses links, special files and oversized trees
+        data.update(
+            state="purging",
+            purge_stage=stage_rel,
+            purge_reason=reason,
+            purge_started_at=datetime.now(UTC).isoformat(),
+        )
+        atomic_json(root, record, data)
+        checked(root, content).rename(stage)
+    elif state == "ready":
+        data.update(purge_stage=stage_rel, purge_reason=reason, content_missing=True)
+    if stage.exists():
+        _remove_tree(root, stage)
+    data.update(state="purged", purged_at=datetime.now(UTC).isoformat(), purge_reason=reason)
+    atomic_json(root, record, data)
+    return {"purged": name, "backup_id": backup_id, "purge_reason": reason}
+
+
+def purge_expired_trash(root: Path, *, now: datetime | None = None) -> dict[str, Any]:
+    """Retention cleanup: purge items whose recorded deletion time is >= 30 days old.
+
+    Items without a recorded deletion time are never purged automatically."""
+    now = now or datetime.now(UTC)
+    purged, failed = 0, 0
+    for item in trash_items(root, now=now)["items"]:
+        if (
+            not item["expired"]
+            or item["deleted_at_state"] != "recorded"
+            or item["state"] not in ("ready", "purge_incomplete", "content_missing")
+        ):
+            continue
+        try:
+            purge_trash(
+                root,
+                item["backup_id"],
+                name=item["name"],
+                confirmed=True,
+                reason="retention_expired",
+            )
+            purged += 1
+        except (OSError, ValueError):
+            failed += 1
+    return {"purged": purged, "failed": failed}
+
