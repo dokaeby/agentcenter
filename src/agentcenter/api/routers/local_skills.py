@@ -42,7 +42,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from ...services import korean_generation
+from ...services import korean_generation, personal_install
 from ...services import local_skills as svc
 from ...services import skill_inspection as inspection_svc
 from ...services.rules import RULE_SET_VERSION
@@ -805,6 +805,64 @@ def register(app: FastAPI, ctx: Any) -> None:
             )
         out = {"decision": inspection_svc.decision_json(record), "created": created}
         return out if created else JSONResponse(out, status_code=200)
+
+    # ---- 조직 경로: 개인 설치 동의 (radar-install-v1 stage 4) ----
+
+    @app.post("/api/v1/skills/personal-installs")
+    async def post_personal_install_consent(request: Request) -> Any:
+        """기기 소유자 본인의 개인 설치 동의(관리자 승인 대체, 이 경로 전용).
+
+        operator+ 사용자 세션. 소유자·소스·정적 검사(P2)·라이선스(P3)·현재값 CAS를
+        확인하고 24시간 1회용 동의를 만든다. 승인 원장·증거·카탈로그 게시는 없다."""
+        store = request.app.state.store
+        settings = getattr(request.app.state, "settings", None)
+        scope, denied = require_org(request, ctx, store, min_role="operator")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        body = await request.body()
+        payload, err = _load_json_object(body, request, ctx, max_bytes=4 * 1024, what="request")
+        if err is not None:
+            return err
+        assert payload is not None
+        user_id = str(scope.user_id or "") if scope.kind == "session" else ""
+        try:
+            row = personal_install.create_consent(
+                store, settings, organization_id=scope.org_id, user_id=user_id, payload=payload
+            )
+        except personal_install.ConsentError as e:
+            return ctx.err(e.status, e.code, str(e), request, details=e.details or None)
+        ctx._audit(
+            request,
+            "personal_install_consented",
+            organization_id=scope.org_id,
+            actor_type=scope.kind,
+            actor_id=principal_id(scope),
+            details={
+                "consent_id": row["id"],
+                "machine_id": row["machine_id"],
+                "skill_source_id": row["skill_source_id"],
+                "asset_version_id": row["asset_version_id"],
+                "package_sha256": row["package_sha256"],
+                "scan_report_id": row["scan_report_id"],
+                "risk": row["risk"],
+                "license_state": row["license_state"],
+            },
+        )
+        return JSONResponse(status_code=201, content=personal_install.consent_json(row))
+
+    @app.get("/api/v1/skills/personal-installs/{consent_id}")
+    def get_personal_install_consent(request: Request, consent_id: str) -> Any:
+        """동의 상태 조회(viewer+, 같은 조직, 읽기 전용): valid | used | expired."""
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        row = store.get_personal_install_consent(consent_id[:64])
+        if row is None or row.get("organization_id") != scope.org_id:
+            return ctx.err(404, "not_found", "consent not found", request)
+        return personal_install.consent_json(row)
 
     # ---- 조직 경로: 로컬 스킬 한국어 설명·사용법 (korean-content-v2) ----
 

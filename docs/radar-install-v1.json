@@ -1,6 +1,6 @@
 {
   "contract_version": "radar-install-v1",
-  "status": "approved_by_user_2026-12-10 (r2); r3 2026-12-11: stage 1 implemented (implemented_unverified); stages 4-7 not started; team alignment needed before production (R4)",
+  "status": "approved_by_user_2026-12-10 (r2); r4 2026-12-11: stages 1 and 4 implemented (implemented_unverified); stages 5-7 not started; team alignment needed before production (R4)",
   "scope": "A device user picks a Skill from Radar and installs it on their own machine without administrator approval. Flow: pick -> pinned import -> automatic static scan -> user confirmation (personal consent) -> install operation -> collector install -> inventory confirmation in Skill Manager. One Skill folder per request.",
   "model": {
     "personal_install": "Self-service install onto the requester's own machine. Replaces administrator approval with: machine ownership check, pinned source, automatic static scan with a block threshold, license display, explicit personal consent, exact digest delivery and post-install inventory confirmation.",
@@ -31,11 +31,13 @@
       "block": "P2 threshold; scan failed/timed_out => blocked (fail closed); completeness partial => shown, allowed only with consent"
     },
     "4_personal_consent": {
-      "status": "NEW (replaces administrator approval for this path)",
-      "api": "POST /api/v1/skills/personal-installs {asset_version_id, machine_id, skill_source_id, consent:{scan_report_id, risk, license_state, acknowledged:true}} (operator+ AND requester is the machine owner) -> consent record",
+      "status": "IMPLEMENTED r4 (implemented_unverified)",
+      "api": "POST /api/v1/skills/personal-installs {asset_version_id, machine_id, skill_source_id, consent:{scan_report_id, risk, license_state, acknowledged:true, license_acknowledged (required when license_state=unknown)}} (operator+ user session AND machine owner) -> 201 consent {id, state valid|used|expired, package_sha256, ..., basis personal_install, service_catalog_eligible false}; GET /api/v1/skills/personal-installs/{id} (viewer+, same org, read-only)",
       "checks": "machine owner == requester (P1); scan report is the latest completed one for this version and still matches content_hash + RULE_SET_VERSION; risk below P2 threshold; license shown — unknown license needs explicit acknowledgment (P3); request values must equal current server values (CAS, 409 consent_stale)",
       "record": "table personal_install_consents: id, org, user_id, machine_id, skill_source_id, asset_version_id, package_sha256, scan_report_id, risk, completeness, license_state, acknowledged_at, expires_at (24h, single use), operation_id; audit personal_install_consented",
-      "not": "no skill_evidence rows, no approval ledger entry, no catalog publication"
+      "not": "no skill_evidence rows, no approval ledger entry, no catalog publication",
+      "errors": "403 personal_install_disabled (switch off) | user_session_required | not_machine_owner; 404 not_found (machine/version); 409 machine_owner_unassigned | source_unavailable | not_a_skill | package_unavailable | scan_required | scan_failed (failed/timed_out) | scan_pending | scan_stale | risk_blocked (high/critical/unknown) | consent_stale {current}; 422 validation_failed | consent_required | source_not_allowed (not codex/claude/agents) | license_ack_required",
+      "impl": "services/personal_install.py; table personal_install_consents created by SCHEMA (additive, no migration number); store consume_personal_install_consent(id, operation_id) = single-use CAS for stage 5; config personal_skill_install (AGENTCENTER_PERSONAL_SKILL_INSTALL, default off); risk 'unknown' treated as blocked (fail closed)"
     },
     "5_plan_install": {
       "status": "EXISTS with changes (POST /api/v1/operations action=install)",

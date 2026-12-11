@@ -391,6 +391,28 @@ CREATE TABLE IF NOT EXISTS radar_install_candidates (
 CREATE INDEX IF NOT EXISTS idx_radar_install_candidates_repo
   ON radar_install_candidates(repo_full_name, created_at);
 
+-- personal_install_consents — radar-install-v1 stage 4. 기기 소유자 본인의 개인 설치 동의
+-- (관리자 승인 대체). 24시간 유효, 1회용(operation_id로 소비). 승인 원장·증거 행이 아니다.
+CREATE TABLE IF NOT EXISTS personal_install_consents (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  machine_id TEXT NOT NULL,
+  skill_source_id TEXT NOT NULL,
+  asset_version_id TEXT NOT NULL,
+  package_sha256 TEXT NOT NULL,
+  scan_report_id TEXT NOT NULL,
+  risk TEXT NOT NULL,
+  completeness TEXT NOT NULL,
+  license_state TEXT NOT NULL,
+  acknowledged_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  operation_id TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_personal_install_consents_bind
+  ON personal_install_consents(organization_id, user_id, machine_id, asset_version_id);
+
 -- ---- 자산 카탈로그·구성 (07_DB_설계서 §4, spec 002) ----
 -- sources.organization_id='' 는 공개 카탈로그(전 조직 공통 승인 출처).
 CREATE TABLE IF NOT EXISTS sources (

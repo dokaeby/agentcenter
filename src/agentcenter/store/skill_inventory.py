@@ -243,6 +243,42 @@ class SkillInventoryStoreMixin:
         sql += " ORDER BY src.machine_id, src.source_id"
         return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
 
+    # ---- 개인 설치 동의 (radar-install-v1 stage 4) ----
+
+    def create_personal_install_consent(self, **fields: Any) -> dict[str, Any]:
+        cid = uuid.uuid4().hex
+        cols = (
+            "organization_id", "user_id", "machine_id", "skill_source_id", "asset_version_id",
+            "package_sha256", "scan_report_id", "risk", "completeness", "license_state",
+            "acknowledged_at", "expires_at",
+        )
+        now = _iso(_now())
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO personal_install_consents(id," + ",".join(cols) + ",created_at)"
+                " VALUES(" + ",".join("?" for _ in range(len(cols) + 2)) + ")",
+                (cid, *[str(fields[k]) for k in cols], now),
+            )
+        row = self.get_personal_install_consent(cid)
+        assert row is not None
+        return row
+
+    def get_personal_install_consent(self, consent_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM personal_install_consents WHERE id=?", (consent_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def consume_personal_install_consent(self, consent_id: str, operation_id: str) -> bool:
+        """1회용 소비 — 아직 operation에 묶이지 않은 경우에만(CAS). 성공 여부 반환."""
+        with self.tx() as c:
+            cur = c.execute(
+                "UPDATE personal_install_consents SET operation_id=?"
+                " WHERE id=? AND operation_id=''",
+                (operation_id, consent_id),
+            )
+        return int(cur.rowcount or 0) == 1
+
     # ---- 로컬 스킬 한국어 설명·사용법 (korean-content-v2, 조직 전용) ----
 
     _LOCAL_KOREAN_UPDATABLE = frozenset(

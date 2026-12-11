@@ -100,6 +100,9 @@ class Settings(BaseSettings):
     korean_radar_daily_cap: int = 50  # AGENTCENTER_KOREAN_RADAR_DAILY_CAP
     korean_private_skills: str = ""  # AGENTCENTER_KOREAN_PRIVATE_SKILLS=allow
     korean_private_daily_cap: int = 20  # AGENTCENTER_KOREAN_PRIVATE_DAILY_CAP (조직별)
+    # radar-install-v1: 기기 소유자 본인의 개인 스킬 설치(관리자 승인 없음). 기본 꺼짐,
+    # 팀 승인·Freebuff 검증 후에만 운영에서 켠다(R4).
+    personal_skill_install: bool = False  # AGENTCENTER_PERSONAL_SKILL_INSTALL=1
 
     # 가입/로그인 허용 이메일 allowlist — 비어 있으면 전체 허용
     # (services.oidc가 아니라 security.email_allowed가 os.environ을 읽는다)
