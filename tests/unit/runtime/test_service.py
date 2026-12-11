@@ -124,3 +124,33 @@ def test_cancel_blocked_by_terminal_status_reports_changed_false():
     result = svc.cancel_run(store, ORG, "run-1", actor="tester")
     assert result["changed"] is False
     assert result["status"] == "completed"
+
+# ---- 2026-12-11 세션 메시지는 저장 순번(seq) 순 — 같은 시각 저장분이 뒤집히지 않는다 ----
+
+
+def test_session_messages_follow_seq_when_created_at_ties(monkeypatch) -> None:
+    same = "2026-12-11T06:00:00.000000+00:00"
+    rows = [  # 같은 시각, id는 seq와 반대 순서(무작위 UUID에서 생기는 경우)
+        {"id": "z-call", "seq": 1, "created_at": same, "role": "assistant", "content": ""},
+        {"id": "m-tool", "seq": 2, "created_at": same, "role": "tool", "content": "r"},
+        {"id": "a-final", "seq": 3, "created_at": same, "role": "assistant", "content": "답"},
+    ]
+    monkeypatch.setattr(svc, "get_session", lambda *a, **k: {"id": "s"})
+    monkeypatch.setattr(svc.storeio, "load_runtime_messages", lambda *a, **k: list(reversed(rows)))
+    out = svc.list_session_messages(object(), ORG, "s", limit=10)
+    assert [r["id"] for r in out] == ["z-call", "m-tool", "a-final"]
+    assert out[-1]["content"] == "답"
+    # 커서(마지막 항목의 created_at·id)는 그 메시지 다음부터 이어진다.
+    first = svc.list_session_messages(object(), ORG, "s", limit=1)
+    cursor = (first[-1]["created_at"], first[-1]["id"])
+    rest = svc.list_session_messages(object(), ORG, "s", limit=10, cursor=cursor)
+    assert [r["id"] for r in rest] == ["m-tool", "a-final"]
+
+
+def test_unknown_cursor_falls_back_to_key_comparison() -> None:
+    rows = [
+        {"id": "a", "seq": 1, "created_at": "2026-12-11T01:00:00+00:00"},
+        {"id": "b", "seq": 2, "created_at": "2026-12-11T02:00:00+00:00"},
+    ]
+    out = svc._page_by_seq(rows, limit=10, cursor=("2026-12-11T01:30:00+00:00", "gone"))
+    assert [r["id"] for r in out] == ["b"]
