@@ -15,7 +15,7 @@ it("starts folded and does not mount rows or install actions",()=>{
  rows=Array.from({length:25},(_,i)=>({...row,skill_path:`skills/demo-${i}`,folder_name:`demo-${i}`}));
  const html=renderToStaticMarkup(<RadarSkillList repo="org/repo" machineId="pc"/>);
  expect(html).toContain("보안·중복 검사 통과");expect(html).toContain("25");
- expect(html).toContain('aria-expanded="false"');expect(html).toContain("목록 펼치기");
+ expect(html).toContain('aria-haspopup="dialog"');expect(html).toContain('aria-expanded="false"');expect(html).toContain("목록 보기");
  expect(html).not.toContain('class="radar-skill-row"');
  expect(html).not.toContain("demo-0");expect(html).not.toContain("다음 페이지");
  expect(apiPost).not.toHaveBeenCalled();
@@ -23,7 +23,7 @@ it("starts folded and does not mount rows or install actions",()=>{
 it("also starts folded for installed Skills",()=>{
  rows=[{...row,installed:[{source_id:"agents",name:"actual-folder",enabled:false}]}];
  const html=renderToStaticMarkup(<RadarSkillList repo="org/repo" machineId="pc"/>);
- expect(html).toContain('aria-expanded="false"');
+ expect(html).toContain('aria-haspopup="dialog"');expect(html).toContain('aria-expanded="false"');
  expect(html).not.toContain("actual-folder");expect(html).not.toContain("삭제 · agents");
 });
 it("does not present uninspected or unavailable inventory as safe or uninstalled",()=>{

@@ -84,9 +84,9 @@ export function RadarSkillList({repo,machineId,published}:{repo:string;machineId
   if(!rows.length)return null;
   return <section className="radar-skill-list" aria-label={t("radarList.label")}>
     <div className="radar-skill-list-heading"><strong>{t("radarList.passed")} · {rows.length}</strong>
-      <button type="button" aria-expanded={expanded} aria-controls={listId} onClick={()=>{setExpanded(value=>!value);setPage(0);}}>{t(expanded?"radarList.collapse":"radarList.expand")}</button>
+      <button type="button" aria-expanded={expanded} aria-controls={listId} aria-haspopup="dialog" onClick={()=>{setExpanded(true);setPage(0);}}>{t("radarList.view")}</button>
     </div>
-    {expanded && <div id={listId}>
+    {expanded && <Modal className="radar-skill-list-modal" title={`${repo} · ${t("radarList.passed")} · ${rows.length}`} close={()=>setExpanded(false)}><div id={listId} className="radar-skill-list-popup-body">
     {accessReason && <p className="notice radar-skill-access" role="status">{accessReason}</p>}
     <div className="radar-bulk-toolbar">
       <label><input type="checkbox" disabled={!owner || !!busy || !targets.length} checked={!!targets.length && picked.length===targets.length} onChange={e=>setSelected(e.target.checked?new Set(targets.map(rowKey)):new Set())}/>{t("radarList.selectAll")}</label>
@@ -95,7 +95,9 @@ export function RadarSkillList({repo,machineId,published}:{repo:string;machineId
       <button type="button" disabled={!owner || !!busy || !destination || !targets.length} onClick={()=>openReview(targets)}>{t("radarList.installAll",{n:targets.length})}</button>
     </div>
     <div className="radar-skill-rows" tabIndex={0} role="region" aria-label={t("radarList.scrollArea")}>{visibleRows.map(row=><article className="radar-skill-row" key={`${row.commit_sha}:${row.skill_path}`}>
-      <div className="radar-skill-select"><input type="checkbox" aria-label={t("radarList.selectSkill",{name:row.folder_name})} disabled={!owner || !!busy || !eligible(row)} checked={eligible(row) && selected.has(rowKey(row))} onChange={e=>{const checked=e.target.checked;setSelected(previous=>{const next=new Set(previous);if(checked)next.add(rowKey(row));else next.delete(rowKey(row));return next;});}}/><div><strong>{row.folder_name}</strong><small className="panel-sub">{row.skill_path}</small></div></div>
+      <div className="radar-skill-info"><div className="radar-skill-select"><input type="checkbox" aria-label={t("radarList.selectSkill",{name:row.folder_name})} disabled={!owner || !!busy || !eligible(row)} checked={eligible(row) && selected.has(rowKey(row))} onChange={e=>{const checked=e.target.checked;setSelected(previous=>{const next=new Set(previous);if(checked)next.add(rowKey(row));else next.delete(rowKey(row));return next;});}}/><div><strong>{row.folder_name}</strong></div></div>
+      <p className={`radar-skill-description${row.description_ko?.trim()?"":" is-missing"}`} title={row.description_ko?.trim() || undefined}>{row.description_ko?.trim() || t("radarList.descriptionMissing")}</p>
+      <small className="panel-sub radar-skill-path">{row.skill_path}</small>
       <div className="radar-skill-badges">
         <span className={`pill ${row.scan?.current && ["high","critical"].includes(row.scan.risk)?"danger":""}`}>{t("radarList.security")}: {inspectionLabel(row)}</span>
         <span className="pill" title={t("radarList.duplicateScope")}>{t("radarList.duplicates")}: {row.duplicates?t("radarList.exactCount",{n:row.duplicates.versions}):t("radarList.uninspected")}</span>
@@ -103,7 +105,7 @@ export function RadarSkillList({repo,machineId,published}:{repo:string;machineId
       </div>
       {row.installed.map(entry=><small className="panel-sub" key={`${entry.source_id}:${entry.name}`}>{entry.source_id}/{entry.name} · {t(entry.enabled?"radarList.enabled":"radarList.disabled")}</small>)}
       {!!row.conflicts.length && <p className="notice">{t("radarList.nameConflict")}: {row.conflicts.join(", ")}</p>}
-      <div className="work-controls">
+      </div><div className="work-controls radar-skill-actions">
         {!row.installed.length && <button type="button" title={accessReason || (available.every(s=>row.conflicts.includes(s.id))?t("radarList.nameConflict"):undefined)} disabled={!owner || !!busy || !destination || available.every(s=>row.conflicts.includes(s.id)) || !canPublish(row)} onClick={()=>openReview([row])}>{t("radar.install")}</button>}
         {row.installed.map(entry=><button type="button" key={`${entry.source_id}:${entry.name}`} title={accessReason || undefined} disabled={!owner || !!busy} onClick={()=>void remove(row,entry)}>{t("radar.delete")} · {entry.source_id}</button>)}
       </div>
@@ -113,8 +115,9 @@ export function RadarSkillList({repo,machineId,published}:{repo:string;machineId
       <span aria-live="polite">{t("radarList.page",{page:currentPage+1,total:totalPages})}</span>
       <button type="button" disabled={currentPage>=totalPages-1} onClick={()=>setPage(current=>Math.min(totalPages-1,current+1))}>{t("radarList.next")}</button>
     </nav>}
-    </div>}
     {message && <p role="status">{message}</p>}
+    </div></Modal>}
+    {!expanded && message && <p role="status">{message}</p>}
     {review && <Modal title={t("radarList.confirmTitle")} close={()=>setReview(null)}>
       <div className="panel-body radar-install-review">
         <h3>{t("radarList.reviewCount",{n:review.length})}</h3><p>{repo}</p>

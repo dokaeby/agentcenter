@@ -1446,6 +1446,8 @@ export const en: Record<string, string> = {
   "radarList.runningCount": "{n} repositories checking",
   "radarList.unavailableCount": "{n} repositories unavailable",
 
+  "radarList.descriptionMissing": "A Korean description is not available yet.",
+  "radarList.view": "View list",
   "radarList.expand": "Expand list",
   "radarList.collapse": "Collapse list",
   "radarList.previous": "Previous page",

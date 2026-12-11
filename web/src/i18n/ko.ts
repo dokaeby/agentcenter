@@ -1448,6 +1448,8 @@ export const ko: Record<string, string> = {
   "radarList.runningCount": "검사 중 {n}곳",
   "radarList.unavailableCount": "외부 조회 실패 {n}곳",
 
+  "radarList.descriptionMissing": "한국어 설명이 아직 제공되지 않았습니다.",
+  "radarList.view": "목록 보기",
   "radarList.expand": "목록 펼치기",
   "radarList.collapse": "목록 접기",
   "radarList.previous": "이전 페이지",

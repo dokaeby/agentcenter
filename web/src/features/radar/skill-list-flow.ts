@@ -3,6 +3,7 @@ import { apiGet, apiPost, newIdempotencyKey } from "../../api/client";
 export interface SkillRow {
   skill_path: string; folder_name: string; commit_sha: string; version_id: string | null;
   package_sha256: string | null; license_state?: string;
+  description_ko?: string | null;
   scan: {id: string; status: string; risk: string; completeness: string; current: boolean; finding_count: number} | null;
   duplicates: {basis: string; versions: number} | null;
   installed: {source_id: string; name: string; enabled: boolean}[]; conflicts: string[];
