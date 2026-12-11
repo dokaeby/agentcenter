@@ -101,6 +101,7 @@ def _event_view(row: dict[str, Any]) -> dict[str, Any]:
         "id": row.get("id"),
         "event_id": row.get("event_id"),
         "connector_id": row.get("connector_id"),
+        "machine_id": row.get("machine_id"),
         "type": row.get("type"),
         "occurred_at": row.get("occurred_at"),
         "received_at": row.get("received_at"),

@@ -17,6 +17,7 @@ import {
   aggregateByClient,
   aggregateByModel,
   aggregateEventTypes,
+  filterByUser,
   filterEventsByCutoff,
   filterRunsByCutoff,
   hourlyEventCounts,
@@ -33,7 +34,9 @@ export default function MonitorPage() {
   const [manualModel, setManualModel] = useState("");
   const [manualMessage, setManualMessage] = useState("");
   const [manualSaving, setManualSaving] = useState(false);
-  const machines = useApi<Page<{ id: string; name: string }>>("/api/v1/machines?limit=200", false);
+  const machines = useApi<Page<{ id: string; name: string; owner_user_id?: string }>>("/api/v1/machines?limit=200", MONITOR_POLL_MS);
+  const members = useApi<{ items: { user_id: string; display_name: string; email: string; role: string }[] }>("/api/v1/org/members", false);
+  const [userFilter, setUserFilter] = useState("");
   const runs = useApi<Page<RunView>>(monitorApi.runs(), MONITOR_POLL_MS);
   const agents = useApi<Page<Agent>>(monitorApi.agents(), MONITOR_POLL_MS);
   const events = useApi<Page<EventView>>(monitorApi.events(), MONITOR_POLL_MS);
@@ -53,8 +56,16 @@ export default function MonitorPage() {
   // 클라이언트 측 기간 필터 — /runs·/events 엔드포인트에 from/to가 없어
   // 최근 수집 페이지(각 최대 200건) 안에서만 집계한다.
   const cutoff = Date.now() - PERIODS[period].hours * 3600_000;
-  const runItems = filterRunsByCutoff(runs.data?.items ?? [], cutoff);
-  const eventItems = filterEventsByCutoff(events.data?.items ?? [], cutoff);
+  const machineOwners = new Map(
+    (machines.data?.items ?? []).map((m) => [m.id, m.owner_user_id ?? ""]),
+  );
+  const runItems = filterRunsByCutoff(
+    filterByUser(runs.data?.items ?? [], machineOwners, userFilter), cutoff,
+  );
+  const eventItems = filterEventsByCutoff(
+    filterByUser(events.data?.items ?? [], machineOwners, userFilter), cutoff,
+  );
+  const agentItems = filterByUser(agents.data?.items ?? [], machineOwners, userFilter);
 
   const {
     totalRuns, statusCounts, terminalCount, failedCount, cancelledCount,
@@ -68,9 +79,11 @@ export default function MonitorPage() {
 
   // 시간대 히스토그램은 선택 기간과 무관하게 "최근 24시간" 고정 —
   // 기간 필터 전 원본 events.items 전체를 버킷팅한다.
-  const { counts: hourCounts, labels: hourLabels } = hourlyEventCounts(events.data?.items ?? []);
+  const { counts: hourCounts, labels: hourLabels } = hourlyEventCounts(
+    filterByUser(events.data?.items ?? [], machineOwners, userFilter),
+  );
 
-  const agentStateRows = aggregateAgentStates(agents.data?.items ?? []);
+  const agentStateRows = aggregateAgentStates(agentItems);
 
   const refreshFailed =
     (runs.error && runs.data) || (agents.error && agents.data) || (events.error && events.data);
@@ -101,6 +114,17 @@ export default function MonitorPage() {
             </button>
           ))}
         </div>
+        <label className="usage-since">
+          {t("monitor.userFilter")}{" "}
+          <select value={userFilter} onChange={(event) => setUserFilter(event.target.value)} aria-label={t("monitor.userFilterAria")}>
+            <option value="">{t("monitor.userAll")}</option>
+            {(members.data?.items ?? []).map((m) => (
+              <option key={m.user_id} value={m.user_id}>
+                {m.display_name || m.email || m.user_id}
+              </option>
+            ))}
+          </select>
+        </label>
         <small className="usage-since">
           {t("monitor.summaryNote", { period: periodLabel })}
         </small>
@@ -309,7 +333,7 @@ export default function MonitorPage() {
 
             <section className="panel">
               <header className="panel-head">
-                <h2>{t("monitor.agentTitle")} <small>{t("monitor.agentSub", { n: agents.data ? agents.data.items.length : "–" })}</small></h2>
+                <h2>{t("monitor.agentTitle")} <small>{t("monitor.agentSub", { n: agentItems.length })}</small></h2>
               </header>
               <div className="panel-body" style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center" }}>
                 {agents.loading && !agents.data ? (

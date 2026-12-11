@@ -37,6 +37,7 @@ export interface EventView {
   id: string;
   event_id: string | null;
   connector_id: string | null;
+  machine_id?: string | null;
   type: string;
   occurred_at: string | null;
   received_at: string | null;

@@ -191,6 +191,18 @@ class IdentityStoreMixin:
         ).fetchone()
         return self._membership_json(r) if r else None
 
+    def list_org_members(self, organization_id: str) -> list[dict[str, Any]]:
+        """조직의 active 멤버 + 사용자 표시 정보 — 관제 사용자 필터용."""
+        rows = self._conn.execute(
+            "SELECT m.user_id AS user_id, m.role AS role,"
+            " u.display_name AS display_name, u.email AS email"
+            " FROM memberships m JOIN users u ON u.id = m.user_id"
+            " WHERE m.organization_id=? AND m.status='active'"
+            " ORDER BY u.display_name ASC, m.user_id ASC",
+            (organization_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     def list_user_memberships(self, user_id: str) -> list[dict[str, Any]]:
         rows = self._conn.execute(
             "SELECT * FROM memberships WHERE user_id=? AND status='active' ORDER BY created_at ASC",

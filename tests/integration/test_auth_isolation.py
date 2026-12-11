@@ -183,3 +183,26 @@ def test_api_key_scope_is_first_active_org(env) -> None:
         )
         assert r.status_code == 201
         assert r.json()["organization_id"] == str(org_first["id"])
+
+
+def test_org_members_listing(env) -> None:
+    """GET /api/v1/org/members — 조직 멤버 동적 목록(관제 사용자 필터용).
+
+    viewer도 조회 가능, 타 조직 멤버는 포함하지 않는다."""
+    store, app = env
+    org, user = _user_org(store, org_name="OrgMembers", role="viewer", sub="member1")
+    _org2, user2 = _user_org(store, org_name="OrgMembers2", role="operator", sub="member2")
+    store.ensure_membership(str(org["id"]), str(user2["id"]), role="operator")
+    token = _session_token(store, str(user["id"]), str(org["id"]))
+    with TestClient(app) as c:
+        c.cookies.set(SESSION_COOKIE, token)
+        r = c.get("/api/v1/org/members")
+        assert r.status_code == 200, r.text
+        items = r.json()["items"]
+        ids = {m["user_id"] for m in items}
+        assert str(user["id"]) in ids
+        assert str(user2["id"]) in ids  # 같은 조직 멤버
+        assert len(ids) == 2  # 타 조직만의 멤버는 없음
+        for m in items:
+            assert m["display_name"]
+            assert m["role"] in ("viewer", "operator", "approver")

@@ -1610,3 +1610,21 @@ def test_machine_delete_consumes_pending_enrollments(env) -> None:
         r = c.delete(f"/api/v1/machines/{machine['id']}", headers=auth)
         assert r.status_code == 200, r.text
         assert store.consume_connector_enrollment(token_hash) is None
+
+
+def test_events_include_machine_id(env) -> None:
+    """events 목록 항목에 machine_id — 관제 사용자 필터의 귀속 매핑."""
+    store, app, _ = env
+    org, user = _org_user(store, org_name="OrgEvMid", role="viewer", sub="uevmid")
+    machine = _machine(store, str(org["id"]))
+    _connector(store, str(org["id"]), str(machine["id"]))
+
+    with TestClient(app) as c:
+        headers = {**_auth(), "Idempotency-Key": "batch-mid"}
+        r = c.post("/api/v1/events/batch", json=_batch([_event("emid1")]), headers=headers)
+        assert r.status_code == 200
+        token = _session_token(store, str(user["id"]), str(org["id"]))
+        lr = c.get("/api/v1/events", headers={"Cookie": f"{SESSION_COOKIE}={token}"})
+        assert lr.status_code == 200
+        items = lr.json()["items"]
+        assert items and items[0].get("machine_id") == str(machine["id"])

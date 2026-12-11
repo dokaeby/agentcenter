@@ -337,3 +337,18 @@ def register(app: FastAPI, ctx: Any) -> None:
             "current_org_id": current_org,
             "organizations": orgs,
         }
+
+    @app.get("/api/v1/org/members")
+    def org_members(request: Request) -> Any:
+        """현재 조직의 active 멤버 목록 — 관제센터 사용자 필터의 동적 옵션.
+
+        viewer도 조회 가능 — 필터 UI는 데이터 접근이 아니라 표시 선택이다.
+        반환은 표시에 필요한 최소 필드만."""
+        from ..deps import require_org
+
+        store = _store(request)
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        return {"items": store.list_org_members(scope.org_id)}

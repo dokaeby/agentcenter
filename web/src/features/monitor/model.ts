@@ -44,6 +44,20 @@ export function filterEventsByCutoff(eventItems: EventView[], cutoff: number): E
   });
 }
 
+/** 사용자 필터 — 머신 소유자 귀속. 소유자 없는 머신의 데이터는 특정
+ *  사용자 것이 아니므로 전체 보기에서만 보인다. machine이 없는 항목도 마찬가지. */
+export function filterByUser<T extends { machine_id?: string | null }>(
+  items: T[],
+  machineOwners: ReadonlyMap<string, string>,
+  userId: string,
+): T[] {
+  if (!userId) return items;
+  return items.filter((item) => {
+    const mid = item.machine_id ?? "";
+    return mid !== "" && machineOwners.get(mid) === userId;
+  });
+}
+
 export interface RunSummary {
   totalRuns: number;
   statusCounts: Map<string, number>;

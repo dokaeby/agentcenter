@@ -139,7 +139,7 @@ class EventsMixin:
         초과만(SSE 재개·증분 폴링, ASC). machine_id 필터는 connectors 조인."""
         n = _clamp_limit(limit, default=50, maximum=1000)
         sql = (
-            "SELECT e.* FROM events e"
+            "SELECT e.*, c.machine_id AS machine_id FROM events e"
             # LEFT JOIN — connector 행이 없는 이벤트(테스트·정리 후)도 목록에
             # 남긴다. machine_id 필터가 있을 때만 c.machine_id 조건이 걸린다.
             " LEFT JOIN connectors c ON c.id = e.connector_id"
