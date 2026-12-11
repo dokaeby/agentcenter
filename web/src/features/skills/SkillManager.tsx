@@ -7,8 +7,10 @@ import { licenseShort } from "../radar/model";
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "../../api/client";
 import { useApi } from "../../api/hooks";
+import type { Page } from "../../api/metrics";
 import { useDialogFocus } from "../../components/common";
 import { t } from "../../i18n";
+import { filterByUser } from "../monitor/model";
 import {
   createSkillOp,
   skillsApi,
@@ -73,6 +75,7 @@ export default function SkillManager() {
   const [q, setQ] = useState("");
   const [source, setSource] = useState("");
   const [machineId, setMachineId] = useState("");
+  const [userFilter, setUserFilter] = useState("");
   const [selectedTopic, setSelectedTopic] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const [operations, setOperations] = useState<Record<string, SkillOpRecord>>({});
@@ -95,7 +98,7 @@ export default function SkillManager() {
       setDeleteTarget(target);
       if (target) {
         setQ(""); setQDraft(""); setSource(""); setEnabledFilter("all"); setMachineId(target.machineId);
-        setSelectedTopic(null);
+        setUserFilter(""); setSelectedTopic(null);
         setLibraryOpen(false); setSelectedKey(null); setDialog(null); setTab("list");
       }
     };
@@ -106,6 +109,28 @@ export default function SkillManager() {
 
   const listPath = skillsApi.list({ q, source, enabled: enabledFilter, refreshTick });
   const { data, loading, error, status } = useApi<SkillsResponse>(listPath, 10_000);
+  const machines = useApi<Page<{ id: string; name: string; owner_user_id?: string | null }>>("/api/v1/machines?limit=200", 10_000);
+  const members = useApi<{ items: { user_id: string; display_name: string; email: string; role: string }[] }>("/api/v1/org/members", false);
+
+  const machineOwners = useMemo(
+    () => new Map((machines.data?.items ?? []).map((m) => [m.id, m.owner_user_id ?? ""])),
+    [machines.data],
+  );
+  // 사용자 필터 드롭다운은 머신을 하나라도 소유한 사용자만 표시 —
+  // 머신 없는 사용자는 수집 데이터를 낼 수 없어 선택 의미가 없다.
+  const machineOwnerIds = new Set(
+    [...machineOwners.values()].filter((id) => id !== ""),
+  );
+  const filterableMembers = (members.data?.items ?? []).filter((m) =>
+    machineOwnerIds.has(m.user_id),
+  );
+  // 선택한 사용자의 머신이 모두 사라지면 옵션에서 빠진다 — 표시는 전체인데
+  // 목록만 필터되는 어중간한 상태를 막기 위해 선택을 해제한다.
+  useEffect(() => {
+    if (userFilter && members.data && machines.data && !filterableMembers.some((m) => m.user_id === userFilter)) {
+      setUserFilter("");
+    }
+  }, [userFilter, filterableMembers, members.data, machines.data]);
 
   const sources = data?.sources ?? [];
   const rawItems = data?.items ?? [];
@@ -113,14 +138,23 @@ export default function SkillManager() {
 
   // 서버 필터 결과에 동일 규칙을 한 번 더 적용(방어적 이중 필터)하고,
   // 같은 머신·같은 콘텐츠(심링크 전파 등) 설치는 한 카드로 묶는다.
+  // 사용자 필터는 raw row에 먼저 적용해 그룹이 소유자를 섞지 않게 한다.
   const baseItems = useMemo(
     () => groupSkillInstallations(
-      applyFilters(rawItems, { q, source, enabled: enabledFilter })
+      applyFilters(filterByUser(rawItems, machineOwners, userFilter), { q, source, enabled: enabledFilter })
         .filter((item) => !machineId || item.machine_id === machineId),
     ),
-    [rawItems, q, source, enabledFilter, machineId],
+    [rawItems, q, source, enabledFilter, machineId, machineOwners, userFilter],
   );
-  const topicChoices = useMemo(() => skillTopicChoices(baseItems), [baseItems]);
+  // 적용 중인 주제가 현재 필터 결과에 없으면 선택지에서 사라져 해제할 수 없게 된다 —
+  // 선택된 주제는 count 0이라도 항상 선택지에 유지한다.
+  const topicChoices = useMemo(() => {
+    const choices = skillTopicChoices(baseItems);
+    if (selectedTopic && !choices.some((c) => c.topic === selectedTopic)) {
+      choices.push({ topic: selectedTopic, count: 0 });
+    }
+    return choices;
+  }, [baseItems, selectedTopic]);
   const items = useMemo(() => applyFilters(baseItems, { topic: selectedTopic ?? undefined }), [baseItems, selectedTopic]);
   const kpis = useMemo(() => skillKpis(items, sources, opsPending), [items, sources, opsPending]);
   // 재조회 중에는 items가 잠시 비어 상세 모달이 언마운트된다. 그러면 모달 내부 상태
@@ -148,7 +182,7 @@ export default function SkillManager() {
 
   // Resolve navigation after stale selection cleanup, so a settled lookup keeps its new selection.
   useEffect(() => {
-    if (!deleteTarget || loading || q || source || selectedTopic || enabledFilter !== "all" || machineId !== deleteTarget.machineId) return;
+    if (!deleteTarget || loading || q || source || selectedTopic || enabledFilter !== "all" || userFilter || machineId !== deleteTarget.machineId) return;
     const target = !error ? resolveDeleteTarget(rawItems, deleteTarget) : null;
     if (target) { setDeleteRequested(true); setSelectedKey(skillKey(target)); }
     else setNotice(t("skillFlow.deleteTargetUnavailable"));
@@ -156,10 +190,10 @@ export default function SkillManager() {
     // Consume navigation intent only. No uninstall or retry request is issued here.
     if (typeof window !== "undefined" && parseDeleteConfirmation(window.location.hash))
       window.history.replaceState(window.history.state, "", "#skills");
-  }, [deleteTarget, loading, error, rawItems, q, source, enabledFilter, machineId, selectedTopic]);
+  }, [deleteTarget, loading, error, rawItems, q, source, enabledFilter, machineId, userFilter, selectedTopic]);
 
   // 필터가 바뀌면 표시 개수를 초기화한다.
-  useEffect(() => { setVisibleCount(100); }, [q, source, enabledFilter, machineId, selectedTopic]);
+  useEffect(() => { setVisibleCount(100); }, [q, source, enabledFilter, machineId, userFilter, selectedTopic]);
   const visibleItems = items.slice(0, visibleCount);
 
   const bump = () => setRefreshTick((v) => v + 1);
@@ -377,6 +411,22 @@ export default function SkillManager() {
                   {Array.from(new Map(sources.filter((s) => s.machine_id).map((s) => [s.machine_id!, s])).values()).map((s) =>
                     <option key={s.machine_id} value={s.machine_id}>{s.machine_name || s.machine_id}</option>)}
                 </select>
+                <label className="usage-since">
+                  {t("skills.userFilter")}{" "}
+                  <select
+                    value={userFilter}
+                    onChange={(event) => setUserFilter(event.target.value)}
+                    aria-label={t("skills.userFilterAria")}
+                    style={{ minWidth: 240 }}
+                  >
+                    <option value="">{t("skills.userAll")}</option>
+                    {filterableMembers.map((m) => (
+                      <option key={m.user_id} value={m.user_id}>
+                        {m.email || m.display_name || m.user_id}
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 <SourceSelect sources={sources} value={source} onChange={setSource} allowAll />
                 <span className="skills-filter-group">
                   {ENABLED_FILTERS.map((f) => (

@@ -14,9 +14,24 @@ const items: SkillItem[] = [
   { name: "security review", source_id: "codex", machine_id: "two", enabled: false },
   { name: "react components", source_id: "claude", machine_id: "one", enabled: true },
 ];
+const machines = [
+  { id: "one", name: "Machine One", owner_user_id: "u1" },
+  { id: "two", name: "Machine Two", owner_user_id: "u2" },
+];
+const members = [
+  { user_id: "u1", display_name: "User One", email: "one@example.com", role: "member" },
+  { user_id: "u2", display_name: "User Two", email: "", role: "member" },
+  { user_id: "u3", display_name: "No Machine", email: "none@example.com", role: "member" },
+];
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(useApi).mockReturnValue({ data: { items, sources: [], ops_pending: 0 }, loading: false, error: false });
+  vi.mocked(useApi).mockImplementation((path) => ({
+    data: path?.startsWith("/api/v1/machines") ? { items: machines }
+      : path === "/api/v1/org/members" ? { items: members }
+      : { items, sources: [], ops_pending: 0 },
+    loading: false,
+    error: false,
+  }));
 });
 
 describe("Manager topic chips", () => {
@@ -47,5 +62,15 @@ describe("Manager topic chips", () => {
     expect(chipRow).toContain("# 보안");
     expect(chipRow).toContain("# 프런트엔드");
     expect(apiPost).not.toHaveBeenCalled();
+  });
+
+  it("offers a user filter only for members who own machines", () => {
+    const html = renderToStaticMarkup(<SkillManager />);
+    expect(html).toContain('aria-label="사용자 필터"');
+    expect(html).toContain('style="min-width:240px"');
+    expect(html).toContain(">전체</option>");
+    expect(html).toContain(">one@example.com</option>");
+    expect(html).toContain(">User Two</option>");
+    expect(html).not.toContain("none@example.com");
   });
 });

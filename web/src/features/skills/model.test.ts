@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SkillItem, SkillSource } from "./api";
+import { filterByUser } from "../monitor/model";
 import {
   applyFilters,
   assignSourceColors,
@@ -106,6 +107,58 @@ describe("applyFilters", () => {
     expect(applyFilters(items, { q: "AWS" }).map((i) => i.name)).toEqual(["beta"]);
     expect(applyFilters(items, { q: "  " })).toHaveLength(2);
     expect(applyFilters(items, { q: "zzz" })).toHaveLength(0);
+  });
+});
+
+describe("filterByUser with skill rows", () => {
+  const owners = new Map([["m1", "u1"], ["m2", "u2"]]);
+
+  it("빈 userId는 전체를 반환한다", () => {
+    const rows = [item({ machine_id: "m1" }), item({ machine_id: "m2" })];
+    expect(filterByUser(rows, owners, "")).toHaveLength(2);
+  });
+
+  it("머신 소유자와 일치하는 스킬만 남긴다", () => {
+    const rows = [
+      item({ machine_id: "m1", name: "owned" }),
+      item({ machine_id: "m2", name: "other-user" }),
+    ];
+    expect(filterByUser(rows, owners, "u1").map((row) => row.name)).toEqual(["owned"]);
+  });
+
+  it("소유자 없는 머신·머신 없는 스킬은 사용자 뷰에서 제외된다", () => {
+    const rows = [
+      item({ machine_id: "unowned", name: "unowned-machine" }),
+      item({ machine_id: undefined, name: "no-machine" }),
+    ];
+    expect(filterByUser(rows, owners, "u1")).toHaveLength(0);
+    expect(filterByUser(rows, owners, "")).toHaveLength(2);
+  });
+
+  it("사용자 필터 후 그룹핑하면 그룹이 소유자를 섞지 않는다", () => {
+    const digest = "c".repeat(64);
+    const rows = [
+      item({ machine_id: "m1", source_id: "claude", package_sha256: digest }),
+      item({ machine_id: "m1", source_id: "agents", package_sha256: digest }),
+      item({ machine_id: "m2", source_id: "claude", package_sha256: digest }),
+    ];
+    const grouped = groupSkillInstallations(filterByUser(rows, owners, "u1"));
+    expect(grouped).toHaveLength(1);
+    expect(grouped[0]!.machine_id).toBe("m1");
+    expect(grouped[0]!.groupSize).toBe(2);
+    expect(grouped[0]!.installations!.every((row) => row.machine_id === "m1")).toBe(true);
+  });
+
+  it("검색·소스·활성·머신·주제 필터와 함께 적용된다", () => {
+    const rows = [
+      item({ machine_id: "m1", source_id: "claude", name: "security target", enabled: true }),
+      item({ machine_id: "m1", source_id: "claude", name: "security disabled", enabled: false }),
+      item({ machine_id: "m1", source_id: "codex", name: "security wrong-source", enabled: true }),
+      item({ machine_id: "m2", source_id: "claude", name: "security wrong-owner", enabled: true }),
+    ];
+    const scoped = applyFilters(filterByUser(rows, owners, "u1"), { q: "security", source: "claude", enabled: "true" })
+      .filter((row) => row.machine_id === "m1");
+    expect(applyFilters(scoped, { topic: "security" }).map((row) => row.name)).toEqual(["security target"]);
   });
 });
 
