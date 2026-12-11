@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useApi } from "../../api/hooks";
 import { apiPost } from "../../api/client";
 import { RadarTopics } from "./RadarTopics";
-import SkillRadar from "./SkillRadar";
+// Layout tests target the allowed subtree; access gating has separate coverage.
+import { ConnectedSkillRadar as SkillRadar } from "./SkillRadar";
 import { SkillActionButtons } from "./SkillActions";
 import { SkillInspectionTags } from "../skills/components/SkillInspectionTags";
 

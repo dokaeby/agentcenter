@@ -74,7 +74,7 @@ export function RadarSkillList({repo,machineId,published}:{repo:string;machineId
         completed++;
         if(!abort.current.signal.aborted){setSelected(previous=>{const next=new Set(previous);next.delete(rowKey(row));return next;});setTick(n=>n+1);}
       }
-      if(!abort.current.signal.aborted)setMessage(t("radarList.batchDone",{n:completed,total:batch.length}));
+      if(!abort.current.signal.aborted)setMessage("");
     }catch(e){if(!abort.current.signal.aborted)setMessage(t("radarList.batchStopped",{n:completed,total:batch.length})+" "+(e instanceof ApiError?e.code||e.status:e instanceof Error?e.message:t("radarList.failed")));}
     finally{lock.current=false;if(!abort.current.signal.aborted){setBusy("");setTick(n=>n+1);}}
   }
@@ -85,7 +85,8 @@ export function RadarSkillList({repo,machineId,published}:{repo:string;machineId
     try{await uninstall(machineId,entry);if(!abort.current.signal.aborted)setMessage(t("radarList.deleted"));}
     catch(e){failure(e);}finally{lock.current=false;if(!abort.current.signal.aborted){setBusy("");setTick(n=>n+1);}}
   }
-  if(!rows.length)return null;
+  const installedCount=rows.filter(row=>row.installed.length>0).length;
+  if(!rows.length)return data?.empty_reason==="no_published_items"?<p className="empty">{t("radarAccess.noPublished")}</p>:null;
   return <section className="radar-skill-list" aria-label={t("radarList.label")}>
     <div className="radar-skill-list-heading"><strong>{t("radarList.passed")} · {rows.length}</strong>
       <button type="button" aria-expanded={expanded} aria-controls={listId} aria-haspopup="dialog" onClick={()=>{setExpanded(true);setPage(0);}}>{t("radarList.view")}</button>
@@ -120,6 +121,7 @@ export function RadarSkillList({repo,machineId,published}:{repo:string;machineId
       <span aria-live="polite">{t("radarList.page",{page:currentPage+1,total:totalPages})}</span>
       <button type="button" disabled={currentPage>=totalPages-1} onClick={()=>setPage(current=>Math.min(totalPages-1,current+1))}>{t("radarList.next")}</button>
     </nav>}
+    <p className="radar-install-count" role="status">{data?.inventory_available?t("radarList.installedTotal",{n:installedCount,total:rows.length}):t("radarList.inventoryUnknown")}</p>
     {message && <p role="status">{message}</p>}
     </div></Modal>}
     {!expanded && message && <p role="status">{message}</p>}

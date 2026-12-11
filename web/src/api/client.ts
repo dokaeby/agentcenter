@@ -5,6 +5,7 @@ export class ApiError extends Error {
     public readonly status: number,
     message: string,
     public readonly code?: string,
+    public readonly details?: unknown,
   ) {
     super(message);
     this.name = "ApiError";
@@ -49,7 +50,15 @@ export async function apiGet<T>(path: string, timeoutMs = DEFAULT_TIMEOUT_MS, si
     headers: { Accept: "application/json" },
     signal: signal ? anySignal([signal, timeout]) : timeout,
   });
-  if (!res.ok) throw new ApiError(res.status, `GET ${path} -> HTTP ${res.status}`);
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    const error = new ApiError(res.status, `GET ${path} -> HTTP ${res.status}`, body?.error?.code, body?.error?.details);
+    if (path.startsWith("/api/v1/radar/") && !/^\/api\/v1\/radar\/(access|status)(?:[?]|$)/.test(path)
+      && (res.status === 401 || res.status === 403 || res.status >= 500)) {
+      if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("radar-access-denied", { detail: error }));
+    }
+    throw error;
+  }
   return (await res.json()) as T;
 }
 

@@ -410,7 +410,7 @@ export default function SkillManager() {
                             {it.machine_name && <span className="pill">{it.machine_name}</span>}
                           </div>
                           <SkillCardDescription item={it} />
-                          <SkillInspectionTags neutral />
+                          <SkillInspectionTags neutral inspection={it.inspection} duplicate={it.duplicate} hasAssetMatch={!!it.asset_matches?.length} licenseState={it.asset_matches?.[0]?.license_state} />
                           <footer className="skills-card-foot">
                             <span className="skills-card-actions">
                               <button

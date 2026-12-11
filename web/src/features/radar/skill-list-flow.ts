@@ -9,6 +9,7 @@ export interface SkillRow {
   installed: {source_id: string; name: string; enabled: boolean}[]; conflicts: string[];
 }
 export interface SkillList {
+  empty_reason?: "no_published_items" | null;
   repo: string; discovery: {status: string; failure_reason?: string; truncated?: boolean};
   items: SkillRow[]; inventory_available: boolean;
   sources: {id: string; path: string; reachable: boolean}[];

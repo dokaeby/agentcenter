@@ -82,3 +82,10 @@ export function topicCount(topics: Topic[], topic: string | null): number {
 export function relatedTopics(related: Related[], topic: string | null): Related[] {
   return (related ?? []).filter((r) => r.topic !== topic).slice(0, 8);
 }
+
+/** Bound publication lookups by popularity, never alphabetical repository names. */
+export function publicationRepos(items: {repo?:string;repo_full_name?:string;stars?:number}[],limit=40):string[] {
+ const stars=new Map<string,number>();
+ for(const item of items){const repo=item.repo_full_name || item.repo;if(repo)stars.set(repo,Math.max(stars.get(repo)??0,item.stars??0));}
+ return [...stars].sort((a,b)=>b[1]-a[1] || a[0].localeCompare(b[0])).slice(0,limit).map(([repo])=>repo);
+}
