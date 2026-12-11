@@ -88,6 +88,12 @@ export default function AgentChatbot() {
     { id: "welcome", sender: "assistant", text: welcomeText },
   ]);
 
+  useEffect(() => {
+    setMessages((prev) =>
+      prev.map((m) => (m.id === "welcome" ? { ...m, text: welcomeText } : m)),
+    );
+  }, [welcomeText]);
+
   // 같은 대화로 이어 묻기 위한 서버 세션. 새 대화를 시작하면 비운다.
   const [sessionId, setSessionId] = useState("");
 

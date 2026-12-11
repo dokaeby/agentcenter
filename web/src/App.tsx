@@ -65,6 +65,7 @@ function AppShell() {
   )?.role;
   const isAdmin = orgRole === "operator" || account.data?.user?.role === "admin";
   const [machineId, setMachineId] = useState("");
+  const [userScope, setUserScope] = useState<"" | "admin" | "viewer">("");
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [lang, setLangState] = useState<Lang>(getLang);
   // 빠른 연속 언어 전환 시 마지막 요청만 적용한다(이전 로드가 늦게 끝나 덮어쓰는 것 방지).
@@ -93,7 +94,11 @@ function AppShell() {
   const work = runs
     .filter(
       (run) =>
+        !run.session_ended_at &&
         run.client_name !== "local-agent" &&
+        run.client_name !== "codex-auto-review" &&
+        run.requested_model !== "codex-auto-review" &&
+        run.response_model !== "codex-auto-review" &&
         !run.session_external_id?.startsWith("host:") &&
         run.response_model !== "codex-auto-review" &&
         run.requested_model !== "codex-auto-review",
@@ -199,6 +204,19 @@ function AppShell() {
               <h1>{t("section.dashboard")}</h1>
               <p>{t("dash.subtitle")}</p>
             </div>
+            {isAdmin && (
+              <div className="work-controls" style={{ padding: 0 }}>
+                <select
+                  aria-label="사용자 권한별 조회"
+                  value={userScope}
+                  onChange={(e) => setUserScope(e.target.value as "" | "admin" | "viewer")}
+                >
+                  <option value="">전체</option>
+                  <option value="admin">관리자</option>
+                  <option value="viewer">일반 사용자</option>
+                </select>
+              </div>
+            )}
           </div>
           {accessError && <div className="notice" role="status">{t("dash.loginPre")}<a href="/api/v1/auth/oidc/login">{t("common.login")}</a>{t("dash.loginPost")}</div>}
           {dataError && !accessError && <p className="notice" role="status">{t("dash.loadFail")}</p>}

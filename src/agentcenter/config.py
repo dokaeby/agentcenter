@@ -63,7 +63,7 @@ class Settings(BaseSettings):
     # 대화 검색 하한(코사인 유사도, 22번 D28·D30) — 이 미만은 결과에서 뺀다.
     # 관련 여부의 최종 판정은 에이전트의 원문 확인이 맡는다.
     conversation_search_min_score: float = 0.4  # AGENTCENTER_CONVERSATION_SEARCH_MIN_SCORE
-    # 원문 재정렬: 최대 20후보·최종 5건. 시간 초과 시 원문 확인이 필요한 기존 후보로 복귀.
+    # 원문 재정렬: 최대 20후보·최종 3건. 시간 초과 시 원문 확인이 필요한 기존 후보로 복귀.
     conversation_rerank_timeout_seconds: float = 5.0
     conversation_rerank_model: str = ""  # 비우면 llm_judge_model → llm_model
     # 실행 진행 안내 SSE(SV06-S1-a) — DB 조회 주기와 연결 유지 한도(초)

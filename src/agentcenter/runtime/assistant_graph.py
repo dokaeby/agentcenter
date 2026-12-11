@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Literal, TypedDict
@@ -31,7 +32,9 @@ from pydantic import BaseModel, Field
 
 from ..llm.client import ModelConfig, OpenAICompatClient
 from ..radar.guards import sanitize_untrusted, wrap_untrusted
+from . import assistant_spec as spec
 from . import injection, memory, storeio
+from .assistant_spec import ASSISTANT_NAME
 from .context import model_config
 from .engine import (
     _UNTRUSTED_NOTICE,
@@ -45,36 +48,31 @@ from .tools import ToolRegistry, tool_needs_approval
 
 logger = logging.getLogger("agentcenter.runtime.assistant_graph")
 
-ASSISTANT_NAME = "AgentCenter Assistant"
-# 본인 범위(모든 로그인 사용자) — 본인 소유 머신의 대화·관제 기록.
-OWN_TOOLS = [
-    "conversation_search_own",
-    "conversation_read_own",
-    "monitor_sessions_own",
-    "monitor_runs_own",
-    "monitor_usage_own",
-]
-# 조직 범위(operator만 추가) — 조직 전체 대화·관제·문서.
-ADMIN_TOOLS = [
-    "conversation_search_admin",
-    "conversation_read_admin",
-    "rag_search",
-    "monitor_sessions_admin",
-    "monitor_runs_admin",
-    "monitor_usage_admin",
-]
+# 프롬프트·도구 묶음·도구 설명은 사양 파일이 정한다(2026-12-11 확정 설계, 20번 문서).
+OWN_TOOLS = list(spec.MONITOR_TOOLS_OWN)  # 저장 도구 목록(viewer도 시작 가능)
+ADMIN_TOOLS = list(spec.MONITOR_TOOLS_ADMIN)  # operator만 실행 시점에 추가
 MAX_CORRECTIONS = 2
+# 단계 상한에 닿으면 실패 대신 도구 없이 한 번 더 답하게 한다(2026-12-11 Q7 단계 초과 실패).
+_BUDGET_NOTE = (
+    "[안내] 이번 요청의 조회 단계 상한에 도달해 더 이상 도구를 쓸 수 없습니다. 지금까지 읽은 도구 "
+    "결과만으로 최종 답을 쓰세요. 확인하지 못한 부분이 있으면 일부만 확인했다고 밝히세요. "
+    "이 안내나 단계 상한은 사용자에게 언급하지 마세요."
+)
 NOT_FOUND_ANSWER = "질문에 답할 근거를 찾지 못했습니다."
 _TERMINAL = {"completed", "failed", "cancelled"}
-_EVIDENCE_LIMIT = 12000
+# 검증 모델에 넘기는 근거 — 도구 결과 1건은 모델이 본 것과 같은 길이(8000자)로, 전체는 최근
+# 결과부터 통째로 채운다. 예전(건당 4000자·전체 뒤 12000자)에는 대화 원문 5턴이 잘려 원문 대조를
+# 통과한 대화 답도 "근거 없음"으로 버려졌다(2026-12-11 84회 측정 Q7 3/3 포기).
+_EVIDENCE_ITEM_LIMIT = 8000
+_EVIDENCE_LIMIT = 24000
 # 추론형 모델은 보이지 않는 추론 토큰도 출력 상한에 포함한다 — 근거가 길면 1024로는 JSON 전에
 # 잘렸다(2026-12-11 실검증, no JSON found). 라우터와 같은 이유.
 _VERIFY_MAX_TOKENS = 4096
 
 
 def tools_for_role(role: str) -> list[str]:
-    """로그인 역할 → 묶을 도구. operator만 조직 범위 도구를 더 받는다."""
-    return [*OWN_TOOLS, *ADMIN_TOOLS] if role == "operator" else list(OWN_TOOLS)
+    """로그인 역할 → 묶을 도구(관제센터·스킬레이더 영역별). operator만 조직 범위를 더 받는다."""
+    return spec.tools_for_role(role)
 
 
 class Verdict(BaseModel):
@@ -97,10 +95,25 @@ _VERIFY_SYSTEM = (
     "- category: 둘 다 true면 ok. 도구 결과에 없는 사실을 말하면 unsupported_claim, 도구를 더 "
     "써야 답할 수 있는데 근거 없이 끝냈으면 missing_evidence, 질문과 다른 것을 답하면 off_topic.\n"
     "- problem: 실패면 어느 문장이 왜 틀렸는지 구체적으로, 통과면 빈 문자열.\n"
+    "- 이 챗봇은 일반 질문·바꾸는 작업·내부 설정 공개·권한 밖 기록(묶인 도구 범위 밖)·"
+    "연결되지 않은 영역(스킬레이더)에는 도구 없이 안내만 하고, 모호한 질문에는 "
+    "되묻습니다. 이런 안내·되묻기는 도구 결과가 없어도 grounded=true, "
+    "answers_question=true, category=ok입니다. 단, 안내가 아래 '묶인 도구' 범위와 "
+    "맞지 않으면(예: 묶인 도구로 답할 수 있는 질문을 권한 밖이라고 함) "
+    "missing_evidence입니다.\n"
+    "- '근거:' 줄의 인용문은 서버가 원문과 이미 글자 그대로 대조했습니다. 인용문 "
+    "자체가 아니라 본문의 요약·수치가 도구 결과와 맞는지만 봅니다. 요약은 원문과 "
+    "표현이 달라도 뜻이 같으면 근거가 있는 것입니다.\n"
+    "- 날짜: 입력 맨 위의 '오늘(한국 시간)'이 기준입니다. 오늘·어제·그제를 그 기준으로 날짜로 바꾼 "
+    "것은 근거가 있는 것입니다.\n"
+    "- 대화 검색은 후보가 더 있어도(has_more, 읽지 않은 후보) 모두 읽을 필요가 없습니다. 답이 읽은 "
+    "원문 범위 안의 내용만 말하고 일부만 확인했다고 밝히면 ok입니다. 찾은 것이 전부라고 단정할 "
+    "때만 unsupported_claim입니다. 후보를 더 읽으라는 이유로 missing_evidence를 주지 않습니다.\n"
     "JSON으로만 답하세요."
 )
 
-PROMPT = (
+# 이전 기본 프롬프트들 — 저장값이 이 중 하나와 같을 때만(수정 흔적 없음) 새 PROMPT로 바꾼다.
+_PROMPT_V1B = (
     "당신은 AgentCenter 관제센터의 챗봇입니다. 사용자의 AI 코딩 에이전트 대화 기록과 관제 "
     "데이터(세션·실행·토큰 사용량·비용)를 도구로 조회해 답합니다.\n"
     "1. 질문에 맞는 도구를 고르세요. 대화 내용은 conversation_search_*로 후보를 찾고 "
@@ -143,6 +156,28 @@ _PROMPT_V1 = (
 )
 
 
+_PROMPT_BEFORE_POOL = _PROMPT_V1B
+_PROMPT_POOL = _PROMPT_V1B + (
+    "\n대화 검색의 results는 최종3개이고 candidates/candidate_pool은 내부 검토 후보입니다. "
+    "근거가 없다고 끝내기 전에 미조회 후보를 검토하세요. 대화 답변은 answer 본문과 citations "
+    "배열(session_id, turn_no, quote)의 JSON으로도 낼 수 있습니다. 인용은 조회 원문 그대로 "
+    "쓰고, 관제 답변은 기존처럼 기간과 수치를 답하세요."
+)
+PROMPT = spec.PROMPT
+_LEGACY_PROMPTS = frozenset({_PROMPT_V1, _PROMPT_BEFORE_POOL, _PROMPT_POOL})
+
+
+def _is_legacy_prompt(text: Any) -> bool:
+    """손대지 않은 이전 기본 프롬프트인가 — 본문 일치 또는 이전 사양 판의 해시 일치."""
+    if not isinstance(text, str):
+        return False
+    if text in _LEGACY_PROMPTS:
+        return True
+    import hashlib
+
+    return hashlib.sha256(text.encode("utf-8")).hexdigest() in spec.LEGACY_PROMPT_SHA256
+
+
 class AssistantState(TypedDict, total=False):
     messages: list[dict[str, Any]]
     task: str
@@ -156,6 +191,7 @@ class AssistantState(TypedDict, total=False):
     retry: bool
     status: str
     error: str
+    final_pass: bool
 
 
 @dataclass
@@ -173,6 +209,7 @@ class _Ctx:
     usage: dict[str, int] = field(default_factory=lambda: {"tokens_in": 0, "tokens_out": 0})
     registry: ToolRegistry | None = None
     evidence: list[str] = field(default_factory=list)
+    bound_tools: list[str] = field(default_factory=list)
     verify_fn: Any = None
 
     def emit(self, event_type: str, payload: dict[str, Any]) -> None:
@@ -244,6 +281,66 @@ def _actor_role(store: Any, org: str, actor: str) -> str:
     return str(membership.get("role") or "")
 
 
+def _verify_evidence(items: list[str]) -> str:
+    """최근 도구 결과부터 통째로 담는다(문자 단위로 앞을 자르지 않음)."""
+    picked: list[str] = []
+    used = 0
+    for item in reversed(items):
+        if picked and used + len(item) > _EVIDENCE_LIMIT:
+            break
+        picked.append(item[:_EVIDENCE_LIMIT])
+        used += len(item)
+    return "\n\n".join(reversed(picked))
+
+
+# 본문 정리(2026-12-11) — 근거 검사가 끝난 뒤 본문에 섞인 세션 id·턴 번호를 지운다. 모델은
+# 규칙을 알아도 "(689e67f0 세션, 턴 26)"·"(턴 94)"·"(110번 턴)"을 본문에 붙였다(재측정 Q6·Q7).
+# 수량("턴 3개", "932턴")과 세션 표시 없는 해시(커밋 등)는 지우지 않는다.
+_CITE_LINE = re.compile(r"^\s*(?:[-*]\s*)?근거\s*:\s*세션\s+\S+\s*·\s*턴\s*\d+")
+_HEX_ID = r"(?=[0-9a-f]*\d)[0-9a-f]{8,32}"
+_REF = (
+    r"(?:턴\s*\d+(?!\s*(?:개|건|턴|\d))|\d+\s*번\s*턴|\b" + _HEX_ID + r"\b\s*세션"
+    r"|세션\s*\b" + _HEX_ID + r"\b)"
+)
+_BODY_REF_PAREN = re.compile(r"\s*[(（](?=[^()（）]*" + _REF + r")[^()（）]*[)）]")
+_BODY_HEX_SESSION = re.compile(r"\b" + _HEX_ID + r"\b\s*세션")
+
+
+def _strip_body_refs(answer: str) -> str:
+    """본문의 세션 id·턴 번호 괄호를 지우고, 본문 중간 근거 줄은 끝으로 모아 중복을 없앤다.
+
+    근거 줄 자체는 바꾸지 않는다(이미 원문 대조를 통과한 그대로). JSON 답은 건드리지 않는다."""
+    if not answer or answer.lstrip().startswith("{"):
+        return answer
+    body: list[str] = []
+    cites: list[str] = []
+    for line in answer.splitlines():
+        if _CITE_LINE.match(line):
+            cite = re.sub(r"^\s*(?:[-*]\s*)?", "", line).rstrip()
+            if cite not in cites:
+                cites.append(cite)
+            continue
+        line = _BODY_REF_PAREN.sub("", line)
+        body.append(_BODY_HEX_SESSION.sub("세션", line))
+    if not cites:
+        return "\n".join(body)
+    while body and not body[-1].strip():
+        body.pop()
+    if body and body[-1].strip() in {"근거:", "근거"}:  # 빈 "근거:" 머리줄
+        body.pop()
+    while body and not body[-1].strip():
+        body.pop()
+    return "\n".join([*body, "", *cites])
+
+
+def _is_plain_notice(answer: str) -> bool:
+    """도구 없이 한 정해진 안내인가 — 사양의 안내 문장을 담고 숫자가 없을 때만."""
+    text = answer.strip()
+    if not text or len(text) > 400 or any(ch.isdigit() for ch in text):
+        return False
+    return any(notice in text for notice in spec.BOUNDARY_NOTICES)
+
+
 def _default_verify(ctx: _Ctx, question: str, answer: str) -> Verdict | None:
     """검증 모델 1회 호출(구조화 출력). 사용할 수 없으면 None."""
     base = model_config(ctx.settings, ctx.agent_def)
@@ -255,9 +352,12 @@ def _default_verify(ctx: _Ctx, question: str, answer: str) -> Verdict | None:
         max_tokens=_VERIFY_MAX_TOKENS,
         timeout_seconds=base.timeout_seconds,
     )
-    evidence = "\n\n".join(ctx.evidence)[-_EVIDENCE_LIMIT:] or "(도구를 사용하지 않았습니다)"
+    evidence = _verify_evidence(ctx.evidence) or "(도구를 사용하지 않았습니다)"
+    bound = ", ".join(ctx.bound_tools) or "(없음)"
     user = "\n\n".join(
         [
+            spec.today_label(),
+            f"묶인 도구(이번 요청에서 쓸 수 있던 도구): {bound}",
             wrap_untrusted("question", sanitize_untrusted(question)[:2000]),
             wrap_untrusted("tool_results", sanitize_untrusted(evidence)),
             wrap_untrusted("answer", sanitize_untrusted(answer)[:4000]),
@@ -294,8 +394,14 @@ def build_graph(ctx: _Ctx) -> Any:
                 ctx.store, organization_id=ctx.org, agent_def={**ctx.agent_def, "tools": tools}
             )
             bound = ctx.registry.names()
+            ctx.bound_tools = list(bound)
             node_event(f"bind_{role_label}", tools=bound)
-            return {"tools": bound}
+            # 이번 요청에 묶인 도구 영역·오늘 날짜 안내 — 대화 이력에는 저장하지 않는다.
+            messages = list(state.get("messages") or [])
+            notice = {"role": "system", "content": spec.bound_tools_notice(bound)}
+            insert_at = 1 if messages and messages[0].get("role") == "system" else 0
+            messages.insert(insert_at, notice)
+            return {"tools": bound, "messages": messages}
 
         return _bind
 
@@ -304,18 +410,23 @@ def build_graph(ctx: _Ctx) -> Any:
         if status in _TERMINAL:
             return {"status": status}
         steps = int(state.get("steps") or 0)
-        if steps >= ctx.budget:
+        wrap_up = steps >= ctx.budget
+        if wrap_up and (state.get("final_pass") or not ctx.evidence):
             return {"status": "failed", "error": "budget_exceeded"}
         steps += 1
         messages = list(state.get("messages") or [])
+        if wrap_up:  # 상한 도달 — 도구 없이 지금까지 읽은 결과로 한 번만 답하게 한다
+            node_event("budget_wrapup", steps=steps - 1)
+            messages.append({"role": "user", "content": _BUDGET_NOTE})
         assert ctx.registry is not None
         cfg = model_config(ctx.settings, ctx.agent_def)
+        bound_schemas = spec.apply_descriptions(ctx.registry.schemas()) or None
         t0 = time.monotonic()
         try:
             result, step_usage = ctx.provider.complete_with_tools(
                 model=cfg,
                 messages=messages,
-                tools=ctx.registry.schemas() or None,
+                tools=None if wrap_up else bound_schemas,
                 tool_choice="auto",
             )
         except Exception as e:
@@ -342,6 +453,13 @@ def build_graph(ctx: _Ctx) -> Any:
             fb = _json_fallback_tool_call(content)
             if fb is not None:
                 calls, content = [fb], ""
+        if wrap_up:
+            if not content.strip():
+                return {"steps": steps, "status": "failed", "error": "budget_exceeded"}
+            return {
+                "messages": messages, "steps": steps, "pending": [], "answer": content,
+                "final_pass": True,
+            }  # fmt: skip
         if calls:
             msg = _assistant_tool_message(content, calls)
             messages.append(msg)
@@ -393,8 +511,14 @@ def build_graph(ctx: _Ctx) -> Any:
                         tool=call["name"],
                     ),
                 )
-            ctx.evidence.append(f"[{call['name']}] {content[:4000]}")
-            wrapped = wrap_untrusted(f"tool:{call['name']}", sanitize_untrusted(content)[:8000])
+            ctx.evidence.append(
+                f"[{call['name']}] "
+                + ctx.registry.model_message_content(content)[:_EVIDENCE_ITEM_LIMIT]
+            )
+            wrapped = wrap_untrusted(
+                f"tool:{call['name']}",
+                sanitize_untrusted(ctx.registry.model_message_content(content))[:8000],
+            )
             messages.append({"role": "tool", "tool_call_id": call["id"], "content": wrapped})
             ctx.persist({"role": "tool", "content": content, "tool_call_id": call["id"]})
             ctx.emit(
@@ -412,21 +536,48 @@ def build_graph(ctx: _Ctx) -> Any:
     def verify(state: AssistantState) -> AssistantState:
         answer = str(state.get("answer") or "")
         corrections = int(state.get("corrections") or 0)
+        assert ctx.registry is not None
+        checked = ctx.registry.ground_conversation_answer(answer)
+        diagnostic = ctx.registry.grounding_diagnostics()
+        if diagnostic.get("reason") != "not_conversation":
+            ctx.emit("runtime.grounding_check", diagnostic)
+        if (not diagnostic.get("valid")
+            and not diagnostic.get("source_count") and not diagnostic.get("unread_count")):
+            return {"answer": checked, "retry": False}
+        if diagnostic.get("valid"):
+            answer = checked
+        if not ctx.evidence and _is_plain_notice(answer):  # 도구 없는 정책 안내 — 검증 모델 생략
+            node_event("verify", passed=True, category="notice", attempt=corrections)
+            return {"answer": answer, "retry": False}
+        verdict: Verdict | None
         try:
-            verdict = (ctx.verify_fn or _default_verify)(ctx, str(state.get("task") or ""), answer)
+            if not diagnostic.get("valid"):
+                verdict = Verdict(grounded=False, answers_question=False,
+                                  category="missing_evidence",
+                                  problem=ctx.registry.conversation_feedback())
+            else:
+                verdict = (ctx.verify_fn or _default_verify)(
+                    ctx, str(state.get("task") or ""), answer
+                )
         except Exception as e:  # 검증 불가는 답변을 막지 않고 기록한다
             logger.warning("assistant verify failed run=%s: %s", ctx.run_id, e)
             node_event("verify", passed=None, skipped=type(e).__name__, attempt=corrections)
-            return {"retry": False}
+            return {"answer": answer, "retry": False}
         if verdict is None:
             node_event("verify", passed=None, skipped="unavailable", attempt=corrections)
-            return {"retry": False}
+            return {"answer": answer, "retry": False}
         passed = verdict.grounded and verdict.answers_question and verdict.category == "ok"
-        node_event("verify", passed=passed, category=verdict.category, attempt=corrections)
+        node_event(
+            "verify",
+            passed=passed,
+            category=verdict.category,
+            attempt=corrections,
+            **({} if passed else {"problem": str(verdict.problem or "")[:300]}),
+        )
         if passed:
-            return {"retry": False}
+            return {"answer": answer, "retry": False}
         repeated = verdict.category == state.get("last_category")
-        if corrections >= MAX_CORRECTIONS or repeated:
+        if corrections >= MAX_CORRECTIONS or repeated or state.get("final_pass"):
             node_event("verify_giveup", category=verdict.category, repeated=repeated)
             return {"answer": NOT_FOUND_ANSWER, "last_category": verdict.category, "retry": False}
         feedback = (
@@ -453,6 +604,8 @@ def build_graph(ctx: _Ctx) -> Any:
 
     def finish(state: AssistantState) -> AssistantState:
         answer = str(state.get("answer") or NOT_FOUND_ANSWER)
+        assert ctx.registry is not None
+        answer = _strip_body_refs(ctx.registry.ground_conversation_answer(answer))
         ctx.emit(
             "runtime.state_transition",
             {"from": "running", "to": "completed", "reason": "final_answer"},
@@ -618,7 +771,7 @@ def ensure_assistant_agent(store: Any, organization_id: str, model: str) -> str:
         )
     elif storeio.loads_json(existing.get("tools"), []) != OWN_TOOLS:
         raise ValueError(f"existing agent tool list differs: {ASSISTANT_NAME}")
-    elif existing.get("system_prompt") == _PROMPT_V1:
+    elif _is_legacy_prompt(existing.get("system_prompt")):
         updated = store.update_agent_definition(
             str(existing["id"]), fields={"system_prompt": PROMPT}
         )

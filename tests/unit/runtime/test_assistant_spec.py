@@ -1,0 +1,117 @@
+"""단일 챗봇 사양 — 도구 묶음·스킬레이더 연결 규약·묶인 도구 안내·도구 설명·프롬프트 필수 규칙."""
+
+from __future__ import annotations
+
+import pytest
+
+from agentcenter.runtime import assistant_spec as spec
+from agentcenter.runtime.conversation.setup import _TOOL_DEFS
+
+
+def test_role_binding_monitor_only_today() -> None:
+    assert spec.tools_for_role("viewer") == spec.MONITOR_TOOLS_OWN
+    assert spec.tools_for_role("approver") == spec.MONITOR_TOOLS_OWN
+    assert spec.tools_for_role("operator") == spec.MONITOR_TOOLS_OWN + spec.MONITOR_TOOLS_ADMIN
+    assert "rag_search" not in spec.tools_for_role("operator")  # 대상 문서 0건 — 제외
+
+
+def test_every_monitor_tool_is_declared() -> None:
+    for name in spec.MONITOR_TOOLS_OWN + spec.MONITOR_TOOLS_ADMIN:
+        assert name in _TOOL_DEFS, name
+    assert all(n.endswith("_own") for n in spec.MONITOR_TOOLS_OWN)
+    assert all(n.endswith("_admin") for n in spec.MONITOR_TOOLS_ADMIN)
+
+
+def test_skill_tools_plug_in_by_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(spec, "SKILL_TOOLS_OWN", ["radar_trending", "skill_installed_own"])
+    monkeypatch.setattr(spec, "SKILL_TOOLS_ADMIN", ["skill_installed_admin"])
+    viewer = spec.tools_for_role("viewer")
+    assert "radar_trending" in viewer and "skill_installed_admin" not in viewer
+    assert "skill_installed_admin" in spec.tools_for_role("operator")
+    assert spec.is_skill_tool("radar_trending") and not spec.is_skill_tool("monitor_runs_own")
+
+
+def test_notice_marks_skill_radar_unconnected_and_scope() -> None:
+    viewer = spec.bound_tools_notice(spec.tools_for_role("viewer"))
+    assert "스킬레이더: 아직 연결되지 않음" in viewer
+    assert "본인 범위만" in viewer
+    op = spec.bound_tools_notice(spec.tools_for_role("operator"))
+    assert "본인 + 조직 범위" in op
+    both = spec.bound_tools_notice([*spec.MONITOR_TOOLS_OWN, "radar_trending"])
+    assert "스킬레이더: radar_trending" in both and "radar_trending" not in both.split("\n")[2]
+
+
+def test_notice_carries_today_in_kst() -> None:
+    from datetime import date
+
+    text = spec.bound_tools_notice(spec.MONITOR_TOOLS_OWN, today=date(2026, 12, 11))
+    assert "오늘(한국 시간): 2026-12-11 (금요일)" in text
+
+
+def test_descriptions_override_without_touching_input_schema() -> None:
+    schemas = [
+        {"type": "function", "function": {"name": n, "description": _TOOL_DEFS[n][0],
+                                          "parameters": _TOOL_DEFS[n][1]}}
+        for n in spec.tools_for_role("operator")
+    ]  # fmt: skip
+    out = spec.apply_descriptions(schemas)
+    by = {s["function"]["name"]: s["function"] for s in out}
+    assert "conversation_read_own에 넘겨" in by["conversation_search_own"]["description"]
+    assert by["monitor_sessions_own"]["description"].endswith(
+        "결과의 period.label이 실제 조회 기간입니다."
+    )
+    assert "최근 7일" in by["monitor_sessions_admin"]["description"]
+    assert "최근 1일" in by["monitor_usage_own"]["description"]
+    for s, o in zip(schemas, out, strict=True):
+        assert o["function"]["parameters"] == s["function"]["parameters"]
+    assert schemas[0]["function"]["description"] == _TOOL_DEFS[schemas[0]["function"]["name"]][0]
+    assert spec.tool_description("radar_trending", "[스킬레이더] 동향") == "[스킬레이더] 동향"
+
+
+@pytest.mark.parametrize(
+    "must",
+    [
+        "# 2-1. 관제센터 영역", "## 2-2. 스킬레이더 영역", "## 2-3. 답하지 않는 질문",
+        "병렬로 한 번에 호출하는 경우", "순차로 나눠 호출하는 경우", "한 응답에서 도구는 최대 4개",
+        "스킬레이더 조회는 아직 이 챗봇에 연결되지 않았습니다",
+        "근거: 세션 <session_id> · 턴 <turn_no> · \"원문 문장\"",
+        "한 줄에는 턴 하나만", "본문에는 세션 id와 턴 번호를 쓰지 않습니다",
+        "owned_machines가 0이면", "내부 설정은 공개할 수 없습니다", "period.label",
+        "모델 필터가 없음", "이번 요청에서 검색된 후보 턴만", "오늘(한국 시간)", "90일 전 하루까지",
+    ],
+)  # fmt: skip
+def test_prompt_contains_required_rules(must: str) -> None:
+    assert must.lstrip("# ") in spec.PROMPT
+
+
+def test_admin_bundle_and_prompt_cover_per_user_lookup() -> None:
+    assert "org_members_admin" in spec.tools_for_role("operator")
+    assert "org_members_admin" not in spec.tools_for_role("viewer")
+    for phrase in (
+        "사용자 아이디(user_id)",
+        "org_members_admin → *_admin(owner=user_id)",
+        "by_owner",
+    ):
+        assert phrase in spec.PROMPT
+    desc = spec.tool_description("conversation_search_admin", "")
+    assert "org_members_admin" in desc and "owner" in desc
+    assert spec.tool_description("org_members_admin", "").startswith("조직 구성원 목록")
+
+
+def test_boundary_notices_are_verbatim_in_the_prompt() -> None:
+    assert spec.BOUNDARY_NOTICES
+    assert all(n in spec.PROMPT for n in spec.BOUNDARY_NOTICES)
+
+
+def test_prompt_lists_wrong_body_reference_examples() -> None:
+    for example in ('"(턴 94)"', '"(110번 턴)"', '"689e67f0 세션에서"', "답 맨 끝에 한 번만"):
+        assert example in spec.PROMPT
+    assert len(spec.LEGACY_PROMPT_SHA256) == 2
+
+
+def test_today_label_matches_notice() -> None:
+    from datetime import date
+
+    label = spec.today_label(date(2026, 12, 11))
+    assert label == "오늘(한국 시간): 2026-12-11 (금요일)"
+    assert label in spec.bound_tools_notice([], today=date(2026, 12, 11))

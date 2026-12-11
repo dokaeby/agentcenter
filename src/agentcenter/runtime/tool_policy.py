@@ -30,6 +30,8 @@ TOOL_MIN_ROLE: dict[str, str] = {
     "monitor_sessions_admin": OPERATOR,
     "monitor_runs_admin": OPERATOR,
     "monitor_usage_admin": OPERATOR,
+    # 2026-12-11 조직 구성원(사용자 아이디) 조회 — 관리자만. 관리자 도구의 owner 인자에 넘긴다.
+    "org_members_admin": OPERATOR,
 }
 
 # 로그인한 사용자 본인을 알아야 동작하는 도구 — API 키 컨텍스트에서는 쓸 수 없다.

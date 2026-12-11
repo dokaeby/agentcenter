@@ -26,8 +26,8 @@ from .. import storeio
 from .queries import authorize_user
 
 MAX_QUERY_CHARS = 500
-MAX_TOP_K = 5
-DEFAULT_TOP_K = 5
+MAX_TOP_K = 3
+DEFAULT_TOP_K = 3
 CANDIDATE_LIMIT = 20
 SNIPPET_CHARS = 200
 SESSION_SUMMARY_CHARS = 1000
@@ -318,9 +318,19 @@ def search_conversations(
     kept = [r for r in rows if float(r["score"]) >= min_score]
     below = len(rows) - len(kept)  # 최대 20개 조회 결과에서 제외한 개수다.
     candidate_count = len(kept)
+    candidate_pool = [
+        {"turn_id": r["id"], "session_id": r["agent_session_id"], "turn_no": r["turn_no"],
+         "score": round(float(r["score"]), 4), "occurred_at": r["occurred_at"],
+         "snippet_user": str(r["user_text"] or "")[:60],
+         "snippet_answer": str(r["final_answer_text"] or "")[:120]}
+        for r in kept
+    ]
     rerank = None
     if kept:
         kept, rerank = _rerank(settings, query, kept[:CANDIDATE_LIMIT])
+        if rerank.get("status") == "ok" and not rerank.get("rejected_count"):
+            accepted_ids = {r["id"] for r in kept}
+            candidate_pool = [r for r in candidate_pool if r["turn_id"] in accepted_ids]
     has_more = len(kept) > top_k
     results: list[dict[str, Any]] = []
     for r in kept[:top_k]:
@@ -360,6 +370,8 @@ def search_conversations(
         results.append(item)
     _audit(store, organization_id, actor, scope, results)
     out: dict[str, Any] = {"results": results, "has_more": has_more}
+    if candidate_pool:
+        out["candidate_pool"] = candidate_pool
     if rerank is not None:
         out["rerank"] = rerank
         out["candidate_limit"] = CANDIDATE_LIMIT

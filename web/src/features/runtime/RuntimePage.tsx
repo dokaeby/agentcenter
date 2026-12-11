@@ -23,7 +23,6 @@ import {
   agentEnabled,
   agentToolNames,
   isRuntimeRun,
-  sessionAgentName,
 } from "./model";
 
 /** 런타임 모듈 읽기 전용 페이지 — 에이전트 정의·런타임 세션·런타임 실행과
@@ -67,8 +66,35 @@ export default function RuntimePage() {
     );
   }
 
-  const agentItems = agents.data?.items ?? [];
-  const agentNames = new Map(agentItems.map((a) => [a.id, a.name]));
+  const account = useApi<{
+    user?: { role?: string };
+    role?: string;
+    memberships?: Array<{ role?: string }>;
+  }>("/api/v1/me", false);
+  const userRole = account.data?.user?.role ?? account.data?.role;
+  const isAdminPath = typeof window !== "undefined" && window.location.pathname.startsWith("/admin");
+  const isAdmin =
+    isAdminPath ||
+    userRole === "operator" ||
+    userRole === "admin" ||
+    (account.data?.memberships ?? []).some((m) => m.role === "operator" || m.role === "admin");
+  const isViewerOnly = Boolean(account.data) && !isAdmin;
+
+  const rawAgentItems = agents.data?.items ?? [];
+  const agentItems = rawAgentItems.filter((a) => {
+    const tools = agentToolNames(a);
+    const isAdminTool =
+      tools.some((tool) => tool.endsWith("_admin")) ||
+      a.name.includes("Administrator") ||
+      a.name.includes("Organization");
+    const isOwnTool =
+      tools.some((tool) => tool.endsWith("_own")) ||
+      a.name.includes("Assistant") ||
+      a.name.includes("Personal");
+    if (isViewerOnly) return isOwnTool && !isAdminTool;
+    return isAdminTool;
+  });
+  const agentTools = new Map(agentItems.map((a) => [a.id, agentToolNames(a)]));
   const sessionItems = sessions.data?.items ?? [];
   // 관제 목록은 origin 필터가 없어 페이지 단위로 런타임 행만 추린다 —
   // 런타임 실행이 페이지 경계에 걸치면 다음 페이지에서 이어서 보인다.
@@ -94,40 +120,37 @@ export default function RuntimePage() {
           ) : agentItems.length === 0 ? (
             <p className="empty">{t("runtime.agentsEmpty")}</p>
           ) : (
-            <table className="usage-table">
-              <thead>
-                <tr>
-                  <th>{t("runtime.th.name")}</th>
-                  <th>{t("runtime.th.model")}</th>
-                  <th>{t("runtime.th.enabled")}</th>
-                  <th className="num">{t("runtime.th.version")}</th>
-                  <th className="num">{t("runtime.th.tools")}</th>
-                  <th>{t("runtime.th.created")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {agentItems.map((agent) => {
-                  const tools = agentToolNames(agent);
-                  return (
-                    <tr key={agent.id}>
-                      <td title={agent.id}>
-                        {agent.name}
-                        {agent.description ? <><br /><small>{agent.description}</small></> : null}
-                      </td>
-                      <td title={agent.model ?? ""}>{dash(agent.model)}</td>
-                      <td>
-                        <span className={`pill ${agentEnabled(agent) ? "end" : "planning"}`}>
-                          {agentEnabled(agent) ? t("runtime.enabled") : t("runtime.disabled")}
-                        </span>
-                      </td>
-                      <td className="num">{dash(agent.version)}</td>
-                      <td className="num" title={tools.join(", ")}>{tools.length}</td>
-                      <td>{fmtTime(agent.created_at)}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+            <div className="table-scroll-5">
+              <table className="usage-table">
+                <thead>
+                  <tr>
+                    <th>{t("runtime.th.toolName")}</th>
+                    <th>{t("runtime.th.toolDesc")}</th>
+                    <th>{t("runtime.th.model")}</th>
+                    <th>{t("runtime.th.enabled")}</th>
+                    <th>{t("runtime.th.lastCalled")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {agentItems.map((agent) => {
+                    const tools = agentToolNames(agent);
+                    return (
+                      <tr key={agent.id}>
+                        <td title={agent.name}>{tools.length > 0 ? tools.join(", ") : agent.name}</td>
+                        <td>{dash(agent.description)}</td>
+                        <td title={agent.model ?? ""}>{dash(agent.model)}</td>
+                        <td>
+                          <span className={`pill ${agentEnabled(agent) ? "end" : "planning"}`}>
+                            {agentEnabled(agent) ? t("runtime.enabled") : t("runtime.disabled")}
+                          </span>
+                        </td>
+                        <td>{fmtTime(agent.updated_at || agent.created_at)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           )}
           {agents.error && agents.data && (
             <p className="notice" role="status">{t("common.staleList")}</p>
@@ -158,26 +181,33 @@ export default function RuntimePage() {
           ) : sessionItems.length === 0 ? (
             <p className="empty">{t("runtime.sessionsEmpty")}</p>
           ) : (
-            <table className="usage-table">
-              <thead>
-                <tr>
-                  <th>{t("runtime.th.title")}</th>
-                  <th>{t("runtime.th.agent")}</th>
-                  <th>{t("runtime.th.created")}</th>
-                  <th>{t("runtime.th.updated")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {sessionItems.map((session) => (
-                  <tr key={session.id}>
-                    <td title={session.id}>{session.title || session.id}</td>
-                    <td title={session.agent_id ?? ""}>{sessionAgentName(session, agentNames)}</td>
-                    <td>{fmtTime(session.created_at)}</td>
-                    <td>{fmtTime(session.updated_at)}</td>
+            <div className="table-scroll-5">
+              <table className="usage-table">
+                <thead>
+                  <tr>
+                    <th>{t("runtime.th.question")}</th>
+                    <th>{t("runtime.th.calledTools")}</th>
+                    <th>{t("runtime.th.toolOrder")}</th>
+                    <th>{t("runtime.th.created")}</th>
+                    <th>{t("runtime.th.answeredAt")}</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {sessionItems.map((session) => {
+                    const tools = (session.agent_id ? agentTools.get(session.agent_id) : undefined) ?? [];
+                    return (
+                      <tr key={session.id}>
+                        <td title={session.id}>{session.title || session.id}</td>
+                        <td title={tools.join(", ")}>{tools.length > 0 ? tools.join(", ") : "–"}</td>
+                        <td title={tools.join(" → ")}>{tools.length > 0 ? tools.join(" → ") : "–"}</td>
+                        <td>{fmtTime(session.created_at)}</td>
+                        <td>{fmtTime(session.updated_at)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           )}
           {sessions.error && sessions.data && (
             <p className="notice" role="status">{t("common.staleList")}</p>

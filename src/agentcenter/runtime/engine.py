@@ -304,7 +304,10 @@ def _resolve_pending_on_resume(
             )
             storeio.update_run_status(store, run_id, "waiting_approval")
             return seq, f"approval_pending:{call['name']}"
-        wrapped = wrap_untrusted(f"tool:{call['name']}", sanitize_untrusted(content)[:8000])
+        wrapped = wrap_untrusted(
+            f"tool:{call['name']}",
+            sanitize_untrusted(registry.model_message_content(content))[:8000],
+        )
         tool_msg = {
             "role": "tool",
             "tool_call_id": call["id"],
@@ -699,7 +702,10 @@ def _execute_tools(
 
         tool_content = outcome.message_content
         # 비신뢰 경계 — tool 결과는 데이터이지 지시가 아니다.
-        wrapped = wrap_untrusted(f"tool:{call['name']}", sanitize_untrusted(tool_content)[:8000])
+        wrapped = wrap_untrusted(
+            f"tool:{call['name']}",
+            sanitize_untrusted(ctx.registry.model_message_content(tool_content))[:8000],
+        )
         tool_msg = {"role": "tool", "tool_call_id": call["id"], "content": wrapped}
         messages.append(tool_msg)
         if session_id:
@@ -743,6 +749,10 @@ def _finish_run(
 ) -> dict[str, Any]:
     """최종 답변 종단 — state_transition(running→completed) + 영속 + 상태 전이."""
     answer = ctx.registry.ground_conversation_answer(answer)
+    diagnostic = ctx.registry.grounding_diagnostics()
+    if diagnostic.get("reason") != "not_conversation":
+        seq = _emit(ctx.store, org=ctx.org, run_id=ctx.run_id, session_id=ctx.session_id,
+                    seq=seq, event_type="runtime.grounding_check", payload=diagnostic)
     seq = _emit(
         ctx.store,
         org=ctx.org,
@@ -865,6 +875,7 @@ def run_agent_loop(
         if blocked is not None:
             return blocked
 
+    grounding_retries = 0
     while steps < step_budget:
         # cancel 경합 — 매 step 시작 전 run 상태 재확인
         status = storeio.get_run_status(store, run_id)
@@ -917,6 +928,16 @@ def run_agent_loop(
                 }
             continue
 
+        ctx.registry.ground_conversation_answer(content.strip())
+        diagnostic = ctx.registry.grounding_diagnostics()
+        if (not diagnostic.get("valid") and grounding_retries < 2 and steps < step_budget
+            and (diagnostic.get("source_count") or diagnostic.get("unread_count"))):
+            grounding_retries += 1
+            seq = _emit(ctx.store, org=ctx.org, run_id=ctx.run_id, session_id=ctx.session_id,
+                        seq=seq, event_type="runtime.grounding_check", payload=diagnostic)
+            messages.extend([{"role": "assistant", "content": content},
+                             {"role": "user", "content": ctx.registry.conversation_feedback()}])
+            continue
         return _finish_run(ctx=ctx, seq=seq, steps=steps, answer=content.strip(), usage=usage)
 
     return _fail_budget(

@@ -1,5 +1,6 @@
 """SV04: 대화 조회는 실행 시점의 역할·소유자·조직으로 제한한다."""
 
+import json
 import sqlite3
 from datetime import timedelta
 
@@ -109,6 +110,65 @@ def test_citation_restores_only_original_markdown_backticks():
     assert '"`src/db.py`에서 번호가 충돌했습니다."' in fixed
     invented = answer.replace("충돌했습니다", "해결했습니다")
     assert "원문 근거를 확인하지 못해" in registry.ground_conversation_answer(invented)
+
+
+def test_source_citations_ignore_layout_but_not_identity_or_words():
+    store = populated_store()
+    store.list_runtime_tools = lambda **kwargs: []
+    registry = ToolRegistry(store, organization_id="org", agent_def={"tools": []})
+    registry._conversation_sources = [{"session_id": "session", "turn_no": 1,
+                                       "final_answer_text": "정확한 원문 문장입니다."}]
+    for answer in [
+        '근거: **세션** `session` · **턴** `1` · "정확한 원문 문장입니다."',
+        '근거: 세션 session · 턴 1\n"정확한 원문 문장입니다."',
+    ]:
+        assert registry.ground_conversation_answer(answer) == answer
+        assert registry.grounding_diagnostics()["reason"] == "ok"
+    structured = {"answer": "확인했습니다.", "citations": [
+        {"session_id": "session", "turn_no": 1, "quote": "정확한 원문 문장입니다."}
+    ]}
+    rendered = registry.ground_conversation_answer(json.dumps(structured))
+    assert '근거: 세션 session · 턴 1' in rendered
+    structured["citations"][0]["quote"] = "만들어낸 원문 문장입니다."
+    registry.ground_conversation_answer(json.dumps(structured))
+    diagnostic = registry.grounding_diagnostics()
+    assert diagnostic["reason"] == "quote_mismatch"
+    assert "만들어낸" not in str(diagnostic)
+
+
+def test_prior_search_candidates_remain_readable_with_owner_check(monkeypatch):
+    from agentcenter.runtime.conversation import search
+
+    store = populated_store()
+    store.list_runtime_tools = lambda **kwargs: []
+    registry = ToolRegistry(store, organization_id="org", agent_def={"tools": []})
+    replies = iter([
+        {"results": [], "candidate_pool": [
+            {"session_id": "session", "turn_id": "turn", "score": 0.45}]},
+        {"results": [{"session_id": "other-session", "turn_id": "other", "score": 0.5}]},
+    ])
+    monkeypatch.setattr(search, "search_conversations", lambda *a, **kw: next(replies))
+    for _ in range(2):
+        registry._dispatch("builtin:conversation_search_own", {"query": "q"}, {},
+                           {"actor": "user:a"})
+    assert len(registry.unread_conversation_candidates()) == 2
+    args = {"session_id": "session", "turn_ids": ["turn"]}
+    out = registry._dispatch("builtin:conversation_read_own", args, {}, {"actor": "user:a"})
+    assert [t["id"] for t in out["turns"]] == ["turn"]
+    hidden = registry._dispatch("builtin:conversation_read_own", args, {}, {"actor": "user:b"})
+    assert hidden["turns"] == []
+
+
+def test_model_pool_keeps_twenty_identities_in_valid_bounded_json():
+    store = populated_store()
+    store.list_runtime_tools = lambda **kwargs: []
+    registry = ToolRegistry(store, organization_id="org", agent_def={"tools": []})
+    rows = [{"turn_id": f"t{i}", "session_id": "s" * 32, "turn_no": i, "score": .5,
+             "snippet_user": "질문" * 200, "snippet_answer": "원문" * 200} for i in range(20)]
+    text = registry.model_message_content(json.dumps({"results": rows[:3],
+                                                     "candidate_pool": rows}))
+    assert len(text) < 8000
+    assert len(json.loads(text)["candidates"]) == 20
 
 
 def test_selected_turns_do_not_bypass_session_owner_boundary():

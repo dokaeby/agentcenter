@@ -380,3 +380,92 @@ def test_ensure_refuses_to_overwrite_a_different_monitor_agent(store) -> None:
     )  # fmt: skip
     with pytest.raises(ValueError):
         ensure_monitoring_agents(store, d["oid"], "m")
+
+
+# ---- 2026-12-11 관리자 사용자별 조회(조직 안 사용자 아이디 기준) ----
+
+
+def test_admin_can_filter_by_member_id_and_sees_owner_per_row(store) -> None:
+    d = _seed(store)
+    uid = d["uid"]
+    store.insert_usage_record(
+        organization_id=d["oid"], run_id=d["own_run"], event_id="e1", input_tokens=1000,
+        output_tokens=200, estimated_cost="0.0100", currency="USD",
+    )  # fmt: skip
+    one = mq.list_sessions(store, d["oid"], d["operator"], {"owner": uid}, scope="admin")
+    assert one["filtered_owner"] == {"user_id": uid, "name": "u", "owned_machines": 1}
+    assert one["total"] == 2  # viewer 머신 세션만(7일 안: 로그인 버그·결제 모듈)
+    assert {s["owner"]["user_id"] for s in one["sessions"]} == {uid}
+    org = mq.list_runs(store, d["oid"], d["operator"], {"last_days": 1}, scope="admin")
+    names = {r["owner"]["name"] for r in org["runs"]}
+    assert {"u", "op"} <= names  # 조직 결과는 행마다 소유자가 붙는다
+    usage = mq.usage_summary(store, d["oid"], d["operator"], {"last_days": 1}, scope="admin")
+    by = {o["name"]: o for o in usage["by_owner"]}
+    assert by["u"]["user_id"] == uid and by["u"]["total_tokens"] == 1200
+    assert by["op"]["total_tokens"] == 150
+    assert by["(소유자 미지정)"]["total_tokens"] == 15  # 소유자 없는 머신(챗봇 미러)
+    only_u = mq.usage_summary(
+        store, d["oid"], d["operator"], {"last_days": 1, "owner": uid}, scope="admin"
+    )
+    assert only_u["totals"]["total_tokens"] == 1200 and only_u["by_owner"][0]["user_id"] == uid
+    # 본인 범위 결과에는 소유자 필드를 붙이지 않는다(항상 본인).
+    own = mq.list_sessions(store, d["oid"], d["viewer"], {}, scope="own")
+    assert all("owner" not in s for s in own["sessions"]) and "by_owner" not in mq.usage_summary(
+        store, d["oid"], d["viewer"], {}, scope="own"
+    )
+
+
+def test_owner_filter_rejects_non_members_and_own_scope_ignores_it(store) -> None:
+    d = _seed(store)
+    outsider = str(store.upsert_oidc_user("https://idp.test", "outsider")["id"])
+    with pytest.raises(ValueError):
+        mq.list_runs(store, d["oid"], d["operator"], {"owner": outsider}, scope="admin")
+    # 본인 범위는 owner를 주어도 질문한 사용자 본인으로 고정된다.
+    own = mq.list_sessions(store, d["oid"], d["viewer"], {"owner": "x"}, scope="own")
+    assert own["scope"] == "own" and own["total"] == 2
+
+
+def test_list_members_is_operator_only_and_searchable(store) -> None:
+    d = _seed(store)
+    with pytest.raises(PermissionError):
+        mq.list_members(store, d["oid"], d["viewer"], {}, scope="admin")
+    with pytest.raises(ValueError):
+        mq.list_members(store, d["oid"], d["viewer"], {}, scope="own")
+    every = mq.list_members(store, d["oid"], d["operator"], {}, scope="admin")
+    assert every["total"] == 2
+    u = next(m for m in every["members"] if m["user_id"] == d["uid"])
+    assert u == {
+        "user_id": d["uid"], "name": "u", "email": "", "role": "viewer", "status": "active",
+        "owned_machines": 1,
+    }  # fmt: skip
+    ops = mq.list_members(store, d["oid"], d["operator"], {"role": "operator"}, scope="admin")
+    assert [m["name"] for m in ops["members"]] == ["op"]
+    assert mq.list_members(store, d["oid"], d["operator"], {"query": "O"}, scope="admin")[
+        "total"
+    ] == 1  # 대소문자 무시, "op"만
+
+
+def test_members_tool_is_declared_registered_and_runs(store) -> None:
+    from agentcenter.runtime import progress
+    from agentcenter.runtime.conversation.setup import _ensure_tool
+
+    d = _seed(store)
+    assert min_role_of("org_members_admin") == "operator"
+    _ensure_tool(store, d["oid"], "org_members_admin")
+    for name in MONITOR_TOOLS_ADMIN:
+        _ensure_tool(store, d["oid"], name)
+    tools = {t["name"]: dict(t) for t in store.list_runtime_tools(d["oid"])}
+    usage_schema = json.loads(tools["monitor_usage_admin"]["input_schema"])
+    assert "owner" in usage_schema["properties"]
+    agent = store.create_agent_definition(
+        d["oid"], name="t", description="", system_prompt="p", model="m",
+        tools=["org_members_admin", "monitor_usage_admin"], step_budget=4,
+    )  # fmt: skip
+    reg = ToolRegistry(store, organization_id=d["oid"], agent_def=dict(agent))
+    out = reg.execute("org_members_admin", {"query": "u"}, run_ctx={"actor": d["operator"]})
+    assert out.ok, out.error
+    assert json.loads(out.content)["members"][0]["user_id"] == d["uid"]
+    bad = reg.execute("monitor_usage_admin", {"owner": 3}, run_ctx={"actor": d["operator"]})
+    assert not bad.ok  # 스키마상 owner는 문자열(아이디)
+    assert progress.tool_label("org_members_admin") == "조직 구성원을 조회하는 중"
+    assert progress.tool_label("monitor_usage_own") == "사용량을 조회하는 중"

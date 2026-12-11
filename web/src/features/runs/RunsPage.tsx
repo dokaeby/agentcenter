@@ -214,6 +214,8 @@ export default function RunsPage({ embedded = false }: { embedded?: boolean }) {
     (item) =>
       item.client_name !== "local-agent" &&
       item.client_name !== "codex-auto-review" &&
+      item.requested_model !== "codex-auto-review" &&
+      item.response_model !== "codex-auto-review" &&
       !item.session_external_id?.startsWith("host:"),
   );
   const items = isWaitingGroup
