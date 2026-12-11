@@ -570,6 +570,52 @@ def test_skill_action_no_connector(api_env):
         assert r.json()["items"] == []
 
 
+def test_reregistered_connector_adopts_orphaned_queued_actions(api_env):
+    store, app = api_env
+    oid, mid, conn, cred, token = _seed(store)
+    with TestClient(app) as c:
+        r = c.post(
+            "/api/v1/radar/repos/owner/skillrepo/skill-actions",
+            json={"action": "scan", "machine_id": mid},
+            headers={**_headers(token), **_idem()},
+        )
+        assert r.status_code == 201
+        action_id = r.json()["id"]
+        assert r.json()["connector_id"] == str(conn["id"])
+        # 같은 머신 재등록 — 새 커넥터가 최신 행이 된다(이전 행은 철회되지 않음).
+        cred2 = "conn-tok-" + "z" * 16
+        conn2 = store.create_connector(oid, mid, hash_token(cred2))
+        with store.tx() as tx:
+            tx.execute(
+                "UPDATE connectors SET created_at=? WHERE id=?",
+                ("2099-01-01T00:00:00+00:00", str(conn2["id"])),
+            )
+        old = {"Authorization": f"Bearer {cred}"}
+        new = {"Authorization": f"Bearer {cred2}"}
+        # 최신이 아닌 이전 커넥터는 남의 행을 가져가지 않는다(자기 행만 본다).
+        r = c.get("/api/v1/connectors/self/skill-actions", headers=old)
+        assert r.status_code == 200
+        assert [i["id"] for i in r.json()["items"]] == [action_id]
+        assert store.get_skill_action(action_id)["connector_id"] == str(conn["id"])
+        # 새 커넥터 폴링 — queued 행을 인계받아 바로 보인다.
+        r = c.get("/api/v1/connectors/self/skill-actions", headers=new)
+        assert r.status_code == 200
+        assert [i["id"] for i in r.json()["items"]] == [action_id]
+        assert store.get_skill_action(action_id)["connector_id"] == str(conn2["id"])
+        # 인계 후 이전 커넥터는 claim할 수 없고 새 커넥터는 claim한다.
+        r = c.post(
+            f"/api/v1/connectors/self/skill-actions/{action_id}/claim", json={}, headers=old
+        )
+        assert r.status_code == 404
+        r = c.post(
+            f"/api/v1/connectors/self/skill-actions/{action_id}/claim", json={}, headers=new
+        )
+        assert r.status_code == 200 and r.json()["status"] == "running"
+        # running 행은 인계 대상이 아니다.
+        assert store.adopt_orphaned_skill_actions(oid, mid, str(conn["id"])) == 0
+        assert store.get_skill_action(action_id)["connector_id"] == str(conn2["id"])
+
+
 # ---------------------------------------------------------------------------
 # 커넥터 실행기 — fetch는 모킹, 실제 네트워크/git 호출 없음
 # ---------------------------------------------------------------------------

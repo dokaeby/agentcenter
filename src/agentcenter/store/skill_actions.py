@@ -132,6 +132,25 @@ class SkillActionsStoreMixin:
             )
             return int(getattr(cur, "rowcount", 0) or 0)
 
+    def adopt_orphaned_skill_actions(
+        self, organization_id: str, machine_id: str, connector_id: str
+    ) -> int:
+        """커넥터 재등록으로 이전 connector_id에 묶여 영구 queued가 된 행을
+        같은 머신의 현재 커넥터로 넘긴다. queued만 대상 — running은 이전
+        실행자의 fencing 토큰이 걸려 있어 stale requeue 후에 넘어온다.
+        호출자는 connector_id가 그 머신의 최신 비철회 커넥터인지 확인한다.
+        반환값은 넘긴 행 수."""
+        if not organization_id or not machine_id or not connector_id:
+            return 0
+        with self.tx(immediate=True) as c:
+            cur = c.execute(
+                "UPDATE skill_actions SET connector_id=?, updated_at=?"
+                " WHERE organization_id=? AND machine_id=? AND status='queued'"
+                " AND connector_id<>?",
+                (connector_id, _iso(_now()), organization_id, machine_id, connector_id),
+            )
+            return int(getattr(cur, "rowcount", 0) or 0)
+
     def find_active_skill_action(
         self, machine_id: str, repo_full_name: str, action: str
     ) -> dict[str, Any] | None:

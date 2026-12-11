@@ -450,7 +450,28 @@ def register(app: FastAPI, ctx: Any) -> None:
         # 실행 머신이 죽어 running에 갇힌 액션 회수 — 폴링 시점에
         # claimed_at 임계(30분) 초과 행을 queued로 되돌린다.
         store.requeue_stale_skill_actions(str(conn["id"]), older_than_seconds=1800)
-        rows = store.list_pending_skill_actions(str(conn["id"]))
+        # 재등록 전 커넥터에 묶여 남은 queued 행 인계 — 호출자가 그 머신의
+        # 최신 비철회 커넥터일 때만(두 커넥터가 서로 뺏지 않도록).
+        org_id = str(conn["organization_id"])
+        machine_id = str(conn.get("machine_id") or "")
+        if machine_id:
+            current = next(
+                (c for c in store.list_connectors_for_machine(org_id, machine_id)
+                 if not c.get("revoked_at")),
+                None,
+            )
+            if current is not None and str(current.get("id") or "") == str(conn["id"]):
+                adopted = store.adopt_orphaned_skill_actions(org_id, machine_id, str(conn["id"]))
+                if adopted:
+                    ctx._audit(
+                        request,
+                        "skill_actions_adopted",
+                        organization_id=org_id,
+                        actor_type="connector",
+                        actor_id=str(conn["id"]),
+                        details={"machine_id": machine_id, "count": adopted},
+                    )
+        rows =store.list_pending_skill_actions(str(conn["id"]))
         # claim_token 필드는 계약상 항상 포함 — queued 행은 아직 토큰이
         # 없으므로 ""이고, 실제 토큰은 claim 응답이 발급한다.
         return {"items": [_action_json(r, include_claim_token=True) for r in rows]}
