@@ -6,6 +6,7 @@ import { dash, fmtTime } from "../../components/common";
 import { t } from "../../i18n";
 import { Pager } from "../../components/Pager";
 import { CollectorStatusPanel } from "./CollectorStatusPanel";
+import DeviceApprovalSection from "../device/DeviceApprovalSection";
 import FleetStrip from "./FleetStrip";
 import {
   infraApi,
@@ -65,12 +66,15 @@ export default function InfraPage() {
     || projects.status === 401 || projects.status === 403;
   if (denied) {
     return (
-      <div className="page-head">
-        <h1>{t("infra.titlePre")}<em>{t("infra.titleEm")}</em></h1>
+      <>
+        <div className="page-head">
+          <h1>{t("infra.titlePre")}<em>{t("infra.titleEm")}</em></h1>
+        </div>
+        <DeviceApprovalSection />
         <p className="notice" role="status">
           {t("infra.loginPre")}<a href="/api/v1/auth/oidc/login">{t("common.login")}</a>{t("infra.loginPost")}
         </p>
-      </div>
+      </>
     );
   }
 
@@ -207,6 +211,8 @@ export default function InfraPage() {
         <h1>{t("infra.titlePre")}<em>{t("infra.titleEm")}</em></h1>
         <p>{t("infra.desc")}</p>
       </div>
+
+      <DeviceApprovalSection />
 
       <section className="panel">
         <header className="panel-head">

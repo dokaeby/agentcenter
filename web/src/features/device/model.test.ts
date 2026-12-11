@@ -45,9 +45,11 @@ describe("isCompleteUserCode", () => {
 });
 
 describe("deviceCodeFromHash", () => {
-  it("reads the code from the #device query", () => {
+  it("reads the code from the #device and #infra queries", () => {
     expect(deviceCodeFromHash("#device?code=abcd-efgh")).toBe("ABCD-EFGH");
     expect(deviceCodeFromHash("#device?code=abcd%2Defgh")).toBe("ABCD-EFGH");
+    expect(deviceCodeFromHash("#infra?code=abcd-efgh")).toBe("ABCD-EFGH");
+    expect(deviceCodeFromHash("#infra?code=abcd%2Defgh")).toBe("ABCD-EFGH");
   });
 
   it("ignores other routes and missing/partial codes", () => {

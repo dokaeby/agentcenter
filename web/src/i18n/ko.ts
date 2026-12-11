@@ -1174,7 +1174,6 @@ export const ko: Record<string, string> = {
   "radar.jobsLabel": "수집 작업",
   "radar.jobError": "조회 실패",
   // ── 기기 코드 승인 ─────────────────────────────────────
-  "nav.device": "기기 승인",
   "section.device": "기기 승인",
   "device.titlePre": "기기 ",
   "device.titleEm": "승인",

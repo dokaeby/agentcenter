@@ -1171,7 +1171,6 @@ export const en: Record<string, string> = {
   "radar.jobsLabel": "Collect jobs",
   "radar.jobError": "fetch failed",
   // ── device code approval ───────────────────────────────
-  "nav.device": "Device Approval",
   "section.device": "Device Approval",
   "device.titlePre": "Device ",
   "device.titleEm": "Approval",
