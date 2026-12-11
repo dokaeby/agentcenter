@@ -103,7 +103,7 @@ AGENTCENTER_LOCAL_ACTIVITY("off"이면 세션 활동 집계 해제),
 AGENTCENTER_SKILL_ACTION_SECONDS(스킬 액션 폴링 간격, 기본 60, 0이면 해제),
 AGENTCENTER_SKILLS_DIR(스킬 install 대상 기본 디렉터리, 기본 ~/.agents/skills),
 AGENTCENTER_SKILL_SYNC_SECONDS(로컬 스킬 인벤토리 sync 주기, 기본 300, 0이면 해제),
-AGENTCENTER_SKILL_OPS_SECONDS(로컬 스킬 관리 op 폴링 주기, 기본 60, 0이면 해제),
+AGENTCENTER_SKILL_OPS_SECONDS(로컬 스킬 관리 op 폴링 주기, 기본 5, 0이면 해제),
 AGENTCENTER_SKILL_DIRS(스킬 스캔 디렉터리 override, os.pathsep 구분,
 `id=/path` 또는 bare path — 미설정 시 ~/.agents·~/.claude·~/.codex·
 ~/.config/devin skills + <cwd>/.devin/skills).
@@ -1508,7 +1508,7 @@ class LocalAgentCollector(CollectorEngine):
         self._skill_sync_interval = _env_float("AGENTCENTER_SKILL_SYNC_SECONDS", 300.0)
         self._last_skill_sync = 0.0
         self._skill_ops_runner = SkillOpsRunner(self.http)
-        self._skill_ops_interval = _env_float("AGENTCENTER_SKILL_OPS_SECONDS", 60.0)
+        self._skill_ops_interval = _env_float("AGENTCENTER_SKILL_OPS_SECONDS", 5.0)
         self._last_skill_ops_poll = 0.0
         self._skill_ops_lock = threading.Lock()
         # 변경 운영(approved v2) Skill 설치 실행기 — 기본 비활성(opt-in).
@@ -1872,6 +1872,13 @@ class LocalAgentCollector(CollectorEngine):
         self._maybe_poll_skill_ops()
         self._maybe_poll_skill_install()
         return counts
+
+    def idle_tick(self) -> None:
+        """Skill ops (delete, enable, ...) are claimed between cycles, not once per poll_seconds."""
+        try:
+            self._maybe_poll_skill_ops()
+        except Exception as e:  # noqa: BLE001 — never break the wait loop
+            self._log.warning("skill ops idle tick failed: %s", e)
 
     def _maybe_emit_health(self) -> None:
         """주기적으로 호스트 헬스 지표를 custom:host_metric 이벤트로 emit.
