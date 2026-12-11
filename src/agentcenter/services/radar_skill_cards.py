@@ -1,6 +1,7 @@
 """Read-only per-Skill Radar view: persisted scans, exact duplicates and inventory."""
 
 import json
+import re
 
 from .conflict_rules import manifest_of
 from .personal_install import license_state
@@ -20,6 +21,40 @@ def machine_state(store, organization_id, machine_id):
     )
 
 
+_PINNED_COMMIT = re.compile(r"[0-9a-f]{40}")
+
+
+def integrity_view(store, organization_id, link, version, content_cache):
+    """Integrity evidence for one exact Skill version (no network, no execution).
+
+    Verified only when: the Radar link commit is a pinned 40-hex sha, the imported version's
+    source_ref is that same commit, and the canonical package content stored under the same
+    package_sha256 is attributed to this exact version. Name, summary hash and declared license
+    are never evidence. The stored artifact bytes are not re-hashed here."""
+    reasons = []
+    if not _PINNED_COMMIT.fullmatch(str(link.get("commit_sha") or "")):
+        reasons.append("commit_not_pinned")
+    if str(version.get("source_ref") or "") != str(link.get("commit_sha") or ""):
+        reasons.append("source_ref_mismatch")
+    digest = link["package_sha256"]
+    if digest not in content_cache:
+        content = store.get_skill_content(organization_id, digest)
+        origins = (
+            store.list_skill_content_origins(organization_id, content["id"]) if content else None
+        )
+        content_cache[digest] = None if origins is None else {str(o.get("id")) for o in origins}
+    origins = content_cache[digest]
+    if origins is None:
+        reasons.append("content_missing")
+    elif str(version["id"]) not in origins:
+        reasons.append("content_not_linked")
+    return {
+        "state": "verified" if not reasons else "unverified",
+        "reasons": reasons,
+        "basis": "pinned-commit+canonical-package-sha256",
+    }
+
+
 def candidate_cards(store, organization_id, repo, machine_id="", state=None):
     request = store.latest_radar_install_candidates(repo, statuses=("completed",))
     if request is None:
@@ -37,6 +72,7 @@ def candidate_cards(store, organization_id, repo, machine_id="", state=None):
         by_name.setdefault(row["name"], []).append(row)
     items = []
     duplicate_cache = {}
+    content_cache = {}
     for candidate in discovery.get("candidates", []):
         path = candidate["skill_path"]
         item = {
@@ -44,6 +80,7 @@ def candidate_cards(store, organization_id, repo, machine_id="", state=None):
             "commit_sha": commit,
             "version_id": None,
             "scan": None,
+            "integrity": None,
             "package_sha256": None,
             "duplicates": None,
             "installed": [],
@@ -66,6 +103,7 @@ def candidate_cards(store, organization_id, repo, machine_id="", state=None):
                 asset_id=version["asset_id"],
                 package_sha256=digest,
                 license_state=license_state(store, version),
+                integrity=integrity_view(store, organization_id, link, version, content_cache),
             )
             reports = store.list_scan_reports(
                 organization_id, asset_version_id=version["id"], limit=1
@@ -134,6 +172,7 @@ def publishable(row):
     scan = row.get("scan") or {}
     return bool(
         row.get("package_sha256")
+        and (row.get("integrity") or {}).get("state") == "verified"
         and row.get("duplicates") is not None
         and scan.get("current")
         and scan.get("status") == "completed"
