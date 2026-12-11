@@ -1133,6 +1133,56 @@ class MigrationStoreMixin:
             return False
         return True
 
+    # spec 014 — Run별 최신 작업 목록 투영. TEXT/INTEGER만 쓰는 방언 공통 DDL.
+    # SCHEMA/SCHEMA_PG와 동일 정의이며 additive라 롤백 스크립트는 두지 않는다.
+    _RUN_TASK_STATES_DDL: tuple[str, ...] = (
+        """CREATE TABLE IF NOT EXISTS run_task_states (
+  run_id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  agent_vocab TEXT NOT NULL DEFAULT '',
+  fingerprint TEXT NOT NULL DEFAULT '',
+  phases_json TEXT NOT NULL DEFAULT '[]',
+  truncated INTEGER NOT NULL DEFAULT 0,
+  task_total INTEGER NOT NULL DEFAULT 0,
+  task_done INTEGER NOT NULL DEFAULT 0,
+  occurred_at TEXT NOT NULL DEFAULT '',
+  source_observed_at TEXT NOT NULL DEFAULT '',
+  last_event_id TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+)""",
+        "CREATE INDEX IF NOT EXISTS idx_run_task_states_org"
+        " ON run_task_states(organization_id, updated_at)",
+    )
+
+    def _migrate_run_task_states(self) -> bool:
+        """spec 014 — run_task_states 테이블·조직 인덱스 보장."""
+        try:
+            for stmt in self._RUN_TASK_STATES_DDL:
+                self._conn.execute(stmt)
+        except Exception as e:
+            logger.warning("run_task_states ensure failed: %s", e)
+            return False
+        return True
+
+    def _migrate_task_snapshot_reproject(self) -> bool:
+        """spec 014 T028 — events의 task_snapshot 이력으로 투영 1회 재구축.
+
+        data-model §버전 스큐: 구 서버는 type을 자유 문자열로 저장하므로
+        payload가 events에 보존된다. 서버 업그레이드 시 이 스텝이 occurred_at
+        순 replay로 영구 공백을 방지한다. 신규 DB는 이벤트가 없어 no-op."""
+        try:
+            stats = self.reproject_task_states()
+        except Exception as e:
+            logger.warning("task_snapshot reproject failed: %s", e)
+            return False
+        if stats["scanned"]:
+            logger.info(
+                "task_snapshot reproject scanned=%d projected=%d skipped=%d",
+                stats["scanned"], stats["projected"], stats["skipped"],
+            )
+        return True
+
     # develop 병합 후 확정된 번호 — 병합 전(17 runtime_creator·18 machine_owner·19 hash)이나
     # 번호가 뒤섞인 장부를 이 표로 맞춘다. 스킵 판단은 name 기준이라 실행에는 영향이 없고
     # version PK 충돌로 새 기록이 실패하지 않게 하는 정리다.

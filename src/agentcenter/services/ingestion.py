@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from datetime import datetime
 from typing import Any
 
@@ -90,6 +91,201 @@ def _validate_run_step_payload(payload: Any) -> str | None:
     return None
 
 
+# task_snapshot payload 계약 (specs/014-agent-task-list/contracts/task-snapshot-event.md
+# 필드 규격표가 단일 권위). 문자 캡은 Python len() = Unicode codepoint 기준이다.
+_TASK_PHASES_BYTES_MAX = 28 * 1024
+_TASK_PHASES_MAX = 50
+_TASKS_PER_PHASE_MAX = 200
+_TASKS_TOTAL_MAX = 500
+_TASK_NAME_CHARS_MAX = 200
+_TASK_CONTENT_CHARS_MAX = 500
+_TASK_STATUS_CHARS_MAX = 50
+_TASK_AGENT_VOCAB_CHARS_MAX = 50
+_TASK_CLOSED_STATUSES = {"completed", "abandoned"}
+_TASK_FINGERPRINT_CHARS = set("0123456789abcdefABCDEF")
+_RFC3339_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$"
+)
+
+
+def _is_rfc3339(value: Any) -> bool:
+    if not isinstance(value, str) or len(value) > 64 or not _RFC3339_RE.match(value):
+        return False
+    try:
+        datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return True
+
+
+def _phases_json_bytes(phases: list[dict[str, Any]]) -> int:
+    raw = json.dumps(phases, ensure_ascii=False, separators=(",", ":"))
+    return len(raw.encode("utf-8"))
+
+
+def _tasks_total(phases: list[dict[str, Any]]) -> int:
+    return sum(len(phase["tasks"]) for phase in phases)
+
+
+def _drop_first_closed_task(phases: list[dict[str, Any]]) -> bool:
+    """가장 앞 phase부터 closed(completed/abandoned) 작업 하나를 제거."""
+    for phase in phases:
+        tasks = phase["tasks"]
+        for idx, task in enumerate(tasks):
+            if task["status"] in _TASK_CLOSED_STATUSES:
+                del tasks[idx]
+                return True
+    return False
+
+
+def _drop_last_tail_task(phases: list[dict[str, Any]]) -> bool:
+    """마지막 비어있지 않은 phase의 꼬리 task 하나를 제거."""
+    for phase in reversed(phases):
+        if phase["tasks"]:
+            phase["tasks"].pop()
+            return True
+    return False
+
+
+def _validate_task_snapshot_payload(
+    payload: Any, *, fallback_observed_at: str = ""
+) -> tuple[str | None, dict[str, Any] | None]:
+    """task_snapshot payload 검증·정규화 — (오류, 화이트리스트 정규 payload).
+
+    구조 위반(필수 타입·fingerprint·phases 배열)은 항목 reject다. 비정형 중첩
+    값은 규격표대로 drop/치환하고, 서버가 동일 절단 절차로 추가 절단한다.
+    truncated는 유효한 수신 플래그와 서버 추가 절단 여부의 OR로 다시 쓴다.
+    규격표 외 키는 최상위·phase·task 모두 저장 전 제거다.
+    """
+    if not isinstance(payload, dict):
+        return "task_snapshot payload must be an object", None
+
+    client_name = payload.get("client_name")
+    if not isinstance(client_name, str):
+        return "task_snapshot client_name must be a string", None
+    fingerprint = payload.get("fingerprint")
+    if (
+        not isinstance(fingerprint, str)
+        or len(fingerprint) != 64
+        or any(ch not in _TASK_FINGERPRINT_CHARS for ch in fingerprint)
+    ):
+        return "task_snapshot fingerprint must be a 64-char sha256 hex string", None
+    raw_phases = payload.get("phases")
+    if not isinstance(raw_phases, list):
+        return "task_snapshot phases must be an array", None
+
+    # 수집기가 이미 절단했으면 서버는 그 사실을 되돌릴 수 없다 — 최종 값은
+    # 유효한 수신 플래그 OR 서버 추가 절단 여부다(false→true 강제가 방어 목적).
+    truncated = payload.get("truncated") is True
+    phases: list[dict[str, Any]] = []
+    for raw_phase in raw_phases:
+        if not isinstance(raw_phase, dict):
+            truncated = True
+            continue
+        name = raw_phase.get("name")
+        raw_tasks = raw_phase.get("tasks")
+        if not isinstance(name, str) or not isinstance(raw_tasks, list):
+            truncated = True
+            continue
+        if len(name) > _TASK_NAME_CHARS_MAX:
+            name = name[:_TASK_NAME_CHARS_MAX]
+            truncated = True
+        tasks: list[dict[str, str]] = []
+        for raw_task in raw_tasks:
+            if not isinstance(raw_task, dict):
+                truncated = True
+                continue
+            content = raw_task.get("content")
+            # 빈/공백 content는 식별자로 쓸 수 없어 drop — 웹 파서의
+            # 엄격 계약(빈 task 1건이 목록 전체를 malformed로 만듦)과 정렬.
+            if not isinstance(content, str) or not content.strip():
+                truncated = True
+                continue
+            status = raw_task.get("status")
+            # 빈/공백 status도 unknown — 웹 파서가 빈 status를 malformed로
+            # 버리는 계약 불일치 차단(content drop과 동일 정렬).
+            if not isinstance(status, str) or not status.strip():
+                status = "unknown"
+                truncated = True
+            if len(content) > _TASK_CONTENT_CHARS_MAX:
+                content = content[:_TASK_CONTENT_CHARS_MAX]
+                truncated = True
+            if len(status) > _TASK_STATUS_CHARS_MAX:
+                status = status[:_TASK_STATUS_CHARS_MAX]
+                truncated = True
+            tasks.append({"content": content, "status": status})
+        phases.append({"name": name, "tasks": tasks})
+
+    # 절단 절차 2 — task 수 캡. phase당 상한은 해당 phase 안에서 closed를
+    # 먼저 버리고, 전체 상한은 closed를 가장 앞 phase부터 우선 버린다.
+    # 그래도 넘치면 마지막 비어있지 않은 phase의 꼬리부터 버린다.
+    for phase in phases:
+        tasks = phase["tasks"]
+        while len(tasks) > _TASKS_PER_PHASE_MAX:
+            closed_idx = next(
+                (
+                    idx
+                    for idx, task in enumerate(tasks)
+                    if task["status"] in _TASK_CLOSED_STATUSES
+                ),
+                None,
+            )
+            if closed_idx is None:
+                del tasks[_TASKS_PER_PHASE_MAX:]
+                truncated = True
+                break
+            del tasks[closed_idx]
+            truncated = True
+    while _tasks_total(phases) > _TASKS_TOTAL_MAX:
+        if not _drop_first_closed_task(phases):
+            break
+        truncated = True
+    while _tasks_total(phases) > _TASKS_TOTAL_MAX:
+        if not _drop_last_tail_task(phases):
+            break
+        truncated = True
+
+    # 절단 절차 3 — phase 수 상한은 뒤 phase부터 버린다.
+    if len(phases) > _TASK_PHASES_MAX:
+        del phases[_TASK_PHASES_MAX:]
+        truncated = True
+
+    # 절단 절차 4 — 직렬화 28KB 초과면 마지막 비어있지 않은 phase의 꼬리부터.
+    while _phases_json_bytes(phases) > _TASK_PHASES_BYTES_MAX:
+        if _drop_last_tail_task(phases):
+            truncated = True
+            continue
+        if phases:
+            # 이름만으로 28KB를 넘는 다중바이트 극단값도 수용 상한은 지킨다 —
+            # task가 더 없을 때는 뒤 phase를 버리는 것만 가능하다.
+            phases.pop()
+            truncated = True
+            continue
+        break
+
+    normalized: dict[str, Any] = {
+        "client_name": client_name,
+        "fingerprint": fingerprint,
+        "phases": phases,
+        "truncated": truncated,
+    }
+    agent_vocab = payload.get("agent_vocab")
+    if (
+        isinstance(agent_vocab, str)
+        and len(agent_vocab) <= _TASK_AGENT_VOCAB_CHARS_MAX
+    ):
+        normalized["agent_vocab"] = agent_vocab
+    source_observed_at = payload.get("source_observed_at")
+    if _is_rfc3339(source_observed_at):
+        normalized["source_observed_at"] = source_observed_at
+    elif "source_observed_at" in payload and fallback_observed_at:
+        # 규격표의 "무시(envelope occurred_at으로 대체)" — 비정형 값이
+        # 명시적으로 왔을 때만 대체한다. 선택 필드가 아예 없으면 공백으로
+        # 남겨 수집 시각을 꾸며내지 않는다.
+        normalized["source_observed_at"] = fallback_observed_at
+    return None, normalized
+
+
 def _canonical_payload_hash(payload: Any) -> str:
     """멱등 충돌 판정용 정규화 해시 — 키 정렬 직렬화.
 
@@ -147,8 +343,24 @@ def validate_event_item(item: Any, *, max_payload_bytes: int) -> str | None:
                           ensure_ascii=False).encode("utf-8")
     except (TypeError, ValueError):
         return "payload is not JSON-serializable"
+    # 기존 수집 경계의 원시 payload 상한은 task_snapshot에도 그대로 적용한다.
+    # 28KB phases 캡은 이 하드 상한 안에서 추가 절단하는 계약 필드 캡이다.
     if len(blob) > max_payload_bytes:
         return f"payload exceeds {max_payload_bytes} bytes"
+    if etype == "task_snapshot":
+        # validate_event_item의 반환형(오류 문자열)을 유지하기 위해 정규
+        # payload는 item에 다시 쓴다 — 이후 해시·events 이력·투영이 모두
+        # 화이트리스트 적용본을 공유한다.
+        task_err, normalized = _validate_task_snapshot_payload(
+            payload, fallback_observed_at=occurred.strip()
+        )
+        if task_err:
+            return task_err
+        item["payload"] = normalized
+        payload = normalized
+        blob = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        if len(blob) > max_payload_bytes:
+            return f"payload exceeds {max_payload_bytes} bytes"
     if etype == "run_step":
         step_err = _validate_run_step_payload(payload)
         if step_err:
@@ -508,7 +720,7 @@ def _process_event_in_transaction(
         # 세션이 먼저 생성돼 project_id가 비어 있으면 이후 이벤트의
         # 유효한 주장을 채운다 — 최초 바인딩만 유지(덮어쓰지 않음).
         # title은 사용자가 이름을 바꾸면 최신 유효 값으로 갱신한다.
-        raw_title = payload.get("title")
+        raw_title = payload.get("title") if isinstance(payload, dict) else None
         session_title = raw_title.strip() if isinstance(raw_title, str) else ""
         need_project = bool(project_id and not str(session_row.get("project_id") or ""))
         need_title = bool(session_title and session_title != str(session_row.get("title") or ""))
@@ -586,6 +798,21 @@ def _process_event_in_transaction(
         )
 
     # 투영 — 해석된 run이 있을 때만. 미해석 이벤트는 이력으로만 남는다.
+    if run_row is not None and etype == "task_snapshot":
+        store.upsert_run_task_state(
+            organization_id,
+            run_id=run_row["id"],
+            agent_vocab=str(payload_dict.get("agent_vocab") or ""),
+            fingerprint=str(payload_dict.get("fingerprint") or ""),
+            phases=payload_dict.get("phases") or [],
+            truncated=bool(payload_dict.get("truncated")),
+            occurred_at=str(event_row.get("occurred_at") or ""),
+            source_observed_at=str(payload_dict.get("source_observed_at") or ""),
+            last_event_id=str(event_row.get("id") or ""),
+        )
+        # task_snapshot은 Run 상태를 바꾸지 않지만 실제 작업 활동의 관측이다.
+        # 기존 project_event_to_run의 미지 type 의미론을 그대로 타게 둔다 —
+        # status/watermark는 불변이고 last_observed_at만 수신 시각으로 갱신된다.
     if run_row is not None and etype in run_projection.USAGE_EVENT_TYPES:
         run_projection.project_usage_event(
             store,

@@ -43,11 +43,16 @@ fn parse_codex_text(path: &Path, text: &str) -> Option<Snapshot> {
     let mut tokens_in = 0i64;
     let mut tokens_out = 0i64;
     let mut has_tokens = false;
+    // 작업 목록(update_plan) 추출은 이 전방향 단일 패스에 편승한다 — 재읽기·재파싱
+    // 금지(plan.md 수집기 구현 제약 1). 실사용이 드물다(research R5 — 최근 100세션
+    // 0건). tail 512KB 한계는 claude와 동일하게 수용(research R9).
+    let mut task_scan = crate::tasks::transcript::TranscriptTaskScan::new();
 
     for line in text.lines() {
         let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
+        task_scan.observe(&entry);
         let etype = entry
             .get("type")
             .and_then(|v| v.as_str())
@@ -207,6 +212,7 @@ fn parse_codex_text(path: &Path, text: &str) -> Option<Snapshot> {
     snap.requests = if requests > 0 { Some(requests) } else { None };
     snap.tool_calls = (tool_calls > 0).then_some(tool_calls);
     snap.event_at = None;
+    snap.tasks = task_scan.extract();
     Some(snap)
 }
 
@@ -305,6 +311,33 @@ mod tests {
     fn task_complete_is_idle() {
         let snap = parse(&[r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#]);
         assert_eq!(snap.status, ac_core::RunStatus::Idle);
+    }
+
+    /// T027 연결 검증 — update_plan function_call이 Snapshot.tasks를 채운다.
+    /// 실사용이 드물어(research R5) 픽스처 검수로 충분하다.
+    #[test]
+    fn update_plan_populates_snapshot_tasks() {
+        let snap = parse(&[
+            r#"{"type":"response_item","timestamp":"2026-12-05T09:00:00Z","payload":{"type":"function_call","name":"update_plan","arguments":"{\"plan\":[{\"step\":\"explore\",\"status\":\"completed\"},{\"step\":\"implement\",\"status\":\"in_progress\"}]}","call_id":"c1"}}"#,
+        ]);
+        match &snap.tasks {
+            crate::tasks::ExtractedTasks::Snapshot { phases, .. } => {
+                assert_eq!(phases.len(), 1, "codex에는 phase가 없어 단일 기본 phase");
+                assert_eq!(phases[0].tasks.len(), 2);
+                assert_eq!(phases[0].tasks[0].content, "explore");
+                assert_eq!(phases[0].tasks[0].status, "completed");
+                assert_eq!(phases[0].tasks[1].content, "implement");
+                assert_eq!(phases[0].tasks[1].status, "in_progress");
+            }
+            crate::tasks::ExtractedTasks::NoData => panic!("expected task snapshot"),
+        }
+    }
+
+    /// update_plan 미사용 세션은 NoData — 미발행 계약(없음을 주장하지 않음).
+    #[test]
+    fn no_update_plan_leaves_tasks_nodata() {
+        let snap = parse(&[r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#]);
+        assert_eq!(snap.tasks, crate::tasks::ExtractedTasks::NoData);
     }
 
     #[test]

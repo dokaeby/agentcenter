@@ -223,6 +223,10 @@ class Store(
         self._run_migration(
             29, "connector_reported_fingerprint", self._migrate_connector_reported_fingerprint
         )
+        self._run_migration(30, "run_task_states", self._migrate_run_task_states)
+        self._run_migration(
+            31, "task_snapshot_reproject", self._migrate_task_snapshot_reproject
+        )
 
     @property
     def _conn(self) -> Any:

@@ -128,6 +128,10 @@ fn scan_omp_file(path: &Path, now: f64, max_bytes: u64) -> (Option<Snapshot>, u6
     let mut tokens_out = 0i64;
     let mut requests = 0i64;
     let mut tool_calls = 0i64;
+    // 작업 목록 추출은 이 전방향 단일 패스에 편승한다 — 재읽기·재파싱 금지
+    // (plan.md 수집기 구현 제약 1). 파싱 실패 라인(찢어진 꼬리)은 위에서
+    // 건너뛰므로 다음 tick에 자기치유된다(제약 2).
+    let mut task_scan = crate::tasks::omp::OmpTaskScan::new();
 
     for line in text_body.lines() {
         let line = line.trim();
@@ -137,6 +141,7 @@ fn scan_omp_file(path: &Path, now: f64, max_bytes: u64) -> (Option<Snapshot>, u6
         let Ok(obj) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        task_scan.observe(&obj);
         match obj.get("type").and_then(Value::as_str) {
             Some("session") => {
                 // Python과 동일: 비어 있지 않은 마지막 값이 이긴다.
@@ -256,6 +261,7 @@ fn scan_omp_file(path: &Path, now: f64, max_bytes: u64) -> (Option<Snapshot>, u6
     };
     snap.requests = Some(requests);
     snap.tool_calls = Some(tool_calls);
+    snap.tasks = task_scan.extract();
     (Some(snap), consumed)
 }
 
@@ -397,6 +403,47 @@ mod tests {
         assert_eq!(s.requests, Some(1));
         assert_eq!(s.tool_calls, Some(1));
         assert_eq!(s.provider.as_deref(), Some("omp"));
+    }
+
+    #[test]
+    fn scan_fills_tasks_from_todo_tool_result() {
+        // scan 편승 연결(T015) — 세션 파일의 todo 정본이 Snapshot.tasks로 나온다.
+        let (tmp, proj) = fixture();
+        write_session(
+            &proj,
+            "2026-12-05T16-00-00-000Z_sess-tasks.jsonl",
+            &[
+                r#"{"type":"session","id":"sess-tasks","cwd":"/x/proj"}"#,
+                r#"{"type":"message","id":"t01","parentId":null,"timestamp":"2026-12-05T16:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"go"}]}}"#,
+                r#"{"type":"message","id":"t02","parentId":"t01","timestamp":"2026-12-05T16:00:02.000Z","message":{"role":"toolResult","toolName":"todo","content":[{"type":"text","text":"ok"}],"details":{"op":"init","phases":[{"name":"P","tasks":[{"content":"alpha","status":"in_progress"}]}]}}}"#,
+            ],
+        );
+        let snaps = scan_omp(tmp.path().join("agent").as_path(), now());
+        assert_eq!(snaps.len(), 1);
+        match &snaps[0].tasks {
+            crate::tasks::ExtractedTasks::Snapshot { phases, .. } => {
+                assert_eq!(phases.len(), 1);
+                assert_eq!(phases[0].name, "P");
+                assert_eq!(phases[0].tasks[0].content, "alpha");
+            }
+            crate::tasks::ExtractedTasks::NoData => panic!("expected task snapshot"),
+        }
+    }
+
+    #[test]
+    fn scan_without_todo_entries_is_nodata() {
+        let (tmp, proj) = fixture();
+        write_session(
+            &proj,
+            "2026-12-05T16-00-00-000Z_sess-notasks.jsonl",
+            &[
+                r#"{"type":"session","id":"sess-notasks"}"#,
+                r#"{"type":"message","id":"u01","parentId":null,"timestamp":"2026-12-05T16:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"go"}]}}"#,
+            ],
+        );
+        let snaps = scan_omp(tmp.path().join("agent").as_path(), now());
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].tasks, crate::tasks::ExtractedTasks::NoData);
     }
 
     #[test]
@@ -559,5 +606,145 @@ mod tests {
         let snaps = scan_omp(tmp.path().join("agent").as_path(), now());
         let keys: Vec<&str> = snaps.iter().map(|s| s.session_key.as_str()).collect();
         assert_eq!(keys, vec!["small"]);
+    }
+
+    /// T030 perf — 실측 최대 59.5MB급(plan.md 제약 1) 합성 세션을 만든다.
+    /// 모든 엔트리는 id/parentId 체인을 유지하고 꼬리에 todo 정본을 둬
+    /// 작업 추출 비용도 측정에 포함한다.
+    fn write_big_session(proj: &Path, name: &str, target_bytes: usize) -> PathBuf {
+        let path = proj.join(name);
+        let mut body =
+            String::from("{\"type\":\"session\",\"id\":\"perf-sess\",\"cwd\":\"/x/proj\"}\n");
+        let mut seq = 0u64;
+        let mut prev = Value::Null;
+        while body.len() < target_bytes {
+            // 한 주기: model_usage ×3 + tool_execution_start + assistant text —
+            // 실제 세션의 엔트리 분포를 흉내 낸다.
+            for kind in 0..5 {
+                seq += 1;
+                let id = format!("p{seq:07}");
+                let line = match kind {
+                    0..=2 => serde_json::json!({
+                        "type": "model_usage",
+                        "id": id,
+                        "parentId": prev,
+                        "timestamp": "2026-12-05T16:00:01.000Z",
+                        "model": "deepseek-v4.1-flash",
+                        "provider": "opencode-go",
+                        "usage": {"input": 1200, "output": 310},
+                    }),
+                    3 => serde_json::json!({
+                        "type": "custom",
+                        "id": id,
+                        "parentId": prev,
+                        "timestamp": "2026-12-05T16:00:02.000Z",
+                        "customType": "tool_execution_start",
+                        "data": {"toolName": "bash", "args": {"command": "cargo test"}},
+                    }),
+                    _ => serde_json::json!({
+                        "type": "message",
+                        "id": id,
+                        "parentId": prev,
+                        "timestamp": "2026-12-05T16:00:03.000Z",
+                        "message": {"role": "assistant", "content": [
+                            {"type": "text", "text": "working on the implementation step by step"}
+                        ]},
+                    }),
+                };
+                body.push_str(&line.to_string());
+                body.push('\n');
+                prev = Value::String(id);
+            }
+        }
+        // 꼬리 todo 정본 — 체인의 마지막 엔트리로 연결한다.
+        seq += 1;
+        let tail = serde_json::json!({
+            "type": "message",
+            "id": format!("p{seq:07}"),
+            "parentId": prev,
+            "timestamp": "2026-12-05T16:59:00.000Z",
+            "message": {
+                "role": "toolResult",
+                "toolName": "todo",
+                "content": [{"type": "text", "text": "ok"}],
+                "details": {"op": "init", "phases": [
+                    {"name": "P", "tasks": [
+                        {"content": "alpha", "status": "in_progress"},
+                        {"content": "beta", "status": "completed"},
+                    ]},
+                ]},
+            },
+        });
+        body.push_str(&tail.to_string());
+        body.push('\n');
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    /// T030 — 대용량 세션 스캔 비용 측정. 기본 테스트 런을 느리게 하지 않기
+    /// 위해 #[ignore] — `cargo test -p ac-sources -- --ignored`로만 실행한다.
+    ///
+    /// 단일 패스 계측: scan_omp_file의 바이트 청구(consumed)는 read_capped
+    /// 1회분이다. 파일을 두 번 읽는 퇴행이 생기면 청구가 파일 크기를 넘거나
+    /// 재파싱 비용으로 시간이 초선형이 된다 — consumed == size와 선형 시간을
+    /// 함께 검증한다.
+    #[test]
+    #[ignore = "perf measurement — run with: cargo test -p ac-sources -- --ignored"]
+    fn perf_scan_cost_is_linear_and_single_pass() {
+        use std::time::Instant;
+        let (_tmp, proj) = fixture();
+        let now = now();
+        // 실측 최대 59.5MB급과 그 1/4 — 두 크기로 선형성을 본다.
+        let sizes = [("quarter", 15 * 1024 * 1024), ("full59", 59 * 1024 * 1024)];
+        let mut measurements = Vec::new();
+        for (label, target) in sizes {
+            let path = write_big_session(
+                &proj,
+                &format!("2026-12-05T16-00-00-000Z_perf-{label}.jsonl"),
+                target,
+            );
+            let size = std::fs::metadata(&path).unwrap().len();
+            let start = Instant::now();
+            let (snap, consumed) = scan_omp_file(&path, now, MAX_SCAN_BYTES);
+            let elapsed = start.elapsed();
+            // 단일 패스 — 청구된 바이트가 정확히 파일 크기 1회분이다.
+            assert_eq!(
+                consumed, size,
+                "{label}: file bytes must be consumed exactly once"
+            );
+            let snap = snap.expect("synthetic session must scan");
+            // todo 정본 추출이 대용량에서도 동작한다(측정에 추출 비용 포함).
+            match &snap.tasks {
+                crate::tasks::ExtractedTasks::Snapshot { phases, .. } => {
+                    assert_eq!(phases[0].tasks.len(), 2);
+                }
+                crate::tasks::ExtractedTasks::NoData => panic!("{label}: todo tail not extracted"),
+            }
+            measurements.push((label, size, elapsed));
+        }
+        let (small_size, small_time) = (measurements[0].1, measurements[0].2);
+        let (big_size, big_time) = (measurements[1].1, measurements[1].2);
+        let size_ratio = big_size as f64 / small_size as f64;
+        let time_ratio = big_time.as_secs_f64() / small_time.as_secs_f64().max(1e-9);
+        eprintln!(
+            "perf omp scan: small={}B {:?} ({:.1}MB/s) big={}B {:?} ({:.1}MB/s) size_ratio={size_ratio:.2} time_ratio={time_ratio:.2}",
+            small_size,
+            small_time,
+            small_size as f64 / 1e6 / small_time.as_secs_f64().max(1e-9),
+            big_size,
+            big_time,
+            big_size as f64 / 1e6 / big_time.as_secs_f64().max(1e-9),
+        );
+        // 선형이면 time_ratio ≈ size_ratio. 2배 여유 안이면 선형으로 본다 —
+        // 초선형(재읽기·재파싱 퇴행)은 이 배율을 크게 넘는다.
+        assert!(
+            time_ratio < size_ratio * 2.0,
+            "scan time must scale linearly: time_ratio={time_ratio:.2} size_ratio={size_ratio:.2}"
+        );
+        // 초대형 퇴행의 절대 상한 — 디버그 빌드 여유 포함.
+        assert!(
+            big_time.as_secs() < 60,
+            "59MB scan took {big_time:?} — far beyond any tick budget"
+        );
     }
 }

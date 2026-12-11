@@ -805,6 +805,26 @@ CREATE INDEX IF NOT EXISTS idx_runs_status
   ON runs(organization_id, status, last_observed_at);
 CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(organization_id, session_id);
 
+-- run_task_states — Run별 최신 작업 목록 스냅샷 투영(spec 014).
+-- SQLite 스키마와 동일 구조(TEXT/INTEGER, FK 없음 관례).
+CREATE TABLE IF NOT EXISTS run_task_states (
+  run_id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  agent_vocab TEXT NOT NULL DEFAULT '',
+  fingerprint TEXT NOT NULL DEFAULT '',
+  phases_json TEXT NOT NULL DEFAULT '[]',
+  truncated INTEGER NOT NULL DEFAULT 0,
+  task_total INTEGER NOT NULL DEFAULT 0,
+  task_done INTEGER NOT NULL DEFAULT 0,
+  occurred_at TEXT NOT NULL DEFAULT '',
+  source_observed_at TEXT NOT NULL DEFAULT '',
+  last_event_id TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_run_task_states_org
+  ON run_task_states(organization_id, updated_at);
+
 -- events — 정규화 이벤트. UNIQUE(connector_id,event_id)로 중복 제거하고
 -- receive_cursor는 서버 수신 순서의 전역 단조 카운터(SSE Last-Event-ID 기준).
 CREATE TABLE IF NOT EXISTS events (

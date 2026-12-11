@@ -7,6 +7,7 @@ usage + 이벤트 이력. 다른 조직 리소스는 404(존재 비공개).
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -34,6 +35,18 @@ from ...pagination import (
 from ._common import _event_view, _run_view
 
 # 정체 작업 큐(?stale=1) 판정 상수는 services.run_projection에 둔다(관제 챗봇 도구와 공유).
+
+# spec 014 — 작업 목록 미지원 에이전트 레지스트리. client_name의 배포면
+# 접미사(-desktop 등)까지 같은 계열로 본다.
+_UNSUPPORTED_TASK_AGENT_FAMILIES = ("gemini", "antigravity")
+
+
+def _unsupported_task_agent(client_name: str) -> bool:
+    normalized = client_name.strip().lower()
+    return any(
+        normalized == family or normalized.startswith(f"{family}-")
+        for family in _UNSUPPORTED_TASK_AGENT_FAMILIES
+    )
 
 
 def register(app: FastAPI, ctx: Any) -> None:
@@ -126,8 +139,17 @@ def register(app: FastAPI, ctx: Any) -> None:
             observed_before=stale_before,
             exclude_session_ended=exclude_session_ended,
         )
+        page_rows = rows[:limit]
+        progress_by_run = store.list_run_task_progress(
+            scope.org_id, [str(r.get("id") or "") for r in page_rows]
+        )
+        items = []
+        for row in page_rows:
+            view = _run_view(row)
+            view["task_progress"] = progress_by_run.get(str(row.get("id") or ""))
+            items.append(view)
         return {
-            "items": [_run_view(r) for r in rows[:limit]],
+            "items": items,
             "next_cursor": nc,
             "meta": {
                 "total": stats["total"],
@@ -135,6 +157,47 @@ def register(app: FastAPI, ctx: Any) -> None:
                 "limit": limit,
                 "last_observed_at": stats["last_observed_at"],
             },
+        }
+
+    @app.get("/api/v1/runs/{run_id}/tasks")
+    def get_run_tasks(request: Request, run_id: str) -> Any:
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        run = store.get_run(run_id)
+        if run is None or str(run.get("organization_id") or "") != scope.org_id:
+            return ctx.err(404, "not_found", "run not found", request)
+
+        task_state = store.get_run_task_state(run_id)
+        if task_state is not None and str(task_state.get("organization_id") or "") != scope.org_id:
+            task_state = None
+        session = store.get_agent_session_by_id(str(run.get("session_id") or ""))
+        agent = store.get_agent(str(session.get("agent_id") or "")) if session else None
+        agent_client = str(
+            (agent or {}).get("client_name") or (task_state or {}).get("agent_vocab") or ""
+        )
+        if task_state is None:
+            state = "unsupported" if _unsupported_task_agent(agent_client) else "not_available"
+            return {
+                "collection_state": state,
+                "phases": None,
+                "progress": None,
+            }
+
+        return {
+            "collection_state": "collected",
+            "agent_client": agent_client,
+            "phases": json.loads(str(task_state.get("phases_json") or "[]")),
+            "progress": {
+                "done": int(task_state.get("task_done") or 0),
+                "total": int(task_state.get("task_total") or 0),
+            },
+            "truncated": bool(task_state.get("truncated")),
+            "fingerprint": task_state.get("fingerprint"),
+            "source_observed_at": task_state.get("source_observed_at"),
+            "updated_at": task_state.get("updated_at"),
         }
 
     @app.get("/api/v1/runs/{run_id}")

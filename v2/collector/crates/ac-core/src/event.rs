@@ -58,6 +58,7 @@ pub enum EventType {
     RunStateChanged,
     UsageReported,
     RunStep,
+    TaskSnapshot,
     /// 서버가 미지 type을 이벤트 이력으로만 저장하는 확장 경로 —
     /// Python `custom:<kind>` 대응 (예: custom:host_metric).
     Custom(String),
@@ -71,6 +72,7 @@ impl EventType {
             Self::RunStateChanged => "run_state_changed",
             Self::UsageReported => "usage_reported",
             Self::RunStep => "run_step",
+            Self::TaskSnapshot => "task_snapshot",
             Self::Custom(kind) => kind.as_str(),
         }
     }
@@ -94,6 +96,7 @@ impl<'de> serde::Deserialize<'de> for EventType {
             "run_state_changed" => Self::RunStateChanged,
             "usage_reported" => Self::UsageReported,
             "run_step" => Self::RunStep,
+            "task_snapshot" => Self::TaskSnapshot,
             _ => Self::Custom(raw),
         })
     }
@@ -113,6 +116,40 @@ pub struct Usage {
     pub currency: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pricing_version: Option<String>,
+}
+
+// task_snapshot wire 타입 — specs/014-agent-task-list/contracts/task-snapshot-event.md
+// 필드 규격표가 단일 권위. omp 원본의 details/notes는 수집하지 않는다(FR-012
+// 최소 수집 — 화이트리스트는 content·status뿐).
+//
+// 필드 선언 순서는 wire/fingerprint 직렬화 순서와 일치해야 한다:
+// serde는 선언 순서대로 직렬화하므로 name→tasks, content→status 고정이
+// 계약서 fingerprint 규격의 "키 생성 순서 고정"을 그대로 만족한다.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TaskItemWire {
+    pub content: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TaskPhaseWire {
+    pub name: String,
+    pub tasks: Vec<TaskItemWire>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TaskSnapshotWire {
+    pub phases: Vec<TaskPhaseWire>,
+    /// sha256 hex 64자 — 절단 적용 전 정규 구조의 compact JSON.
+    /// 서버는 불투명 키로만 쓰고 재계산하지 않는다(계약서 fingerprint 규격).
+    pub fingerprint: String,
+    /// 수집기 플래그는 참고값 — 서버가 재계산한 값이 권위다.
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_vocab: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_observed_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -163,6 +200,10 @@ pub struct EventPayload {
     // metrics 패스스루 대응. 숫자 값만, 최대 32키(수집기 측에서 필터).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metrics: Option<serde_json::Value>,
+    /// task_snapshot 전용 — contracts/task-snapshot-event.md의 flat payload
+    /// 규격을 맞추기 위해 flatten으로 payload 최상위에 펼친다.
+    #[serde(flatten)]
+    pub task_snapshot: Option<TaskSnapshotWire>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -283,10 +324,88 @@ mod tests {
             EventType::RunStateChanged,
             EventType::UsageReported,
             EventType::RunStep,
+            EventType::TaskSnapshot,
         ] {
             let json = serde_json::to_string(&etype).unwrap();
             assert_eq!(json, format!("\"{}\"", etype.as_str()));
         }
+    }
+
+    #[test]
+    fn task_snapshot_event_type_roundtrip_golden() {
+        // as_str 계약 — contracts/task-snapshot-event.md의 type 문자열.
+        assert_eq!(EventType::TaskSnapshot.as_str(), "task_snapshot");
+        let json = serde_json::to_string(&EventType::TaskSnapshot).unwrap();
+        assert_eq!(json, "\"task_snapshot\"");
+        let back: EventType = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, EventType::TaskSnapshot);
+    }
+
+    #[test]
+    fn task_snapshot_wire_serializes_in_contract_key_order() {
+        // fingerprint 규격의 키 생성 순서 고정: name→tasks, content→status.
+        let snap = TaskSnapshotWire {
+            phases: vec![TaskPhaseWire {
+                name: "Backend".into(),
+                tasks: vec![TaskItemWire {
+                    content: "Enforce verified email on OIDC login".into(),
+                    status: "completed".into(),
+                }],
+            }],
+            fingerprint: "abc123".into(),
+            truncated: false,
+            agent_vocab: Some("omp".into()),
+            source_observed_at: Some("2026-12-12T05:14:03Z".into()),
+        };
+        let json = serde_json::to_string(&snap).unwrap();
+        assert_eq!(
+            json,
+            r#"{"phases":[{"name":"Backend","tasks":[{"content":"Enforce verified email on OIDC login","status":"completed"}]}],"fingerprint":"abc123","truncated":false,"agent_vocab":"omp","source_observed_at":"2026-12-12T05:14:03Z"}"#
+        );
+        let back: TaskSnapshotWire = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, snap);
+    }
+
+    #[test]
+    fn task_snapshot_wire_omits_optional_fields() {
+        let snap = TaskSnapshotWire {
+            phases: vec![],
+            fingerprint: "f".into(),
+            truncated: true,
+            agent_vocab: None,
+            source_observed_at: None,
+        };
+        let json = serde_json::to_string(&snap).unwrap();
+        assert_eq!(json, r#"{"phases":[],"fingerprint":"f","truncated":true}"#);
+    }
+
+    #[test]
+    fn payload_with_task_snapshot_roundtrips() {
+        let payload = EventPayload {
+            client_name: "omp".into(),
+            task_snapshot: Some(TaskSnapshotWire {
+                phases: vec![],
+                fingerprint: "9f2c".into(),
+                truncated: false,
+                agent_vocab: Some("omp".into()),
+                source_observed_at: None,
+            }),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&payload).unwrap();
+        // contract flat payload — 중첩 task_snapshot 키가 아니라 최상위 필드로 펼쳐진다.
+        assert!(json.contains("\"phases\":[]"), "flat phases: {json}");
+        assert!(!json.contains("task_snapshot"), "no nested key: {json}");
+        let back: EventPayload = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, payload);
+        // None이면 키 자체가 빠진다 — 다른 이벤트 타입의 payload를 오염시키지 않는다.
+        let plain = EventPayload {
+            client_name: "omp".into(),
+            ..Default::default()
+        };
+        assert!(!serde_json::to_string(&plain)
+            .unwrap()
+            .contains("task_snapshot"));
     }
 
     #[test]

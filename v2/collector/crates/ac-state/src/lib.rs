@@ -31,6 +31,11 @@ pub struct SessionTrack {
     pub tool_calls: Option<i64>,
     pub ended: bool,
     pub last_emit_at: Option<DateTime<Utc>>,
+    /// task_snapshot dedupe 지문 — specs/014-agent-task-list.
+    /// 가산적 선택 필드라 STATE_SCHEMA bump 없이 구버전 state JSON과 호환된다
+    /// (plan.md 수집기 구현 제약 4). None은 한 번도 발행한 적 없음.
+    #[serde(default)]
+    pub task_fingerprint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -241,6 +246,17 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains("corrupt"))
             .collect();
         assert_eq!(backups.len(), 1);
+    }
+
+    #[test]
+    fn session_track_without_task_fingerprint_deserializes() {
+        // 구버전 state JSON(필드 부재)과 호환 — 가산적 선택 필드라 schema bump 없음.
+        let json = r#"{"seq":1,"signature":"s","tokens_in":null,"tokens_out":null,"requests":null,"tool_calls":null,"ended":false,"last_emit_at":null}"#;
+        let track: SessionTrack = serde_json::from_str(json).unwrap();
+        assert_eq!(track.task_fingerprint, None);
+        let roundtrip = serde_json::to_string(&track).unwrap();
+        let back: SessionTrack = serde_json::from_str(&roundtrip).unwrap();
+        assert_eq!(back.task_fingerprint, None);
     }
 
     #[test]

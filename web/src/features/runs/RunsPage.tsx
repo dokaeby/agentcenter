@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { apiGet } from "../../api/client";
 import { useApi, useCursorStack } from "../../api/hooks";
 import type { Page, RunView } from "../../api/types";
 import {
@@ -17,6 +18,7 @@ import { fmtSessionTime } from "../sessions/model";
 import { runsApi, RUNS_POLL_MS, type RunDetail } from "./api";
 import { fmtCost, parseRunFromHash, pick, pickTime, runHref } from "./model";
 import StepTrace from "./StepTrace";
+import TaskList from "./TaskList";
 
 export function RunDetailPanel({
   runId,
@@ -29,6 +31,24 @@ export function RunDetailPanel({
 }) {
   const detail = useApi<RunDetail>(runsApi.detail(runId), RUNS_POLL_MS);
   const run = detail.data?.run ?? null;
+  const [tasksResponse, setTasksResponse] = useState<{ runId: string; data?: unknown; error: boolean } | null>(null);
+
+  // detail의 기존 폴링이 성공할 때만 tasks를 함께 가져온다 — 별도 타이머를 만들지 않는다.
+  useEffect(() => {
+    if (!detail.data) return;
+    const controller = new AbortController();
+    void apiGet<unknown>(runsApi.tasks(runId), undefined, controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) setTasksResponse({ runId, data, error: false });
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setTasksResponse((previous) => previous?.runId === runId && "data" in previous
+          ? { ...previous, error: true }
+          : { runId, error: true });
+      });
+    return () => controller.abort();
+  }, [detail.data, runId]);
 
   useEffect(() => {
     if (detail.status === 404 && onNotFound) onNotFound();
@@ -88,6 +108,22 @@ export function RunDetailPanel({
               [t("runs.f.registration"), pick(detail.data!.agent, "registration_mode")],
               [t("runs.f.lastConfirmed"), pickTime(detail.data!.agent, "last_confirmed_at")],
             ]} />
+
+            {tasksResponse?.runId === runId && (
+              "data" in tasksResponse ? (
+                <>
+                  <TaskList data={tasksResponse.data} />
+                  {tasksResponse.error && (
+                    <p className="notice" role="status">{t("common.staleDetail")}</p>
+                  )}
+                </>
+              ) : tasksResponse.error ? (
+                <>
+                  <h3 style={{ fontSize: 14, margin: "12px 0 4px" }}>{t("runs.tasksTitle")}</h3>
+                  <p className="empty" role="status">{t("common.detailFail")}</p>
+                </>
+              ) : null
+            )}
 
             <h3 style={{ fontSize: 14, margin: "12px 0 4px" }}>{t("runs.sectionSnapshot")}</h3>
             <FieldTable rows={[
@@ -297,6 +333,7 @@ export default function RunsPage({ embedded = false }: { embedded?: boolean }) {
               <thead>
                 <tr>
                   <th>{t("runs.f.status")}</th>
+                  <th>{t("runs.th.taskProgress")}</th>
                   <th>{t("runs.th.workId")}</th>
                   <th>{t("runs.f.client")}</th>
                   <th>{t("runs.f.model")}</th>
@@ -316,6 +353,16 @@ export default function RunsPage({ embedded = false }: { embedded?: boolean }) {
                       <span className={`pill ${runPillClass(item.status)}`}>
                         {RUN_STATUS_LABELS[item.status] ?? item.status}
                       </span>
+                    </td>
+                    <td>
+                      {item.task_progress != null && (
+                        <span className="pill task-progress">
+                          {t("runs.taskProgress", {
+                            done: item.task_progress.done,
+                            total: item.task_progress.total,
+                          })}
+                        </span>
+                      )}
                     </td>
                     <td title={item.external_run_id ?? item.id} className="td-id">
                       {dash(item.external_run_id) !== "–" ? item.external_run_id : item.id}
