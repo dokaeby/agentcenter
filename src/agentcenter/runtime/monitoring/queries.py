@@ -22,7 +22,8 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta, tzinfo
+import json
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -37,6 +38,9 @@ from ...services.run_projection import (
 MAX_ROWS = 20
 MAX_DAYS = 30
 MAX_USAGE_DAYS = 90
+# 2026-12-12 날짜 범위(date_from·date_to) — "이번 달"·"지난달"을 정확히 묻기 위해 달 하나(31일)는
+# 받는다. 시작일은 사용량 보존 상한(90일) 안이어야 한다.
+MAX_RANGE_DAYS = 31
 TITLE_LIMIT = 120
 _RUNTIME_CLIENT_LIKE = "runtime:%"
 # 대시보드(App.tsx 작업 표·SessionsPage)가 숨기는 행 — 호스트 수집기와 Codex 내부 자동 리뷰.
@@ -154,8 +158,23 @@ def period(
     """조회 기간 [from, to)를 UTC ISO로 만든다. tz=None이면 서버 현지 시간대."""
     now = now or datetime.now(UTC)
     local_now = now.astimezone(tz)
+    rng = _date_range(args, local_now.date(), max(max_days, MAX_RANGE_DAYS))
     offset = _int_arg(args, "day_offset", 0, max_days)
-    if offset is not None:
+    if rng is not None:
+        first, last = rng
+        start = local_now.replace(
+            year=first.year, month=first.month, day=first.day,
+            hour=0, minute=0, second=0, microsecond=0,
+        )  # fmt: skip
+        # 끝 날짜가 오늘이면 지금까지, 지난 날이면 그다음 날 0시 전까지.
+        if last == local_now.date():
+            end = local_now
+        else:
+            end = (start + timedelta(days=(last - first).days + 1)).replace(
+                hour=0, minute=0, second=0, microsecond=0
+            )
+        label = first.isoformat() if first == last else f"{first.isoformat()} ~ {last.isoformat()}"
+    elif offset is not None:
         start = (local_now - timedelta(days=offset)).replace(
             hour=0, minute=0, second=0, microsecond=0
         )
@@ -173,12 +192,44 @@ def period(
     }
 
 
-def _upper(args: dict[str, Any]) -> str:
+def _upper(args: dict[str, Any], *, now: datetime | None = None, tz: tzinfo | None = None) -> str:
     """기간 끝 비교 연산자. 하루 단위는 다음 날 0시 미포함, '최근 N일'은 지금 포함.
 
     지금까지의 기간을 미포함으로 자르면 조회 직전에 기록된 행(시계 해상도상 같은 시각)이
-    빠질 수 있다."""
+    빠질 수 있다. 날짜 범위는 끝 날짜가 오늘이면 지금 포함, 지난 날이면 다음 날 0시 미포함."""
+    if args.get("date_to") not in (None, ""):
+        today = (now or datetime.now(UTC)).astimezone(tz).date()
+        return "<=" if _parse_date(args["date_to"], "date_to") == today else "<"
     return "<" if _int_arg(args, "day_offset", 0, MAX_USAGE_DAYS) is not None else "<="
+
+
+def _parse_date(value: Any, key: str) -> date:
+    try:
+        return date.fromisoformat(str(value).strip())
+    except ValueError as e:
+        raise ValueError(f"{key} must be YYYY-MM-DD") from e
+
+
+def _date_range(args: dict[str, Any], today: date, max_span: int) -> tuple[date, date] | None:
+    """date_from·date_to(현지 날짜, 양 끝 포함) 검사. 둘 다 없으면 None.
+
+    하나만 주면 같은 날 하루로 본다. 다른 기간 인자와 함께 주면 어느 기간인지 애매해 거부한다."""
+    raw_from, raw_to = args.get("date_from"), args.get("date_to")
+    if raw_from in (None, "") and raw_to in (None, ""):
+        return None
+    if any(args.get(k) not in (None, "") for k in ("day_offset", "last_days")):
+        raise ValueError("date_from/date_to cannot be combined with day_offset or last_days")
+    first = _parse_date(raw_from if raw_from not in (None, "") else raw_to, "date_from")
+    last = _parse_date(raw_to if raw_to not in (None, "") else raw_from, "date_to")
+    if first > last:
+        raise ValueError("date_from must not be after date_to")
+    if last > today:
+        raise ValueError("date_to must not be in the future")
+    if (today - first).days > MAX_USAGE_DAYS:
+        raise ValueError(f"date_from must be within {MAX_USAGE_DAYS} days")
+    if (last - first).days + 1 > max_span:
+        raise ValueError(f"date range must be at most {max_span} days")
+    return first, last
 
 
 def _limit(args: dict[str, Any], default: int = 10) -> int:
@@ -249,8 +300,11 @@ def list_sessions(
         where.append("s.ended_at IS NOT NULL")
     keyword = str(args.get("title_contains") or "").strip()[:100]
     if keyword:
-        where.append("LOWER(s.title) LIKE ?")
-        params.append("%" + keyword.lower().replace("%", "").replace("_", "") + "%")
+        # LIKE 특수문자는 지우지 않고 이스케이프한다 — 예전에는 "_"를 지워 "261210_데모수행" 같은
+        # 제목을 찾지 못했다(2026-12-11 실측).
+        escaped = keyword.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        where.append("LOWER(s.title) LIKE ? ESCAPE '\\'")
+        params.append("%" + escaped + "%")
     cond = " WHERE " + " AND ".join(where)
     limit = _limit(args)
     total = _rows(store, "SELECT COUNT(*) AS n" + _SESSION_FROM + cond, params)[0]["n"]
@@ -355,7 +409,7 @@ def list_runs(
     if status and status not in RUN_STATUSES:
         raise ValueError("unknown status")
     current = state in ("working", "waiting", "stale") and all(
-        args.get(k) in (None, "") for k in ("day_offset", "last_days")
+        args.get(k) in (None, "") for k in ("day_offset", "last_days", "date_from", "date_to")
     )
     win = period(args, default_days=1, now=now)
     if current:
@@ -371,7 +425,7 @@ def list_runs(
     ]
     params: list[Any] = [organization_id, *_HOST_PARAMS, _REVIEW_MODEL, _REVIEW_MODEL]
     if not current:
-        where += [f"{_RUN_TIME} >= ?", f"{_RUN_TIME} {_upper(args)} ?"]
+        where += [f"{_RUN_TIME} >= ?", f"{_RUN_TIME} {_upper(args, now=now)} ?"]
         params += [win["from"], win["to"]]
     if owner is not None:
         where.append("m.owner_user_id=?")
@@ -410,7 +464,7 @@ def list_runs(
         list_params.append(status)
     rows = _rows(
         store,
-        "SELECT r.id, r.status, r.requested_model, r.response_model,"
+        "SELECT r.id, r.status, r.requested_model, r.response_model, s.id AS session_id,"
         f" {_RUN_TIME} AS observed_at, s.title AS session_title,"
         f" CASE WHEN {_ENDED} THEN 1 ELSE 0 END AS ended,"
         f" CASE WHEN {_STALE} THEN 1 ELSE 0 END AS stale,"
@@ -438,6 +492,7 @@ def list_runs(
                 "stale": bool(r.get("stale")),
                 "status": r.get("status"),
                 "model": r.get("response_model") or r.get("requested_model") or "",
+                "session_id": r.get("session_id") or "",
                 "session_title": _title(r.get("session_title")) or "(제목 없음)",
                 "client": r.get("client_name") or "",
                 "machine": r.get("machine_name") or "",
@@ -470,6 +525,37 @@ def _tokens(bucket: dict[str, Any]) -> int | None:
     """입력+출력. cached는 입력의 부분집합이라 더하지 않는다(대시보드와 같은 규칙)."""
     parts = [bucket[k] for k in ("input_tokens", "output_tokens") if bucket[k] is not None]
     return sum(parts) if parts else bucket["cached_tokens"]
+
+
+def _pricing(store: Any) -> tuple[Any, Any]:
+    """(가격표, TokenUsage). 가격표가 없으면 (None, None) — 기록값만 합산한다."""
+    try:
+        from ...services.usage_hud.models import TokenUsage
+        from ...services.usage_hud.pricing import load_price_table
+
+        return load_price_table(store), TokenUsage
+    except Exception:
+        return None, None
+
+
+def _row_cost(pricing: tuple[Any, Any], r: dict[str, Any]) -> tuple[Decimal | None, str]:
+    """사용량 1건의 비용 — 기록값, 없으면 가격표 추정(USD)."""
+    cost = _decimal(r.get("estimated_cost"))
+    currency = str(r.get("currency") or "")
+    prices, token_usage = pricing
+    if cost is None and prices is not None and token_usage is not None and r.get("model_key"):
+        cached = int(r.get("cached_tokens") or 0)
+        est = prices.cost(
+            token_usage(
+                input=max(0, int(r.get("input_tokens") or 0) - cached),
+                output=int(r.get("output_tokens") or 0),
+                cache_read=cached,
+            ),
+            str(r.get("model_key")),
+        )
+        if est is not None:
+            cost, currency = Decimal(str(est)), "USD"
+    return cost, currency
 
 
 def usage_summary(
@@ -512,14 +598,7 @@ def usage_summary(
             )
         }
         rows = [r for r in rows if str(r.get("run_id") or "") in owned]
-    try:
-        from ...services.usage_hud.models import TokenUsage as _TokenUsage
-        from ...services.usage_hud.pricing import load_price_table
-
-        prices: Any = load_price_table(store)
-        token_usage: Any = _TokenUsage
-    except Exception:
-        prices, token_usage = None, None  # 가격표가 없으면 기록값만 합산
+    pricing = _pricing(store)
 
     def bucket() -> dict[str, Any]:
         return {"records": 0, "input_tokens": None, "output_tokens": None, "cached_tokens": None,
@@ -534,20 +613,7 @@ def usage_summary(
     for r in rows:
         model = str(r.get("model_key") or "") or "(미확인)"
         client = str(r.get("provider_key") or "") or "(미확인)"
-        cost = _decimal(r.get("estimated_cost"))
-        currency = str(r.get("currency") or "")
-        if cost is None and prices is not None and token_usage is not None and r.get("model_key"):
-            cached = int(r.get("cached_tokens") or 0)
-            est = prices.cost(
-                token_usage(
-                    input=max(0, int(r.get("input_tokens") or 0) - cached),
-                    output=int(r.get("output_tokens") or 0),
-                    cache_read=cached,
-                ),
-                str(r.get("model_key")),
-            )
-            if est is not None:
-                cost, currency = Decimal(str(est)), "USD"
+        cost, currency = _row_cost(pricing, r)
         if cost is None:
             missing_cost += 1
         groups = [by_model.setdefault(model, bucket()), by_client.setdefault(client, bucket())]
@@ -647,3 +713,249 @@ def list_members(
         "같은 이름이 여러 명이면 이메일로 구분하고, 구분할 수 없으면 사용자에게 되묻는다.",
     }
 
+
+# ---- 세션 상세 ----
+
+DETAIL_RECENT_RUNS = 10
+_ERROR_LIMIT = 150
+
+
+def _step_failed(step: dict[str, Any]) -> bool:
+    return str(step.get("status") or "") in {"failed", "error"} or bool(step.get("error"))
+
+
+def session_detail(
+    store: Any,
+    organization_id: str,
+    actor: str,
+    args: dict[str, Any],
+    *,
+    scope: str,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """세션 하나의 상세 — 실행 상태·모델·도구 단계(실패 포함)·토큰/비용·최근 실행 흐름.
+
+    세션 목록(`list_sessions`)이 여러 세션을 한 줄씩 보여 준다면, 이 조회는 한 세션 안에서 무슨
+    일이 있었는지를 모은다. 대화 원문·모델 출력 요약(`doing`·`result_summary`)은 내보내지 않고
+    턴 수만 준다. 범위 밖이거나 없는 세션은 같은 "찾지 못함"으로 답해 존재 여부를
+    드러내지 않는다."""
+    owner, admin = resolve_scope(store, organization_id, actor, args, scope)
+    sid = str(args.get("session_id") or "").strip()[:80]
+    if not sid:
+        raise ValueError("session_id is required")
+    where = ["s.organization_id=?", "s.id=?", *_HOST_WHERE]
+    params: list[Any] = [organization_id, sid, *_HOST_PARAMS]
+    if owner is not None:
+        where.append("m.owner_user_id=?")
+        params.append(owner)
+    found = _rows(
+        store,
+        "SELECT s.id, s.title, s.started_at, s.ended_at, s.updated_at, a.client_name,"
+        " m.name AS machine_name, m.owner_user_id, u.display_name AS owner_name,"
+        " u.email AS owner_email" + _SESSION_FROM + " WHERE " + " AND ".join(where),
+        params,
+    )
+    if not found:
+        raise ValueError("session not found in this scope")
+    sess = found[0]
+    now = now or datetime.now(UTC)
+    stale_before = (now - timedelta(minutes=STALE_RUN_INACTIVE_MINUTES)).isoformat()
+
+    runs = _rows(
+        store,
+        "SELECT r.id, r.status, r.requested_model, r.response_model, r.reasoning_effort,"
+        f" r.created_at, {_RUN_TIME} AS observed_at,"
+        f" CASE WHEN {_ENDED} THEN 1 ELSE 0 END AS ended,"
+        f" CASE WHEN {_STALE} THEN 1 ELSE 0 END AS stale"
+        + _RUN_FROM
+        + " WHERE r.organization_id=? AND r.session_id=? AND COALESCE(r.origin, '')<>'runtime'"
+        " AND COALESCE(r.response_model, '')<>? AND COALESCE(r.requested_model, '')<>?"
+        " ORDER BY r.created_at, r.id",
+        [stale_before, organization_id, sid, _REVIEW_MODEL, _REVIEW_MODEL],
+    )
+    run_ids = {str(r["id"]) for r in runs}
+    state_counts = {"working": 0, "waiting": 0, "ended": 0}
+    status_counts: dict[str, int] = {}
+    models: dict[str, dict[str, Any]] = {}
+    stale = 0
+    for r in runs:
+        state_counts[_run_state(str(r.get("status") or ""), bool(r.get("ended")))] += 1
+        raw = str(r.get("status") or "")
+        status_counts[raw] = status_counts.get(raw, 0) + 1
+        stale += int(bool(r.get("stale")))
+        model = str(r.get("response_model") or r.get("requested_model") or "") or "(미확인)"
+        m = models.setdefault(model, {"model": model, "runs": 0, "reasoning_effort": set()})
+        m["runs"] += 1
+        if r.get("reasoning_effort"):
+            m["reasoning_effort"].add(str(r["reasoning_effort"]))
+
+    # 도구 단계 — 같은 단계(step_key)의 상태 갱신은 마지막 것만 센다.
+    steps: dict[tuple[str, str], dict[str, Any]] = {}
+    for e in _rows(
+        store,
+        "SELECT e.resolved_run_id AS run_id, e.payload FROM events e"
+        " JOIN runs r ON r.id=e.resolved_run_id AND r.organization_id=e.organization_id"
+        " WHERE e.organization_id=? AND r.session_id=? AND e.type='run_step'"
+        " ORDER BY e.receive_cursor",
+        [organization_id, sid],
+    ):
+        run_id = str(e.get("run_id") or "")
+        if run_id not in run_ids:
+            continue
+        p = _json(e.get("payload"))
+        key = str(p.get("step_key") or "") or f"#{len(steps)}"
+        steps[(run_id, key)] = {**p, "run_id": run_id}
+    by_tool: dict[str, dict[str, Any]] = {}
+    per_run: dict[str, list[int]] = {}
+    failures: list[dict[str, Any]] = []
+    for step in steps.values():
+        name = str(step.get("name") or step.get("kind") or "(미확인)")
+        t = by_tool.setdefault(name, {"name": name, "calls": 0, "failed": 0, "_ms": []})
+        t["calls"] += 1
+        failed = _step_failed(step)
+        t["failed"] += int(failed)
+        if isinstance(step.get("duration_ms"), (int, float)):
+            t["_ms"].append(int(step["duration_ms"]))
+        counts = per_run.setdefault(step["run_id"], [0, 0])
+        counts[0] += 1
+        counts[1] += int(failed)
+        if failed:
+            failures.append({
+                "run_id": step["run_id"],
+                "tool": name,
+                "at": step.get("ended_at") or step.get("started_at"),
+                "error": _title(step.get("error"))[:_ERROR_LIMIT] or "(오류 내용 없음)",
+            })  # fmt: skip
+
+    # 사용량 — 대시보드와 같은 규칙(미수집 토큰 제외, 비용 없으면 가격표 추정).
+    usage_rows = _rows(
+        store,
+        "SELECT u.run_id, u.input_tokens, u.output_tokens, u.cached_tokens, u.estimated_cost,"
+        " u.currency, COALESCE(u.response_model, NULLIF(r.response_model, ''),"
+        " NULLIF(r.requested_model, ''), NULLIF(a.model_label, ''), '') AS model_key"
+        " FROM usage_records u"
+        " JOIN runs r ON r.id=u.run_id AND r.organization_id=u.organization_id"
+        " JOIN agent_sessions s ON s.id=r.session_id AND s.organization_id=u.organization_id"
+        " JOIN agents a ON a.id=s.agent_id AND a.organization_id=u.organization_id"
+        " WHERE u.organization_id=? AND r.session_id=?",
+        [organization_id, sid],
+    )
+    pricing = _pricing(store)
+    total: dict[str, Any] = {"records": 0, "input_tokens": None, "output_tokens": None,
+                             "cached_tokens": None, "cost": {}}  # fmt: skip
+    by_model: dict[str, dict[str, Any]] = {}
+    run_tokens: dict[str, int] = {}
+    missing_cost = 0
+    for u in usage_rows:
+        cost, currency = _row_cost(pricing, u)
+        missing_cost += int(cost is None)
+        model = str(u.get("model_key") or "") or "(미확인)"
+        b = by_model.setdefault(model, {"records": 0, "input_tokens": None,
+                                        "output_tokens": None, "cached_tokens": None,
+                                        "cost": {}})  # fmt: skip
+        for bucket in (total, b):
+            bucket["records"] += 1
+            for k in ("input_tokens", "output_tokens", "cached_tokens"):
+                if u.get(k) is not None:
+                    bucket[k] = (bucket[k] or 0) + int(u[k])
+            if cost is not None:
+                bucket["cost"][currency] = bucket["cost"].get(currency, Decimal(0)) + cost
+        rid = str(u.get("run_id") or "")
+        run_tokens[rid] = run_tokens.get(rid, 0) + sum(
+            int(u.get(k) or 0) for k in ("input_tokens", "output_tokens")
+        )
+
+    def usage_out(b: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "records": b["records"],
+            "total_tokens": _tokens(b),
+            "input_tokens": b["input_tokens"],
+            "output_tokens": b["output_tokens"],
+            "cached_tokens": b["cached_tokens"],
+            "estimated_cost": {k: f"{v:.4f}" for k, v in b["cost"].items()},
+        }
+
+    turns = _rows(
+        store,
+        "SELECT COUNT(*) AS n FROM conversation_turns"
+        " WHERE organization_id=? AND agent_session_id=?",
+        [organization_id, sid],
+    )
+    limit = _limit(args, DETAIL_RECENT_RUNS)
+    recent = runs[-limit:][::-1]
+    return {
+        **_scope_info(store, organization_id, owner, admin=admin),
+        "session": {
+            "session_id": sess["id"],
+            "title": _title(sess.get("title")) or "(제목 없음)",
+            "client": sess.get("client_name") or "",
+            "machine": sess.get("machine_name") or "",
+            "status": "ended" if sess.get("ended_at") else "active",
+            "started_at": sess.get("started_at"),
+            "ended_at": sess.get("ended_at"),
+            "last_activity_at": sess.get("updated_at"),
+            **({"owner": _row_owner(sess)} if admin else {}),
+        },
+        "runs": {
+            "total": len(runs),
+            "state_counts": state_counts,
+            "stale_count": stale,
+            "status_counts": status_counts,
+            "first_at": runs[0].get("created_at") if runs else None,
+            "last_observed_at": max((str(r.get("observed_at") or "") for r in runs), default=None),
+        },
+        "models": [
+            {**m, "reasoning_effort": sorted(m["reasoning_effort"])}
+            for m in sorted(models.values(), key=lambda m: -m["runs"])[:5]
+        ],
+        "tool_steps": {
+            "total": len(steps),
+            "failed": sum(t["failed"] for t in by_tool.values()),
+            "by_tool": [
+                {
+                    "name": t["name"],
+                    "calls": t["calls"],
+                    "failed": t["failed"],
+                    "avg_duration_ms": round(sum(t["_ms"]) / len(t["_ms"])) if t["_ms"] else None,
+                }
+                for t in sorted(by_tool.values(), key=lambda t: -t["calls"])[:5]
+            ],
+            "recent_failures": failures[-5:][::-1],
+        },
+        "usage": {
+            **usage_out(total),
+            "records_without_cost": missing_cost,
+            "by_model": [
+                {"model": k, **usage_out(v)}
+                for k, v in sorted(by_model.items(), key=lambda kv: -(_tokens(kv[1]) or 0))[:5]
+            ],
+        },
+        "conversation_turns": int(turns[0]["n"] or 0) if turns else 0,
+        "recent_runs": [
+            {
+                "run_id": r["id"],
+                "state": _run_state(str(r.get("status") or ""), bool(r.get("ended"))),
+                "stale": bool(r.get("stale")),
+                "status": r.get("status"),
+                "model": r.get("response_model") or r.get("requested_model") or "",
+                "started_at": r.get("created_at"),
+                "observed_at": r.get("observed_at"),
+                "tool_steps": per_run.get(str(r["id"]), [0, 0])[0],
+                "failed_steps": per_run.get(str(r["id"]), [0, 0])[1],
+                "tokens": run_tokens.get(str(r["id"])),
+            }
+            for r in recent
+        ],
+        "note": "실행 상태 기준은 monitor_runs와 같다(state=대시보드 기준, status=수집기 원래 값). "
+        "도구 단계는 수집기가 기록한 단계만이며 대화 원문은 담지 않는다. 비용은 예상 비용이다.",
+    }
+
+
+def _json(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    try:
+        out = json.loads(value or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return out if isinstance(out, dict) else {}

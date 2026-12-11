@@ -46,15 +46,20 @@ export const runtimeApi = {
     if (params.agentId) query.set("agent_id", params.agentId);
     return `/api/v1/runtime/sessions?${query.toString()}`;
   },
-  /** 관제 runs 목록 재사용 — 반환 항목은 RunView. */
-  runs(params: { status?: string; cursor?: string; limit?: number } = {}): string {
+  /** 런타임 전용 runs 목록 — 반환 항목은 RunView. */
+  runs(params: { status?: string; sessionId?: string; cursor?: string; limit?: number } = {}): string {
     const query = new URLSearchParams({ limit: String(params.limit ?? RUNTIME_LIMIT) });
     if (params.status) query.set("status", params.status);
+    if (params.sessionId) query.set("session_id", params.sessionId);
     if (params.cursor) query.set("cursor", params.cursor);
-    return `/api/v1/runs?${query.toString()}`;
+    return `/api/v1/runtime/runs?${query.toString()}`;
   },
   /** run의 step events — llm_call/tool_call/tool_result/approval_request 등. */
   runEvents(runId: string, limit = RUNTIME_LIMIT): string {
     return `/api/v1/runtime/runs/${encodeURIComponent(runId)}/events?limit=${limit}`;
+  },
+  /** runtime session의 최신 run events. */
+  sessionEvents(sessionId: string, limit = RUNTIME_LIMIT): string {
+    return `/api/v1/runtime/sessions/${encodeURIComponent(sessionId)}/events?limit=${limit}`;
   },
 };

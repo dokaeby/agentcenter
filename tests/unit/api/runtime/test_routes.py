@@ -25,6 +25,8 @@ def test_runtime_route_surface(api_env) -> None:
         ("POST", "/api/v1/runtime/sessions"),
         ("GET", "/api/v1/runtime/sessions"),
         ("GET", "/api/v1/runtime/sessions/{session_id}/messages"),
+        ("GET", "/api/v1/runtime/sessions/{session_id}/events"),
+        ("GET", "/api/v1/runtime/runs"),
         ("POST", "/api/v1/runtime/runs"),
         ("GET", "/api/v1/runtime/runs/{run_id}"),
         ("GET", "/api/v1/runtime/runs/{run_id}/events"),

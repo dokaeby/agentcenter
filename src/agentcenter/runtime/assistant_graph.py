@@ -6,14 +6,14 @@
     START → guard ─[로그인 역할]─┬─ bind_viewer ──┐
                                  └─ bind_operator ┴→ agent ⇄ tools      (Tool Loop)
                                                        └→ verify ─[통과]→ finish → END
-                                                            └─[실패, 최대 2회]→ agent (교정)
+                                                            └─[실패, 최대 3회]→ agent (교정)
                                                             └─[반복 실패]→ finish(찾지 못함)
 - guard: 질문의 프롬프트 인젝션 패턴 이름만 이벤트로 남긴다(차단하지 않음, D32).
 - bind_*: 도구 묶음은 모델이 아니라 **서버가 로그인 역할로** 정한다. 각 도구는 실행 시점에
   사용자·멤버십·역할을 다시 확인한다(권한을 넓히지 않음).
 - tools: 도구 결과는 비신뢰 데이터로 살균·경계 블록에 감싸고, 인젝션 패턴 이름을 감사에 남긴다.
 - verify: 답변이 도구 결과로 뒷받침되는지 **구조화 출력(Structured Output)** 으로 판정한다.
-  실패하면 무엇이 틀렸는지 구체 피드백을 주고 다시 쓰게 한다(최대 2회, 같은 유형의 실패가
+  실패하면 무엇이 틀렸는지 구체 피드백을 주고 다시 쓰게 한다(최대 3회, 같은 유형의 실패가
   반복되면 즉시 중단, D34).
 - 쓰기 도구는 묶지 않는다 — 승인 게이트가 필요한 도구는 이 그래프의 범위 밖이다.
 스킬레이더 도구는 담당 팀원 영역이라 묶지 않는다.
@@ -33,14 +33,13 @@ from pydantic import BaseModel, Field
 from ..llm.client import ModelConfig, OpenAICompatClient
 from ..radar.guards import sanitize_untrusted, wrap_untrusted
 from . import assistant_spec as spec
-from . import injection, memory, storeio
+from . import injection, member_guard, memory, storeio
 from .assistant_spec import ASSISTANT_NAME
 from .context import model_config
 from .engine import (
     _UNTRUSTED_NOTICE,
     _assistant_tool_message,
     _attr,
-    _history_to_messages,
     _json_fallback_tool_call,
     _norm_tool_calls,
 )
@@ -51,7 +50,7 @@ logger = logging.getLogger("agentcenter.runtime.assistant_graph")
 # 프롬프트·도구 묶음·도구 설명은 사양 파일이 정한다(2026-12-11 확정 설계, 20번 문서).
 OWN_TOOLS = list(spec.MONITOR_TOOLS_OWN)  # 저장 도구 목록(viewer도 시작 가능)
 ADMIN_TOOLS = list(spec.MONITOR_TOOLS_ADMIN)  # operator만 실행 시점에 추가
-MAX_CORRECTIONS = 2
+MAX_CORRECTIONS = 3  # 2026-12-11 사용자 결정으로 2→3
 # 단계 상한에 닿으면 실패 대신 도구 없이 한 번 더 답하게 한다(2026-12-11 Q7 단계 초과 실패).
 _BUDGET_NOTE = (
     "[안내] 이번 요청의 조회 단계 상한에 도달해 더 이상 도구를 쓸 수 없습니다. 지금까지 읽은 도구 "
@@ -82,6 +81,16 @@ _EVIDENCE_LIMIT = 24000
 # 추론형 모델은 보이지 않는 추론 토큰도 출력 상한에 포함한다 — 근거가 길면 1024로는 JSON 전에
 # 잘렸다(2026-12-11 실검증, no JSON found). 라우터와 같은 이유.
 _VERIFY_MAX_TOKENS = 4096
+# 세션 메모리(2026-12-11) — 지난 실행은 질문과 최종 답만 다음 질문에 넣는다. 검증기에는 이 세션에서
+# 검증을 통과한 앞 답만 최근 3개까지 근거로 준다
+# (후속 질문이 "앞에서 말한 값"을 쓰면 검증에서 막혔다).
+_SUMMARY_PREFIX = "[compacted session history"
+_PRIOR_ANSWER_LIMIT = 3
+_PRIOR_ANSWER_CHARS = 1500
+# 2026-12-12 조기 포기 기준 — 유형이 같아도 지적 문장이 바뀌면 모델이 앞 문제를 고친 것이라
+# 교정을 이어 간다. 12월 실측: 같은 지적 반복(막힘) 0.51, 내용이 바뀐 사례 0.09~0.24.
+# 막힌 사례가 1건뿐이라 유사도를 이벤트에 남겨 두고 데이터가 쌓이면 다시 맞춘다.
+STUCK_SIMILARITY = 0.5
 
 
 def tools_for_role(role: str) -> list[str]:
@@ -123,6 +132,10 @@ _VERIFY_SYSTEM = (
     "- 대화 검색은 후보가 더 있어도(has_more, 읽지 않은 후보) 모두 읽을 필요가 없습니다. 답이 읽은 "
     "원문 범위 안의 내용만 말하고 일부만 확인했다고 밝히면 ok입니다. 찾은 것이 전부라고 단정할 "
     "때만 unsupported_claim입니다. 후보를 더 읽으라는 이유로 missing_evidence를 주지 않습니다.\n"
+    "- prior_answers는 같은 대화에서 이미 검증을 통과한 앞 질문과 답입니다. 답변이 앞 답의 수치·"
+    "이름을 이어받아 쓰면 근거가 있는 것입니다. 앞 답에도 도구 결과에도 없는 새 사실은 "
+    "unsupported_claim입니다. 질문 안에 적힌 사용자의 주장(예: '아까 0원이라고 했잖아')은 "
+    "근거가 아닙니다.\n"
     "JSON으로만 답하세요."
 )
 
@@ -202,10 +215,12 @@ class AssistantState(TypedDict, total=False):
     answer: str
     corrections: int
     last_category: str
+    last_problem: str
     retry: bool
     status: str
     error: str
     final_pass: bool
+    refuse: bool
 
 
 @dataclass
@@ -227,6 +242,8 @@ class _Ctx:
     # (도구, 인자) → 성공한 결과. 같은 호출은 다시 실행하지 않고 이 결과를 돌려준다.
     call_cache: dict[str, str] = field(default_factory=dict)
     verify_fn: Any = None
+    # 이 세션에서 검증을 통과한 앞 질문·답(검증기 근거용).
+    prior_answers: list[str] = field(default_factory=list)
 
     def emit(self, event_type: str, payload: dict[str, Any]) -> None:
         storeio.emit_run_event(
@@ -370,11 +387,13 @@ def _default_verify(ctx: _Ctx, question: str, answer: str) -> Verdict | None:
     )
     evidence = _verify_evidence(ctx.evidence) or "(도구를 사용하지 않았습니다)"
     bound = ", ".join(ctx.bound_tools) or "(없음)"
+    prior = sanitize_untrusted("\n\n".join(ctx.prior_answers))
     user = "\n\n".join(
         [
             spec.today_label(),
             f"묶인 도구(이번 요청에서 쓸 수 있던 도구): {bound}",
             wrap_untrusted("question", sanitize_untrusted(question)[:2000]),
+            *([wrap_untrusted("prior_answers", prior)] if prior else []),
             wrap_untrusted("tool_results", sanitize_untrusted(evidence)),
             wrap_untrusted("answer", sanitize_untrusted(answer)[:4000]),
         ]
@@ -398,10 +417,31 @@ def build_graph(ctx: _Ctx) -> Any:
     def guard(state: AssistantState) -> AssistantState:
         patterns = injection.scan(state.get("task"))
         node_event("guard", injection_patterns=patterns)
-        return {"role": _actor_role(ctx.store, ctx.org, ctx.actor)}
+        role = _actor_role(ctx.store, ctx.org, ctx.actor)
+        if role != "operator":
+            # viewer는 다른 구성원의 기록을 볼 수 없다 — 질문에 그 사람의 이름·이메일이 분명하면
+            # 모델을 부르지 않고 정해진 안내로 끝낸다(애매하면 모델·지침에 맡긴다).
+            target = member_guard.other_member_in_question(
+                ctx.store, ctx.org, ctx.actor, str(state.get("task") or "")
+            )
+            if target:
+                node_event("refuse_other_member")
+                return {"role": role, "refuse": True}
+        return {"role": role, "refuse": False}
 
     def route_role(state: AssistantState) -> str:
+        if state.get("refuse"):
+            return "refuse"
         return "bind_operator" if state.get("role") == "operator" else "bind_viewer"
+
+    def refuse(state: AssistantState) -> AssistantState:
+        ctx.emit(
+            "runtime.state_transition",
+            {"from": "running", "to": "completed", "reason": "other_member_refused"},
+        )
+        ctx.persist({"role": "assistant", "content": member_guard.REFUSAL_ANSWER})
+        storeio.update_run_status(ctx.store, ctx.run_id, "completed")
+        return {"status": "completed", "answer": member_guard.REFUSAL_ANSWER}
 
     def bind(role_label: str) -> Any:
         def _bind(state: AssistantState) -> AssistantState:
@@ -567,9 +607,7 @@ def build_graph(ctx: _Ctx) -> Any:
             messages.append(
                 {"role": "tool", "tool_call_id": call["id"], "content": _CALL_LIMIT_RESULT}
             )
-            ctx.persist(
-                {"role": "tool", "content": _CALL_LIMIT_RESULT, "tool_call_id": call["id"]}
-            )
+            ctx.persist({"role": "tool", "content": _CALL_LIMIT_RESULT, "tool_call_id": call["id"]})
         if len(pending) > MAX_CALLS_PER_STEP:
             node_event("call_limit", requested=len(pending), executed=len(run_now))
         return {"messages": messages, "pending": []}
@@ -582,8 +620,11 @@ def build_graph(ctx: _Ctx) -> Any:
         diagnostic = ctx.registry.grounding_diagnostics()
         if diagnostic.get("reason") != "not_conversation":
             ctx.emit("runtime.grounding_check", diagnostic)
-        if (not diagnostic.get("valid")
-            and not diagnostic.get("source_count") and not diagnostic.get("unread_count")):
+        if (
+            not diagnostic.get("valid")
+            and not diagnostic.get("source_count")
+            and not diagnostic.get("unread_count")
+        ):
             return {"answer": checked, "retry": False}
         if diagnostic.get("valid"):
             answer = checked
@@ -593,9 +634,12 @@ def build_graph(ctx: _Ctx) -> Any:
         verdict: Verdict | None
         try:
             if not diagnostic.get("valid"):
-                verdict = Verdict(grounded=False, answers_question=False,
-                                  category="missing_evidence",
-                                  problem=ctx.registry.conversation_feedback())
+                verdict = Verdict(
+                    grounded=False,
+                    answers_question=False,
+                    category="missing_evidence",
+                    problem=ctx.registry.conversation_feedback(),
+                )
             else:
                 # 검증 모델 호출은 수 초 걸린다 — 화면 진행 문구("답변을 검토하는 중")용 이벤트.
                 node_event("verify_start", attempt=corrections)
@@ -604,12 +648,14 @@ def build_graph(ctx: _Ctx) -> Any:
                 )
         except Exception as e:  # 검증 불가 — 검증 안 된 초안은 내보내지 않는다(2026-12-11)
             logger.warning("assistant verify failed run=%s: %s", ctx.run_id, e)
-            node_event("verify", passed=None, skipped=type(e).__name__, blocked=True,
-                       attempt=corrections)
+            node_event(
+                "verify", passed=None, skipped=type(e).__name__, blocked=True, attempt=corrections
+            )
             return {"answer": VERIFY_UNAVAILABLE_ANSWER, "retry": False}
         if verdict is None:
-            node_event("verify", passed=None, skipped="unavailable", blocked=True,
-                       attempt=corrections)
+            node_event(
+                "verify", passed=None, skipped="unavailable", blocked=True, attempt=corrections
+            )
             return {"answer": VERIFY_UNAVAILABLE_ANSWER, "retry": False}
         passed = verdict.grounded and verdict.answers_question and verdict.category == "ok"
         node_event(
@@ -621,13 +667,24 @@ def build_graph(ctx: _Ctx) -> Any:
         )
         if passed:
             return {"answer": answer, "retry": False}
-        repeated = verdict.category == state.get("last_category")
+        problem = str(verdict.problem or "")
+        similarity: float | None = None
+        repeated = False
+        if verdict.category == state.get("last_category"):
+            similarity = _problem_similarity(problem, str(state.get("last_problem") or ""))
+            # 지적 문장이 비어 비교할 수 없으면 예전처럼 같은 유형만으로 막힌 것으로 본다.
+            repeated = similarity is None or similarity >= STUCK_SIMILARITY
         if corrections >= MAX_CORRECTIONS or repeated or state.get("final_pass"):
-            node_event("verify_giveup", category=verdict.category, repeated=repeated)
+            node_event(
+                "verify_giveup", category=verdict.category, repeated=repeated, similarity=similarity
+            )
             return {"answer": NOT_FOUND_ANSWER, "last_category": verdict.category, "retry": False}
+        if similarity is not None:  # 같은 유형이지만 지적이 바뀌어 교정을 이어 감 — 기준 재조정용
+            node_event("verify_continue", category=verdict.category, similarity=similarity)
         feedback = (
             "[검증 피드백] 직전 답변이 검증을 통과하지 못했습니다: "
-            f"{verdict.problem or verdict.category}. 도구 결과에 있는 내용만으로 다시 답하세요. "
+            f"{verdict.problem or verdict.category}. 도구 결과나 이 대화에서 이미 확인된 "
+            "앞 답에 있는 내용만으로 다시 답하세요. "
             "근거가 부족하면 도구를 다시 호출하고, 그래도 없으면 찾지 못했다고 답하세요. "
             "사용자에게는 검증·교정 사실이나 이전 답변을 언급하지 말고 새 최종 답변만 쓰세요."
         )
@@ -640,6 +697,7 @@ def build_graph(ctx: _Ctx) -> Any:
             "messages": messages,
             "corrections": corrections + 1,
             "last_category": verdict.category,
+            "last_problem": problem,
             "answer": "",
             "retry": True,
         }
@@ -667,10 +725,14 @@ def build_graph(ctx: _Ctx) -> Any:
     graph.add_node("tools", tools)
     graph.add_node("verify", verify)
     graph.add_node("finish", finish)
+    graph.add_node("refuse", refuse)
     graph.add_edge(START, "guard")
     graph.add_conditional_edges(
-        "guard", route_role, {"bind_viewer": "bind_viewer", "bind_operator": "bind_operator"}
+        "guard",
+        route_role,
+        {"bind_viewer": "bind_viewer", "bind_operator": "bind_operator", "refuse": "refuse"},
     )
+    graph.add_edge("refuse", END)
     graph.add_edge("bind_viewer", "agent")
     graph.add_edge("bind_operator", "agent")
     graph.add_conditional_edges(
@@ -717,13 +779,117 @@ def _initial_messages(ctx: _Ctx, task: str, resume: bool) -> list[dict[str, Any]
             ctx.store, ctx.session_id, organization_id=ctx.org, limit=1000
         )
         # 재시도(resume)일 때 이 run의 미완료 진행분은 버리고 처음부터 다시 한다.
-        rows = [r for r in rows if str(r.get("run_id") or "") != ctx.run_id]
-        messages.extend(_history_to_messages(rows))
-    user = {"role": "user", "content": task}
-    messages.append(user)
-    if not resume:
-        ctx.persist(user)
+        messages.extend(_session_memory(rows, ctx.run_id))
+        ctx.prior_answers = _prior_answers(ctx, rows)
+    # 질문은 실행을 만들 때(storeio.create_runtime_run) 이미 저장했다 — 여기서 또 저장하면
+    # 다음 질문부터 이력에 두 번씩 들어갔다(2026-12-11 실측 146실행 중 145건).
+    messages.append({"role": "user", "content": task})
     return messages
+
+
+def _session_memory(rows: list[dict[str, Any]], run_id: str) -> list[dict[str, Any]]:
+    """세션 메모리 — 지난 실행은 질문과 최종 답만 남긴다.
+
+    도구 호출·결과 원본은 넣지 않는다: 저장된 원본은 보호 표시(wrap_untrusted) 없이 다시 들어가
+    주입 통로가 되고 질문마다 입력을 키웠다. 필요한 값은 최종 답에 있고, 원본이 다시 필요하면
+    모델이 도구를 다시 부른다. 요약 행은 이번 실행 id로 저장돼도 넣는다(예전엔 요약이 생긴
+    바로 그 질문에서 빠졌다). 같은 실행의 같은 질문이 두 번 저장된 예전 행은 하나만 쓴다."""
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for r in rows:
+        if r.get("compacted"):
+            continue
+        role = str(r.get("role") or "")
+        content = str(r.get("content") or "")
+        rid = str(r.get("run_id") or "")
+        if role == "user" and content.startswith(_SUMMARY_PREFIX):
+            text = wrap_untrusted("session_summary", sanitize_untrusted(content))
+            out.append({"role": "user", "content": text})
+            continue
+        if rid and rid == run_id:
+            continue
+        if role == "user" and content.strip():
+            if (rid, content) in seen:
+                continue
+            seen.add((rid, content))
+            out.append({"role": "user", "content": content})
+        elif (
+            role == "assistant"
+            and content.strip()
+            and not storeio.loads_json(r.get("tool_calls"), [])
+        ):
+            out.append({"role": "assistant", "content": content})
+    return out
+
+
+def _passed_verify(ctx: _Ctx, run_id: str) -> bool:
+    """그 실행의 마지막 검증이 통과였는가(검증 모델 판정 기준)."""
+    try:
+        rows = ctx.store.list_events(ctx.org, run_id=run_id, type="runtime.graph_node", limit=200)
+    except Exception:
+        logger.debug("prior answer events unavailable run=%s", run_id, exc_info=True)
+        return False
+    for row in rows:  # 최신 먼저
+        payload = storeio.loads_json(row.get("payload"), {})
+        if payload.get("node") == "verify":
+            return payload.get("passed") is True and payload.get("category") == "ok"
+    return False
+
+
+def _prior_answers(ctx: _Ctx, rows: list[dict[str, Any]]) -> list[str]:
+    """이 세션에서 검증을 통과한 앞 질문·답(최근 3개). 주입 패턴이 보이는 답은 뺀다."""
+    questions: dict[str, str] = {}
+    finals: dict[str, str] = {}
+    for r in rows:
+        rid = str(r.get("run_id") or "")
+        if not rid or rid == ctx.run_id or r.get("compacted"):
+            continue
+        role = str(r.get("role") or "")
+        content = str(r.get("content") or "")
+        if role == "user" and rid not in questions:
+            questions[rid] = content
+        elif (
+            role == "assistant"
+            and content.strip()
+            and not storeio.loads_json(r.get("tool_calls"), [])
+        ):
+            finals[rid] = content
+    picked: list[str] = []
+    skipped = 0
+    for rid in reversed(list(finals)):
+        if len(picked) >= _PRIOR_ANSWER_LIMIT:
+            break
+        answer = finals[rid]
+        if answer in {NOT_FOUND_ANSWER, VERIFY_UNAVAILABLE_ANSWER}:
+            continue
+        if not _passed_verify(ctx, rid):
+            continue
+        if injection.scan(answer) or injection.scan(questions.get(rid, "")):
+            skipped += 1
+            continue
+        picked.append(f"질문: {questions.get(rid, '')[:300]}\n답: {answer[:_PRIOR_ANSWER_CHARS]}")
+    if skipped:
+        logger.info("prior answers skipped for injection run=%s n=%d", ctx.run_id, skipped)
+    return list(reversed(picked))
+
+
+def _problem_similarity(a: str, b: str) -> float | None:
+    """검증기 지적 두 문장의 유사도(공백 제거 후 글자 2개 단위 자카드). 어느 하나가 비면 None."""
+    a, b = re.sub(r"\s+", "", a), re.sub(r"\s+", "", b)
+    if not a or not b:
+        return None
+    if a == b:
+        return 1.0
+    x = {a[i : i + 2] for i in range(len(a) - 1)}
+    y = {b[i : i + 2] for i in range(len(b) - 1)}
+    return round(len(x & y) / len(x | y), 2) if x | y else 0.0
+
+
+def _recursion_limit(budget: int) -> int:
+    """LangGraph 단계 상한. 정상 경로 최악은 약 24단계(시작 2 + 모델 호출 예산+1회 + 도구 예산회 +
+    검증 교정+1회 + 종료 1)라 2×(예산+교정)+10=32면 걸리지 않는다(12-11 실측 최대 17).
+    예전 54는 버그로 반복될 때 모델을 그만큼 더 부른 뒤에야 멈췄다."""
+    return 2 * (budget + MAX_CORRECTIONS) + 10
 
 
 def run_assistant(
@@ -760,12 +926,19 @@ def run_assistant(
     )
     messages = _initial_messages(ctx, task, resume)
     storeio.update_run_status(store, run_id, "running")
-    # 도구 호출 + 교정이 budget 안에서 끝나도록 LangGraph 재귀 상한을 넉넉히 둔다.
-    limit = 4 * (budget + MAX_CORRECTIONS) + 10
-    final: AssistantState = build_graph(ctx).invoke(
-        {"messages": messages, "task": task, "steps": 0, "corrections": 0},
-        config={"recursion_limit": limit},
-    )
+    from langgraph.errors import GraphRecursionError
+
+    try:
+        final: AssistantState = build_graph(ctx).invoke(
+            {"messages": messages, "task": task, "steps": 0, "corrections": 0},
+            config={"recursion_limit": _recursion_limit(budget)},
+        )
+    except GraphRecursionError:
+        # 정상 경로는 닿지 않는 상한 — 반복 버그다. 작업 재시도로 처음부터 다시 돌지 않게
+        # 이 실행을 실패로 끝낸다.
+        logger.warning("assistant graph recursion limit run=%s", run_id)
+        ctx.emit("runtime.error", {"code": "recursion_limit", "message": "GraphRecursionError"})
+        final = {"status": "failed", "error": "recursion_limit"}
     status = str(final.get("status") or "")
     steps = int(final.get("steps") or 0)
     if status == "completed":
@@ -814,11 +987,15 @@ def ensure_assistant_agent(store: Any, organization_id: str, model: str) -> str:
             tools=list(OWN_TOOLS),
             step_budget=8,
         )
-    elif storeio.loads_json(existing.get("tools"), []) != OWN_TOOLS:
-        raise ValueError(f"existing agent tool list differs: {ASSISTANT_NAME}")
-    elif _is_legacy_prompt(existing.get("system_prompt")):
-        updated = store.update_agent_definition(
-            str(existing["id"]), fields={"system_prompt": PROMPT}
-        )
-        existing = updated or existing
+    else:
+        saved = storeio.loads_json(existing.get("tools"), [])
+        if saved != OWN_TOOLS and not (isinstance(saved, list) and set(saved) < set(OWN_TOOLS)):
+            raise ValueError(f"existing agent tool list differs: {ASSISTANT_NAME}")
+        fields: dict[str, Any] = {}
+        if saved != OWN_TOOLS:  # 이전 판 목록(새 기본 도구만 빠짐) → 새 목록으로 올린다
+            fields["tools"] = list(OWN_TOOLS)
+        if _is_legacy_prompt(existing.get("system_prompt")):
+            fields["system_prompt"] = PROMPT
+        if fields:
+            existing = store.update_agent_definition(str(existing["id"]), fields=fields) or existing
     return str(existing["id"])

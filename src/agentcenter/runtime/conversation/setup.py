@@ -140,6 +140,19 @@ _PERIOD_PROPS: dict[str, Any] = {
         "maximum": 30,
         "description": "지금부터 최근 N일 (day_offset이 없을 때)",
     },
+    # 2026-12-12 달력 기간(이번 주·이번 달·지난달·특정 날짜) — 한국 날짜, 양 끝 포함.
+    "date_from": {
+        "type": "string",
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+        "description": "시작 날짜 YYYY-MM-DD(한국 날짜, 포함). "
+        "day_offset·last_days와 함께 쓰지 않음",
+    },
+    "date_to": {
+        "type": "string",
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+        "description": "끝 날짜 YYYY-MM-DD(한국 날짜, 포함). 오늘이면 지금까지. "
+        "최대 31일(사용량 90일)",
+    },
     "client": {
         "type": "string",
         "maxLength": 40,
@@ -190,7 +203,30 @@ _MONITOR_USAGE_SCHEMA = {
     "properties": {
         "day_offset": _PERIOD_PROPS["day_offset"],
         "last_days": {**_PERIOD_PROPS["last_days"], "maximum": 90},
+        "date_from": _PERIOD_PROPS["date_from"],
+        "date_to": _PERIOD_PROPS["date_to"],
     },
+    "additionalProperties": False,
+}
+
+# 세션 상세(2026-12-11) — 세션 하나를 깊이 본다. 기간 대신 session_id를 받는다.
+_MONITOR_SESSION_DETAIL_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "session_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "description": "monitor_sessions_*·monitor_runs_*·대화 검색 결과의 session_id",
+        },
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "description": "최근 실행 목록 수(기본 10)",
+        },
+    },
+    "required": ["session_id"],
     "additionalProperties": False,
 }
 
@@ -262,6 +298,14 @@ _TOOL_DEFS = {
         "조직 구성원 목록 — 사용자 아이디·표시 이름·이메일·역할·상태·소유 머신 수",
         _ORG_MEMBERS_SCHEMA,
     ),
+    **{
+        f"monitor_session_detail_{suffix}": (
+            f"{scope_label} 세션 하나의 상세 — 실행 상태·모델·도구 단계와 실패·토큰/비용·"
+            "최근 실행 흐름(대화 원문 제외)",
+            _MONITOR_SESSION_DETAIL_SCHEMA,
+        )
+        for suffix, scope_label in (("own", "본인 소유 머신:"), ("admin", "조직 전체:"))
+    },
 }
 
 MONITOR_AGENT_NAME = "Monitoring Assistant"

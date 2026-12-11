@@ -59,6 +59,10 @@ class FakeStore:
     def get_membership(self, org, user):
         return {"role": self.roles[user], "status": "active"} if user in self.roles else None
 
+    def conversation_vector_version_ready(self, model, version, org, **kw):
+        self.ready_args = (model, version, org, kw)
+        return getattr(self, "version_ready", True)
+
     def get_user_by_id(self, user):
         return {"id": user} if user in self.roles else None
 
@@ -111,6 +115,73 @@ def test_own_search_filters_owner_in_sql_and_hides_owner_field():
     assert "owner" not in out["results"][0]
     assert len(out["results"][0]["snippet_user"]) == 200
     assert "hnsw.iterative_scan" in store.cur.log[0][0]
+
+
+def test_version_query_uses_same_normalizer_and_only_selected_table(monkeypatch):
+    seen = []
+    monkeypatch.setattr(srch, "embed_texts", lambda **kw: seen.append(kw["texts"]) or [VEC])
+    store = FakeStore([row(1)])
+    settings = SimpleNamespace(**vars(SETTINGS), conversation_search_preprocess_version="format-v1")
+    out = run(store, "user:a", {"query": "db   오류\n\n\n원인"}, settings=settings)
+    assert seen == [["db 오류\n\n원인"]]
+    sql, params = store.cur.log[1]
+    assert "FROM conversation_turn_vector_versions v" in sql
+    assert "v.preprocess_version=?" in sql and "format-v1" in params
+    assert "v.content_hash=t.content_hash" in sql and "m.owner_user_id=?" in sql
+    assert store.ready_args[-1] == {"owner_user_id": "a"}
+    assert out["preprocess_version"] == "format-v1"
+
+
+def test_version_build_setting_does_not_switch_legacy_search(monkeypatch):
+    seen = []
+    monkeypatch.setattr(srch, "embed_texts", lambda **kw: seen.append(kw["texts"]) or [VEC])
+    store = FakeStore([row(1)])
+    out = run(store, "user:a", {"query": "a   b", "preprocess_version": "format-v1"},
+              settings=SimpleNamespace(**vars(SETTINGS),
+                                       conversation_embedding_preprocess_version="format-v1"))
+    assert out["preprocess_version"] == "legacy" and seen == [["a   b"]]
+    assert "FROM conversation_turn_vectors v" in store.cur.log[1][0]
+    assert not hasattr(store, "ready_args")
+
+
+def test_partial_version_does_not_fall_back_or_call_model(monkeypatch):
+    monkeypatch.setattr(srch, "embed_texts", lambda **kw: pytest.fail("unexpected API call"))
+    store = FakeStore([row(1)])
+    store.version_ready = False
+    out = run(store, "user:a", {"query": "q"}, settings=SimpleNamespace(
+        **vars(SETTINGS), conversation_search_preprocess_version="format-v1"))
+    assert out["error"] == "vector_version_not_ready" and store.cur.log == []
+
+
+def test_invalid_search_version_never_calls_model(monkeypatch):
+    monkeypatch.setattr(srch, "embed_texts", lambda **kw: pytest.fail("unexpected API call"))
+    out = run(FakeStore(), "user:a", {"query": "q"}, settings=SimpleNamespace(
+        **vars(SETTINGS), conversation_search_preprocess_version="unknown"))
+    assert out["error"] == "invalid_preprocess_version"
+
+
+def test_version_readiness_is_rechecked_after_query_embedding(monkeypatch):
+    store = FakeStore([row(1)])
+
+    def source_changes(**kw):
+        store.version_ready = False
+        return [VEC]
+
+    monkeypatch.setattr(srch, "embed_texts", source_changes)
+    out = run(store, "user:a", {"query": "q"}, settings=SimpleNamespace(
+        **vars(SETTINGS), conversation_search_preprocess_version="format-v1"))
+    assert out["error"] == "vector_version_not_ready"
+    assert out["results"] == [] and store.audits == []
+
+
+def test_version_admin_readiness_keeps_owner_scope():
+    settings = SimpleNamespace(**vars(SETTINGS), conversation_search_preprocess_version="format-v1")
+    store = FakeStore()
+    run(store, "user:op", {"query": "q", "owner": "a"}, admin=True, settings=settings)
+    assert store.ready_args[-1] == {"owner_user_id": "a"}
+    assert "m.owner_user_id=?" in store.cur.log[1][0]
+    run(store, "user:op", {"query": "q"}, admin=True, settings=settings)
+    assert store.ready_args[-1] == {"owner_user_id": None}
 
 
 def test_admin_search_shows_login_name_with_fallbacks():
@@ -267,7 +338,9 @@ def test_has_more_top_k_clamp_and_empty_result():
     assert store.cur.log[1][1][-1] == srch.CANDIDATE_LIMIT
     run(store, "user:a", {"query": "q", "top_k": 99})
     assert store.cur.log[-1][1][-1] == srch.CANDIDATE_LIMIT
-    assert run(FakeStore(), "user:a", {"query": "q"}) == {"results": [], "has_more": False}
+    assert run(FakeStore(), "user:a", {"query": "q"}) == {
+        "results": [], "has_more": False, "preprocess_version": "legacy",
+    }
 
 
 @pytest.mark.parametrize(

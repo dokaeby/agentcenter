@@ -57,6 +57,7 @@ def test_user_bound_tools_need_a_login_session_even_for_operator() -> None:
         "monitor_sessions_own",
         "monitor_runs_own",
         "monitor_usage_own",
+        "monitor_session_detail_own",
     }
 
 

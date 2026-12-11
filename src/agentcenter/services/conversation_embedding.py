@@ -7,11 +7,18 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from dataclasses import dataclass
 from typing import Any
 
-from ..llm.embed import embed_texts, embedding_settings
+from ..llm.embed import (
+    SEARCH_TEXT_VERSION,
+    conversation_text_version,
+    embed_texts,
+    embedding_settings,
+    normalize_search_text,
+)
 
 logger = logging.getLogger("agentcenter.services.conversation_embedding")
 
@@ -25,30 +32,91 @@ class EmbedStats:
     embedded: int = 0
     skipped_dim: int = 0
     failed: int = 0
+    reused: int = 0
+    skipped_stale: int = 0
+    skipped_empty: int = 0
 
 
-def build_embed_text(turn: dict[str, Any]) -> str:
-    user = str(turn.get("user_text") or "").strip()
-    answer = str(turn.get("final_answer_text") or "").strip()
+def build_embed_text(turn: dict[str, Any], *, preprocess_version: str = "legacy") -> str:
+    """Build the input for an explicit, immutable preprocessing version.
+
+    Source text/hash is never changed. Versioned storage and query wiring must
+    be in place before enabling format-v1 in live embedding workers.
+    """
+    if preprocess_version not in {"legacy", SEARCH_TEXT_VERSION}:
+        raise ValueError("unsupported search-text preprocessing version")
+    user = str(turn.get("user_text") or "")
+    answer = str(turn.get("final_answer_text") or "")
+    if preprocess_version == SEARCH_TEXT_VERSION:
+        user, answer = normalize_search_text(user), normalize_search_text(answer)
+    else:
+        user, answer = user.strip(), answer.strip()
     return "\n\n".join(p for p in (user, answer) if p)[:MAX_EMBED_CHARS]
 
 
-def embed_pending_turns(store: Any, settings: Any, *, limit: int = 256) -> EmbedStats:
+def embed_pending_turns(
+    store: Any,
+    settings: Any,
+    *,
+    limit: int = 256,
+    turn_ids: list[str] | None = None,
+) -> EmbedStats:
     stats = EmbedStats()
     cfg = embedding_settings(settings)
     if cfg is None:
         return stats
     base_url, api_key, model = cfg
-    turns = store.list_turns_pending_embedding(model, limit)
+    version = conversation_text_version(settings)
+    if version == "legacy":
+        if turn_ids is not None:
+            raise ValueError("bounded backfill requires a new preprocessing version")
+        turns = store.list_turns_pending_embedding(model, limit)
+    else:
+        turns = store.list_turns_pending_embedding(
+            model,
+            limit,
+            preprocess_version=version,
+            turn_ids=turn_ids,
+        )
     stats.selected = len(turns)
     if not turns:
         return stats
-    texts = [build_embed_text(t) for t in turns]
+    if version != "legacy":
+        pending, texts = [], []
+        for turn in turns:
+            text = build_embed_text(turn, preprocess_version=version)
+            if not text:
+                stats.skipped_empty += 1
+                continue
+            if getattr(settings, "conversation_reuse_legacy_vectors", False) and (
+                text == build_embed_text(turn)
+            ):
+                try:
+                    if store.reuse_legacy_conversation_vector(
+                        str(turn["id"]),
+                        model,
+                        str(turn["content_hash"]),
+                        preprocess_version=version,
+                        input_hash=hashlib.sha256(text.encode()).hexdigest(),
+                    ):
+                        stats.reused += 1
+                        continue
+                except Exception:
+                    # Storage failure must not trigger a paid re-embedding.
+                    stats.failed += 1
+                    continue
+            pending.append(turn)
+            texts.append(text)
+        turns = pending
+        if not turns:
+            return stats
+    else:
+        texts = [build_embed_text(t) for t in turns]
     vectors = embed_texts(base_url=base_url, api_key=api_key, model=model, texts=texts)
     if vectors is None or len(vectors) != len(turns):
-        stats.failed = len(turns)
+        stats.failed += len(turns)
         return stats
-    for turn, vec in zip(turns, vectors, strict=True):
+    for turn, vec, text in zip(turns, vectors, texts, strict=True):
         if len(vec) != EXPECTED_DIMENSIONS:
             stats.skipped_dim += 1
             logger.error(
@@ -58,7 +126,20 @@ def embed_pending_turns(store: Any, settings: Any, *, limit: int = 256) -> Embed
             )
             continue
         try:
-            store.upsert_conversation_vector(str(turn["id"]), model, vec, str(turn["content_hash"]))
+            if version == "legacy":
+                store.upsert_conversation_vector(
+                    str(turn["id"]), model, vec, str(turn["content_hash"])
+                )
+            elif not store.upsert_conversation_vector_version(
+                str(turn["id"]),
+                model,
+                vec,
+                str(turn["content_hash"]),
+                preprocess_version=version,
+                input_hash=hashlib.sha256(text.encode()).hexdigest(),
+            ):
+                stats.skipped_stale += 1
+                continue
             stats.embedded += 1
         except Exception:
             stats.failed += 1

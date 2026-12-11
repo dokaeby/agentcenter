@@ -440,9 +440,9 @@ def test_list_members_is_operator_only_and_searchable(store) -> None:
     }  # fmt: skip
     ops = mq.list_members(store, d["oid"], d["operator"], {"role": "operator"}, scope="admin")
     assert [m["name"] for m in ops["members"]] == ["op"]
-    assert mq.list_members(store, d["oid"], d["operator"], {"query": "O"}, scope="admin")[
-        "total"
-    ] == 1  # 대소문자 무시, "op"만
+    assert (
+        mq.list_members(store, d["oid"], d["operator"], {"query": "O"}, scope="admin")["total"] == 1
+    )  # 대소문자 무시, "op"만
 
 
 def test_members_tool_is_declared_registered_and_runs(store) -> None:
@@ -469,3 +469,194 @@ def test_members_tool_is_declared_registered_and_runs(store) -> None:
     assert not bad.ok  # 스키마상 owner는 문자열(아이디)
     assert progress.tool_label("org_members_admin") == "조직 구성원을 조회하는 중"
     assert progress.tool_label("monitor_usage_own") == "사용량을 조회하는 중"
+
+
+# ---- 2026-12-11 세션 상세 ----
+
+
+def _step(store, d, run_id, key, name, status, *, ms=None, error=None, n=0):
+    now = datetime.now(UTC).isoformat()
+    payload = {"step_key": key, "name": name, "kind": "tool", "status": status,
+               "duration_ms": ms, "error": error, "result_summary": "비밀-요약-7731",
+               "doing": "모델 출력 요약 비밀-7731"}  # fmt: skip
+    store.insert_event(
+        organization_id=d["oid"], connector_id="", event_id=f"{run_id}-{key}-{n}",
+        resolved_run_id=run_id, type="run_step", occurred_at=now, received_at=now,
+        payload=json.dumps(payload, ensure_ascii=False),
+    )  # fmt: skip
+
+
+def test_session_detail_collects_runs_steps_and_usage(store) -> None:
+    d = _seed(store)
+    sid = str(store.get_run(d["own_run"])["session_id"])
+    _step(store, d, d["own_run"], "a", "exec", "running", n=0)
+    _step(store, d, d["own_run"], "a", "exec", "completed", ms=1000, n=1)  # 같은 단계 갱신
+    _step(store, d, d["own_run"], "b", "read", "failed", ms=200, error="boom: file missing")
+    store.insert_usage_record(
+        organization_id=d["oid"], run_id=d["own_run"], event_id="u1",
+        input_tokens=300, output_tokens=40,
+    )  # fmt: skip
+    out = mq.session_detail(store, d["oid"], d["viewer"], {"session_id": sid}, scope="own")
+    assert out["scope"] == "own" and "owner" not in out["session"]
+    assert out["session"]["title"].startswith("로그인 버그 수정")
+    assert out["runs"]["total"] == 2
+    assert out["runs"]["status_counts"] == {"failed": 1, "completed": 1}
+    assert out["tool_steps"]["total"] == 2 and out["tool_steps"]["failed"] == 1
+    exec_ = next(t for t in out["tool_steps"]["by_tool"] if t["name"] == "exec")
+    assert exec_ == {"name": "exec", "calls": 1, "failed": 0, "avg_duration_ms": 1000}
+    assert out["tool_steps"]["recent_failures"][0]["tool"] == "read"
+    assert out["tool_steps"]["recent_failures"][0]["error"] == "boom: file missing"
+    assert out["usage"]["total_tokens"] == 340 and out["usage"]["records"] == 1
+    failed = next(r for r in out["recent_runs"] if r["run_id"] == d["own_run"])
+    assert failed["tool_steps"] == 2 and failed["failed_steps"] == 1 and failed["tokens"] == 340
+    assert "비밀-" not in json.dumps(out, ensure_ascii=False)  # 출력 요약·결과 요약은 내보내지 않음
+
+
+def test_session_detail_respects_scope_and_hides_other_sessions(store) -> None:
+    d = _seed(store)
+    ops = mq.list_sessions(store, d["oid"], d["operator"], {"last_days": 1}, scope="admin")
+    op_sid = next(s["session_id"] for s in ops["sessions"] if s["title"] == "운영자 배포 점검")
+    with pytest.raises(ValueError, match="session not found"):  # 다른 사람 세션은 없는 것과 같게
+        mq.session_detail(store, d["oid"], d["viewer"], {"session_id": op_sid}, scope="own")
+    with pytest.raises(ValueError, match="session not found"):  # 없는 세션
+        mq.session_detail(store, d["oid"], d["viewer"], {"session_id": "nope"}, scope="own")
+    with pytest.raises(PermissionError):  # viewer는 조직 범위 불가
+        mq.session_detail(store, d["oid"], d["viewer"], {"session_id": op_sid}, scope="admin")
+    out = mq.session_detail(store, d["oid"], d["operator"], {"session_id": op_sid}, scope="admin")
+    assert out["scope"] == "organization" and out["session"]["owner"]["name"] == "op"
+    assert out["usage"]["total_tokens"] == 150
+
+
+def test_session_detail_excludes_chatbot_sessions(store) -> None:
+    d = _seed(store)
+    with store.tx() as c:
+        rt = dict(c.execute(
+            "SELECT s.id FROM agent_sessions s JOIN agents a ON a.id=s.agent_id"
+            " WHERE a.client_name LIKE 'runtime:%'"
+        ).fetchone())["id"]  # fmt: skip
+    with pytest.raises(ValueError, match="session not found"):
+        mq.session_detail(store, d["oid"], d["operator"], {"session_id": rt}, scope="admin")
+
+
+def test_session_detail_tool_is_declared_and_runs(store) -> None:
+    from agentcenter.runtime import assistant_spec as spec
+    from agentcenter.runtime import progress
+    from agentcenter.runtime.assistant_graph import ensure_assistant_agent
+    from agentcenter.runtime.tool_policy import USER_BOUND_TOOLS
+
+    d = _seed(store)
+    assert "monitor_session_detail_own" in spec.tools_for_role("viewer")
+    assert "monitor_session_detail_admin" not in spec.tools_for_role("viewer")
+    assert "monitor_session_detail_admin" in spec.tools_for_role("operator")
+    assert min_role_of("monitor_session_detail_own") == "viewer"
+    assert min_role_of("monitor_session_detail_admin") == "operator"
+    assert "monitor_session_detail_own" in USER_BOUND_TOOLS
+    assert progress.tool_label("monitor_session_detail_own") == "세션 상세를 조회하는 중"
+    ensure_assistant_agent(store, d["oid"], "fake-model")
+    sid = str(store.get_run(d["own_run"])["session_id"])
+    reg = ToolRegistry(
+        store, organization_id=d["oid"],
+        agent_def={"tools": ["monitor_session_detail_own", "monitor_runs_own"]},
+    )  # fmt: skip
+    res = reg.execute(
+        "monitor_session_detail_own", {"session_id": sid},
+        run_ctx={"organization_id": d["oid"], "actor": d["viewer"]},
+    )  # fmt: skip
+    assert res.ok, res.error
+    assert json.loads(res.content)["session"]["session_id"] == sid
+    missing = reg.execute(
+        "monitor_session_detail_own", {}, run_ctx={"actor": d["viewer"]}
+    )  # session_id는 필수
+    assert not missing.ok
+    runs = reg.execute("monitor_runs_own", {"last_days": 1}, run_ctx={"actor": d["viewer"]})
+    listed = {r["session_id"] for r in json.loads(runs.content)["runs"]}
+    assert sid in listed  # 실행 목록에서 세션 상세로 이어 갈 수 있음
+
+
+def test_title_filter_keeps_underscore_as_a_literal(store) -> None:
+    d = _seed(store)
+    with store.tx() as c:
+        agent_id = dict(
+            c.execute("SELECT id FROM agents WHERE client_name='claude-code' AND organization_id=?",
+                      (d["oid"],)).fetchone()
+        )["id"]  # fmt: skip
+    now = _iso(datetime.now(UTC))
+    for title in ("261210_데모수행", "261210X데모수행"):
+        store.create_agent_session(
+            d["oid"], agent_id=agent_id, external_session_id=title, title=title, started_at=now
+        )
+    out = mq.list_sessions(
+        store, d["oid"], d["viewer"], {"title_contains": "261210_데모"}, scope="own"
+    )
+    assert [s["title"] for s in out["sessions"]] == ["261210_데모수행"]
+    pct = mq.list_sessions(store, d["oid"], d["viewer"], {"title_contains": "%"}, scope="own")
+    assert pct["total"] == 0  # '%'도 글자 그대로
+
+
+# ---- 2026-12-12 날짜 범위(date_from·date_to) ----
+
+
+def test_date_range_uses_local_calendar_and_inclusive_days() -> None:
+    now = datetime(2026, 12, 12, 3, 0, tzinfo=UTC)  # KST 12:00(토)
+    month = mq.period({"date_from": "2026-12-01", "date_to": "2026-12-12"},
+                      default_days=7, now=now, tz=KST)  # fmt: skip
+    assert month["label"] == "2026-12-01 ~ 2026-12-12"
+    assert month["from"] == "2026-11-30T15:00:00+00:00" and month["to"] == now.isoformat()
+    assert mq._upper({"date_to": "2026-12-12"}, now=now, tz=KST) == "<="  # 오늘까지면 지금 포함
+    last = mq.period({"date_from": "2026-11-01", "date_to": "2026-11-30"},
+                     default_days=7, now=now, tz=KST)  # fmt: skip
+    assert last["from"] == "2026-10-31T15:00:00+00:00" and last["to"] == "2026-11-30T15:00:00+00:00"
+    assert mq._upper({"date_to": "2026-11-30"}, now=now, tz=KST) == "<"  # 다음 날 0시 미포함
+    one = mq.period({"date_from": "2026-12-09"}, default_days=7, now=now, tz=KST)
+    assert one["label"] == "2026-12-09" and one["to"] == "2026-12-09T15:00:00+00:00"
+    assert "upper" not in month  # 결과로 나가는 period에는 내부 연산자를 싣지 않는다
+
+
+@pytest.mark.parametrize(
+    ("args", "msg"),
+    [
+        ({"date_from": "2026/12/01"}, "YYYY-MM-DD"),
+        ({"date_from": "2026-12-05", "date_to": "2026-12-01"}, "after"),
+        ({"date_from": "2026-12-13"}, "future"),
+        ({"date_from": "2026-08-01", "date_to": "2026-08-02"}, "within 90"),
+        ({"date_from": "2026-10-01", "date_to": "2026-11-30"}, "at most 31"),
+        ({"date_from": "2026-12-01", "day_offset": 1}, "combined"),
+        ({"date_to": "2026-12-01", "last_days": 3}, "combined"),
+    ],
+)
+def test_date_range_rejects_bad_input(args, msg) -> None:
+    now = datetime(2026, 12, 12, 3, 0, tzinfo=UTC)
+    with pytest.raises(ValueError, match=msg):
+        mq.period(args, default_days=7, now=now, tz=KST)
+
+
+def test_usage_accepts_longer_range_than_sessions() -> None:
+    now = datetime(2026, 12, 12, 3, 0, tzinfo=UTC)
+    args = {"date_from": "2026-10-01", "date_to": "2026-11-30"}  # 61일
+    out = mq.period(args, default_days=1, max_days=mq.MAX_USAGE_DAYS, now=now, tz=KST)
+    assert out["label"] == "2026-10-01 ~ 2026-11-30"
+
+
+def test_date_range_filters_real_queries(store) -> None:
+    d = _seed(store)
+    today = datetime.now(UTC).astimezone().date()
+    args = {"date_from": (today - timedelta(days=1)).isoformat(), "date_to": today.isoformat()}
+    runs = mq.list_runs(store, d["oid"], d["viewer"], args, scope="own")
+    assert runs["total"] == 3 and " ~ " in runs["period"]["label"]  # 10일 전 실행 제외
+    old = (today - timedelta(days=10)).isoformat()
+    past = mq.list_runs(store, d["oid"], d["viewer"], {"date_from": old}, scope="own")
+    assert past["total"] == 1 and past["period"]["label"] == old
+    usage = mq.usage_summary(store, d["oid"], d["operator"], args, scope="admin")
+    same = mq.usage_summary(store, d["oid"], d["operator"], {"last_days": 2}, scope="admin")
+    assert usage["totals"] == same["totals"]  # 시드 기록은 모두 최근 이틀 안
+    # 기간을 준 working 조회는 현재 상태가 아니라 기간 조회
+    w = mq.list_runs(store, d["oid"], d["viewer"], {**args, "state": "working"}, scope="own")
+    assert w["period"]["label"] != "현재 상태(기간 미적용)"
+
+
+def test_period_schema_offers_date_range_on_all_monitor_tools() -> None:
+    from agentcenter.runtime.conversation.setup import _TOOL_DEFS
+
+    for name in ("monitor_sessions_own", "monitor_runs_admin", "monitor_usage_own"):
+        props = _TOOL_DEFS[name][1]["properties"]
+        assert {"date_from", "date_to"} <= set(props), name

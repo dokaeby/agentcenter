@@ -5,9 +5,10 @@ from types import SimpleNamespace
 import pytest
 
 from agentcenter.config import Settings
-from agentcenter.llm.embed import embedding_settings
+from agentcenter.llm.embed import SEARCH_TEXT_VERSION, embedding_settings, normalize_search_text
 from agentcenter.services import conversation_embedding as ce
 from agentcenter.store.db import Store
+from agentcenter.store.migrations import MigrationStoreMixin
 from agentcenter.workers import daemon
 
 VEC = [0.1] * ce.EXPECTED_DIMENSIONS
@@ -44,6 +45,106 @@ def test_build_embed_text_excludes_commentary_and_truncates():
     assert ce.build_embed_text(turn) == "질문\n\n답변"
     long = {"user_text": "가" * 10000, "final_answer_text": ""}
     assert len(ce.build_embed_text(long)) == ce.MAX_EMBED_CHARS
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("alpha   beta\n\n\n\nnext\tvalue\t", "alpha beta\n\nnext value"),
+        ("\n\nhello\n\n", "hello"),
+        ("\r\nalpha\r\nbeta\rgamma\r\n", "alpha\nbeta\ngamma"),
+        ("a   b  \nc", "a b  \nc"),
+        ("a   b   \nc", "a b  \nc"),
+        ("a\u00a0\u202fb\u200b\ufeff", "a b"),
+        ("\x1b[31mred\x1b[0m\x00\x07\x7f", "red"),
+        ("\x1b]0;window title\x07hello", "hello"),
+        ("\u1100\u1161", "가"),
+        ("normal\n\n\nnext", "normal\n\nnext"),
+        ("# Title   text\n\nnext", "# Title text\n\nnext"),
+        ("", ""),
+        (" \t\n\n", ""),
+    ],
+)
+def test_search_prose_normalization(text, expected):
+    assert normalize_search_text(text) == expected
+    assert normalize_search_text(expected) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "```python\n    x = 'a   b'  \n\n\n\n\tprint(x)\n```",
+        "~~~text\na   b\n\n\n\nend\n~~~",
+        "````python\n```\na   b\n````",
+        "```python\na   b\n\n\n",  # Unclosed fence: preserve the rest.
+        "    if ready:\n        return 'a   b'  ",
+        "    x = 1\n\n\n\n    y = 2",
+        "\tif ready:\n\t\treturn 1",
+        "Run `echo  hello`   exactly.",
+        "Use ``a ` b``   literally.",
+        "Use `a\n b   c\nend`   here.",
+        "| name | value |\n| --- | --- |\n| a   b | c |",
+        "- first   item  \n  continuation  \n    nested   text",
+        "1. first   item\n   - child   item",
+        "> quoted   text  \n>\n>     x = 1",
+        '[ref]: https://example.test "a   b"',
+        '{\n"key": "a   b",\n"nested": [1, {"brace": "}"}]\n}',
+        '[\n"a   b",\n"c"\n]',
+        '{\n"key": "a   b"\n\n\n',  # Incomplete structured data.
+        "<pre>\na   b\n\n\n\n</pre>",
+        "<div>\ntext   preserved\n</div>",
+        "INFO  worker   ready\n2026-12-11  12:00:00  done",
+        "PS C:\\work> echo  hello\n$ echo  hello",
+        "C:\\some  folder\\file.txt",
+        "&#x20;       chunk_size=500,\n&#x20;   )",
+        "&#32;    value\n&nbsp;   value",
+        "result  =  compute(x)\nprint(  result  )",
+        "name    count    state\nworker    3    ready",
+    ],
+)
+def test_search_structures_preserved(text):
+    assert normalize_search_text(text) == text
+    assert normalize_search_text(normalize_search_text(text)) == text
+
+
+def test_search_text_version_is_opt_in_and_sources_are_unchanged():
+    turn = {"user_text": "a   b", "final_answer_text": "```py\n    x = 1\n```"}
+    original = turn.copy()
+    legacy = ce.build_embed_text(turn)
+    assert legacy.startswith("a   b\n\n")
+    assert ce.build_embed_text(turn, preprocess_version=SEARCH_TEXT_VERSION) == (
+        "a b\n\n```py\n    x = 1\n```"
+    )
+    assert turn == original
+    assert ce.build_embed_text(turn) == legacy
+    with pytest.raises(ValueError, match="unsupported"):
+        ce.build_embed_text(turn, preprocess_version="unknown")
+
+
+def test_mixed_formats_clean_only_prose_and_resume_after_blocks():
+    text = "intro   text\n\n\n```py\n    x = 'a   b'\n```\nnext   text\n\n\nend"
+    expected = "intro text\n\n```py\n    x = 'a   b'\n```\nnext text\n\nend"
+    assert normalize_search_text(text) == expected
+    assert normalize_search_text(expected) == expected
+
+
+def test_json_escaped_quotes_and_html_resume_cleaning():
+    text = '{"x": "escaped \\" and }"}\nnext   text\n<pre>\na   b\n</pre>\nlast   text'
+    expected = '{"x": "escaped \\" and }"}\nnext text\n<pre>\na   b\n</pre>\nlast text'
+    assert normalize_search_text(text) == expected
+
+
+def test_normalizer_does_not_rewrite_legacy_worker_input(monkeypatch):
+    monkeypatch.setattr(ce, "normalize_search_text", lambda _: pytest.fail("legacy normalized"))
+    assert ce.build_embed_text({"user_text": "a   b"}) == "a   b"
+
+
+def test_preprocess_before_limit_recovers_tail_without_changing_budget():
+    turn = {"user_text": "word  " * 1001, "final_answer_text": "tail"}
+    normalized = ce.build_embed_text(turn, preprocess_version=SEARCH_TEXT_VERSION)
+    assert len(normalized) <= ce.MAX_EMBED_CHARS
+    assert normalized.endswith("\n\ntail")
+    assert not ce.build_embed_text(turn).endswith("tail")
 
 
 class FakeStore:
@@ -106,8 +207,157 @@ def test_sqlite_store_skips_vectors_and_applies_migration_19(tmp_path):
         assert db.list_turns_pending_embedding("m") == []
         versions = {r["version"] for r in db._conn.execute("SELECT version FROM schema_migrations")}
         assert 19 in versions
+        assert 28 in versions
+        assert "conversation_turn_vector_versions" not in db._existing_tables()
     finally:
         db.close()
+
+
+class VersionStore(FakeStore):
+    def __init__(self, turns, reusable=()):
+        super().__init__(turns)
+        self.reusable = set(reusable)
+        self.reuse_calls = []
+        self.version_calls = []
+        self.pending_version = None
+        self.stale = False
+
+    def list_turns_pending_embedding(
+        self,
+        model,
+        limit,
+        *,
+        preprocess_version="legacy",
+        turn_ids=None,
+    ):
+        self.pending_version = preprocess_version
+        return [t for t in self.turns if turn_ids is None or t["id"] in turn_ids]
+
+    def reuse_legacy_conversation_vector(self, turn_id, model, content_hash, **kw):
+        self.reuse_calls.append((turn_id, model, content_hash, kw))
+        return turn_id in self.reusable
+
+    def upsert_conversation_vector_version(self, turn_id, model, vec, content_hash, **kw):
+        self.version_calls.append((turn_id, model, content_hash, kw))
+        return not self.stale
+
+
+def version_settings(**kw):
+    return _settings(conversation_embedding_preprocess_version=SEARCH_TEXT_VERSION, **kw)
+
+
+def test_version_build_reuses_equal_input_and_embeds_only_changed(monkeypatch):
+    turns = _turns()
+    turns[1]["user_text"] = "q2   words"
+    store = VersionStore(turns, reusable={"t1"})
+    seen = []
+    monkeypatch.setattr(ce, "embed_texts", lambda **kw: seen.append(kw["texts"]) or [VEC])
+    stats = ce.embed_pending_turns(store, version_settings(conversation_reuse_legacy_vectors=True))
+    assert stats.reused == 1 and stats.embedded == 1 and stats.failed == 0
+    assert seen == [["q2 words"]]
+    assert [x[0] for x in store.reuse_calls] == ["t1"]
+    assert store.pending_version == SEARCH_TEXT_VERSION
+    assert store.version_calls[0][0] == "t2" and store.written == []
+    assert len(store.version_calls[0][-1]["input_hash"]) == 64
+    assert store.version_calls[0][-1]["preprocess_version"] == SEARCH_TEXT_VERSION
+    assert turns[1]["user_text"] == "q2   words"
+
+
+def test_version_all_reused_never_calls_embedding_api(monkeypatch):
+    monkeypatch.setattr(ce, "embed_texts", lambda **kw: pytest.fail("unexpected API call"))
+    store = VersionStore(_turns(), reusable={"t1", "t2"})
+    stats = ce.embed_pending_turns(store, version_settings(conversation_reuse_legacy_vectors=True))
+    assert stats.reused == 2 and stats.embedded == 0 and not store.written
+
+
+def test_legacy_reuse_requires_explicit_provenance_opt_in(monkeypatch):
+    store = VersionStore(_turns(), reusable={"t1", "t2"})
+    monkeypatch.setattr(ce, "embed_texts", lambda **kw: [VEC, VEC])
+    stats = ce.embed_pending_turns(store, version_settings())
+    assert stats.embedded == 2 and stats.reused == 0 and store.reuse_calls == []
+    assert not store.written
+
+
+def test_reuse_storage_error_does_not_spend_model_tokens(monkeypatch):
+    store = VersionStore(_turns())
+
+    def fail(*a, **kw):
+        raise RuntimeError("storage unavailable")
+
+    monkeypatch.setattr(store, "reuse_legacy_conversation_vector", fail)
+    monkeypatch.setattr(ce, "embed_texts", lambda **kw: pytest.fail("unexpected API call"))
+    stats = ce.embed_pending_turns(store, version_settings(conversation_reuse_legacy_vectors=True))
+    assert stats.failed == 2 and not store.version_calls
+
+
+def test_version_changed_source_is_not_saved(monkeypatch):
+    store = VersionStore(_turns())
+    store.stale = True
+    monkeypatch.setattr(ce, "embed_texts", lambda **kw: [VEC, VEC])
+    stats = ce.embed_pending_turns(store, version_settings())
+    assert stats.skipped_stale == 2 and stats.embedded == 0 and not store.written
+
+
+def test_invalid_version_is_rejected_before_embedding(monkeypatch):
+    monkeypatch.setattr(ce, "embed_texts", lambda **kw: pytest.fail("unexpected API call"))
+    with pytest.raises(ValueError, match="unsupported"):
+        ce.embed_pending_turns(
+            FakeStore(_turns()),
+            _settings(
+                conversation_embedding_preprocess_version="unknown",
+            ),
+        )
+
+
+def test_empty_normalized_input_never_calls_embedding_api(monkeypatch):
+    store = VersionStore([dict(_turns()[0], user_text="\x00", final_answer_text="")])
+    monkeypatch.setattr(ce, "embed_texts", lambda **kw: pytest.fail("unexpected API call"))
+    stats = ce.embed_pending_turns(store, version_settings())
+    assert stats.skipped_empty == 1 and not store.version_calls
+
+
+def test_bounded_backfill_only_processes_approved_ids(monkeypatch):
+    store = VersionStore(_turns())
+    seen = []
+    monkeypatch.setattr(ce, "embed_texts", lambda **kw: seen.append(kw["texts"]) or [VEC])
+    stats = ce.embed_pending_turns(store, version_settings(), turn_ids=["t2"])
+    assert stats.selected == 1 and stats.embedded == 1 and seen == [["q2"]]
+    monkeypatch.setattr(ce, "embed_texts", lambda **kw: pytest.fail("unexpected API call"))
+    assert ce.embed_pending_turns(store, version_settings(), turn_ids=[]).selected == 0
+    with pytest.raises(ValueError, match="bounded backfill"):
+        ce.embed_pending_turns(store, _settings(), turn_ids=["t2"])
+
+
+def test_version_settings_default_legacy_and_validate():
+    s = Settings(_env_file=None, mode="debug")
+    assert s.conversation_embedding_preprocess_version == "legacy"
+    assert s.conversation_search_preprocess_version == "legacy"
+    assert not s.conversation_reuse_legacy_vectors
+    with pytest.raises(ValueError):
+        Settings(_env_file=None, mode="debug", conversation_search_preprocess_version="unknown")
+
+
+def test_version_migration_only_creates_new_table_and_indexes():
+    class DDLStore(MigrationStoreMixin):
+        _pg = True
+
+        def __init__(self):
+            self.sql = []
+
+        def tx(self):
+            from contextlib import nullcontext
+
+            return nullcontext(self)
+
+        def execute(self, sql):
+            self.sql.append(sql)
+
+    store = DDLStore()
+    assert store._migrate_conversation_vector_versions()
+    assert len(store.sql) == 3
+    assert all(sql.startswith("CREATE ") for sql in store.sql)
+    assert all("conversation_turn_vectors " not in sql for sql in store.sql)
+    assert "ON DELETE CASCADE" in store.sql[0]
 
 
 def test_daemon_backoff_doubles_and_resets(monkeypatch):

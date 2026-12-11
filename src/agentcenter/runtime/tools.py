@@ -137,6 +137,7 @@ _MONITOR_EXECUTORS = {
         ("sessions", "list_sessions"),
         ("runs", "list_runs"),
         ("usage", "usage_summary"),
+        ("session_detail", "session_detail"),  # 2026-12-11 세션 하나의 상세
     )
     for scope in ("own", "admin")
 }
