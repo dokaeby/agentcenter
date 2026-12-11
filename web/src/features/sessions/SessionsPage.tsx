@@ -43,7 +43,21 @@ export default function SessionsPage() {
   const { cursor, canPrev, push, pop, reset } = useCursorStack();
   const [selected, setSelected] = useState<SessionView | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [userScope, setUserScope] = useState<"" | "admin" | "viewer">("");
   const { byId: machinesById } = useMachineDirectory();
+  const account = useApi<{
+    user?: { role?: string };
+    role?: string;
+    memberships?: Array<{ role?: string }>;
+  }>("/api/v1/me", false);
+  const userRole = account.data?.user?.role ?? account.data?.role;
+  const isAdminPath = typeof window !== "undefined" && window.location.pathname.startsWith("/admin");
+  const isAdmin =
+    isAdminPath ||
+    userRole === "operator" ||
+    userRole === "admin" ||
+    (account.data?.memberships ?? []).some((m) => m.role === "operator" || m.role === "admin");
+  const isViewerOnly = Boolean(account.data) && !isAdmin;
 
   useEffect(() => {
     const sync = () => setMode(modeFromHash());
@@ -90,6 +104,19 @@ export default function SessionsPage() {
         <h1>{t("sessions.titlePre")}<em>{t("sessions.titleEm")}</em></h1>
         <p>{mode === "runs" ? t("runs.desc") : t("sessions.desc")}</p>
       </div>
+      {!isViewerOnly && (
+        <div className="work-controls" style={{ padding: 0 }}>
+          <select
+            aria-label="사용자 권한별 조회"
+            value={userScope}
+            onChange={(e) => { setUserScope(e.target.value as "" | "admin" | "viewer"); reset(); }}
+          >
+            <option value="">전체</option>
+            <option value="admin">관리자</option>
+            <option value="viewer">일반 사용자</option>
+          </select>
+        </div>
+      )}
       <div className="view-switch" role="group" aria-label={t("sessions.switchAria")}>
         <button
           type="button"
@@ -134,6 +161,8 @@ export default function SessionsPage() {
     (s) =>
       s.client_name !== "local-agent" &&
       s.client_name !== "agentcenter-runtime" &&
+      s.client_name !== "codex-auto-review" &&
+      (s as SessionView & { last_model?: string | null }).last_model !== "codex-auto-review" &&
       !s.external_session_id?.startsWith("host:") &&
       !s.external_session_id?.startsWith("runtime:"),
   );

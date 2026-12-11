@@ -14,6 +14,10 @@
 - 결과는 건수를 제한하고(최대 20행) 제목을 자른다. 엔진이 도구 결과를 비신뢰 데이터로
   감싸므로 세션 제목에 든 지시문은 모델에게 자료로만 전달된다.
 - 기간은 서버 현지 시간대 기준: `day_offset`(0=오늘, 1=어제 …) 또는 `last_days`(최근 N일).
+- 사용자 구분은 조직 안의 내부 사용자 아이디(`users.id`, OIDC issuer+subject와 1:1)로 한다
+  (2026-12-11 사용자 확정). `own`은 질문한 사용자 본인 아이디로 고정되고, `admin`은 조직 전체이되
+  `owner`(아이디)로 한 사용자만 볼 수 있으며 결과 행마다 소유자(아이디·표시 이름)를 붙인다.
+  이름·이메일은 표시용이라 필터로 받지 않는다 — 구성원 조회(`list_members`)로 아이디를 찾는다.
 """
 
 from __future__ import annotations
@@ -40,6 +44,7 @@ _HOST_CLIENT = "local-agent"
 _HOST_SESSION_LIKE = "host:%"
 _REVIEW_MODEL = "codex-auto-review"
 RUN_STATES = ("working", "waiting", "ended", "stale")
+_UNOWNED = {"user_id": "", "name": "(소유자 미지정)"}
 
 
 # ---- 공통 ----
@@ -70,11 +75,59 @@ def _owned_machines(store: Any, organization_id: str, user_id: str) -> int:
     return int(rows[0]["n"] or 0)
 
 
-def _scope_info(store: Any, organization_id: str, owner: str | None) -> dict[str, Any]:
-    """모델이 범위를 밝힐 수 있게 결과에 붙인다(본인 소유 머신이 없으면 0)."""
+def _scope_info(
+    store: Any, organization_id: str, owner: str | None, *, admin: bool = False
+) -> dict[str, Any]:
+    """모델이 범위를 밝힐 수 있게 결과에 붙인다(본인 소유 머신이 없으면 0).
+
+    관리자 범위에서 한 사용자만 본 경우 그 사용자(아이디·표시 이름)와 소유 머신 수를 붙인다."""
+    if admin:
+        info: dict[str, Any] = {"scope": "organization"}
+        if owner is not None:
+            info["filtered_owner"] = {
+                **_owner_label(store, owner),
+                "owned_machines": _owned_machines(store, organization_id, owner),
+            }
+        return info
     if owner is None:
         return {"scope": "organization"}
     return {"scope": "own", "owned_machines": _owned_machines(store, organization_id, owner)}
+
+
+def _owner_name(name: Any, email: Any, user_id: Any) -> str:
+    """D21: 로그인 표시 이름, 비면 이메일, 그것도 없으면 아이디. 소유자가 없으면 미지정."""
+    if not user_id:
+        return "(소유자 미지정)"
+    return str(name or "").strip() or str(email or "").strip() or str(user_id)
+
+
+def _owner_label(store: Any, user_id: str) -> dict[str, str]:
+    user = store.get_user_by_id(user_id) or {}
+    name = _owner_name(user.get("display_name"), user.get("email"), user_id)
+    return {"user_id": user_id, "name": name}
+
+
+def _row_owner(r: dict[str, Any]) -> dict[str, str]:
+    uid = str(r.get("owner_user_id") or "")
+    return {"user_id": uid, "name": _owner_name(r.get("owner_name"), r.get("owner_email"), uid)}
+
+
+def resolve_scope(
+    store: Any, organization_id: str, actor: str, args: dict[str, Any], scope: str
+) -> tuple[str | None, bool]:
+    """(조회를 제한할 사용자 아이디, 관리자 범위 여부).
+
+    `own`은 질문한 사용자 본인 아이디로 고정한다(인자로 바꿀 수 없음). `admin`은 조직 전체이며
+    `owner`가 오면 이 조직 구성원의 아이디인지 확인한 뒤 그 사용자로 제한한다."""
+    owner = authorize(store, organization_id, actor, scope)
+    if scope != "admin":
+        return owner, False
+    wanted = str(args.get("owner") or "").strip()
+    if not wanted:
+        return None, True
+    if not store.get_membership(organization_id, wanted):
+        raise ValueError("owner is not a member of this organization")
+    return wanted, True
 
 
 def _int_arg(args: dict[str, Any], key: str, lo: int, hi: int) -> int | None:
@@ -165,14 +218,15 @@ _SESSION_FROM = (
     " FROM agent_sessions s"
     " JOIN agents a ON a.id=s.agent_id AND a.organization_id=s.organization_id"
     " LEFT JOIN machines m ON m.id=a.machine_id AND m.organization_id=s.organization_id"
+    " LEFT JOIN users u ON u.id=m.owner_user_id"
 )
 
 
 def list_sessions(
     store: Any, organization_id: str, actor: str, args: dict[str, Any], *, scope: str
 ) -> dict[str, Any]:
-    """기간 동안 활동한 에이전트 세션 — 제목·수집 도구·머신·시작/종료·실행 수."""
-    owner = authorize(store, organization_id, actor, scope)
+    """기간 동안 활동한 에이전트 세션 — 제목·수집 도구·머신·시작/종료·실행 수(관리자는 소유자도)."""
+    owner, admin = resolve_scope(store, organization_id, actor, args, scope)
     win = period(args, default_days=7)
     where = [
         "s.organization_id=?",
@@ -205,6 +259,7 @@ def list_sessions(
         # 조건절은 고정 SQL 조각만 이어 붙이고 값은 전부 바인딩한다.
         "SELECT s.id, s.title, s.started_at, s.ended_at, s.updated_at,"  # noqa: S608
         " a.client_name, m.name AS machine_name,"
+        " m.owner_user_id, u.display_name AS owner_name, u.email AS owner_email,"
         " (SELECT COUNT(*) FROM runs r WHERE r.organization_id=s.organization_id"
         " AND r.session_id=s.id) AS run_count"
         + _SESSION_FROM
@@ -214,7 +269,7 @@ def list_sessions(
     )
     return {
         "period": win,
-        **_scope_info(store, organization_id, owner),
+        **_scope_info(store, organization_id, owner, admin=admin),
         "total": int(total or 0),
         "shown": len(rows),
         "sessions": [
@@ -228,6 +283,7 @@ def list_sessions(
                 "ended_at": r.get("ended_at"),
                 "last_activity_at": r.get("updated_at"),
                 "run_count": int(r.get("run_count") or 0),
+                **({"owner": _row_owner(r)} if admin else {}),
             }
             for r in rows
         ],
@@ -241,6 +297,7 @@ _RUN_FROM = (
     " JOIN agent_sessions s ON s.id=r.session_id AND s.organization_id=r.organization_id"
     " JOIN agents a ON a.id=s.agent_id AND a.organization_id=r.organization_id"
     " LEFT JOIN machines m ON m.id=a.machine_id AND m.organization_id=r.organization_id"
+    " LEFT JOIN users u ON u.id=m.owner_user_id"
 )
 _RUN_TIME = "COALESCE(r.last_observed_at, r.updated_at, r.created_at)"
 
@@ -289,7 +346,7 @@ def list_runs(
 
     기간은 마지막 관측 시각 기준이다. `state`가 working·waiting·stale이고 기간을 주지 않으면
     현재 상태를 묻는 것으로 보고 기간을 적용하지 않는다(대시보드 '작업 중'과 같은 범위)."""
-    owner = authorize(store, organization_id, actor, scope)
+    owner, admin = resolve_scope(store, organization_id, actor, args, scope)
     now = now or datetime.now(UTC)
     state = str(args.get("state") or "").strip()
     if state and state not in RUN_STATES:
@@ -357,7 +414,8 @@ def list_runs(
         f" {_RUN_TIME} AS observed_at, s.title AS session_title,"
         f" CASE WHEN {_ENDED} THEN 1 ELSE 0 END AS ended,"
         f" CASE WHEN {_STALE} THEN 1 ELSE 0 END AS stale,"
-        " a.client_name, m.name AS machine_name"
+        " a.client_name, m.name AS machine_name,"
+        " m.owner_user_id, u.display_name AS owner_name, u.email AS owner_email"
         + _RUN_FROM
         + list_cond
         + f" ORDER BY {_RUN_TIME} DESC, r.id DESC LIMIT ?",
@@ -365,7 +423,7 @@ def list_runs(
     )
     return {
         "period": win,
-        **_scope_info(store, organization_id, owner),
+        **_scope_info(store, organization_id, owner, admin=admin),
         "state_counts": state_counts,
         "stale_count": stale_count,
         "status_counts": status_counts,
@@ -384,6 +442,7 @@ def list_runs(
                 "client": r.get("client_name") or "",
                 "machine": r.get("machine_name") or "",
                 "observed_at": r.get("observed_at"),
+                **({"owner": _row_owner(r)} if admin else {}),
             }
             for r in rows
         ],
@@ -416,11 +475,11 @@ def _tokens(bucket: dict[str, Any]) -> int | None:
 def usage_summary(
     store: Any, organization_id: str, actor: str, args: dict[str, Any], *, scope: str
 ) -> dict[str, Any]:
-    """기간 토큰 사용량·예상 비용 — 합계와 모델·수집 도구별 상위 5개.
+    """기간 토큰 사용량·예상 비용 — 합계와 모델·수집 도구별(관리자는 사용자별도) 상위 5개.
 
     대시보드 `/usage/summary`와 같은 규칙: 미수집 토큰은 0이 아니라 제외, 비용은 기록값이
     없으면 가격표로 추정(USD). 실제 청구액과 다를 수 있다."""
-    owner = authorize(store, organization_id, actor, scope)
+    owner, admin = resolve_scope(store, organization_id, actor, args, scope)
     win = period(args, default_days=1, max_days=MAX_USAGE_DAYS)
     rows = [
         r
@@ -431,7 +490,19 @@ def usage_summary(
             else str(r.get("created_at") or "") <= win["to"]
         )
     ]
-    if owner is not None:  # 본인 소유 머신에서 관측된 run의 사용량만
+    run_owner: dict[str, dict[str, str]] = {}
+    if admin:  # 사용자별 집계 — run을 관측한 머신의 소유자 기준
+        run_owner = {
+            str(r["id"]): _row_owner(r)
+            for r in _rows(
+                store,
+                "SELECT r.id, m.owner_user_id, u.display_name AS owner_name, u.email AS owner_email"
+                + _RUN_FROM
+                + " WHERE r.organization_id=?",
+                [organization_id],
+            )
+        }
+    if owner is not None:  # 해당 사용자 소유 머신에서 관측된 run의 사용량만
         owned = {
             str(r["id"])
             for r in _rows(
@@ -457,6 +528,8 @@ def usage_summary(
     total = bucket()
     by_model: dict[str, dict[str, Any]] = {}
     by_client: dict[str, dict[str, Any]] = {}
+    by_owner: dict[str, dict[str, Any]] = {}
+    owner_names: dict[str, str] = {}
     missing_cost = 0
     for r in rows:
         model = str(r.get("model_key") or "") or "(미확인)"
@@ -477,7 +550,11 @@ def usage_summary(
                 cost, currency = Decimal(str(est)), "USD"
         if cost is None:
             missing_cost += 1
-        groups = (by_model.setdefault(model, bucket()), by_client.setdefault(client, bucket()))
+        groups = [by_model.setdefault(model, bucket()), by_client.setdefault(client, bucket())]
+        if admin:
+            who = run_owner.get(str(r.get("run_id") or ""), _UNOWNED)
+            owner_names[who["user_id"]] = who["name"]
+            groups.append(by_owner.setdefault(who["user_id"], bucket()))
         for b in (total, *groups):
             b["records"] += 1
             for k in ("input_tokens", "output_tokens", "cached_tokens"):
@@ -501,12 +578,72 @@ def usage_summary(
         ranked = sorted(groups.items(), key=lambda kv: -(_tokens(kv[1]) or 0))
         return [out(k, v) for k, v in ranked[:5]]
 
+    owners_out = [
+        {**out(owner_names.get(uid, uid), b), "user_id": uid}
+        for uid, b in sorted(by_owner.items(), key=lambda kv: -(_tokens(kv[1]) or 0))[:5]
+    ]
     return {
         "period": win,
-        **_scope_info(store, organization_id, owner),
+        **_scope_info(store, organization_id, owner, admin=admin),
         "totals": out("total", total),
         "by_model": top(by_model),
         "by_client": top(by_client),
+        **({"by_owner": owners_out} if admin else {}),
         "records_without_cost": missing_cost,
         "note": "비용은 기록값과 가격표 추정값의 합이며 실제 청구액과 다를 수 있다.",
     }
+
+
+# ---- 조직 구성원(관리자) ----
+
+
+def list_members(
+    store: Any, organization_id: str, actor: str, args: dict[str, Any], *, scope: str
+) -> dict[str, Any]:
+    """조직 구성원 — 사용자 아이디·표시 이름·이메일·역할·상태·소유 머신 수(operator 전용).
+
+    관리자가 이름이나 이메일로 사람을 물으면 이 결과에서 아이디를 찾아 다른 관리자 도구의
+    `owner`로 넘긴다. 이름은 겹치거나 바뀔 수 있어 식별에 쓰지 않는다."""
+    if scope != "admin":
+        raise ValueError("unknown scope")
+    authorize(store, organization_id, actor, "admin")
+    keyword = str(args.get("query") or "").strip().lower()[:100]
+    role = str(args.get("role") or "").strip()
+    rows = _rows(
+        store,
+        "SELECT mb.user_id, mb.role, mb.status, u.display_name, u.email,"
+        " (SELECT COUNT(*) FROM machines mm WHERE mm.organization_id=mb.organization_id"
+        " AND mm.owner_user_id=mb.user_id) AS owned_machines"
+        " FROM memberships mb LEFT JOIN users u ON u.id=mb.user_id"
+        " WHERE mb.organization_id=? ORDER BY u.display_name, mb.user_id",
+        [organization_id],
+    )
+    members: list[dict[str, Any]] = [
+        {
+            "user_id": str(r["user_id"]),
+            "name": _owner_name(r.get("display_name"), r.get("email"), r["user_id"]),
+            "email": str(r.get("email") or ""),
+            "role": str(r.get("role") or ""),
+            "status": str(r.get("status") or ""),
+            "owned_machines": int(r.get("owned_machines") or 0),
+        }
+        for r in rows
+    ]
+    if keyword:
+        members = [
+            m
+            for m in members
+            if keyword in str(m["name"]).lower() or keyword in str(m["email"]).lower()
+        ]
+    if role:
+        members = [m for m in members if m["role"] == role]
+    limit = _limit(args, default=MAX_ROWS)
+    return {
+        "scope": "organization",
+        "total": len(members),
+        "shown": min(len(members), limit),
+        "members": members[:limit],
+        "note": "user_id를 monitor_*_admin·conversation_search_admin의 owner로 넘긴다. "
+        "같은 이름이 여러 명이면 이메일로 구분하고, 구분할 수 없으면 사용자에게 되묻는다.",
+    }
+

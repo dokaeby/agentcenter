@@ -68,13 +68,20 @@ export default function AgentChatbot() {
   const [sending, setSending] = useState(false);
   const account = useApi<{
     user?: { display_name?: string; email?: string; role?: string };
-  }>("/api/v1/account", false);
+    role?: string;
+    memberships?: Array<{ role?: string }>;
+  }>("/api/v1/me", false);
   const userName =
     account.data?.user?.display_name ||
     account.data?.user?.email ||
     t("chatbot.defaultUser");
-  const userRole = account.data?.user?.role;
-  const isAdmin = userRole === "operator" || userRole === "admin";
+  const userRole = account.data?.user?.role ?? account.data?.role;
+  const isAdminPath = typeof window !== "undefined" && window.location.pathname.startsWith("/admin");
+  const isAdmin =
+    isAdminPath ||
+    userRole === "operator" ||
+    userRole === "admin" ||
+    (account.data?.memberships ?? []).some((m) => m.role === "operator" || m.role === "admin");
   const welcomeText = isAdmin
     ? t("chatbot.welcomeAdmin", { name: userName })
     : t("chatbot.welcome", { name: userName });
@@ -82,6 +89,12 @@ export default function AgentChatbot() {
   const [messages, setMessages] = useState<ChatMessage[]>(() => [
     { id: "welcome", sender: "assistant", text: welcomeText },
   ]);
+
+  useEffect(() => {
+    setMessages((prev) =>
+      prev.map((m) => (m.id === "welcome" ? { ...m, text: welcomeText } : m)),
+    );
+  }, [welcomeText]);
 
   // 같은 대화로 이어 묻기 위한 서버 세션. 새 대화를 시작하면 비운다.
   const [sessionId, setSessionId] = useState("");

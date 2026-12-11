@@ -55,10 +55,26 @@ function AppShell() {
   const [hours, setHours] = useState(24);
   const [metricDays, setMetricDays] = useState<7 | 30>(7);
   const metricUsage = useApi<UsageSummary>(view === "dashboard" ? usageApi.summary(metricDays) : null, 60000);
-  const account = useApi<{ user?: { role?: string } }>("/api/v1/account", false);
-  const userRole = account.data?.user?.role;
-  const isAdmin = userRole === "operator" || userRole === "admin";
+  const account = useApi<{
+    user?: { role?: string };
+    role?: string;
+    memberships?: Array<{ role?: string }>;
+  }>("/api/v1/me", false);
+  const userRole = account.data?.user?.role ?? account.data?.role;
+  const isAdminPath = typeof window !== "undefined" && window.location.pathname.startsWith("/admin");
+  const isAdmin =
+    isAdminPath ||
+    userRole === "operator" ||
+    userRole === "admin" ||
+    (account.data?.memberships ?? []).some((m) => m.role === "operator" || m.role === "admin");
+  const isViewerOnly =
+    !isAdmin &&
+    (userRole === "viewer" ||
+      userRole === "member" ||
+      (account.data?.memberships ?? []).some((m) => m.role === "viewer"));
+  const showAudit = !isViewerOnly;
   const [machineId, setMachineId] = useState("");
+  const [userScope, setUserScope] = useState<"" | "admin" | "viewer">("");
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [lang, setLangState] = useState<Lang>(getLang);
   // 빠른 연속 언어 전환 시 마지막 요청만 적용한다(이전 로드가 늦게 끝나 덮어쓰는 것 방지).
@@ -87,7 +103,11 @@ function AppShell() {
   const work = runs
     .filter(
       (run) =>
+        !run.session_ended_at &&
         run.client_name !== "local-agent" &&
+        run.client_name !== "codex-auto-review" &&
+        run.requested_model !== "codex-auto-review" &&
+        run.response_model !== "codex-auto-review" &&
         !run.session_external_id?.startsWith("host:") &&
         run.response_model !== "codex-auto-review" &&
         run.requested_model !== "codex-auto-review",
@@ -173,7 +193,7 @@ function AppShell() {
           <p className="nav-group">{t("nav.groupOps")}</p>
           <a href="#device" className={`nav-sub${view === "device" ? " selected" : ""}`} aria-current={view === "device" ? "page" : undefined}><Icon name="robot" size={18} />{t("nav.device")}</a>
           <a href="#infra" className={`nav-sub${view === "infra" ? " selected" : ""}`} aria-current={view === "infra" ? "page" : undefined}><Icon name="robot" size={18} />{t("nav.infra")}</a>
-          {isAdmin && <a href="#audit" className={`nav-sub${view === "audit" ? " selected" : ""}`} aria-current={view === "audit" ? "page" : undefined}><Icon name="code" size={18} />{t("nav.audit")}</a>}
+          {showAudit && <a href="#audit" className={`nav-sub${view === "audit" ? " selected" : ""}`} aria-current={view === "audit" ? "page" : undefined}><Icon name="code" size={18} />{t("nav.audit")}</a>}
           <p className="nav-group">{t("nav.groupAssets")}</p>
           <a href="#usage" className={`nav-sub${view === "usage" ? " selected" : ""}`} aria-current={view === "usage" ? "page" : undefined}><Icon name="dollar" size={18} />{t("nav.usage")}</a>
           <a href="#skills" className={`nav-sub${view === "skills" ? " selected" : ""}`} aria-current={view === "skills" ? "page" : undefined}><Icon name="box" size={18} />{t("nav.skills")}</a>
@@ -181,12 +201,25 @@ function AppShell() {
         </nav>
       </aside>
       <main className="page">
-        {view === "skills" ? <SkillManager /> : view === "radar" ? <SkillRadar /> : view === "usage" ? <UsagePage /> : view === "device" ? <DevicePage /> : view === "monitor" ? <MonitorPage /> : view === "sessions" ? <SessionsPage /> : view === "runtime" ? <RuntimePage /> : (view === "audit" && isAdmin) ? <AuditPage /> : view === "infra" ? <InfraPage /> : <>
+        {view === "skills" ? <SkillManager /> : view === "radar" ? <SkillRadar /> : view === "usage" ? <UsagePage /> : view === "device" ? <DevicePage /> : view === "monitor" ? <MonitorPage /> : view === "sessions" ? <SessionsPage /> : view === "runtime" ? <RuntimePage /> : (view === "audit" && showAudit) ? <AuditPage /> : view === "infra" ? <InfraPage /> : <>
           <div className="page-head">
             <div className="page-head-main">
               <h1>{t("section.dashboard")}</h1>
               <p>{t("dash.subtitle")}</p>
             </div>
+            {showAudit && (
+              <div className="work-controls" style={{ padding: 0 }}>
+                <select
+                  aria-label="사용자 권한별 조회"
+                  value={userScope}
+                  onChange={(e) => setUserScope(e.target.value as "" | "admin" | "viewer")}
+                >
+                  <option value="">전체</option>
+                  <option value="admin">관리자</option>
+                  <option value="viewer">일반 사용자</option>
+                </select>
+              </div>
+            )}
           </div>
           {accessError && <div className="notice" role="status">{t("dash.loginPre")}<a href="/api/v1/auth/oidc/login">{t("common.login")}</a>{t("dash.loginPost")}</div>}
           {dataError && !accessError && <p className="notice" role="status">{t("dash.loadFail")}</p>}

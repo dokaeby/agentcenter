@@ -23,7 +23,7 @@ _READ_SCHEMA = {
 
 _SEARCH_PROPS: dict[str, Any] = {
     "query": {"type": "string", "minLength": 1, "maxLength": 500},
-    "top_k": {"type": "integer", "minimum": 1, "maximum": 5, "default": 5},
+    "top_k": {"type": "integer", "minimum": 1, "maximum": 3, "default": 3},
     "since": {"type": "string", "description": "ISO 날짜 — 이 시각 이후 대화만"},
     "until": {"type": "string", "description": "ISO 날짜 — 이 시각 미만 대화만"},
     "day_offset": {"type": "integer", "minimum": 0, "maximum": 90,
@@ -91,6 +91,18 @@ _PROMPT_ADMIN_BASE = _PROMPT_COMMON.format(owner_rule=_OWNER_RULE_ADMIN)
 _PROMPT_ADMIN = _PROMPT_ADMIN_BASE + _RAG_RULE
 
 # D30 이전에 설치된 검색 에이전트만 식별한다. 운영자가 수정한 프롬프트는 보존한다.
+_PROMPT_BEFORE_POOL_OWN = _PROMPT_OWN
+_PROMPT_BEFORE_POOL_ADMIN = _PROMPT_ADMIN
+_PROMPT_COMMON += (
+    "\n검색의 results는 최종3개이며 candidate_pool/candidates는 검토 가능한 내부 후보입니다. "
+    "상위3개만으로 답이 없으면 아직 읽지 않은 후보도 확인하세요. 이전 검색 후보도 재조회할 수 "
+    "있습니다. 대화 답변은 answer 본문과 citations 배열(session_id, turn_no, quote)의 JSON으로 "
+    "반환할 수 있습니다. quote는 조회한 원문 그대로여야 합니다."
+)
+_PROMPT_OWN = _PROMPT_COMMON.format(owner_rule="")
+_PROMPT_ADMIN_BASE = _PROMPT_COMMON.format(owner_rule=_OWNER_RULE_ADMIN)
+_PROMPT_ADMIN = _PROMPT_ADMIN_BASE + _RAG_RULE
+
 _PROMPT_PRE_D30 = (
     "당신은 조직의 AI 코딩 에이전트 대화 기록을 검색해 답하는 도우미입니다.\n"
     "1. 먼저 검색 도구로 근거를 찾고, 필요하면 조회 도구로 해당 세션을 확인하세요.\n"
@@ -182,6 +194,35 @@ _MONITOR_USAGE_SCHEMA = {
     "additionalProperties": False,
 }
 
+# 관리자 도구 전용 사용자 필터(2026-12-11) — 조직 안 사용자는 내부 아이디(users.id)로 구분한다.
+_OWNER_PROP = {
+    "owner": {
+        "type": "string",
+        "maxLength": 80,
+        "description": "한 사용자만 볼 때 그 사용자 아이디(org_members_admin 결과의 user_id). "
+        "이름·이메일은 받지 않는다. 생략하면 조직 전체.",
+    }
+}
+
+
+def _with_owner(schema: dict[str, Any]) -> dict[str, Any]:
+    return {**schema, "properties": {**schema["properties"], **_OWNER_PROP}}
+
+
+_ORG_MEMBERS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "query": {
+            "type": "string",
+            "maxLength": 100,
+            "description": "표시 이름 또는 이메일의 일부(대소문자 무시). 생략하면 전체 구성원.",
+        },
+        "role": {"type": "string", "enum": ["viewer", "operator"]},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 20},
+    },
+    "additionalProperties": False,
+}
+
 _TOOL_DEFS = {
     # name: (description, schema)
     "conversation_read_own": ("본인 대화 세션만 조회", _READ_SCHEMA),
@@ -192,11 +233,15 @@ _TOOL_DEFS = {
     # SV09-M1 관제 조회 — 대화 도구처럼 일반 사용자용(_own, 본인 소유 머신)과
     # 관리자용(_admin, 조직 전체)을 나누고 권한은 도구 등급(tool_policy)으로 정한다(D1).
     **{
-        f"monitor_{kind}_{suffix}": (f"{scope_label} {desc}", schema)
+        f"monitor_{kind}_{suffix}": (
+            f"{scope_label} {desc}",
+            _with_owner(schema) if suffix == "admin" else schema,
+        )
         for kind, desc, schema in (
             (
                 "sessions",
-                "기간 동안 활동한 AI 에이전트 세션 목록(제목·수집 도구·머신·시작/종료·실행 수)",
+                "기간 동안 활동한 AI 에이전트 세션 목록(제목·수집 도구·머신·시작/종료·실행 수, "
+                "조직 범위는 소유자도)",
                 _MONITOR_SESSIONS_SCHEMA,
             ),
             (
@@ -206,12 +251,17 @@ _TOOL_DEFS = {
             ),
             (
                 "usage",
-                "기간 토큰 사용량과 예상 비용 — 합계, 모델·수집 도구별 상위 5개",
+                "기간 토큰 사용량과 예상 비용 — 합계, 모델·수집 도구별(조직 범위는 사용자별도) "
+                "상위 5개",
                 _MONITOR_USAGE_SCHEMA,
             ),
         )
         for suffix, scope_label in (("own", "본인 소유 머신:"), ("admin", "조직 전체:"))
     },
+    "org_members_admin": (
+        "조직 구성원 목록 — 사용자 아이디·표시 이름·이메일·역할·상태·소유 머신 수",
+        _ORG_MEMBERS_SCHEMA,
+    ),
 }
 
 MONITOR_AGENT_NAME = "Monitoring Assistant"
@@ -365,6 +415,7 @@ def ensure_conversation_agents(store: Any, organization_id: str, model: str) -> 
             elif current != wanted:
                 raise ValueError(f"existing agent tool list differs: {agent_name}")
             elif agent.get("system_prompt") in {
+                _PROMPT_BEFORE_POOL_ADMIN if admin else _PROMPT_BEFORE_POOL_OWN,
                 _PROMPT_BEFORE_TARGETED_ADMIN if admin else _PROMPT_BEFORE_TARGETED_OWN,
                 _PROMPT_PRE_D30.format(owner_rule=_OWNER_RULE_ADMIN if admin else ""),
                 *(

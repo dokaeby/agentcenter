@@ -134,7 +134,7 @@ def test_search_keeps_turn_when_session_metadata_is_missing():
     assert out["results"][0]["session_started_at"] is None
 
 
-def test_rerank_inspects_twenty_and_returns_five_with_original_scores(monkeypatch):
+def test_rerank_inspects_twenty_and_returns_three_with_original_scores(monkeypatch):
     captured = []
 
     def rank(settings, query, rows, timeout):
@@ -149,7 +149,8 @@ def test_rerank_inspects_twenty_and_returns_five_with_original_scores(monkeypatc
     out = run(FakeStore(rows), "user:a", {"query": "q", "top_k": 99},
               settings=SimpleNamespace(**vars(SETTINGS), llm_model="test-model"))
     assert len(captured[0]) == 20
-    assert len(out["results"]) == 5
+    assert len(out["results"]) == 3
+    assert len(out["candidate_pool"]) == 20
     assert out["results"][0]["turn_no"] == 19
     assert out["results"][0]["score"] == 0.61
     assert out["results"][0]["rerank_score"] == 0.95

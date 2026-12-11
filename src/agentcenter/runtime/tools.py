@@ -140,6 +140,7 @@ _MONITOR_EXECUTORS = {
     )
     for scope in ("own", "admin")
 }
+_MONITOR_EXECUTORS["builtin:org_members_admin"] = ("list_members", "admin")
 
 
 class ToolRegistry:
@@ -160,6 +161,8 @@ class ToolRegistry:
         self._conversation_search: dict[str, Any] | None = None
         self._conversation_sessions: set[str] = set()
         self._conversation_sources: list[dict[str, Any]] = []
+        self._conversation_candidates: dict[str, dict[str, Any]] = {}
+        self._last_grounding: dict[str, Any] = {}
         # agent_def의 명시 scope 필드가 있으면 baseline에 합산한다.
         for extra in _as_list(agent_def.get("scopes") or agent_def.get("permission_scopes")):
             self._granted.add(str(extra))
@@ -176,60 +179,139 @@ class ToolRegistry:
             if name:
                 self._tools[name] = row
 
-    def ground_conversation_answer(self, answer: str) -> str:
-        """대화 답변은 실제 조회한 원문의 세션·턴·정확한 인용이 있어야 반환한다."""
-        if self._conversation_search is None and not self._conversation_sources:
-            return answer
-        sources = [
-            source for source in self._conversation_sources
-            if (
-                not self._conversation_sessions
-                or source["session_id"] in self._conversation_sessions
-            )
+    def grounding_diagnostics(self) -> dict[str, Any]:
+        """Counts and reason codes only: never log a private draft or source text."""
+        return dict(getattr(self, "_last_grounding", {}))
+
+    def unread_conversation_candidates(self) -> list[dict[str, Any]]:
+        read = {s.get("id") for s in self._conversation_sources}
+        return [r for tid, r in getattr(self, "_conversation_candidates", {}).items()
+                if tid not in read]
+
+    def conversation_feedback(self) -> str:
+        info = self.grounding_diagnostics()
+        pending = self.unread_conversation_candidates()
+        ids = [{"session_id": r["session_id"], "turn_id": r["turn_id"]} for r in pending[:20]]
+        return (
+            "원문 검사가 통과하지 않았습니다. 사유=" + str(info.get("reason"))
+            + ". 조회한 원문만 근거로 답하고 정확한 인용을 붙이세요. "
+            + "미조회 후보도 검토한 뒤 근거가 없다고 판단하세요. 미조회 후보="
+            + json.dumps(ids, ensure_ascii=False)
+            + '. 대화 답변은 {"answer":"본문","citations":[{"session_id":"...",'
+            + '"turn_no":1,"quote":"원문 그대로"}]} JSON으로도 낼 수 있습니다.'
+        )
+
+    def model_message_content(self, content: str) -> str:
+        """Keep all candidate identities in valid bounded JSON, rather than cut a pool in half."""
+        try:
+            data = json.loads(content)
+        except (TypeError, ValueError):
+            return content
+        if not isinstance(data, dict) or "candidate_pool" not in data:
+            return content
+        out = {k: data[k] for k in ("has_more", "rerank", "candidate_count", "candidate_limit")
+               if k in data}
+        keys = ("turn_id", "session_id", "turn_no", "score", "occurred_at", "owner",
+                "session_title", "snippet_user", "snippet_answer")
+        out["results"] = [{k: r[k] for k in keys if k in r} for r in data.get("results", [])]
+        out["candidate_columns"] = [
+            "turn_id", "session_id", "turn_no", "cosine", "user", "answer"
         ]
-        checked = 0
-        lines = answer.splitlines()
-        for index, line in enumerate(lines):
-            cite = re.search(r"세션\s+`?([\w-]+)`?\s*[·,]?\s*턴\s*(\d+)(?!\d)", line)
-            if not cite:
-                continue
-            matching = [s for s in sources if s["session_id"] == cite[1]
-                        and str(s["turn_no"]) == cite[2]]
-            quotes = re.findall(r'["“]([^"”]{2,500})["”]', line)
-            if not matching or not quotes:
-                break
-            for quote in quotes:
-                literal = None
-                for source in matching:
-                    for field in ("user_text", "final_answer_text"):
-                        text = str(source.get(field) or "")
-                        if len(quote.strip()) < 8 and quote.strip() != text.strip():
-                            continue
-                        if quote in text:
-                            literal = quote
-                            break
-                        # Only restore omitted Markdown backticks; never repair words or facts.
-                        plain = quote.replace("`", "")
-                        pattern = r"`*" + r"`*".join(re.escape(c) for c in plain) + r"`*"
-                        found = re.search(pattern, text) if plain else None
-                        if found:
-                            literal = found[0]
-                            break
-                    if literal is not None:
-                        break
-                if literal is None:
-                    break
-                lines[index] = lines[index].replace(quote, literal, 1)
-            else:
-                checked += 1
-                continue
-            break
+        pool = data["candidate_pool"][:20]
+        for length in (80, 40, 0):
+            out["candidates"] = [[r["turn_id"], r["session_id"], r["turn_no"], r["score"],
+                                  str(r.get("snippet_user", ""))[:length],
+                                  str(r.get("snippet_answer", ""))[:length]] for r in pool]
+            text = json.dumps(out, ensure_ascii=False)
+            if len(text) <= 7900:
+                return text
+        out["results"] = [{"turn_id": r["turn_id"], "score": r["score"]}
+                          for r in data.get("results", [])]
+        return json.dumps(out, ensure_ascii=False)
+
+    def ground_conversation_answer(self, answer: str) -> str:
+        """Validate source identity and literal quotations independently of Markdown layout."""
+        sources = [s for s in self._conversation_sources if (
+            not self._conversation_sessions or s["session_id"] in self._conversation_sessions
+        )]
+        def finish(reason: str, rendered: str | None = None, checked: int = 0) -> str:
+            self._last_grounding = {
+                "reason": reason, "valid": rendered is not None, "checked_citations": checked,
+                "source_count": len(sources),
+                "unread_count": len(self.unread_conversation_candidates()),
+            }
+            if rendered is not None:
+                return rendered
+            if self._conversation_search and self._conversation_search.get("error"):
+                return "지금은 대화 기록을 검색할 수 없습니다."
+            return "질문에 답하는 원문 근거를 확인하지 못해 답변할 수 없습니다."
+        if self._conversation_search is None and not sources:
+            return finish("not_conversation", answer)
+        structured = None
+        try:
+            value = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", answer.strip()))
+            if isinstance(value, dict) and isinstance(value.get("answer"), str):
+                structured = value
+        except ValueError:
+            pass
+        entries = []
+        if structured is not None:
+            if not isinstance(structured.get("citations"), list):
+                return finish("missing_citations")
+            for c in structured["citations"]:
+                if (not isinstance(c, dict) or not isinstance(c.get("session_id"), str)
+                    or type(c.get("turn_no")) is not int or not isinstance(c.get("quote"), str)):
+                    return finish("invalid_citation_fields")
+                entries.append((c["session_id"], str(c["turn_no"]), c["quote"]))
         else:
-            if checked:
-                return "\n".join(lines)
-        if self._conversation_search and self._conversation_search.get("error"):
-            return "지금은 대화 기록을 검색할 수 없습니다."
-        return "질문에 답하는 원문 근거를 확인하지 못해 답변할 수 없습니다."
+            # Formatting around labels, IDs, and a separate quote line carries no source meaning.
+            pattern = (r"(?:세션|session(?:_id)?)[`*_\s]*[:：]?[`*_\s]*([A-Za-z0-9_-]+)"
+                       r"[`*_\s·,;:/-]*(?:턴|turn(?:_no)?)[`*_\s]*[:：]?[`*_\s]*(\d+)(?!\d)")
+            matches = list(re.finditer(pattern, answer))
+            for i, match in enumerate(matches):
+                end = matches[i + 1].start() if i + 1 < len(matches) else len(answer)
+                quotes = re.findall(r'["“]([^"”]{2,500})["”]', answer[match.end():end])
+                if not quotes:
+                    return finish("missing_quote")
+                entries.extend((match[1], match[2], q) for q in quotes)
+        if not entries:
+            if sources:
+                return finish("missing_citations")
+            if self.unread_conversation_candidates():
+                return finish("no_read_sources")
+            return finish("search_error" if (self._conversation_search or {}).get("error")
+                          else "no_candidates")
+        fixed = answer
+        canonical = []
+        for sid, turn, quote in entries:
+            matching = [s for s in sources if s["session_id"] == sid and str(s["turn_no"]) == turn]
+            if not matching:
+                return finish("unknown_source")
+            literal = None
+            for source in matching:
+                for field in ("user_text", "final_answer_text"):
+                    text = str(source.get(field) or "")
+                    if not quote.strip() or len(quote) > 500:
+                        continue
+                    if len(quote.strip()) < 8 and quote.strip() != text.strip():
+                        continue
+                    if quote in text:
+                        literal = quote
+                        break
+                    plain = quote.replace("`", "")
+                    found = re.search(r"`*" + r"`*".join(re.escape(c) for c in plain) + r"`*", text)
+                    if found:
+                        literal = found[0]
+                        break
+                if literal is not None:
+                    break
+            if literal is None:
+                return finish("quote_mismatch")
+            fixed = fixed.replace(quote, literal, 1)
+            canonical.append(f'근거: 세션 {sid} · 턴 {turn} · "{literal}"')
+        if structured is not None:
+            fixed = structured["answer"] + "\n\n" + "\n".join(canonical)
+        return finish("ok", fixed, len(entries))
 
     # ---- LLM 노출 ----
 
@@ -372,7 +454,7 @@ class ToolRegistry:
 
             session_id = str(args.get("session_id") or "")
             turn_ids = args.get("turn_ids")
-            candidates = [r["turn_id"] for r in (self._conversation_search or {}).get("results", [])
+            candidates = [r["turn_id"] for r in self._conversation_candidates.values()
                           if r["session_id"] == session_id]
             if self._conversation_search is not None and not candidates:
                 return {"session_id": session_id, "turns": [], "has_more": False}
@@ -406,7 +488,9 @@ class ToolRegistry:
                 admin=executor.endswith("_admin"),
             )
             self._conversation_search = result
-            self._conversation_sessions.update(r["session_id"] for r in result.get("results", []))
+            for candidate in result.get("candidate_pool", result.get("results", [])):
+                self._conversation_candidates[candidate["turn_id"]] = candidate
+                self._conversation_sessions.add(candidate["session_id"])
             return result
         if executor in _MONITOR_EXECUTORS:
             from .monitoring import queries as monitoring

@@ -135,6 +135,7 @@ uv run mypy src
 
 ## 문서
 
+- [DB 구조 공유·팀원 로컬 재현](docs/v1.0.5/26_DB구조_공유_가이드.md) — Supabase 연결을 유지하며 구조 정의 공유, PostgreSQL·pgvector 초기화와 확인
 - [v1.0.4 개발 문서](docs/v1.0.4/README.md) — AS-BUILT 구조·API·DB·테스트·배포
 - [API 설계서](docs/v1.0.4/06_API_설계서_v1.0.4.md)
 - [배포·설치 가이드](docs/v1.0.4/16_배포_설치_가이드_v1.0.4.md)

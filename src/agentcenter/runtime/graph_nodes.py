@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import operator
+from collections.abc import Hashable
 from typing import Annotated, Any, TypedDict
 
 from ..radar.guards import sanitize_untrusted, wrap_untrusted
@@ -326,7 +327,7 @@ def _eval_check(check: dict[str, Any], state: dict[str, Any]) -> bool:
         return hit if op == "contains" else not hit
     if op in ("gt", "lt"):
         try:
-            a = float(actual)  # type: ignore[arg-type]
+            a = float(actual)
             b = float(want)  # type: ignore[arg-type]
         except (TypeError, ValueError):
             return False
@@ -449,6 +450,10 @@ def _node_llm(
     )
 
     content = state["registry"].ground_conversation_answer(content)
+    seq += 1
+    _emit(store, org=org, run_id=run_id, session_id=session_id, seq=seq,
+          event_type="runtime.grounding_check",
+          payload=state["registry"].grounding_diagnostics())
     outputs = dict(state.get("outputs") or {})
     outputs[node_id] = content
     msg = {"role": "assistant", "content": content}
@@ -567,7 +572,8 @@ def _node_tool(
         return early
 
     name = str(cfg.get("tool") or "")
-    arguments = cfg.get("arguments") if isinstance(cfg.get("arguments"), dict) else {}
+    raw_arguments = cfg.get("arguments")
+    arguments = raw_arguments if isinstance(raw_arguments, dict) else {}
     registry: ToolRegistry = state["registry"]
     row = registry.get(name) if name else None
     if row is None:
@@ -625,7 +631,9 @@ def _node_tool(
         event_type="runtime.tool_result",
         payload={"node": node_id, "tool": name, "ok": outcome.ok, "content": content[:2000]},
     )
-    wrapped = wrap_untrusted(f"tool:{name}", sanitize_untrusted(content)[:8000])
+    wrapped = wrap_untrusted(
+        f"tool:{name}", sanitize_untrusted(registry.model_message_content(content))[:8000]
+    )
     seq = _persist_msg(
         store,
         org=org,
@@ -677,7 +685,8 @@ def _node_condition(
     if early is not None:
         return early
 
-    check = cfg.get("check") if isinstance(cfg.get("check"), dict) else {}
+    raw_check = cfg.get("check")
+    check = raw_check if isinstance(raw_check, dict) else {}
     result = _eval_check(check, state)
     seq = int(state.get("seq") or 0)
     seq += 1
@@ -727,7 +736,8 @@ def _node_approval(
         return {"iterations": it, "fail_reason": f"approval_{decision}"}
 
     tool = str(cfg.get("tool") or "")
-    arguments = cfg.get("arguments") if isinstance(cfg.get("arguments"), dict) else {}
+    raw_arguments = cfg.get("arguments")
+    arguments = raw_arguments if isinstance(raw_arguments, dict) else {}
     return _pause_for_approval(
         state, node_id=node_id, ntype="approval", tool=tool, arguments=arguments, it=it, seq=seq
     )
@@ -749,7 +759,7 @@ def _compile(spec: dict[str, Any], start_node: str, checkpointer: Any = None) ->
     for node_cfg in nodes:
         graph.add_node(str(node_cfg["id"]), _make_node(node_cfg, max_iterations))
 
-    path_map = {str(n["id"]): str(n["id"]) for n in nodes}
+    path_map: dict[Hashable, str] = {str(n["id"]): str(n["id"]) for n in nodes}
     path_map[END] = END
     for node_cfg in nodes:
         nid = str(node_cfg["id"])

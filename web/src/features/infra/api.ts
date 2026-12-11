@@ -31,6 +31,7 @@ export interface Machine {
   os: string;
   os_version: string;
   device_type: string;
+  owner_user_id?: string | null;
   project_scope: string[];
   version: number | null;
   created_at: string;
