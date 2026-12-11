@@ -11,6 +11,10 @@ export function inspectionLabel(row:SkillRow) {
   if(!row.scan.current)return t(["queued","running"].includes(row.scan.status)?"radarList.checking":"radarList.recheck");
   return `${t(`radarList.risk.${row.scan.risk}`)} · ${t("radarList.findings",{n:row.scan.finding_count})}${row.scan.completeness==="partial"?` · ${t("radarList.partial")}`:""}`;
 }
+export function MediumRiskNotice({row,confirmation=false}:{row:SkillRow;confirmation?:boolean}) {
+  if(row.scan?.risk!=="medium")return null;
+  return confirmation?<p className="notice radar-medium-caution">{t("radarList.mediumCaution")}</p>:<span className="pill radar-medium-badge">{t("radarList.caution")}</span>;
+}
 export function RadarSkillList({repo,machineId,published}:{repo:string;machineId:string;published?:SkillList}) {
   const [tick,setTick]=useState(0);
   const [expanded,setExpanded]=useState(false);
@@ -100,6 +104,7 @@ export function RadarSkillList({repo,machineId,published}:{repo:string;machineId
       <small className="panel-sub radar-skill-path">{row.skill_path}</small>
       <div className="radar-skill-badges">
         <span className={`pill ${row.scan?.current && ["high","critical"].includes(row.scan.risk)?"danger":""}`}>{t("radarList.security")}: {inspectionLabel(row)}</span>
+        <MediumRiskNotice row={row}/>
         <span className="pill" title={t("radarList.duplicateScope")}>{t("radarList.duplicates")}: {row.duplicates?t("radarList.exactCount",{n:row.duplicates.versions}):t("radarList.uninspected")}</span>
         <span className={`pill ${row.installed.length?"online":""}`}>{row.installed.length?t("radarList.installed"):data?.inventory_available && !!row.package_sha256?t("radarList.notInstalled"):t("radarList.inventoryUnknown")}</span>
       </div>
@@ -121,7 +126,7 @@ export function RadarSkillList({repo,machineId,published}:{repo:string;machineId
     {review && <Modal title={t("radarList.confirmTitle")} close={()=>setReview(null)}>
       <div className="panel-body radar-install-review">
         <h3>{t("radarList.reviewCount",{n:review.length})}</h3><p>{repo}</p>
-        <div className="radar-bulk-review">{review.map(row=><div key={rowKey(row)}><strong>{row.folder_name}</strong><small className="panel-sub">{row.skill_path}</small><p>{t("radarList.security")}: {inspectionLabel(row)} · {t("radarList.duplicates")}: {t("radarList.exactCount",{n:row.duplicates?.versions??0})}</p><p>{t("personalInstall.license")}: {row.license_state}</p><small>{destination?.path}/{row.folder_name}</small></div>)}</div>
+        <div className="radar-bulk-review">{review.map(row=><div key={rowKey(row)}><strong>{row.folder_name}</strong><small className="panel-sub">{row.skill_path}</small><p>{t("radarList.security")}: {inspectionLabel(row)} · {t("radarList.duplicates")}: {t("radarList.exactCount",{n:row.duplicates?.versions??0})}</p><MediumRiskNotice row={row} confirmation/><p>{t("personalInstall.license")}: {row.license_state}</p><small>{destination?.path}/{row.folder_name}</small></div>)}</div>
         <label>{t("personalInstall.source")}<select value={selectedSource} onChange={e=>setSource(e.target.value)}>{available.map(s=><option key={s.id} value={s.id}>{s.id}</option>)}</select></label>
         <p>{t("radarList.batchScope")}</p>
         <p className="notice">{t("personalInstall.noAdmin")}</p>

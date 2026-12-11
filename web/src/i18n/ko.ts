@@ -1438,7 +1438,9 @@ export const ko: Record<string, string> = {
   "radarList.risk.unknown": "확인 불가",
 
   "radarList.passed": "보안·중복 검사 통과",
-  "radarList.publicationPolicy": "현재 규칙으로 보안 검사(낮음·전체 완료)를 통과한 스킬만 표시합니다. 같은 패키지는 하나로 묶습니다.",
+  "radarList.caution": "주의",
+  "radarList.mediumCaution": "중간 위험도입니다. 검사 결과와 스킬 내용을 확인한 뒤 설치에 동의해 주세요. 정적 검사 결과는 안전을 보장하지 않습니다.",
+  "radarList.publicationPolicy": "현재 규칙으로 보안 검사(낮음·중간, 전체 완료)를 통과한 스킬만 표시합니다. 같은 패키지는 하나로 묶습니다.",
   "radarList.waitingPublication": "공개 조건을 충족한 스킬이 아직 없습니다. 자동 검사가 끝나면 통과한 스킬만 여기에 표시됩니다.",
   "radarList.publicationError": "자동 검사 상태를 확인하지 못했습니다. 잠시 후 다시 확인해 주세요.",
 

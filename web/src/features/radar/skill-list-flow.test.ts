@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { apiGet, apiPost } from "../../api/client";
-import { canInstall, install, listUrl, prepare, uninstall, type SkillRow } from "./skill-list-flow";
+import { canPublish, canInstall, install, listUrl, prepare, uninstall, type SkillRow } from "./skill-list-flow";
 vi.mock("../../api/client",async original=>({...await original<typeof import("../../api/client")>(),apiGet:vi.fn(),apiPost:vi.fn()}));
 const row:SkillRow={skill_path:"skills/demo",folder_name:"demo",commit_sha:"a".repeat(40),version_id:"v",package_sha256:"b".repeat(64),license_state:"MIT",scan:{id:"s",status:"completed",risk:"low",completeness:"complete",current:true,finding_count:0},duplicates:{basis:"exact-package-sha256",versions:0},installed:[],conflicts:[]};
 beforeEach(()=>vi.resetAllMocks());
@@ -40,4 +40,9 @@ it("deletes the exact installed folder and source instead of the repository base
   vi.mocked(apiGet).mockResolvedValueOnce({op:{status:"done",completed:true}});
   await uninstall("pc",{source_id:"agents",name:"actual-folder",enabled:false});
   expect(apiPost).toHaveBeenCalledWith("/api/v1/skills/ops",{machine_id:"pc",op:"uninstall",payload:{source_id:"agents",name:"actual-folder"}},expect.any(Object));
+});
+
+it("publishes complete current medium scans while withholding partial/stale/blocked risk",()=>{
+ expect(canPublish({...row,scan:{...row.scan!,risk:"medium"}})).toBe(true);
+ for(const change of [{risk:"unknown"},{risk:"high"},{risk:"critical"},{risk:"medium",completeness:"partial"},{risk:"medium",current:false}])expect(canPublish({...row,scan:{...row.scan!,...change}})).toBe(false);
 });

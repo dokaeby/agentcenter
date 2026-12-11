@@ -1436,7 +1436,9 @@ export const en: Record<string, string> = {
   "radarList.risk.unknown": "Unknown",
 
   "radarList.passed": "Security and duplicate checks passed",
-  "radarList.publicationPolicy": "Only current, complete, low-risk scans are listed. Identical packages are grouped into one entry.",
+  "radarList.caution": "Caution",
+  "radarList.mediumCaution": "Medium risk. Review the scan results and skill contents before consenting to installation. Static inspection does not guarantee safety.",
+  "radarList.publicationPolicy": "Only current, complete, low- or medium-risk scans are listed. Identical packages are grouped into one entry.",
   "radarList.waitingPublication": "No Skills currently meet the publication criteria. Passing Skills appear here after automatic checks.",
   "radarList.publicationError": "Could not confirm automatic preparation. Please check again shortly.",
 

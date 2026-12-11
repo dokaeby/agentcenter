@@ -31,7 +31,7 @@ export function canInstall(row:SkillRow) {
     && ["complete","partial"].includes(row.scan.completeness);
 }
 export function canPublish(row:SkillRow) {
-  return canInstall(row) && row.scan?.risk==="low" && row.scan.completeness==="complete"
+  return canInstall(row) && row.scan?.completeness==="complete"
     && row.duplicates!==null;
 }
 export async function prepare(repo:string,machine:string,row:SkillRow,forceScan=false,signal?:AbortSignal):Promise<SkillRow> {
