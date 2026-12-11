@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { SkillItem, SkillSource } from "./api";
+import { filterByUser } from "../monitor/model";
 import {
   applyFilters,
   assignSourceColors,
   fmtMtimeShort,
   fmtSize,
+  groupSkillInstallations,
+  matchesSkillKey,
+  resolveInstallation,
+  resolveSkillDetail,
   skillEnabled,
   skillKey,
   skillKpis,
@@ -105,6 +110,58 @@ describe("applyFilters", () => {
   });
 });
 
+describe("filterByUser with skill rows", () => {
+  const owners = new Map([["m1", "u1"], ["m2", "u2"]]);
+
+  it("빈 userId는 전체를 반환한다", () => {
+    const rows = [item({ machine_id: "m1" }), item({ machine_id: "m2" })];
+    expect(filterByUser(rows, owners, "")).toHaveLength(2);
+  });
+
+  it("머신 소유자와 일치하는 스킬만 남긴다", () => {
+    const rows = [
+      item({ machine_id: "m1", name: "owned" }),
+      item({ machine_id: "m2", name: "other-user" }),
+    ];
+    expect(filterByUser(rows, owners, "u1").map((row) => row.name)).toEqual(["owned"]);
+  });
+
+  it("소유자 없는 머신·머신 없는 스킬은 사용자 뷰에서 제외된다", () => {
+    const rows = [
+      item({ machine_id: "unowned", name: "unowned-machine" }),
+      item({ machine_id: undefined, name: "no-machine" }),
+    ];
+    expect(filterByUser(rows, owners, "u1")).toHaveLength(0);
+    expect(filterByUser(rows, owners, "")).toHaveLength(2);
+  });
+
+  it("사용자 필터 후 그룹핑하면 그룹이 소유자를 섞지 않는다", () => {
+    const digest = "c".repeat(64);
+    const rows = [
+      item({ machine_id: "m1", source_id: "claude", package_sha256: digest }),
+      item({ machine_id: "m1", source_id: "agents", package_sha256: digest }),
+      item({ machine_id: "m2", source_id: "claude", package_sha256: digest }),
+    ];
+    const grouped = groupSkillInstallations(filterByUser(rows, owners, "u1"));
+    expect(grouped).toHaveLength(1);
+    expect(grouped[0]!.machine_id).toBe("m1");
+    expect(grouped[0]!.groupSize).toBe(2);
+    expect(grouped[0]!.installations!.every((row) => row.machine_id === "m1")).toBe(true);
+  });
+
+  it("검색·소스·활성·머신·주제 필터와 함께 적용된다", () => {
+    const rows = [
+      item({ machine_id: "m1", source_id: "claude", name: "security target", enabled: true }),
+      item({ machine_id: "m1", source_id: "claude", name: "security disabled", enabled: false }),
+      item({ machine_id: "m1", source_id: "codex", name: "security wrong-source", enabled: true }),
+      item({ machine_id: "m2", source_id: "claude", name: "security wrong-owner", enabled: true }),
+    ];
+    const scoped = applyFilters(filterByUser(rows, owners, "u1"), { q: "security", source: "claude", enabled: "true" })
+      .filter((row) => row.machine_id === "m1");
+    expect(applyFilters(scoped, { topic: "security" }).map((row) => row.name)).toEqual(["security target"]);
+  });
+});
+
 describe("skillKpis", () => {
   it("활성/비활성/소스/ops_pending 집계", () => {
     const k = skillKpis(
@@ -150,6 +207,109 @@ describe("assignSourceColors", () => {
     expect(a.get("a")).toBe(b.get("a"));
     expect(a.get("a")).not.toBe(a.get("b"));
     expect(assignSourceColors([]).size).toBe(0);
+  });
+});
+
+describe("groupSkillInstallations", () => {
+  const DIGEST = "a".repeat(64);
+
+  it("같은 머신·같은 digest 설치는 한 카드로 묶고 전체 설치를 보존한다", () => {
+    const rows = [
+      item({ source_id: "claude", machine_id: "m1", package_sha256: DIGEST }),
+      item({ source_id: "agents", machine_id: "m1", package_sha256: DIGEST }),
+      item({ source_id: "devin", machine_id: "m1", package_sha256: DIGEST }),
+    ];
+    const grouped = groupSkillInstallations(rows);
+    expect(grouped).toHaveLength(1);
+    expect(grouped[0]!.groupSize).toBe(3);
+    expect(grouped[0]!.installations!.map((i) => i.source_id)).toEqual(["claude", "agents", "devin"]);
+  });
+
+  it("머신이 다르면 같은 digest도 합치지 않는다", () => {
+    const rows = [
+      item({ source_id: "claude", machine_id: "m1", package_sha256: DIGEST }),
+      item({ source_id: "claude", machine_id: "m2", package_sha256: DIGEST }),
+    ];
+    const grouped = groupSkillInstallations(rows);
+    expect(grouped).toHaveLength(2);
+    // 단일 설치 카드는 입력 객체 그대로(참조 동일) — 그룹 필드 없음.
+    expect(grouped[0]).toBe(rows[0]);
+    expect(grouped[0]!.groupSize).toBeUndefined();
+    expect(grouped[0]!.installations).toBeUndefined();
+  });
+
+  it("digest가 없거나 다르면 묶지 않는다", () => {
+    const grouped = groupSkillInstallations([
+      item({ source_id: "claude", machine_id: "m1", package_sha256: DIGEST }),
+      item({ source_id: "agents", machine_id: "m1", package_sha256: "b".repeat(64) }),
+      item({ source_id: "devin", machine_id: "m1" }),
+      item({ source_id: "codex", machine_id: "m1", package_sha256: "" }),
+    ]);
+    expect(grouped).toHaveLength(4);
+  });
+
+  it("primary는 활성 설치를 우선하고 카드 필드는 primary 것이다", () => {
+    const grouped = groupSkillInstallations([
+      item({ source_id: "claude", machine_id: "m1", package_sha256: DIGEST, enabled: false }),
+      item({ source_id: "agents", machine_id: "m1", package_sha256: DIGEST, enabled: true }),
+    ]);
+    expect(grouped[0]!.source_id).toBe("agents");
+    // 모두 비활성이면 입력 첫 행이 primary — 결정적.
+    const allDisabled = groupSkillInstallations([
+      item({ source_id: "claude", machine_id: "m1", package_sha256: DIGEST, enabled: false }),
+      item({ source_id: "agents", machine_id: "m1", package_sha256: DIGEST, enabled: false }),
+    ]);
+    expect(allDisabled[0]!.source_id).toBe("claude");
+  });
+
+  it("matchesSkillKey는 그룹 내 비primary 설치 키에도 매칭된다", () => {
+    const grouped = groupSkillInstallations([
+      item({ source_id: "claude", machine_id: "m1", package_sha256: DIGEST }),
+      item({ source_id: "agents", machine_id: "m1", package_sha256: DIGEST }),
+    ])[0]!;
+    expect(matchesSkillKey(grouped, skillKey(grouped))).toBe(true);
+    expect(matchesSkillKey(grouped, skillKey(grouped.installations![1]!))).toBe(true);
+    expect(matchesSkillKey(grouped, "m1 devin other")).toBe(false);
+    expect(matchesSkillKey(grouped, null)).toBe(false);
+    // 비그룹 항목은 자기 키만 매칭된다.
+    expect(matchesSkillKey(item({ source_id: "claude" }), skillKey(item({ source_id: "claude" })))).toBe(true);
+  });
+
+  it("resolveInstallation은 키가 지목하는 설치 행을 정확히 고른다", () => {
+    const grouped = groupSkillInstallations([
+      item({ source_id: "claude", machine_id: "m1", package_sha256: DIGEST }),
+      item({ source_id: "agents", machine_id: "m1", package_sha256: DIGEST }),
+    ])[0]!;
+    // primary 키 → primary 설치 행(원본 row).
+    expect(resolveInstallation(grouped, skillKey(grouped))).toBe(grouped.installations![0]);
+    // 비primary 키 → 그 설치 행 — op이 정확한 소스에 적용된다.
+    expect(resolveInstallation(grouped, skillKey(grouped.installations![1]!))).toBe(grouped.installations![1]);
+    // 모르는 키/널 → 카드 그대로.
+    expect(resolveInstallation(grouped, "m1 devin x")).toBe(grouped);
+    expect(resolveInstallation(grouped, null)).toBe(grouped);
+    // 비그룹 항목은 항상 자기 자신.
+    const single = item({ source_id: "claude" });
+    expect(resolveInstallation(single, skillKey(single))).toBe(single);
+  });
+
+  it("resolveSkillDetail은 비primary 설치 키로 선택돼도 캐시를 재사용한다", () => {
+    const grouped = groupSkillInstallations([
+      item({ source_id: "claude", machine_id: "m1", package_sha256: DIGEST }),
+      item({ source_id: "agents", machine_id: "m1", package_sha256: DIGEST }),
+    ])[0]!;
+    const nonPrimaryKey = skillKey(grouped.installations![1]!);
+    expect(resolveSkillDetail(nonPrimaryKey, null, grouped, true, false)).toBe(grouped);
+    expect(resolveSkillDetail(nonPrimaryKey, null, grouped, false, false)).toBeNull();
+  });
+
+  it("applyFilters는 그룹 카드 타입과 첨부 필드를 보존한다", () => {
+    const grouped = groupSkillInstallations([
+      item({ source_id: "claude", machine_id: "m1", package_sha256: DIGEST }),
+      item({ source_id: "agents", machine_id: "m1", package_sha256: DIGEST }),
+    ]);
+    const filtered = applyFilters(grouped, {});
+    expect(filtered[0]!.groupSize).toBe(2);
+    expect(filtered[0]!.installations).toHaveLength(2);
   });
 });
 

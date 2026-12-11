@@ -45,6 +45,9 @@ def env(tmp_path, monkeypatch):
     store.ensure_membership(org, user["id"], role="viewer")
     token = "content-" + uuid.uuid4().hex
     store.create_session(user["id"], hash_token(token), org_id=org)
+    from radar_gate_helpers import connect_owned
+
+    connect_owned(store, org, user["id"])
     app = create_app(Settings(mode="debug", db_path=tmp_path / "content.db"), store=store)
     yield store, org, foreign, app, {"Cookie": f"{SESSION_COOKIE}={token}"}
     store.close()

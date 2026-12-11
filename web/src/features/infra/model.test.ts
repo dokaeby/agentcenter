@@ -217,3 +217,32 @@ describe("collector status helpers (spec 009 US3)", () => {
     expect(hasCollectorStatus({})).toBe(true);
   });
 });
+
+import { osDisplay, osKey, osLabel } from "./MachineDirectory";
+
+describe("osDisplay", () => {
+  it("OS 계열 이름만 반복하는 os_version은 숨긴다", () => {
+    expect(osDisplay("macos", "macOS")).toBe("macOS");
+    expect(osDisplay("windows", "Windows")).toBe("Windows");
+  });
+
+  it("버전 숫자가 있으면 유지한다", () => {
+    expect(osDisplay("macos", "macOS 14.2")).toBe("macOS macOS 14.2");
+    expect(osDisplay("macos", "14.2")).toBe("macOS 14.2");
+  });
+
+  it("os만 있으면 라벨만 표시한다", () => {
+    expect(osDisplay("macos", "")).toBe("macOS");
+  });
+
+  it("다른 계열 문자열은 버전으로 본다", () => {
+    expect(osDisplay("macos", "ubuntu")).toBe("macOS ubuntu");
+  });
+});
+
+describe("osKey/osLabel 기존 동작", () => {
+  it("정규화", () => {
+    expect(osKey("macos")).toBe("macos");
+    expect(osLabel("macos")).toBe("macOS");
+  });
+});

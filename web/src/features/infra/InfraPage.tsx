@@ -7,6 +7,7 @@ import { t } from "../../i18n";
 import { Pager } from "../../components/Pager";
 import { CollectorStatusPanel } from "./CollectorStatusPanel";
 import DeviceApprovalSection from "../device/DeviceApprovalSection";
+import { osDisplay } from "./MachineDirectory";
 import FleetStrip from "./FleetStrip";
 import {
   infraApi,
@@ -267,7 +268,7 @@ export default function InfraPage() {
                         </>
                       )}
                     </td>
-                    <td>{[machine.os, machine.os_version].filter(Boolean).join(" ") || "–"}</td>
+                    <td>{osDisplay(machine.os, machine.os_version) || "–"}</td>
                     <td>{dash(machine.device_type)}</td>
                     <td title={scopeLabel(machine.project_scope, projectNames)} style={{ overflowWrap: "anywhere" }}>
                       {machine.project_scope.length ? t("common.itemCount", { n: machine.project_scope.length }) : "–"}

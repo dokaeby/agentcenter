@@ -191,6 +191,18 @@ class IdentityStoreMixin:
         ).fetchone()
         return self._membership_json(r) if r else None
 
+    def list_org_members(self, organization_id: str) -> list[dict[str, Any]]:
+        """조직의 active 멤버 + 사용자 표시 정보 — 관제 사용자 필터용."""
+        rows = self._conn.execute(
+            "SELECT m.user_id AS user_id, m.role AS role,"
+            " u.display_name AS display_name, u.email AS email"
+            " FROM memberships m JOIN users u ON u.id = m.user_id"
+            " WHERE m.organization_id=? AND m.status='active'"
+            " ORDER BY u.display_name ASC, m.user_id ASC",
+            (organization_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     def list_user_memberships(self, user_id: str) -> list[dict[str, Any]]:
         rows = self._conn.execute(
             "SELECT * FROM memberships WHERE user_id=? AND status='active' ORDER BY created_at ASC",
@@ -342,6 +354,53 @@ class IdentityStoreMixin:
         out = dict(r)
         out["project_scope"] = _loads_list(out.get("project_scope") or "[]")
         return out
+
+    def sync_machine_name(self, machine_id: str, name: str) -> bool:
+        """하트비트 보고 호스트명으로 머신 이름 갱신 — 다를 때만 쓴다.
+
+        heartbeat는 초당 수건 올 수 있어 CAS 재시도 없이 단일 조건부 UPDATE로
+        처리한다 — 자동 동기화의 last-writer-wins는 수동 PATCH와 충돌해도
+        다음 하트비트가 수렴시킨다."""
+        now = _iso(_now())
+        with self.tx() as c:
+            # version은 사용자 편집 CAS 전용이라 올리지 않는다 — 자동 동기화가
+            # 진행 중인 수동 PATCH를 409로 깨면 안 된다.
+            cur = c.execute(
+                "UPDATE machines SET name=?, updated_at=?"
+                " WHERE id=? AND name<>?",
+                (name, now, machine_id, name),
+            )
+        return int(getattr(cur, "rowcount", 0) or 0) > 0
+
+    def delete_machine(self, machine_id: str) -> bool:
+        """머신 행 삭제 — 커넥터 폐기는 호출부 책임. 관제·감사 이력의
+        machine_id 참조는 이력으로 남긴다(행 삭제가 과거를 지우지 않는다)."""
+        with self.tx() as c:
+            cur = c.execute("DELETE FROM machines WHERE id=?", (machine_id,))
+        return int(getattr(cur, "rowcount", 0) or 0) > 0
+
+    def consume_machine_enrollments(self, machine_id: str) -> int:
+        """머신에 바인딩된 미소비 등록 토큰 전부 소비 처리 — 삭제된 머신에
+        새 커넥터 자격증명이 발급되는 경로를 끊는다."""
+        now = _iso(_now())
+        with self.tx() as c:
+            cur = c.execute(
+                "UPDATE connector_enrollments SET consumed_at=?"
+                " WHERE machine_id=? AND consumed_at IS NULL",
+                (now, machine_id),
+            )
+        return int(getattr(cur, "rowcount", 0) or 0)
+
+    def revoke_machine_connectors(self, machine_id: str) -> int:
+        """머신의 활성 커넥터 전부 폐기 — 폐기된 자격증명 수 반환."""
+        now = _iso(_now())
+        with self.tx() as c:
+            cur = c.execute(
+                "UPDATE connectors SET revoked_at=?, updated_at=?"
+                " WHERE machine_id=? AND revoked_at IS NULL",
+                (now, now, machine_id),
+            )
+        return int(getattr(cur, "rowcount", 0) or 0)
 
     def list_machines(
         self,

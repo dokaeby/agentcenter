@@ -19,7 +19,33 @@ export interface SkillSource {
   synced_at?: string;
 }
 
+export interface SkillInspection {
+  state: "uninspected" | "no_findings" | "partial" | "risk";
+  uninspected_reason: "not_reported" | "unavailable" | "stale" | null;
+  risk: "low" | "medium" | "high" | "critical" | null;
+  completeness: "complete" | "partial" | null;
+  finding_count: number | null;
+}
+export interface SkillDuplicate {
+  basis: string; group_id: string; size: number;
+  members?: {machine_id:string;source_id:string;name:string;enabled:boolean}[];
+  members_truncated?: boolean;
+}
+export interface SkillIntegrity {
+  state: "matches_catalog" | "modified" | "no_reference";
+  basis: string;
+}
+export interface SkillTranslation {
+  state?: string;
+  basis?: string;
+  text?: string | null;
+  reason?: string | null;
+}
 export interface SkillItem {
+  inspection?: SkillInspection;
+  integrity?: SkillIntegrity;
+  duplicate?: SkillDuplicate | null;
+  translations?: { en?: SkillTranslation | null; zh?: SkillTranslation | null };
   korean?: {
     state: string; basis: "none" | "generated" | "asset_match" | "original_korean";
     description_ko?: string | null; reason?: string | null; review_status?: string;
@@ -45,7 +71,7 @@ export interface SkillItem {
   package_sha256?: string;
   package_identity?: string;
   asset_match_basis?: string;
-  asset_matches?: { asset_id: string; version_id: string; name?: string; source_ref?: string }[];
+  asset_matches?: { asset_id: string; version_id: string; name?: string; source_ref?: string; license_state?: string | null }[];
   asset_matches_truncated?: boolean;
 }
 

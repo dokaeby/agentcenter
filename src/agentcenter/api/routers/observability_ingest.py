@@ -23,6 +23,7 @@ from fastapi.responses import JSONResponse
 
 from ...services import connection as conn_svc
 from ...services import ingestion
+from ...services.connectors import MACHINE_NAME_MAX, _clean_machine_text
 from ..deps import OrgScope, principal_id, resolve_scope
 from ..idempotency import IdempotencyGuard
 
@@ -165,6 +166,16 @@ def register(app: FastAPI, ctx: Any) -> None:
         # Idempotency-Key를 요구하지 않는다(선택 적용 결정).
         store.touch_connector_seen(scope.connector_id)
         connector = store.get_connector(scope.connector_id) or {}
+        # 수집기가 실어 보내는 호스트명으로 머신 이름을 동기화한다 — 등록
+        # 시점의 탐지 실패(unknown)가 영구 고정되는 것을 막는다. 무효 값은
+        # 무시하고 heartbeat 자체는 항상 성공시킨다(이름 동기화는 부가 기능).
+        raw_hostname = payload.get("hostname")
+        if isinstance(raw_hostname, str):
+            hostname = _clean_machine_text(raw_hostname)
+            if 0 < len(hostname) <= MACHINE_NAME_MAX:
+                machine = store.get_machine(scope.machine_id)
+                if machine is not None and machine.get("name") != hostname:
+                    store.sync_machine_name(scope.machine_id, hostname)
         if observations:
             store.update_runtime_observations(
                 scope.connector_id, observations, str(connector["last_seen_at"])

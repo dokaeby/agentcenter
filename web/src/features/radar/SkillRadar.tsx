@@ -1,3 +1,4 @@
+import { RadarAccessGate } from "./RadarAccessGate";
 import { RadarSkillList } from "./RadarSkillList";
 import type { SkillList } from "./skill-list-flow";
 import { KoreanGeneration, type GeneratedContent } from "../skills/components/KoreanGeneration";
@@ -34,6 +35,7 @@ import {
   link,
   name,
   pickListQuery,
+  publicationRepos,
   rawItems,
   relatedTopics,
   safeHttp,
@@ -57,6 +59,10 @@ const LANGS = [
 type Lang = (typeof LANGS)[number]["value"];
 
 export default function SkillRadar() {
+  return <RadarAccessGate><ConnectedSkillRadar /></RadarAccessGate>;
+}
+
+export function ConnectedSkillRadar() {
   const [platform, setPlatform] = useState("claude");
   const [period, setPeriod] = useState<Period>("daily");
   const [date, setDate] = useState("");
@@ -145,10 +151,10 @@ export default function SkillRadar() {
     [raw, taxFilter, minStars, search],
   );
 
-  const publicationNames=useMemo(()=>Array.from(new Set(items.map(name).filter(Boolean))).sort().slice(0,40),[items]);
+  const publicationNames=useMemo(()=>publicationRepos(items),[items]);
   const publicationKey=JSON.stringify(publicationNames);
   const publicAccount=useApi<{current_org_id:string;organizations?:{id:string;role:string}[]}>("/api/v1/me",false);
-  const publication=useApi<{repos:Record<string,SkillList>;published_count:number;progress?:{queued:number;running:number;completed:number;unavailable:number}}>(publicationNames.length?
+  const publication=useApi<{repos:Record<string,SkillList>;published_count:number;empty_reason?:"no_published_items"|null;progress?:{queued:number;running:number;completed:number;unavailable:number}}>(publicationNames.length?
     `/api/v1/radar/published-skills?${new URLSearchParams({repos:publicationNames.join(","),machine_id:actionMachineId})}`:null,5000);
   const requestedPublication=useRef(new Set<string>());
   const [publicationError,setPublicationError]=useState(false);
@@ -335,6 +341,8 @@ export default function SkillRadar() {
                 <section className="panel"><div className="panel-body"><p className="empty">{t("radar.loading")}</p></div></section>
               ) : listError ? (
                 <section className="panel"><div className="panel-body"><p className="empty">{t("radar.listFail")}</p></div></section>
+              ) : publication.data?.empty_reason === "no_published_items" ? (
+                <section className="panel"><div className="panel-body"><p className="empty">{t("radarAccess.noPublished")}</p></div></section>
               ) : raw.length === 0 || items.length === 0 ? (
                 <section className="panel"><div className="panel-body">
                   <p className="empty">
@@ -381,8 +389,8 @@ export default function SkillRadar() {
                         {(() => {
                           const summary = (it.summary ?? []).filter((line) => line.trim()).slice(0, 2).join(" ");
                           // The stored summary can be an untranslated fallback: prefer the generated Korean description.
-                          const original = lang === "ko" && it.summary_is_korean === false;
-                          const text = original ? (it.description_ko || summary) : summary;
+                          const original = lang === "ko" && it.summary_is_korean !== true;
+                          const text = lang === "ko" ? (it.description_ko?.trim() || summary) : summary;
                           return <>
                             <p className="radar-card-excerpt">{text || it.description || t("radarUi.descriptionMissing")}</p>
                             {original && !it.description_ko && <span className="panel-sub">{t("skills.korean.original_fallback")}</span>}

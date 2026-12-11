@@ -20,7 +20,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from ...radar.service import RADAR_JOB_KIND, radar_platforms
-from ...services import korean_content, korean_generation, radar_install
+from ...services import korean_content, korean_generation, radar_access, radar_install
 from ...services.skill_registration import registration_status
 from ..deps import principal_id, require_org
 from ..idempotency import IdempotencyGuard
@@ -109,10 +109,38 @@ def _check_lang(lang: str, request: Request, ctx: Any) -> JSONResponse | None:
 
 
 def register(app: FastAPI, ctx: Any) -> None:
+    def _gated_org(request: Request, store: Any) -> tuple[Any, JSONResponse | None]:
+        """require_org(viewer) plus the collector-connection gate (radar-access-v1).
+
+        Every Radar list/detail read goes through this; a missing connection returns no data."""
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return scope, denied
+        access = radar_access.safe_evaluate(store, request.app.state.settings, scope)
+        if access["allowed"]:
+            return scope, None
+        status = 503 if access["reason"] == "lookup_failed" else 403
+        return None, ctx.err(
+            status,
+            "radar_collector_required",
+            "Radar lists are served only while your own collector is connected",
+            request,
+            details={"access": access},
+        )
+
+    @app.get("/api/v1/radar/access")
+    def radar_access_state(request: Request) -> Any:
+        """Current collector-connection state for the caller (always 200 when authenticated)."""
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        return radar_access.safe_evaluate(store, request.app.state.settings, scope)
+
     @app.get("/api/v1/radar/korean-content")
     def get_radar_korean_content(request: Request, repo: str = "") -> Any:
         store = request.app.state.store
-        _scope, denied = require_org(request, ctx, store, min_role="viewer")
+        _scope, denied = _gated_org(request, store)
         if denied is not None:
             return denied
         if not repo or len(repo) > 200 or len(repo.split("/")) != 2:
@@ -239,7 +267,7 @@ def register(app: FastAPI, ctx: Any) -> None:
     def get_radar_install_candidates(request: Request, repo: str = "") -> Any:
         """최근 설치 후보 요청 상태/결과(viewer+, 읽기 전용 — GitHub 호출·job 생성 없음)."""
         store = request.app.state.store
-        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        scope, denied = _gated_org(request, store)
         if denied is not None:
             return denied
         assert scope is not None
@@ -262,7 +290,7 @@ def register(app: FastAPI, ctx: Any) -> None:
         from ...services.radar_skill_cards import published_lists
 
         store = request.app.state.store
-        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        scope, denied = _gated_org(request, store)
         if denied is not None:
             return denied
         assert scope is not None
@@ -273,7 +301,10 @@ def register(app: FastAPI, ctx: Any) -> None:
             machine = store.get_machine(machine_id)
             if not machine or machine.get("organization_id") != scope.org_id:
                 return ctx.err(404, "not_found", "machine not found", request)
-        return published_lists(store, scope.org_id, names, machine_id)
+        data = published_lists(store, scope.org_id, names, machine_id)
+        data["access"] = radar_access.safe_evaluate(store, request.app.state.settings, scope)
+        data["empty_reason"] = None if data["repos"] else radar_access.EMPTY_REASON
+        return data
 
     @app.post("/api/v1/radar/prepare", status_code=202)
     async def radar_prepare(request: Request) -> Any:
@@ -314,7 +345,7 @@ def register(app: FastAPI, ctx: Any) -> None:
         from ...services.radar_skill_cards import skill_cards
 
         store = request.app.state.store
-        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        scope, denied = _gated_org(request, store)
         if denied is not None:
             return denied
         assert scope is not None
@@ -327,7 +358,10 @@ def register(app: FastAPI, ctx: Any) -> None:
             machine = store.get_machine(machine_id)
             if not machine or machine.get("organization_id") != scope.org_id:
                 return ctx.err(404, "not_found", "machine not found", request)
-        return skill_cards(store, scope.org_id, name, machine_id)
+        data = skill_cards(store, scope.org_id, name, machine_id)
+        data["access"] = radar_access.safe_evaluate(store, request.app.state.settings, scope)
+        data["empty_reason"] = None if data["items"] else radar_access.EMPTY_REASON
+        return data
 
     @app.get("/api/v1/radar/status")
     def radar_status(request: Request) -> Any:
@@ -353,7 +387,7 @@ def register(app: FastAPI, ctx: Any) -> None:
         request: Request, platform: str = "claude", date: str | None = None, lang: str = "ko"
     ) -> JSONResponse:
         store = request.app.state.store
-        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        scope, denied = _gated_org(request, store)
         if denied is not None:
             return denied
         assert scope is not None
@@ -414,7 +448,7 @@ def register(app: FastAPI, ctx: Any) -> None:
     @app.get("/api/v1/radar/dates")
     def radar_dates(request: Request, platform: str = "claude") -> Any:
         store = request.app.state.store
-        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        scope, denied = _gated_org(request, store)
         if denied is not None:
             return denied
         assert scope is not None
@@ -423,7 +457,7 @@ def register(app: FastAPI, ctx: Any) -> None:
     @app.get("/api/v1/radar/topics")
     def radar_topics(request: Request) -> Any:
         store = request.app.state.store
-        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        scope, denied = _gated_org(request, store)
         if denied is not None:
             return denied
         assert scope is not None
@@ -444,7 +478,7 @@ def register(app: FastAPI, ctx: Any) -> None:
     ) -> JSONResponse:
         store = request.app.state.store
         settings = request.app.state.settings
-        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        scope, denied = _gated_org(request, store)
         if denied is not None:
             return denied
         assert scope is not None
@@ -496,7 +530,7 @@ def register(app: FastAPI, ctx: Any) -> None:
     @app.get("/api/v1/radar/related-topics")
     def radar_related_topics(request: Request, topic: str) -> JSONResponse:
         store = request.app.state.store
-        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        scope, denied = _gated_org(request, store)
         if denied is not None:
             return denied
         assert scope is not None
@@ -520,7 +554,7 @@ def register(app: FastAPI, ctx: Any) -> None:
     ) -> JSONResponse:
         store = request.app.state.store
         settings = request.app.state.settings
-        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        scope, denied = _gated_org(request, store)
         if denied is not None:
             return denied
         assert scope is not None
@@ -582,7 +616,7 @@ def register(app: FastAPI, ctx: Any) -> None:
     @app.get("/api/v1/radar/repo/{full_name:path}")
     def radar_repo_detail(request: Request, full_name: str, lang: str = "ko") -> JSONResponse:
         store = request.app.state.store
-        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        scope, denied = _gated_org(request, store)
         if denied is not None:
             return denied
         assert scope is not None

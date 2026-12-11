@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import re
+import socket
 import threading
 import time
 import urllib.error
@@ -816,7 +817,11 @@ class CollectorHTTP:
 
         try:
             status, _ = self._post_json(
-                "/api/v1/heartbeats", {"runtime_observations": observe_runtime()}
+                "/api/v1/heartbeats",
+                {
+                    "runtime_observations": observe_runtime(),
+                    "hostname": socket.gethostname().split(".")[0],
+                },
             )
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             logger.warning("heartbeats network error: %s", e)
@@ -1740,6 +1745,11 @@ class CollectorEngine:
 
     # -- heartbeat / run -------------------------------------------------
 
+    def idle_tick(self) -> None:
+        """Called about once a second while waiting for the next cycle (default: nothing).
+
+        Subclasses use it for work that must react faster than ``poll_seconds``."""
+
     def maybe_heartbeat(self) -> None:
         now = self._clock()
         if (now - self._last_heartbeat) >= self.heartbeat_seconds:
@@ -1790,5 +1800,6 @@ class CollectorEngine:
                 if _stopped():
                     break
                 time.sleep(1)
+                self.idle_tick()
         self._maybe_save()
         self._log.info("%s collector stopped", self.tool)

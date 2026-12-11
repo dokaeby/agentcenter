@@ -1533,3 +1533,98 @@ def test_idempotency_release_on_validation_error(env) -> None:
                     headers={**_auth(), "Idempotency-Key": "rel-1"})
         assert r2.status_code == 200, r2.text
         assert r2.json()["results"][0]["status"] == "accepted"
+
+
+def test_heartbeat_hostname_syncs_machine_name(env) -> None:
+    """커넥터가 hostname을 실어 보내면 머신 이름이 갱신된다 — 등록 시점의
+    탐지 실패(unknown)로 저장된 이름이 하트비트로 자연 복구되는 경로."""
+    store, app, _ = env
+    org, _ = _org_user(store, org_name="OrgHost", role="viewer", sub="uhost")
+    machine = _machine(store, str(org["id"]), name="unknown")
+    _connector(store, str(org["id"]), str(machine["id"]))
+
+    with TestClient(app) as c:
+        r = c.post("/api/v1/heartbeats", json={"hostname": "Mac-Studio"}, headers=_auth())
+        assert r.status_code == 200, r.text
+        assert store.get_machine(str(machine["id"]))["name"] == "Mac-Studio"
+
+        # 같은 값 재전송 — 멱등, 오류 없음.
+        r2 = c.post("/api/v1/heartbeats", json={"hostname": "Mac-Studio"}, headers=_auth())
+        assert r2.status_code == 200
+
+        # 빈/공백/초과 길이 hostname은 무시 — 이름이 유지된다.
+        for bad in ("", "   ", "a" * 200):
+            rb = c.post("/api/v1/heartbeats", json={"hostname": bad}, headers=_auth())
+            assert rb.status_code == 200, rb.text
+        assert store.get_machine(str(machine["id"]))["name"] == "Mac-Studio"
+
+        # 제어문자는 등록 계약과 같이 제거된 뒤 유효하면 반영된다.
+        rc = c.post("/api/v1/heartbeats", json={"hostname": "bad\x00name"}, headers=_auth())
+        assert rc.status_code == 200
+        assert store.get_machine(str(machine["id"]))["name"] == "badname"
+        c.post("/api/v1/heartbeats", json={"hostname": "Mac-Studio"}, headers=_auth())
+
+        # hostname 미포함(구형 커넥터)도 계속 동작한다.
+        r3 = c.post("/api/v1/heartbeats", json={}, headers=_auth())
+        assert r3.status_code == 200
+        assert store.get_machine(str(machine["id"]))["name"] == "Mac-Studio"
+
+
+def test_machine_delete_revokes_connectors(env) -> None:
+    store, app, _ = env
+    org, user = _org_user(store, org_name="OrgDel", role="operator", sub="udel")
+    machine = _machine(store, str(org["id"]))
+    conn = _connector(store, str(org["id"]), str(machine["id"]))
+    token = _session_token(store, str(user["id"]), str(org["id"]))
+
+    with TestClient(app) as c:
+        auth = {"Cookie": f"{SESSION_COOKIE}={token}"}
+        r = c.delete(f"/api/v1/machines/{machine['id']}", headers=auth)
+        assert r.status_code == 200, r.text
+        assert store.get_machine(str(machine["id"])) is None
+        # 자격증명은 폐기 — 이후 heartbeat는 거부돼야 한다.
+        fresh = store.get_connector(str(conn["id"]))
+        assert fresh is None or fresh.get("revoked_at")
+        rb = c.post("/api/v1/heartbeats", json={}, headers=_auth())
+        assert rb.status_code in (401, 403)
+        # 재삭제는 404 — 멱등 자연 종결.
+        r2 = c.delete(f"/api/v1/machines/{machine['id']}", headers=auth)
+        assert r2.status_code == 404
+
+
+def test_machine_delete_consumes_pending_enrollments(env) -> None:
+    """삭제 전 발급된 미소비 등록 토큰은 무효화된다 — 삭제된 머신에 새
+    자격증명이 발급되는 경로 차단."""
+    store, app, _ = env
+    org, user = _org_user(store, org_name="OrgDelEnroll", role="operator", sub="udel2")
+    machine = _machine(store, str(org["id"]))
+    _connector(store, str(org["id"]), str(machine["id"]))
+    token_hash = hash_token("enroll-token-x")
+    store.create_connector_enrollment(
+        str(org["id"]), str(machine["id"]), token_hash, created_by="op"
+    )
+    token = _session_token(store, str(user["id"]), str(org["id"]))
+
+    with TestClient(app) as c:
+        auth = {"Cookie": f"{SESSION_COOKIE}={token}"}
+        r = c.delete(f"/api/v1/machines/{machine['id']}", headers=auth)
+        assert r.status_code == 200, r.text
+        assert store.consume_connector_enrollment(token_hash) is None
+
+
+def test_events_include_machine_id(env) -> None:
+    """events 목록 항목에 machine_id — 관제 사용자 필터의 귀속 매핑."""
+    store, app, _ = env
+    org, user = _org_user(store, org_name="OrgEvMid", role="viewer", sub="uevmid")
+    machine = _machine(store, str(org["id"]))
+    _connector(store, str(org["id"]), str(machine["id"]))
+
+    with TestClient(app) as c:
+        headers = {**_auth(), "Idempotency-Key": "batch-mid"}
+        r = c.post("/api/v1/events/batch", json=_batch([_event("emid1")]), headers=headers)
+        assert r.status_code == 200
+        token = _session_token(store, str(user["id"]), str(org["id"]))
+        lr = c.get("/api/v1/events", headers={"Cookie": f"{SESSION_COOKIE}={token}"})
+        assert lr.status_code == 200
+        items = lr.json()["items"]
+        assert items and items[0].get("machine_id") == str(machine["id"])

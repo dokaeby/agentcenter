@@ -52,6 +52,18 @@ export function osLabel(os: string): string {
   }
 }
 
+/** OS 열 표시 — 정규화 라벨 + 버전. os_version이 계열 이름만 반복하면
+ 숨긴다(os='macos' + os_version='macOS' → 'macOS macOS' 중복 방지).
+ 버전 숫자가 있으면 유지('macOS 14.2'는 정보다). */
+export function osDisplay(os: string, osVersion: string): string {
+  const dup =
+    osVersion !== "" &&
+    osKey(osVersion) !== "" &&
+    osKey(osVersion) === osKey(os) &&
+    !/\d/.test(osVersion);
+  return [osLabel(os), dup ? "" : osVersion].filter(Boolean).join(" ");
+}
+
 /** machine_id → 머신명 + OS 배지. 미해석 시 id 그대로 폴백. */
 export function MachineTag({ id }: { id?: string | null }) {
   const machine = useMachine(id);

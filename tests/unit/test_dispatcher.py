@@ -155,3 +155,89 @@ def test_bounded_cycle_does_not_starve_preparation_behind_collection_backlog(sto
     assert stats["completed"] == 2
     assert ready["id"] in seen
     assert len(store.list_jobs("org1", state="queued")) == 4
+
+
+def test_uncapped_cycle_interleaves_kinds(store: Store) -> None:
+    for _ in range(3):
+        store.create_job("collect", organization_id="org1")
+    ready = store.create_job("prepare", organization_id="org1")
+    seen = []
+    stats = run_dispatch_cycle(
+        store,
+        {
+            "collect": lambda job: seen.append(job["id"]),
+            "prepare": lambda job: seen.append(job["id"]),
+        },
+    )
+    assert stats["completed"] == 4
+    assert seen[1] == ready["id"]
+
+
+def test_interactive_scan_runs_before_batch_backlog(store: Store) -> None:
+    for _ in range(3):
+        store.create_job("radar_collect", organization_id="org1")
+    scan = store.create_job("asset_scan", organization_id="org1")
+    seen = []
+    stats = run_dispatch_cycle(
+        store,
+        {
+            "radar_collect": lambda job: seen.append(job["id"]),
+            "asset_scan": lambda job: seen.append(job["id"]),
+        },
+    )
+    assert stats["completed"] == 4
+    assert seen[0] == scan["id"]
+
+
+def test_lane_requeue_isolation(store: Store) -> None:
+    """한 lane의 사이클이 다른 lane이 실행 중인 만료 job을 재큐하지 않는다.
+
+    레인 분리 워커에서 interactive lane은 batch kind를 복구하면 안 된다 —
+    batch lane이 실행 중인 장시간 job의 lease가 만료돼도 interactive lane이
+    그것을 queued로 되돌리면 같은 job이 중복 실행된다."""
+    from datetime import timedelta
+
+    from agentcenter.store.util import _iso, _now
+
+    batch_job = store.create_job("radar_collect", organization_id="org1", resource_id="r")
+    claimed = store.claim_job(kind="radar_collect", lease_seconds=1, owner="batchlane")
+    assert claimed is not None
+    # lease를 과거로 당겨 만료 시뮬레이션 — batch lane은 아직 실행 중이라고 가정.
+    past = _iso(_now() - timedelta(seconds=10))
+    with store.tx() as conn:
+        conn.execute("UPDATE jobs SET lease_until=? WHERE id=?", (past, batch_job["id"]))
+
+    # interactive lane 사이클 — batch kind를 모르는 핸들러 맵.
+    run_dispatch_cycle(store, {"asset_scan": lambda job: None})
+    row = store.get_job(str(batch_job["id"]))
+    assert row["state"] == "running", "interactive lane이 batch job을 재큐했다"
+
+    # batch lane 사이클 — 자기 kind는 복구해 같은 사이클에서 실행까지 간다.
+    ran: list[str] = []
+
+    def batch_handler(job: dict) -> None:
+        ran.append(str(job["id"]))
+
+    run_dispatch_cycle(store, {"radar_collect": batch_handler})
+    assert ran == [str(batch_job["id"])], "batch lane이 자기 만료 job을 복구하지 못했다"
+
+
+def test_empty_lane_requeues_nothing(store: Store) -> None:
+    """빈 핸들러 맵의 사이클은 어떤 만료 job도 재큐하지 않는다.
+
+    프로세스 분리 배포(AGENTCENTER_WORKER_KINDS)에서 한 프로세스의 lane이
+    비어도 다른 프로세스가 실행 중인 job을 집어 중복 실행하면 안 된다."""
+    from datetime import timedelta
+
+    from agentcenter.store.util import _iso, _now
+
+    job = store.create_job("radar_collect", organization_id="org1", resource_id="r")
+    claimed = store.claim_job(kind="radar_collect", lease_seconds=1, owner="other-proc")
+    assert claimed is not None
+    past = _iso(_now() - timedelta(seconds=10))
+    with store.tx() as conn:
+        conn.execute("UPDATE jobs SET lease_until=? WHERE id=?", (past, job["id"]))
+
+    run_dispatch_cycle(store, {})
+    row = store.get_job(str(job["id"]))
+    assert row["state"] == "running", "빈 lane이 다른 프로세스의 job을 재큐했다"

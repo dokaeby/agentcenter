@@ -6,7 +6,8 @@ import { resolveSkillDetail, skillKey } from "./model";
 const { query } = vi.hoisted(() => ({ query: vi.fn() }));
 vi.mock("../../api/hooks", () => ({ useApi: query }));
 import SkillManager from "./SkillManager";
-import SkillRadar from "../radar/SkillRadar";
+// Topic layout is tested after access has been granted.
+import { ConnectedSkillRadar as SkillRadar } from "../radar/SkillRadar";
 
 describe("review regressions", () => {
   beforeEach(() => {

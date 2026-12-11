@@ -9,6 +9,7 @@ export interface SkillRow {
   installed: {source_id: string; name: string; enabled: boolean}[]; conflicts: string[];
 }
 export interface SkillList {
+  empty_reason?: "no_published_items" | null;
   repo: string; discovery: {status: string; failure_reason?: string; truncated?: boolean};
   items: SkillRow[]; inventory_available: boolean;
   sources: {id: string; path: string; reachable: boolean}[];
@@ -31,7 +32,7 @@ export function canInstall(row:SkillRow) {
     && ["complete","partial"].includes(row.scan.completeness);
 }
 export function canPublish(row:SkillRow) {
-  return canInstall(row) && row.scan?.risk==="low" && row.scan.completeness==="complete"
+  return canInstall(row) && row.scan?.completeness==="complete"
     && row.duplicates!==null;
 }
 export async function prepare(repo:string,machine:string,row:SkillRow,forceScan=false,signal?:AbortSignal):Promise<SkillRow> {

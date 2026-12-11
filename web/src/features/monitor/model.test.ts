@@ -6,6 +6,7 @@ import {
   aggregateByClient,
   aggregateByModel,
   aggregateEventTypes,
+  filterByUser,
   filterEventsByCutoff,
   filterRunsByCutoff,
   hourlyEventCounts,
@@ -457,5 +458,26 @@ describe("aggregateAgentStates", () => {
 
   it("handles empty input", () => {
     expect(aggregateAgentStates([])).toEqual([]);
+  });
+});
+
+describe("filterByUser", () => {
+  it("빈 userId는 전체를 반환한다", () => {
+    const items = [{ machine_id: "m1" }, { machine_id: "m2" }];
+    expect(filterByUser(items, new Map([["m1", "u1"]]), "")).toHaveLength(2);
+  });
+
+  it("머신 소유자와 일치하는 항목만 남긴다", () => {
+    const items = [{ machine_id: "m1" }, { machine_id: "m2" }, { machine_id: null }];
+    const owners = new Map([["m1", "u1"], ["m2", "u2"]]);
+    const out = filterByUser(items, owners, "u1");
+    expect(out).toHaveLength(1);
+    expect(out[0].machine_id).toBe("m1");
+  });
+
+  it("소유자 없는 머신·머신 없는 항목은 사용자 뷰에서 제외된다", () => {
+    const items = [{ machine_id: "m3" }, { machine_id: null }, {}];
+    const out = filterByUser(items, new Map(), "u1");
+    expect(out).toHaveLength(0);
   });
 });

@@ -278,6 +278,9 @@ def test_ui_radar_session_reads_stored_content_without_generation_or_operations(
 
     store, app = api_env
     oid, mid, _cid, _cred, token, _viewer = _seed(store)
+    from radar_gate_helpers import connect_seeded
+
+    connect_seeded(store, oid)
     snapshot = store.save_radar_snapshot("claude", datetime.now().strftime("%Y-%m-%d"), {})
     store.add_radar_item(snapshot, {"repo_full_name": "contract/ui-skill", "rank": 1,
         "description": "저장된 검증 문서", "taxonomy": "skills", "license": "MIT",

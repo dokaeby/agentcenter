@@ -218,7 +218,10 @@ class Store(
         self._run_migration(26, "skill_inspection", self._migrate_skill_inspection)
         self._run_migration(27, "session_title_backfill", self._migrate_session_title_backfill)
         self._run_migration(
-            28, "conversation_vector_versions", self._migrate_conversation_vector_versions
+            28, "local_korean_translations", self._migrate_local_korean_translations
+        )
+        self._run_migration(
+            29, "conversation_vector_versions", self._migrate_conversation_vector_versions
         )
 
     @property

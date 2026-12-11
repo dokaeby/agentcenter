@@ -17,6 +17,7 @@ import logging
 import os
 import signal
 import sys
+import threading
 import time
 from datetime import UTC, datetime
 from datetime import time as dtime
@@ -25,7 +26,7 @@ from ..config import Settings, configure_logging, database_dsn, get_settings
 from ..ops.secrets import apply_contract_env
 from ..store.db import Store
 from ..store.util import _iso
-from .dispatcher import default_handlers, run_dispatch_cycle
+from .dispatcher import BATCH_JOB_KINDS, default_handlers, run_dispatch_cycle
 
 logger = logging.getLogger("agentcenter.workers.daemon")
 
@@ -44,6 +45,26 @@ def _poll_seconds() -> float:
         logger.warning("invalid AGENTCENTER_WORKER_POLL_SECONDS=%r — using default", raw)
         return DEFAULT_POLL_SECONDS
     return max(0.5, value)
+
+
+def _worker_kinds() -> set[str] | None:
+    """AGENTCENTER_WORKER_KINDS: comma separated job kinds this process handles.
+
+    Unset/empty keeps the single-process behaviour (all registered kinds). Splitting kinds
+    across processes keeps a slow kind (e.g. radar_publish_prepare) from blocking the others;
+    claiming is lease + fencing based, so several processes can safely share one kind."""
+    raw = os.environ.get("AGENTCENTER_WORKER_KINDS", "").strip()
+    kinds = {k.strip() for k in raw.split(",") if k.strip()}
+    return kinds or None
+
+
+def _jobs_per_kind() -> int:
+    raw = os.environ.get("AGENTCENTER_WORKER_JOBS_PER_KIND", "").strip()
+    try:
+        return max(1, int(raw)) if raw else 1
+    except ValueError:
+        logger.warning("invalid AGENTCENTER_WORKER_JOBS_PER_KIND=%r — using 1", raw)
+        return 1
 
 
 def _maybe_enqueue_daily_radar(store: Store, settings: Settings, state: dict) -> None:
@@ -122,10 +143,25 @@ def run_forever(
     """디스패치 루프 — poll_seconds 간격으로 run_dispatch_cycle 반복.
 
     should_stop()이 True를 반환하면 현재 사이클 완료 후 반환한다
-    (테스트·시그널 핸들러 주입용)."""
+    (테스트·시그널 핸들러 주입용).
+
+    레인 분리: 배치 kind(radar/korean — LLM fan-out로 수분 점유)는 전용
+    스레드에서, scan/import 등 대화형 kind는 메인 루프에서 처리한다.
+    단일 스레드면 실행 중인 배치 job 하나가 scan을 무기한 기아시켰다.
+    store는 스레드마다 sqlite 연결을 두므로 공유해도 안전하다(store/db.py)."""
     interval = poll_seconds if poll_seconds is not None else _poll_seconds()
     handlers = default_handlers(store, settings)
-    state: dict = {}
+    only = _worker_kinds()
+    if only is not None:
+        unknown = only - set(handlers)
+        if unknown:
+            logger.warning("AGENTCENTER_WORKER_KINDS has unregistered kinds=%s", sorted(unknown))
+        handlers = {k: h for k, h in handlers.items() if k in only}
+    # Scheduling/housekeeping runs once: in the unrestricted worker or the one owning radar_collect.
+    housekeeping = only is None or "radar_collect" in only
+    per_kind = _jobs_per_kind()
+    batch_handlers = {k: h for k, h in handlers.items() if k in BATCH_JOB_KINDS}
+    interactive_handlers = {k: h for k, h in handlers.items() if k not in BATCH_JOB_KINDS}
     # 분석 비용 상한은 usage_hud 가격표가 있어야 집행된다 — API 프로세스의
     # 폴링 루프 없이 worker만 뜨는 배포에서도 표를 보장한다(24h 스로틀은
     # ensure_price_table 내부 처리, 실패해도 기존 캐시/빈 표로 진행).
@@ -136,26 +172,52 @@ def run_forever(
     except Exception:
         logger.warning("price table ensure failed — cost cap may be unenforced", exc_info=True)
     logger.info(
-        "worker daemon starting poll=%.1fs kinds=%s",
+        "worker daemon starting poll=%.1fs interactive=%s batch=%s",
         interval,
-        sorted(handlers.keys()),
+        sorted(interactive_handlers.keys()),
+        sorted(batch_handlers.keys()),
     )
     stop = should_stop if should_stop is not None else (lambda: False)
-    while not stop():
-        try:
-            _maybe_enqueue_daily_radar(store, settings, state)
-            _maybe_purge_conversations(store, state)
-            _maybe_embed_conversations(store, settings, state)
-            stats = run_dispatch_cycle(store, handlers, max_jobs_per_kind=1)
-            if any(stats.values()):
-                logger.info("dispatch cycle stats=%s", stats)
-        except Exception:
-            # 사이클 실패가 데몬을 죽이지 않는다 — 다음 폴에서 재시도.
-            logger.exception("dispatch cycle failed")
+
+    def _wait() -> None:
         # 인터럽트 가능한 대기 — should_stop을 촘촘히 확인한다.
         deadline = time.monotonic() + interval
         while time.monotonic() < deadline and not stop():
             time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
+
+    def _batch_loop() -> None:
+        state: dict = {}
+        while not stop():
+            try:
+                if housekeeping:
+                    _maybe_enqueue_daily_radar(store, settings, state)
+                    _maybe_purge_conversations(store, state)
+                    _maybe_embed_conversations(store, settings, state)
+                # outbox 발행은 대화형 lane 한쪽만 — 이중 발행 방지.
+                stats = run_dispatch_cycle(
+                    store, batch_handlers, max_jobs_per_kind=per_kind, outbox=False
+                )
+                if any(stats.values()):
+                    logger.info("batch dispatch cycle stats=%s", stats)
+            except Exception:
+                # 사이클 실패가 데몬을 죽이지 않는다 — 다음 폴에서 재시도.
+                logger.exception("batch dispatch cycle failed")
+            _wait()
+
+    batch_thread = threading.Thread(target=_batch_loop, name="batch-lane", daemon=True)
+    batch_thread.start()
+    try:
+        while not stop():
+            try:
+                stats = run_dispatch_cycle(store, interactive_handlers, max_jobs_per_kind=per_kind)
+                if any(stats.values()):
+                    logger.info("dispatch cycle stats=%s", stats)
+            except Exception:
+                logger.exception("dispatch cycle failed")
+            _wait()
+    finally:
+        # 기존 종료 계약 유지 — 실행 중인 사이클 완료 후 종료.
+        batch_thread.join()
 
 
 def main() -> int:

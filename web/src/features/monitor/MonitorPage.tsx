@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useApi } from "../../api/hooks";
 import { apiPost, newIdempotencyKey } from "../../api/client";
 import type { Agent, Page } from "../../api/metrics";
@@ -17,6 +17,7 @@ import {
   aggregateByClient,
   aggregateByModel,
   aggregateEventTypes,
+  filterByUser,
   filterEventsByCutoff,
   filterRunsByCutoff,
   hourlyEventCounts,
@@ -33,7 +34,9 @@ export default function MonitorPage() {
   const [manualModel, setManualModel] = useState("");
   const [manualMessage, setManualMessage] = useState("");
   const [manualSaving, setManualSaving] = useState(false);
-  const machines = useApi<Page<{ id: string; name: string }>>("/api/v1/machines?limit=200", false);
+  const machines = useApi<Page<{ id: string; name: string; owner_user_id?: string }>>("/api/v1/machines?limit=200", MONITOR_POLL_MS);
+  const members = useApi<{ items: { user_id: string; display_name: string; email: string; role: string }[] }>("/api/v1/org/members", false);
+  const [userFilter, setUserFilter] = useState("");
   const runs = useApi<Page<RunView>>(monitorApi.runs(), MONITOR_POLL_MS);
   const agents = useApi<Page<Agent>>(monitorApi.agents(), MONITOR_POLL_MS);
   const events = useApi<Page<EventView>>(monitorApi.events(), MONITOR_POLL_MS);
@@ -53,8 +56,31 @@ export default function MonitorPage() {
   // 클라이언트 측 기간 필터 — /runs·/events 엔드포인트에 from/to가 없어
   // 최근 수집 페이지(각 최대 200건) 안에서만 집계한다.
   const cutoff = Date.now() - PERIODS[period].hours * 3600_000;
-  const runItems = filterRunsByCutoff(runs.data?.items ?? [], cutoff);
-  const eventItems = filterEventsByCutoff(events.data?.items ?? [], cutoff);
+  const machineOwners = new Map(
+    (machines.data?.items ?? []).map((m) => [m.id, m.owner_user_id ?? ""]),
+  );
+  // 사용자 필터 드롭다운은 머신을 하나라도 소유한 사용자만 표시 —
+  // 머신 없는 사용자는 수집 데이터를 낼 수 없어 선택 의미가 없다.
+  const machineOwnerIds = new Set(
+    [...machineOwners.values()].filter((id) => id !== ""),
+  );
+  const filterableMembers = (members.data?.items ?? []).filter((m) =>
+    machineOwnerIds.has(m.user_id),
+  );
+  // 선택한 사용자의 머신이 모두 사라지면 옵션에서 빠진다 — 표시는 전체인데
+  // 집계만 필터되는 어중간한 상태를 막기 위해 선택을 해제한다.
+  useEffect(() => {
+    if (userFilter && members.data && machines.data && !filterableMembers.some((m) => m.user_id === userFilter)) {
+      setUserFilter("");
+    }
+  }, [userFilter, filterableMembers, members.data, machines.data]);
+  const runItems = filterRunsByCutoff(
+    filterByUser(runs.data?.items ?? [], machineOwners, userFilter), cutoff,
+  );
+  const eventItems = filterEventsByCutoff(
+    filterByUser(events.data?.items ?? [], machineOwners, userFilter), cutoff,
+  );
+  const agentItems = filterByUser(agents.data?.items ?? [], machineOwners, userFilter);
 
   const {
     totalRuns, statusCounts, terminalCount, failedCount, cancelledCount,
@@ -68,9 +94,11 @@ export default function MonitorPage() {
 
   // 시간대 히스토그램은 선택 기간과 무관하게 "최근 24시간" 고정 —
   // 기간 필터 전 원본 events.items 전체를 버킷팅한다.
-  const { counts: hourCounts, labels: hourLabels } = hourlyEventCounts(events.data?.items ?? []);
+  const { counts: hourCounts, labels: hourLabels } = hourlyEventCounts(
+    filterByUser(events.data?.items ?? [], machineOwners, userFilter),
+  );
 
-  const agentStateRows = aggregateAgentStates(agents.data?.items ?? []);
+  const agentStateRows = aggregateAgentStates(agentItems);
 
   const refreshFailed =
     (runs.error && runs.data) || (agents.error && agents.data) || (events.error && events.data);
@@ -104,6 +132,22 @@ export default function MonitorPage() {
           ))}
         </div>
         <div style={{ marginLeft: "auto", display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
+          <label className="usage-since">
+            {t("monitor.userFilter")}{" "}
+            <select
+              value={userFilter}
+              onChange={(event) => setUserFilter(event.target.value)}
+              aria-label={t("monitor.userFilterAria")}
+              style={{ minWidth: 240 }}
+            >
+              <option value="">{t("monitor.userAll")}</option>
+              {filterableMembers.map((m) => (
+                <option key={m.user_id} value={m.user_id}>
+                  {m.email || m.display_name || m.user_id}
+                </option>
+              ))}
+            </select>
+          </label>
           <small className="usage-since">
             {t("monitor.summaryNote", { period: periodLabel })}
           </small>
@@ -320,7 +364,7 @@ export default function MonitorPage() {
 
             <section className="panel">
               <header className="panel-head">
-                <h2>{t("monitor.agentTitle")} <small>{t("monitor.agentSub", { n: agents.data ? agents.data.items.length : "–" })}</small></h2>
+                <h2>{t("monitor.agentTitle")} <small>{t("monitor.agentSub", { n: agentItems.length })}</small></h2>
               </header>
               <div className="panel-body" style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center" }}>
                 {agents.loading && !agents.data ? (

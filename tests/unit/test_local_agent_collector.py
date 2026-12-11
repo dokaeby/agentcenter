@@ -1653,3 +1653,32 @@ def test_skill_install_runner_enabled_only_with_interval_and_known_source(
     c = _install_collector(tmp_path)
     assert isinstance(c._skill_install_runner, SkillInstallCommandRunner)
     assert c._skill_install_interval == 30.0
+
+
+def test_skill_ops_are_polled_between_cycles(tmp_path, monkeypatch):
+    """A delete queued on the server is claimed within seconds, not once per poll_seconds."""
+    monkeypatch.delenv("AGENTCENTER_SKILL_OPS_SECONDS", raising=False)
+    c = LocalAgentCollector(
+        base_url="http://localhost:9",
+        token="t",
+        data_dir=tmp_path,
+        state_path=tmp_path / "state.json",
+        sources=[],
+        process_scanner=lambda: set(),
+        hostname="testhost",
+        http=_FakeHTTP(),
+    )
+    assert c._skill_ops_interval == 5.0  # default
+    polled = []
+    c._skill_ops_runner.poll_once = lambda: polled.append(1) or {"done": 0, "failed": 0}
+    now = {"t": 1000.0}
+    c._clock = lambda: now["t"]
+    c.idle_tick()
+    for _ in range(50):  # the runner thread is started by the first due tick
+        if polled:
+            break
+        time.sleep(0.02)
+    assert polled == [1]
+    c.idle_tick()  # not due again yet (interval 5s)
+    time.sleep(0.1)
+    assert polled == [1]

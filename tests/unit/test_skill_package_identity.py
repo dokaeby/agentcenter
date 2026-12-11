@@ -88,9 +88,60 @@ def test_asset_match_is_exact_digest_and_same_organization_only(env):
     _attach_asset_matches(store, org, items)
     assert [m["version_id"] for m in items[0]["asset_matches"]] == [version["id"]]
     assert items[0]["package_identity"] == "computed"
+    assert items[0]["asset_matches"][0]["license_state"] == "unknown"  # undeclared, never guessed
     assert items[1]["asset_matches"] == [] and items[1]["package_identity"] == "unavailable"
     assert items[2]["asset_matches"] == []
     assert all(m["asset_id"] != other_asset["id"] for i in items for m in i["asset_matches"])
+    assert items[0]["integrity"] == {
+        "state": "matches_catalog",
+        "basis": "skill-package-content-v1-exact",
+    }
+    assert items[1]["integrity"] == {"state": "no_reference", "basis": "none"}
+    assert items[2]["integrity"] == {"state": "no_reference", "basis": "none"}
+
+
+def test_integrity_modified_only_for_same_organization_catalog_install_name(env):
+    store, org, foreign, *_rest = env
+    _asset, version, package = skill(store, org, name="repo")
+    store.attach_skill_content(org, version["id"], package=package, artifact_ref_id="ref-own")
+    foreign_asset, foreign_version, foreign_package = skill(store, foreign, name="foreign-only")
+    assert foreign_asset["id"] != version["asset_id"]
+    store.attach_skill_content(
+        foreign, foreign_version["id"], package=foreign_package, artifact_ref_id="ref-foreign"
+    )
+
+    items = [
+        {"name": "repo", "package_sha256": "b" * 64},
+        {"name": "foreign-only", "package_sha256": "c" * 64},
+        {"name": "absent", "package_sha256": "d" * 64},
+    ]
+    _attach_asset_matches(store, org, items)
+    assert items[0]["integrity"] == {"state": "modified", "basis": "catalog-install-name-v1"}
+    assert items[1]["integrity"] == {"state": "no_reference", "basis": "none"}
+    assert items[2]["integrity"] == {"state": "no_reference", "basis": "none"}
+
+
+def test_integrity_modified_uses_selected_skill_path_as_install_identity(env):
+    store, org, *_rest = env
+    asset = store.create_asset(organization_id=org, name="repo", asset_type="skill")
+    package = package_snapshot([ExtractedFile("SKILL.md", b"selected fixture")])
+    version = store.create_asset_version(
+        asset_id=asset["id"],
+        source_ref="a" * 40,
+        content_hash="archive",
+        manifest={
+            "skill_package": package,
+            "provenance": {"selected_skill_path": "skills/demo"},
+        },
+    )
+    store.attach_skill_content(org, version["id"], package=package, artifact_ref_id="ref-selected")
+    items = [
+        {"name": "demo", "package_sha256": "b" * 64},
+        {"name": "repo", "package_sha256": "c" * 64},
+    ]
+    _attach_asset_matches(store, org, items)
+    assert items[0]["integrity"] == {"state": "modified", "basis": "catalog-install-name-v1"}
+    assert items[1]["integrity"] == {"state": "no_reference", "basis": "none"}
 
 
 def _approve_all(store, org, version, package):
@@ -165,3 +216,35 @@ def test_digest_prefix_is_package_policy_domain():
     from agentcenter.services.skill_package import PACKAGE_POLICY
 
     assert si.PACKAGE_POLICY == PACKAGE_POLICY
+
+
+def test_integrity_exact_digest_of_unrelated_catalog_skill_is_not_origin_match(env):
+    """동명이 아닌 다른 카탈로그 스킬과 digest가 우연히 같아도 원본 일치가 아니다."""
+    store, org, *_rest = env
+    _asset, version, package = skill(store, org, name="catalog")
+    store.attach_skill_content(org, version["id"], package=package, artifact_ref_id="ref-x")
+    items = [{"name": "unrelated", "package_sha256": package["package_sha256"]}]
+    _attach_asset_matches(store, org, items)
+    assert items[0]["integrity"]["state"] != "matches_catalog"
+
+
+def test_integrity_unicode_install_name_reference(env):
+    """한글 등 비ASCII 설치 이름은 manifest의 \\uXXXX 이스케이프 저장과도 매칭된다."""
+    import json as _json
+
+    store, org, *_rest = env
+    asset = store.create_asset(organization_id=org, name="repo", asset_type="skill")
+    package = package_snapshot([ExtractedFile("SKILL.md", b"unicode fixture")])
+    manifest = {
+        "skill_package": package,
+        "provenance": {"selected_skill_path": "skills/한국어"},
+    }
+    # 저장 계층이 ensure_ascii로 직렬화한 것과 동일한 상태를 재현
+    assert "\\u" in _json.dumps(manifest["provenance"])
+    version = store.create_asset_version(
+        asset_id=asset["id"], source_ref="b" * 40, content_hash="archive", manifest=manifest,
+    )
+    store.attach_skill_content(org, version["id"], package=package, artifact_ref_id="ref-u")
+    items = [{"name": "한국어", "package_sha256": "c" * 64}]
+    _attach_asset_matches(store, org, items)
+    assert items[0]["integrity"] == {"state": "modified", "basis": "catalog-install-name-v1"}

@@ -45,6 +45,7 @@ from fastapi.responses import JSONResponse
 from ...services import korean_generation, personal_install
 from ...services import local_skills as svc
 from ...services import skill_inspection as inspection_svc
+from ...services.conflict_rules import manifest_of
 from ...services.rules import RULE_SET_VERSION
 from ...services.skill_registration import INSTALL_OPS, registration_status
 from ..deps import OrgScope, principal_id, require_org
@@ -112,18 +113,45 @@ def _skill_row_json(row: dict[str, Any]) -> dict[str, Any]:
 _ASSET_MATCH_LIMIT = 5
 
 
+def _catalog_install_name(row: dict[str, Any]) -> str:
+    provenance = manifest_of(row).get("provenance")
+    selected = ""
+    if isinstance(provenance, dict):
+        selected = str(provenance.get("selected_skill_path") or "").rstrip("/").rsplit("/", 1)[-1]
+    return selected or str(row.get("asset_name") or "")
+
+
+def _catalog_reference_digests(
+    store: Any, org_id: str, items: list[dict[str, Any]]
+) -> dict[str, set[str]]:
+    names = {str(i.get("name") or "") for i in items if i.get("package_sha256")}
+    names.discard("")
+    rows = store.list_skill_canonical_version_rows(org_id, sorted(names)) if names else []
+    references: dict[str, set[str]] = {}
+    for row in rows:
+        install_name = _catalog_install_name(row)
+        reference_digest = str(row.get("package_sha256") or "")
+        if install_name in names and reference_digest:
+            references.setdefault(install_name, set()).add(reference_digest)
+    return references
+
+
 def _attach_asset_matches(store: Any, org_id: str, items: list[dict[str, Any]]) -> None:
     """Exact package identity only: local digest == canonical Asset content digest.
 
     Same organization only. Names, frontmatter versions and summary hashes are never
-    used. Versions without canonical content (pre-CAS imports) are not matched."""
+    used for exact Asset matching. Versions without canonical content (pre-CAS imports)
+    are not matched. The integrity comparison reference is the catalog install folder
+    name (selected_skill_path basename, falling back to the Asset name)."""
     cache: dict[str, tuple[list[dict[str, Any]], bool]] = {}
+    reference_digests = _catalog_reference_digests(store, org_id, items)
     for item in items:
         digest = str(item.get("package_sha256") or "")
         item["package_identity"] = "computed" if digest else "unavailable"
         item["asset_match_basis"] = "skill-package-content-v1-exact"
         if not digest:
             item["asset_matches"], item["asset_matches_truncated"] = [], False
+            item["integrity"] = {"state": "no_reference", "basis": "none"}
             continue
         if digest not in cache:
             matches: list[dict[str, Any]] = []
@@ -135,16 +163,30 @@ def _attach_asset_matches(store: Any, org_id: str, items: list[dict[str, Any]]) 
                 asset = store.get_asset(str(origin.get("asset_id") or ""))
                 if not asset or asset.get("organization_id") != org_id:
                     continue
+                version = store.get_asset_version(str(origin.get("id") or "")) or origin
                 matches.append(
                     {
                         "asset_id": asset["id"],
                         "version_id": origin.get("id"),
                         "name": str(asset.get("name") or "")[:200],
                         "source_ref": str(origin.get("source_ref") or "")[:200],
+                        # Declared license of the matched version ('unknown' when undeclared);
+                        # display only — never an approval or a publication gate.
+                        "license_state": personal_install.license_state(store, version),
                     }
                 )
             cache[digest] = (matches, len(origins) > _ASSET_MATCH_LIMIT)
         item["asset_matches"], item["asset_matches_truncated"] = cache[digest]
+        references = reference_digests.get(str(item.get("name") or ""), set())
+        if item["asset_matches"] and digest in references:
+            # 원본 일치는 같은 설치 이름의 카탈로그 참조와 digest가 같을 때만 —
+            # 무관한 다른 스킬의 canonical 내용과 우연히 같은 digest라도 원본이 아니다.
+            integrity = {"state": "matches_catalog", "basis": "skill-package-content-v1-exact"}
+        elif references and digest not in references:
+            integrity = {"state": "modified", "basis": "catalog-install-name-v1"}
+        else:
+            integrity = {"state": "no_reference", "basis": "none"}
+        item["integrity"] = integrity
 
 
 def _op_json(

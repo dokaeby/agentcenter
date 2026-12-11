@@ -971,6 +971,8 @@ CREATE TABLE IF NOT EXISTS local_skill_korean_content (
   config_version TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'reading',
   description_ko TEXT NOT NULL DEFAULT '',
+  description_en TEXT NOT NULL DEFAULT '',
+  description_zh TEXT NOT NULL DEFAULT '',
   usage_ko TEXT NOT NULL DEFAULT '',
   unverified_json TEXT NOT NULL DEFAULT '[]',
   validation_reasons_json TEXT NOT NULL DEFAULT '[]',

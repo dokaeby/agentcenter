@@ -275,6 +275,9 @@ def _operator_session(store: Store) -> tuple[str, str]:
     store.ensure_membership(str(org["id"]), str(user["id"]), role="operator")
     token = "sess_" + secrets.token_urlsafe(24)
     store.create_session(user["id"], hash_token(token), org_id=str(org["id"]))
+    from radar_gate_helpers import connect_owned
+
+    connect_owned(store, str(org["id"]), str(user["id"]))  # radar lists need a live collector
     return str(org["id"]), token
 
 
