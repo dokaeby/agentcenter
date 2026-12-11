@@ -979,6 +979,39 @@ class MigrationStoreMixin:
     def _migrate_agent_session_title(self) -> bool:
         return self._ensure_columns("agent_sessions", {"title": "TEXT NOT NULL DEFAULT ''"})
 
+    def _migrate_session_title_backfill(self) -> bool:
+        """title 컬럼 도입 전에 수집된 세션을 이벤트 payload의 최신 title로 채운다.
+
+        제목이 비어 있는 세션만 대상이고, 이미 있는 제목은 덮어쓰지 않는다."""
+        empty = {
+            r["id"]
+            for r in self._conn.execute("SELECT id FROM agent_sessions WHERE title=''").fetchall()
+        }
+        if not empty:
+            return True
+        titles: dict[str, str] = {}
+        rows = self._conn.execute(
+            "SELECT resolved_session_id AS sid, payload FROM events"
+            " WHERE resolved_session_id<>'' AND payload LIKE '%\"title\"%'"
+            " ORDER BY receive_cursor"
+        ).fetchall()
+        for r in rows:
+            if r["sid"] not in empty:
+                continue
+            try:
+                title = json.loads(r["payload"]).get("title")
+            except (ValueError, TypeError, AttributeError):
+                continue
+            if isinstance(title, str) and title.strip():
+                titles[r["sid"]] = title.strip()[:200]
+        with self.tx():
+            for sid, title in titles.items():
+                self._conn.execute(
+                    "UPDATE agent_sessions SET title=? WHERE id=? AND title=''", (title, sid)
+                )
+        logger.info("session titles backfilled from events: %d", len(titles))
+        return True
+
     def _migrate_usage_response_model(self) -> bool:
         return self._ensure_columns("usage_records", {"response_model": "TEXT"})
 

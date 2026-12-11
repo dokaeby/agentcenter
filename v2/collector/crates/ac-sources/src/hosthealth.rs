@@ -38,50 +38,54 @@ pub fn collect_host_health() -> Map<String, Value> {
     }
 }
 
-/// Windows — loadavg//proc/vm_stat/df가 없으므로 CIM 한 번 호출로
-/// cpu·mem·disk를 함께 가져온다(300s 주기라 spawn 비용 무시 가능).
+/// Windows — loadavg//proc/vm_stat/df가 없으므로 sysinfo(Win32 API)로
+/// cpu·mem·disk를 읽는다. PowerShell을 띄우지 않아 콘솔 없는 수집기에서
+/// 창 깜빡임이 원천적으로 생기지 않는다.
 /// load1에 해당하는 지표는 Windows에 없어 생략한다.
 #[cfg(windows)]
 fn windows_metrics() -> Map<String, Value> {
+    use sysinfo::{Disks, System};
     let mut out = Map::new();
-    let script = concat!(
-        "$os = Get-CimInstance Win32_OperatingSystem; ",
-        "$cpu = (Get-CimInstance Win32_Processor | ",
-        "Measure-Object LoadPercentage -Average).Average; ",
-        "$disk = Get-CimInstance Win32_LogicalDisk -Filter \"DeviceID='$env:SystemDrive'\"; ",
-        "[pscustomobject]@{ ",
-        "cpu_load=$cpu; cpu_count=[int]$env:NUMBER_OF_PROCESSORS; ",
-        "mem_total_mb=[math]::Round($os.TotalVisibleMemorySize/1024,1); ",
-        "mem_avail_mb=[math]::Round($os.FreePhysicalMemory/1024,1); ",
-        "disk_size_gb=[math]::Round($disk.Size/1GB,1); ",
-        "disk_free_gb=[math]::Round($disk.FreeSpace/1GB,1) ",
-        "} | ConvertTo-Json -Compress"
-    );
-    let Some(json) = crate::procscan::powershell_json(script) else {
-        return out;
-    };
-    let num = |k: &str| json.get(k).and_then(|v| v.as_f64());
-    if let Some(load) = num("cpu_load") {
-        if load.is_finite() {
-            put(&mut out, "cpu_load_pct", (load * 10.0).round() / 10.0);
-        }
+    let mut sys = System::new();
+    // global cpu 사용률은 두 스냅샷 사이 구간값이라 두 번 읽는다.
+    sys.refresh_cpu_usage();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    sys.refresh_cpu_usage();
+    let load = sys.global_cpu_usage();
+    if load.is_finite() {
+        put(
+            &mut out,
+            "cpu_load_pct",
+            ((load as f64) * 10.0).round() / 10.0,
+        );
     }
-    if let Some(n) = num("cpu_count") {
-        if n > 0.0 {
-            out.insert("cpu_count".to_string(), Value::from(n as u64));
-        }
+    let ncpu = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    out.insert("cpu_count".to_string(), Value::from(ncpu as u64));
+
+    sys.refresh_memory();
+    let total_mb = sys.total_memory() as f64 / (1024.0 * 1024.0);
+    let avail_mb = sys.available_memory() as f64 / (1024.0 * 1024.0);
+    if total_mb > 0.0 {
+        put(&mut out, "mem_total_mb", (total_mb * 10.0).round() / 10.0);
+        put(
+            &mut out,
+            "mem_used_pct",
+            (((total_mb - avail_mb) / total_mb) * 1000.0).round() / 10.0,
+        );
     }
-    if let (Some(total), Some(avail)) = (num("mem_total_mb"), num("mem_avail_mb")) {
-        if total > 0.0 {
-            put(&mut out, "mem_total_mb", (total * 10.0).round() / 10.0);
-            put(
-                &mut out,
-                "mem_used_pct",
-                (((total - avail) / total) * 1000.0).round() / 10.0,
-            );
+
+    // 시스템 드라이브(보통 C:)의 마운트 포인트를 드라이브 문자로 찾는다.
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    let want = drive.chars().next().unwrap_or('C').to_ascii_uppercase();
+    for disk in Disks::new_with_refreshed_list().iter() {
+        let mp = disk.mount_point().to_string_lossy();
+        if mp.chars().next().unwrap_or_default().to_ascii_uppercase() != want {
+            continue;
         }
-    }
-    if let (Some(size), Some(free)) = (num("disk_size_gb"), num("disk_free_gb")) {
+        let size = disk.total_space() as f64 / (1024.0 * 1024.0 * 1024.0);
+        let free = disk.available_space() as f64 / (1024.0 * 1024.0 * 1024.0);
         if size > 0.0 {
             put(
                 &mut out,
@@ -90,6 +94,7 @@ fn windows_metrics() -> Map<String, Value> {
             );
             put(&mut out, "disk_total_gb", (size * 10.0).round() / 10.0);
         }
+        break;
     }
     out
 }

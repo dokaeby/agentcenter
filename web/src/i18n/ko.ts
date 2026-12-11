@@ -429,6 +429,7 @@ export const ko: Record<string, string> = {
   // ── 세션 내역 (SessionsPage) ─────────────────────────────
   "sessions.titlePre": "세션 ",
   "sessions.titleEm": "내역",
+  "sessions.untitled": "(제목 없음)",
   "sessions.desc": "에이전트 세션과 개별 작업 실행 기록을 조회합니다. 15초마다 자동 갱신됩니다.",
   "sessions.switchAria": "세션 내역 보기 방식 전환",
   "sessions.tabSessions": "세션으로 보기",

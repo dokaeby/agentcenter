@@ -57,6 +57,7 @@ const NOISE_TITLE_PATTERNS = [
   /^AgentCenter demo health check\./i,
   /^DESKTOP-[A-Z0-9_-]+$/i,
   /^host:/i,
+  /^\[Request interrupted/i,
 ];
 
 /** 수집기가 보낸 원시 title에서 시스템 주입 문구·호스트명·점검 프롬프트를 걸러낸다. */
@@ -103,14 +104,17 @@ export function sessionTitleParts(
   hostName?: string | null,
 ): { title: string; shortId: string } {
   const rawId = sessionLabel(session);
-  const cleanId = rawId.includes(":") ? rawId.split(":").pop() || rawId : rawId;
+  const cleanId = (rawId.includes(":") ? rawId.split(":").pop() || rawId : rawId).replace(
+    /^rollout-\d{4}-\d{2}-\d{2}T[\d-]+-/,
+    "",
+  );
   const shortId = cleanId.length > 8 ? cleanId.slice(0, 8) : cleanId;
   const validTitle =
     cleanSessionTitle(session.title, hostName) ||
     cleanSessionTitle(matchedTitle, hostName);
   const project = session.project_id?.trim() || "";
   return {
-    title: validTitle || project || rawId,
+    title: validTitle || project || t("sessions.untitled"),
     shortId: validTitle && project ? `${shortId} · ${project}` : shortId,
   };
 }

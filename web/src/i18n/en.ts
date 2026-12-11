@@ -426,6 +426,7 @@ export const en: Record<string, string> = {
   // ── sessions ───────────────────────────────────────────
   "sessions.titlePre": "Session ",
   "sessions.titleEm": "History",
+  "sessions.untitled": "(Untitled)",
   "sessions.desc": "Browse agent sessions and individual task runs. Auto-refreshes every 15s.",
   "sessions.switchAria": "Switch session history view mode",
   "sessions.tabSessions": "By Session",

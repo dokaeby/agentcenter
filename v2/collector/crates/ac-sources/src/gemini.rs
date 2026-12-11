@@ -237,9 +237,19 @@ fn summaries(dir: &Path) -> HashMap<String, (String, String)> {
     if !table_exists(&conn, "conversation_summaries") {
         return out;
     }
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT conversation_id, title, workspace_uris FROM conversation_summaries LIMIT 200",
-    ) else {
+    // title이 비어 있는 대화가 대부분이라 preview(첫 입력 요약)를 대신 쓴다.
+    // preview 컬럼이 없는 구버전 DB는 기존 쿼리로 돌아간다.
+    let Ok(mut stmt) = conn
+        .prepare(
+            "SELECT conversation_id, COALESCE(NULLIF(title,''), preview), workspace_uris \
+             FROM conversation_summaries LIMIT 200",
+        )
+        .or_else(|_| {
+            conn.prepare(
+                "SELECT conversation_id, title, workspace_uris FROM conversation_summaries LIMIT 200",
+            )
+        })
+    else {
         return out;
     };
     let Ok(rows) = stmt.query_map([], |row| {
@@ -655,6 +665,25 @@ mod tests {
         assert_eq!(snaps.len(), 1);
         assert_eq!(snaps[0].title, "My Title");
         assert_eq!(snaps[0].project, "myproj");
+    }
+
+    #[test]
+    fn empty_summary_title_falls_back_to_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let conv = root.join("conversations");
+        fs::create_dir_all(&conv).unwrap();
+        let conn = Connection::open(root.join("conversation_summaries.db")).unwrap();
+        conn.execute_batch(
+            "create table conversation_summaries(conversation_id text, title text, preview text, workspace_uris text);
+             insert into conversation_summaries values('sess-1','','Review the radar branch','[]');
+             insert into conversation_summaries values('sess-2','Real Title','ignored preview','[]');",
+        )
+        .unwrap();
+        drop(conn);
+        let meta = summaries(&conv);
+        assert_eq!(meta["sess-1"].0, "Review the radar branch");
+        assert_eq!(meta["sess-2"].0, "Real Title");
     }
 
     #[test]

@@ -246,7 +246,7 @@ pub fn parse_claude_lines<'a>(
             "user" => {
                 if snap.title.is_empty() {
                     if let Some(text) = texts_of(&content).next() {
-                        if !text.starts_with('<') {
+                        if !text.starts_with('<') && !text.starts_with("[Request interrupted") {
                             snap.title = crate::localdb::clip(&text, 60);
                         }
                     }
@@ -713,6 +713,16 @@ mod tests {
             r#"{"type":"user","message":{"role":"user","content":"  fix the login bug  "}}"#,
         ]);
         assert_eq!(snap.title, "fix the login bug");
+    }
+
+    #[test]
+    fn title_skips_interrupt_marker_and_markup() {
+        let snap = parse(&[
+            r#"{"type":"user","message":{"content":"[Request interrupted by user]"}}"#,
+            r#"{"type":"user","message":{"content":"<command-name>/clear</command-name>"}}"#,
+            r#"{"type":"user","message":{"content":"real prompt"}}"#,
+        ]);
+        assert_eq!(snap.title, "real prompt");
     }
 
     #[test]
