@@ -16,6 +16,7 @@ import pytest
 from connector import skill_ops
 from connector.skill_ops import SkillOpsEngine
 from fastapi.testclient import TestClient
+from radar_gate_helpers import connect_seeded
 from test_local_skills import _bearer, _cookie, _seed, _skill, _source, _sync, _sync_body
 
 from agentcenter.api.app import create_app
@@ -123,6 +124,7 @@ def test_generator_drops_oversized_fields_instead_of_truncating():
 def test_radar_on_demand_generation_reuse_and_read(make_env, fake):
     store, app, settings = make_env()
     _oid, _mid, _cid, _cred, op, vw = _seed(store)
+    connect_seeded(store, _oid)
     _radar(store)
     with TestClient(app) as c:
         assert c.post(RADAR_GEN, json={"repo": REPO}, headers=_cookie(vw)).status_code == 403
@@ -172,6 +174,7 @@ def test_radar_same_readme_is_served_from_cache(make_env, fake):
 def test_radar_refusals_and_failure_state(make_env, fake, monkeypatch):
     store, app, settings = make_env(korean_radar_daily_cap=1)
     _oid, _mid, _cid, _cred, op, _vw = _seed(store)
+    connect_seeded(store, _oid)
     _radar(store)
     _radar(store, "demo/other-skill")
     with TestClient(app) as c:
@@ -196,6 +199,7 @@ def test_radar_refusals_and_failure_state(make_env, fake, monkeypatch):
 
     store2, app2, _s2 = make_env(llm_model="")
     _o2, _m2, _c2, _cr2, op2, _v2 = _seed(store2)
+    connect_seeded(store2, _o2)
     _radar(store2)
     with TestClient(app2) as c:
         r = c.post(RADAR_GEN, json={"repo": REPO}, headers=_cookie(op2))
@@ -245,6 +249,7 @@ def _collector_report(c: TestClient, cred: str, op_id: str, text: str, before: s
 def test_local_generation_full_flow_redacts_and_drops_text(make_env, fake):
     store, app, settings = make_env(korean_private_skills="allow")
     oid, mid, _cid, cred, op, vw = _seed(store)
+    connect_seeded(store, oid)
     digest = "a" * 64
     with TestClient(app) as c:
         _sync_skill(c, cred, digest, _inspection(digest))
@@ -300,6 +305,7 @@ def test_local_generation_full_flow_redacts_and_drops_text(make_env, fake):
 def test_local_generation_refusals(make_env, fake):
     store, app, _settings = make_env()  # switch off
     _oid, mid, _cid, cred, op, vw = _seed(store)
+    connect_seeded(store, _oid)
     digest = "c" * 64
     with TestClient(app) as c:
         _sync_skill(c, cred, digest, _inspection(digest))
@@ -308,6 +314,7 @@ def test_local_generation_refusals(make_env, fake):
 
     store, app, _settings = make_env(korean_private_skills="allow")
     _oid, mid, _cid, cred, op, vw = _seed(store)
+    connect_seeded(store, _oid)
     with TestClient(app) as c:
         _sync_skill(c, cred, digest, None)
         refused = c.post(SKILL_GEN, json=_request(mid, digest), headers=_cookie(op))
@@ -340,6 +347,7 @@ def test_local_generation_refusals(make_env, fake):
 def test_local_read_result_with_changed_digest_is_refused(make_env, fake):
     store, app, _settings = make_env(korean_private_skills="allow")
     _oid, mid, _cid, cred, op, _vw = _seed(store)
+    connect_seeded(store, _oid)
     digest = "e" * 64
     with TestClient(app) as c:
         _sync_skill(c, cred, digest, _inspection(digest))

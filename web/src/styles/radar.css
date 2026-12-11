@@ -249,3 +249,6 @@ dialog.radar-skill-list-modal > .dialog-content > .panel-body { display:flex; fl
  .radar-skill-row { grid-template-columns:minmax(0,1fr); gap:8px; }
  .radar-skill-row > .radar-skill-actions { justify-self:end; }
 }
+
+.radar-medium-badge { color: #ffd28a; background:rgba(181,117,19,.18); border:1px solid rgba(255,191,88,.45); }
+.radar-medium-caution { border-left:3px solid #d79b3e; padding-left:10px; }

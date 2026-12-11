@@ -135,12 +135,16 @@ def _attach_asset_matches(store: Any, org_id: str, items: list[dict[str, Any]]) 
                 asset = store.get_asset(str(origin.get("asset_id") or ""))
                 if not asset or asset.get("organization_id") != org_id:
                     continue
+                version = store.get_asset_version(str(origin.get("id") or "")) or origin
                 matches.append(
                     {
                         "asset_id": asset["id"],
                         "version_id": origin.get("id"),
                         "name": str(asset.get("name") or "")[:200],
                         "source_ref": str(origin.get("source_ref") or "")[:200],
+                        # Declared license of the matched version ('unknown' when undeclared);
+                        # display only — never an approval or a publication gate.
+                        "license_state": personal_install.license_state(store, version),
                     }
                 )
             cache[digest] = (matches, len(origins) > _ASSET_MATCH_LIMIT)

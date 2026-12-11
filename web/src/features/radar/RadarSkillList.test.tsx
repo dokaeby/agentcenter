@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import { useApi } from "../../api/hooks";
 import { apiPost } from "../../api/client";
-import { RadarSkillList } from "./RadarSkillList";
+import { RadarSkillList, MediumRiskNotice } from "./RadarSkillList";
 import type { SkillList, SkillRow } from "./skill-list-flow";
 vi.mock("../../api/hooks",()=>({useApi:vi.fn()}));
 vi.mock("../../api/client",async original=>({...await original<typeof import("../../api/client")>(),apiPost:vi.fn()}));
@@ -39,7 +39,7 @@ it("disables installation for high risk and non-owner devices",()=>{
  expect(renderToStaticMarkup(<RadarSkillList repo="org/repo" machineId="pc"/>)).not.toMatch(/<button[^>]*>설치<\/button>/);
 });
 
-it.each(["medium","critical"])("withholds %s risk instead of showing a disabled candidate",risk=>{
+it.each(["critical","unknown"])("withholds %s risk instead of showing a disabled candidate",risk=>{
  rows=[{...row,scan:{...row.scan!,risk}}];
  expect(renderToStaticMarkup(<RadarSkillList repo="org/repo" machineId="pc"/>)).toBe("");
 });
@@ -47,4 +47,12 @@ it("withholds partial or stale inspections",()=>{
  for(const scan of [{...row.scan!,completeness:"partial"},{...row.scan!,current:false}]){
   rows=[{...row,scan}];expect(renderToStaticMarkup(<RadarSkillList repo="org/repo" machineId="pc"/>)).toBe("");
  }
+});
+
+it("keeps medium-risk Skills listed and labels caution in both list and confirmation",()=>{
+ const medium={...row,scan:{...row.scan!,risk:"medium",finding_count:2}};
+ rows=[medium];expect(renderToStaticMarkup(<RadarSkillList repo="org/repo" machineId="pc"/>)).toContain("목록 보기");
+ expect(renderToStaticMarkup(<MediumRiskNotice row={medium}/>)).toContain("주의");
+ expect(renderToStaticMarkup(<MediumRiskNotice row={medium} confirmation/>)).toContain("중간 위험도");
+ expect(renderToStaticMarkup(<MediumRiskNotice row={row}/>)).toBe("");
 });

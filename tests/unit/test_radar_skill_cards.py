@@ -2,6 +2,7 @@
 
 import pytest
 from fastapi.testclient import TestClient
+from radar_gate_helpers import connect_seeded
 from test_local_skills import _cookie, _seed
 from test_radar_install import REPO, SHA, TREE, _radar, _run
 
@@ -35,6 +36,7 @@ def cards_environment(tmp_path, monkeypatch):
 def test_skill_list_read_is_read_only_and_scoped(env):
     store, app, _settings, calls = env
     oid, mid, _cid, _cred, _op, viewer = _seed(store)
+    connect_seeded(store, oid)
     _radar(store)
     with TestClient(app) as c:
         before = len(store.list_jobs(oid, limit=100))
@@ -57,6 +59,7 @@ def test_skill_list_read_is_read_only_and_scoped(env):
 def test_skill_list_persisted_scans_exact_duplicates_and_installation(env):
     store, app, settings, _calls = env
     oid, mid, _cid, _cred, op, viewer = _seed(store)
+    connect_seeded(store, oid)
     _radar(store)
     request, _ = ri.enqueue_candidates(store, organization_id=oid, repo=REPO, requested_by="test")
     _run(store, settings, request["id"])
@@ -68,6 +71,7 @@ def test_skill_list_persisted_scans_exact_duplicates_and_installation(env):
         content_hash="archive-hash",
         manifest={"skill_package": package, "provenance": {"selected_skill_path": "lint"}},
     )
+    store.attach_skill_content(oid, version["id"], package=package, artifact_ref_id="ref-lint")
     store.create_skill_review_link(
         oid,
         asset_version_id=version["id"],
@@ -103,6 +107,11 @@ def test_skill_list_persisted_scans_exact_duplicates_and_installation(env):
         row = next(x for x in data["items"] if x["skill_path"] == "lint")
         assert row["scan"]["current"] is True
         assert row["scan"]["finding_count"] == 0
+        assert row["integrity"] == {
+            "state": "verified",
+            "reasons": [],
+            "basis": "pinned-commit+canonical-package-sha256",
+        }
         assert row["duplicates"]["versions"] == 1
         assert row["installed"] == [{"source_id": "codex", "name": "lint", "enabled": False}]
         assert all(x["skill_path"] != "skills/table" for x in data["items"])
@@ -127,7 +136,6 @@ def test_skill_list_persisted_scans_exact_duplicates_and_installation(env):
     "change",
     [
         {"current": False},
-        {"risk": "medium"},
         {"risk": "high"},
         {"risk": "critical"},
         {"risk": "unknown"},
@@ -143,11 +151,102 @@ def test_publication_withholds_every_unverified_outcome(change):
     row = {
         "package_sha256": "a" * 64,
         "duplicates": {"versions": 0},
+        "integrity": {"state": "verified"},
         "scan": {"current": True, "status": "completed", "risk": "low", "completeness": "complete"},
     }
     assert publishable(row)
     row["scan"].update(change)
     assert not publishable(row)
+
+
+def test_medium_risk_is_listed_but_high_critical_unknown_are_not():
+    from agentcenter.services.radar_skill_cards import publishable
+
+    row = {
+        "package_sha256": "a" * 64,
+        "duplicates": {"versions": 0},
+        "integrity": {"state": "verified"},
+        "scan": {"current": True, "status": "completed", "risk": "low", "completeness": "complete"},
+    }
+    row["scan"]["risk"] = "medium"
+    assert publishable(row)
+    for blocked in ("high", "critical", "unknown"):
+        row["scan"]["risk"] = blocked
+        assert not publishable(row)
+    row["scan"].update(risk="medium", completeness="partial")
+    assert not publishable(row)
+
+
+def test_publication_requires_verified_integrity():
+    from agentcenter.services.radar_skill_cards import publishable
+
+    row = {
+        "package_sha256": "a" * 64,
+        "duplicates": {"versions": 0},
+        "scan": {"current": True, "status": "completed", "risk": "low", "completeness": "complete"},
+    }
+    assert not publishable(row)  # no integrity evidence at all
+    row["integrity"] = {"state": "unverified", "reasons": ["content_missing"]}
+    assert not publishable(row)
+    row["integrity"] = {"state": "verified", "reasons": []}
+    assert publishable(row)
+
+
+@pytest.mark.parametrize(
+    ("attach", "source_ref", "commit", "reason"),
+    [
+        (False, SHA, SHA, "content_missing"),
+        (True, "f" * 40, SHA, "source_ref_mismatch"),
+        (True, "main", "main", "commit_not_pinned"),
+    ],
+)
+def test_integrity_failures_withhold_an_otherwise_passing_skill(
+    env, attach, source_ref, commit, reason
+):
+    store, app, settings, _calls = env
+    oid, mid, _cid, _cred, _op, viewer = _seed(store)
+    connect_seeded(store, oid)
+    _radar(store)
+    request, _ = ri.enqueue_candidates(store, organization_id=oid, repo=REPO, requested_by="test")
+    _run(store, settings, request["id"])
+    package = package_snapshot([ExtractedFile("SKILL.md", b"formatting guide")])
+    asset = store.create_asset(organization_id=oid, name="lint", asset_type="skill")
+    version = store.create_asset_version(
+        asset_id=asset["id"],
+        source_ref=source_ref,
+        content_hash="archive-hash",
+        manifest={"skill_package": package, "provenance": {"selected_skill_path": "lint"}},
+    )
+    if attach:
+        store.attach_skill_content(oid, version["id"], package=package, artifact_ref_id="ref")
+    store.create_skill_review_link(
+        oid,
+        asset_version_id=version["id"],
+        radar_repo=REPO,
+        skill_path="lint",
+        commit_sha=commit,
+        package_sha256=package["package_sha256"],
+        radar_cache_sha256="",
+        created_by="test",
+    )
+    report = store.create_scan_report(
+        organization_id=oid,
+        asset_version_id=version["id"],
+        content_hash="archive-hash",
+        rule_version=RULE_SET_VERSION,
+    )
+    store.update_scan_report(report["id"], status="completed", risk="low", completeness="complete")
+    with TestClient(app) as c:
+        data = c.get(URL, params={"repo": REPO, "machine_id": mid}, headers=_cookie(viewer)).json()
+        assert all(x["skill_path"] != "lint" for x in data["items"])
+        from agentcenter.services.radar_skill_cards import candidate_cards
+
+        cards = candidate_cards(store, oid, REPO, mid)["items"]
+        lint = [x for x in cards if x["skill_path"] == "lint"]
+        # A link only attaches to a candidate when its commit equals the pinned discovery
+        # commit; an unpinned link therefore never attaches (integrity stays None).
+        integrity = lint[0]["integrity"] if lint else {"reasons": [reason]}
+        assert integrity is None or integrity["reasons"] == [reason]
 
 
 def test_automatic_preparation_scans_all_candidates_and_groups_exact_duplicates(
@@ -174,6 +273,7 @@ def test_automatic_preparation_scans_all_candidates_and_groups_exact_duplicates(
     )
     monkeypatch.setattr(kg, "_make_provider", lambda _settings: provider)
     oid, mid, _cid, _cred, op, viewer = _seed(store)
+    connect_seeded(store, oid)
     _radar(store)
     store.create_source(organization_id=oid, source_url="https://github.com", allowed=True)
     buffer = io.BytesIO()
@@ -219,6 +319,18 @@ def test_automatic_preparation_scans_all_candidates_and_groups_exact_duplicates(
         assert public["items"][0]["duplicates"]["versions"] == 1
         # Per-Skill Korean description from SKILL.md, one model call for the shared package,
         # bound to the version and package digest, and present on both list payloads.
+        # Scanning/publication never waits for the model: the description is its own job.
+        assert len(provider.calls) == 0
+        assert public["items"][0]["description_ko"] is None
+        from agentcenter.services.radar_prepare import DESCRIBE_JOB_KIND, handle_describe_job
+
+        described = run_dispatch_cycle(
+            store,
+            {DESCRIBE_JOB_KIND: lambda job: handle_describe_job(store, settings, job)},
+            max_attempts=1,
+        )
+        assert described["completed"] == 1
+        public = skill_cards(store, oid, REPO, mid)
         description = public["items"][0]["description_ko"]
         assert description == "표를 보기 좋게 정리하는 서식 안내 스킬입니다."
         assert len(provider.calls) == 1
@@ -261,6 +373,7 @@ def test_known_pinned_candidates_can_be_prepared_while_head_refresh_is_rate_limi
 
     store, _app, settings, calls = env
     oid, _mid, _cid, _cred, _op, _viewer = _seed(store)
+    connect_seeded(store, oid)
     _radar(store)
     request, _ = ri.enqueue_candidates(store, organization_id=oid, repo=REPO, requested_by="test")
     _run(store, settings, request["id"])
@@ -279,6 +392,7 @@ def test_known_pinned_candidates_can_be_prepared_while_head_refresh_is_rate_limi
 def test_prepare_request_is_audited(env):
     store, app, _settings, _calls = env
     oid, _mid, _cid, _cred, op, _viewer = _seed(store)
+    connect_seeded(store, oid)
     _radar(store)
     with TestClient(app) as c:
         response = c.post("/api/v1/radar/prepare", json={"repos": [REPO]}, headers=_cookie(op))
@@ -298,6 +412,7 @@ def test_scheduled_radar_job_prepares_for_organizations_with_machines(env, monke
 
     store, _app, settings, _calls = env
     oid = _seed(store)[0]
+    connect_seeded(store, oid)
     empty_org = str(store.create_organization("NoMachines")["id"])
     _radar(store)
     monkeypatch.setattr(

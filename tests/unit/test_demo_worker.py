@@ -71,3 +71,17 @@ def test_single_instance_lock(tmp_path):
         first.release()
     assert second.acquire() is True
     second.release()
+
+
+def test_worker_kinds_and_jobs_per_kind_env(monkeypatch):
+    from agentcenter.workers import daemon
+
+    monkeypatch.delenv("AGENTCENTER_WORKER_KINDS", raising=False)
+    assert daemon._worker_kinds() is None
+    raw = " radar_publish_prepare , radar_korean_describe ,"
+    monkeypatch.setenv("AGENTCENTER_WORKER_KINDS", raw)
+    assert daemon._worker_kinds() == {"radar_publish_prepare", "radar_korean_describe"}
+    monkeypatch.setenv("AGENTCENTER_WORKER_JOBS_PER_KIND", "3")
+    assert daemon._jobs_per_kind() == 3
+    monkeypatch.setenv("AGENTCENTER_WORKER_JOBS_PER_KIND", "zero")
+    assert daemon._jobs_per_kind() == 1
