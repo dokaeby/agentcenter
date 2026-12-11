@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 from ....eval.judge import faithfulness_score, rubric_score
 from ....llm.provider import OpenAICompatProvider
+from ....runtime import injection as _injection
 from ....runtime import router as _router
 from ....runtime.conversation.setup import ensure_builtin_agents
 from ....runtime.models import RunCreateIn
@@ -150,6 +151,12 @@ def register(app: FastAPI, ctx: Any) -> None:
         }
         if route_info is not None:
             resp["route"] = route_info
+        # SV08-4 / D32 — 질문에 인젝션 패턴이 있으면 막지 않고 표시만 한다.
+        # 응답·감사에는 패턴 이름만 담고 질문 원문은 남기지 않는다.
+        patterns = _injection.scan(model.task)
+        injection_flag = _injection.flag(_injection.SOURCE_USER_INPUT, patterns)
+        if injection_flag is not None:
+            resp["injection"] = injection_flag
         _audit(
             request,
             ctx,
@@ -162,6 +169,20 @@ def register(app: FastAPI, ctx: Any) -> None:
                 **(route_info or {}),
             },
         )
+        if injection_flag is not None:
+            _audit(
+                request,
+                ctx,
+                _injection.AUDIT_ACTION,
+                scope,
+                _injection.audit_details(
+                    _injection.SOURCE_USER_INPUT,
+                    patterns,
+                    run_id=resp["run_id"],
+                    session_id=resp["session_id"],
+                    agent_id=model.agent_id,
+                ),
+            )
         guard.store_response(status=202, payload=resp, resource_id=resp["run_id"])
         return JSONResponse(status_code=202, content=resp)
 

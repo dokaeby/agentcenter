@@ -570,6 +570,7 @@ def _execute_tools(
     step: int,
     tool_calls: list[dict[str, Any]],
     messages: list[dict[str, Any]],
+    usage: dict[str, int] | None = None,
 ) -> tuple[int, dict[str, Any] | None]:
     """tool_calls 순차 실행 — 승인 대기/승인 요청 실패는 조기 결과로 반환한다.
 
@@ -596,6 +597,24 @@ def _execute_tools(
             },
         )
         outcome = ctx.registry.execute(call["name"], args, run_ctx=ctx.run_ctx)
+        if outcome.usage:
+            tin = max(0, int(outcome.usage.get("tokens_in") or 0))
+            tout = max(0, int(outcome.usage.get("tokens_out") or 0))
+            if usage is not None:
+                usage["tokens_in"] = int(usage.get("tokens_in") or 0) + tin
+                usage["tokens_out"] = int(usage.get("tokens_out") or 0) + tout
+            usage_seq = seq
+            seq = _emit(
+                store, org=org, run_id=run_id, session_id=session_id, seq=seq,
+                event_type="runtime.llm_call", payload={
+                    "step": step, "stage": "conversation_rerank", "model": outcome.usage_model,
+                    "tokens_in": tin, "tokens_out": tout,
+                },
+            )
+            storeio.record_run_usage(
+                store, organization_id=org, run_id=run_id, event_seq=usage_seq,
+                tokens_in=tin, tokens_out=tout,
+            )
 
         if outcome.needs_approval:
             try:
@@ -723,6 +742,7 @@ def _finish_run(
     usage: dict[str, int],
 ) -> dict[str, Any]:
     """최종 답변 종단 — state_transition(running→completed) + 영속 + 상태 전이."""
+    answer = ctx.registry.ground_conversation_answer(answer)
     seq = _emit(
         ctx.store,
         org=ctx.org,
@@ -886,7 +906,7 @@ def run_agent_loop(
                     seq=seq,
                 )
             seq, early = _execute_tools(
-                ctx=ctx, seq=seq, step=steps, tool_calls=tool_calls, messages=messages
+                ctx=ctx, seq=seq, step=steps, tool_calls=tool_calls, messages=messages, usage=usage
             )
             if early is not None:
                 return {

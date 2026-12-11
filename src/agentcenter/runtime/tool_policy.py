@@ -44,7 +44,9 @@ USER_BOUND_TOOLS = frozenset(
 )
 
 # viewer가 시작할 수 있는 기본 제공 에이전트 이름.
-VIEWER_AGENT_NAMES = frozenset({"Conversation Assistant", "Monitoring Assistant"})
+VIEWER_AGENT_NAMES = frozenset(
+    {"Conversation Assistant", "Monitoring Assistant", "AgentCenter Assistant"}
+)
 
 PERSONAL_TOOLS = frozenset(
     name for name, role in TOOL_MIN_ROLE.items() if role == VIEWER and name in USER_BOUND_TOOLS

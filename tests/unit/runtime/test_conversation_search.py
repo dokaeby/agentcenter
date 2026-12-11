@@ -1,5 +1,6 @@
 """SV06: 대화 검색 도구 — 권한·질의 조립·오류 구분·감사·에이전트 갱신."""
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +10,25 @@ from agentcenter.runtime.conversation.setup import PERSONAL_TOOLS, ensure_conver
 from agentcenter.store.db import Store as DatabaseStore
 
 ORG = "org"
+
+
+def test_yesterday_is_a_bounded_korean_calendar_day(monkeypatch):
+    monkeypatch.setattr(srch, "_now", lambda: datetime(2026, 12, 11, 0, 30, tzinfo=UTC))
+    store = FakeStore()
+    run(store, "user:a", {"query": "어려움", "day_offset": 1})
+    sql, params = store.cur.log[1]
+    assert "t.occurred_at>=?" in sql and "t.occurred_at<?" in sql
+    assert "2026-12-09T15:00:00+00:00" in params
+    assert "2026-12-10T15:00:00+00:00" in params
+
+
+@pytest.mark.parametrize("args", [
+    {"day_offset": True}, {"day_offset": -1}, {"day_offset": 91},
+    {"day_offset": 1, "since": "2026-12-10"},
+    {"since": "2026-12-11", "until": "2026-12-10"}, {"until": "invalid"},
+])
+def test_invalid_or_conflicting_search_period_is_rejected(args):
+    assert run(FakeStore(), "user:a", {"query": "q", **args})["error"] == "invalid_argument"
 VEC = [0.1] * 1536
 SETTINGS = SimpleNamespace(
     llm_embedding_model="m", embedding_base_url="https://e.test/v1", embedding_api_key="k"
@@ -114,6 +134,78 @@ def test_search_keeps_turn_when_session_metadata_is_missing():
     assert out["results"][0]["session_started_at"] is None
 
 
+def test_rerank_inspects_twenty_and_returns_five_with_original_scores(monkeypatch):
+    captured = []
+
+    def rank(settings, query, rows, timeout):
+        captured.append(rows)
+        return {"ranked": [
+            {"id": i, "relevance": i / 20, "field": "answer", "quote": "a"}
+            for i in range(len(rows))
+        ]}
+
+    monkeypatch.setattr(srch, "_rerank_request", rank)
+    rows = [dict(row(i), score=0.8 - i * 0.01) for i in range(25)]
+    out = run(FakeStore(rows), "user:a", {"query": "q", "top_k": 99},
+              settings=SimpleNamespace(**vars(SETTINGS), llm_model="test-model"))
+    assert len(captured[0]) == 20
+    assert len(out["results"]) == 5
+    assert out["results"][0]["turn_no"] == 19
+    assert out["results"][0]["score"] == 0.61
+    assert out["results"][0]["rerank_score"] == 0.95
+    assert out["results"][0]["evidence_quote"] == "a"
+    assert out["candidate_count"] == 20
+
+
+def test_rerank_never_receives_below_point_four_and_rejects_invented_quote(monkeypatch):
+    def rank(settings, query, rows, timeout):
+        assert len(rows) == 1 and rows[0]["score"] == 0.4
+        return {"ranked": [{"id": 0, "relevance": 1, "field": "answer", "quote": "invented"}]}
+
+    monkeypatch.setattr(srch, "_rerank_request", rank)
+    out = run(FakeStore([dict(row(1), score=0.4), dict(row(2), score=0.3999)]),
+              "user:a", {"query": "q"},
+              settings=SimpleNamespace(**vars(SETTINGS), llm_model="test-model"))
+    assert out["results"] == []
+    assert out["rerank"]["rejected_count"] == 1
+
+
+def test_rerank_deadline_falls_back_without_waiting_for_worker(monkeypatch):
+    import threading
+    import time
+
+    release = threading.Event()
+    monkeypatch.setattr(srch, "_RERANK_SLOTS", threading.BoundedSemaphore(2))
+
+    def slow(*args):
+        release.wait(3)
+        return {"ranked": []}
+
+    monkeypatch.setattr(srch, "_rerank_request", slow)
+    started = time.monotonic()
+    try:
+        out = run(FakeStore([row(1)]), "user:a", {"query": "q"}, settings=SimpleNamespace(
+            **vars(SETTINGS), llm_model="test-model", conversation_rerank_timeout_seconds=0.1,
+        ))
+        assert time.monotonic() - started < 1
+        assert out["rerank"]["status"] == "timeout"
+        assert out["results"][0]["source_verification_required"] is True
+    finally:
+        release.set()
+
+
+def test_rerank_busy_does_not_queue(monkeypatch):
+    import threading
+
+    slots = threading.BoundedSemaphore(1)
+    slots.acquire()
+    monkeypatch.setattr(srch, "_RERANK_SLOTS", slots)
+    out = run(FakeStore([row(1)]), "user:a", {"query": "q"},
+              settings=SimpleNamespace(**vars(SETTINGS), llm_model="test-model"))
+    assert out["rerank"]["status"] == "busy"
+    assert out["results"][0]["turn_id"] == "t1"
+
+
 def test_search_returns_project_and_grounded_summary_metadata():
     metadata = dict(
         row(1), project_id="p1", project_name="agentcenter",
@@ -171,9 +263,9 @@ def test_has_more_top_k_clamp_and_empty_result():
     store = FakeStore([row(i) for i in range(1, 4)])
     out = run(store, "user:a", {"query": "q", "top_k": 2})
     assert len(out["results"]) == 2 and out["has_more"] is True
-    assert store.cur.log[1][1][-1] == 3  # LIMIT top_k+1
+    assert store.cur.log[1][1][-1] == srch.CANDIDATE_LIMIT
     run(store, "user:a", {"query": "q", "top_k": 99})
-    assert store.cur.log[-1][1][-1] == srch.MAX_TOP_K + 1
+    assert store.cur.log[-1][1][-1] == srch.CANDIDATE_LIMIT
     assert run(FakeStore(), "user:a", {"query": "q"}) == {"results": [], "has_more": False}
 
 

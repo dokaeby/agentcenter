@@ -131,7 +131,11 @@ export default function SessionsPage() {
   }
 
   const items = (list.data?.items ?? []).filter(
-    (s) => s.client_name !== "local-agent" && !s.external_session_id?.startsWith("host:"),
+    (s) =>
+      s.client_name !== "local-agent" &&
+      s.client_name !== "agentcenter-runtime" &&
+      !s.external_session_id?.startsWith("host:") &&
+      !s.external_session_id?.startsWith("runtime:"),
   );
   const next = list.data?.next_cursor ?? null;
   const runItems = runs.data?.items ?? [];
@@ -150,15 +154,15 @@ export default function SessionsPage() {
       <section className="kpi-grid kpi-grid-4" aria-label={t("sessions.kpiAria")}>
         <article className="kpi-card">
           <span className="kpi-label">{t("sessions.kpiTotal")}</span>
-          <div className="kpi-value">{list.data ? `${summary.total}${next ? "+" : ""}` : "–"}</div>
+          <div className="kpi-value">{list.data ? summary.total : "–"}</div>
         </article>
         <article className="kpi-card primary">
           <span className="kpi-label">{t("sessions.kpiActive")}</span>
-          <div className="kpi-value">{list.data ? `${summary.active}${next ? "+" : ""}` : "–"}</div>
+          <div className="kpi-value">{list.data ? summary.active : "–"}</div>
         </article>
         <article className="kpi-card">
           <span className="kpi-label">{t("sessions.kpiEnded")}</span>
-          <div className="kpi-value">{list.data ? `${summary.ended}${next ? "+" : ""}` : "–"}</div>
+          <div className="kpi-value">{list.data ? summary.ended : "–"}</div>
         </article>
         <article className="kpi-card green">
           <span className="kpi-label">{t("sessions.kpiRuns")}</span>

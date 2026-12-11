@@ -12,6 +12,7 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 
+from ....runtime.assistant_graph import ASSISTANT_NAME, ensure_assistant_agent
 from ....runtime.conversation.setup import (
     MONITOR_ADMIN_AGENT_NAME,
     MONITOR_AGENT_NAME,
@@ -49,6 +50,8 @@ def register(app: FastAPI, ctx: Any) -> None:
             "admin": _pick(rows, ADMIN_NAME) if operator else None,
             "monitor": _pick(rows, MONITOR_AGENT_NAME),
             "monitor_admin": _pick(rows, MONITOR_ADMIN_AGENT_NAME) if operator else None,
+            # 단일 챗봇 에이전트 — 모든 역할이 쓰고, 도구 범위는 실행 시 역할로 정해진다.
+            "assistant": _pick(rows, ASSISTANT_NAME),
             "can_prepare": operator,
             # 머신 API 키에는 개인 사용자 신원이 없어 개인 도우미를 쓸 수 없다(D11).
             "personal_available": scope.kind == "session",
@@ -65,6 +68,7 @@ def register(app: FastAPI, ctx: Any) -> None:
         model = str(getattr(settings, "llm_model", "") or "").strip() or DEFAULT_MODEL
         try:
             ids = ensure_builtin_agents(store, scope.org_id, model)
+            ids["agent_assistant"] = ensure_assistant_agent(store, scope.org_id, model)
         except ValueError:
             # 같은 이름의 기존 설정이 달라 덮어쓰지 않았다 — 자세한 내용은 노출하지 않는다.
             return ctx.err(
@@ -76,4 +80,5 @@ def register(app: FastAPI, ctx: Any) -> None:
             "admin": {"id": ids["agent_admin"], "name": ADMIN_NAME},
             "monitor": {"id": ids["agent_monitor"], "name": MONITOR_AGENT_NAME},
             "monitor_admin": {"id": ids["agent_monitor_admin"], "name": MONITOR_ADMIN_AGENT_NAME},
+            "assistant": {"id": ids["agent_assistant"], "name": ASSISTANT_NAME},
         }

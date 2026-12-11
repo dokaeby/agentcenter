@@ -210,9 +210,15 @@ export default function RunsPage({ embedded = false }: { embedded?: boolean }) {
   }
 
   const rawItems = list.data?.items ?? [];
+  const baseItems = rawItems.filter(
+    (item) =>
+      item.client_name !== "local-agent" &&
+      item.client_name !== "codex-auto-review" &&
+      !item.session_external_id?.startsWith("host:"),
+  );
   const items = isWaitingGroup
-    ? rawItems.filter((item) => WAITING_SET.has(item.status))
-    : rawItems;
+    ? baseItems.filter((item) => WAITING_SET.has(item.status))
+    : baseItems;
   const next = list.data?.next_cursor ?? null;
 
   return (
@@ -314,7 +320,9 @@ export default function RunsPage({ embedded = false }: { embedded?: boolean }) {
                     </td>
                     <td className="td-mono td-muted">{dash(item.client_name)}</td>
                     <td title={modelOf(item)} className="td-secondary">{modelOf(item)}</td>
-                    <td title={item.session_external_id ?? ""} className="td-mono">{dash(item.session_external_id)}</td>
+                    <td title={item.session_title || item.session_external_id || ""} className="td-secondary">
+                      {dash(item.session_title || item.session_external_id)}
+                    </td>
                     <td className="td-mono td-muted">{fmtSessionTime(item.last_observed_at || item.updated_at)}</td>
                   </tr>
                 ))}

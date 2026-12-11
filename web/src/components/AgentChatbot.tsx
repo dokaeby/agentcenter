@@ -5,6 +5,7 @@ import { apiPost, ApiError, newIdempotencyKey } from "../api/client";
 import { errorKey, splitEvidence } from "../features/assistant/model";
 import { useRunStream } from "../features/assistant/useRunStream";
 import { LogoMark } from "./icons";
+import { MarkdownText } from "./MarkdownText";
 
 interface ChatMessage {
   id: string;
@@ -41,7 +42,9 @@ function Reply({ runId, onSettled }: { runId: string; onSettled: () => void }) {
   const { body, evidence } = splitEvidence(stream.done.answer || t("assistant.empty"));
   return (
     <>
-      <p className="chatbot-bubble-text" style={{ whiteSpace: "pre-wrap" }}>{body}</p>
+      <div className="chatbot-bubble-text">
+        <MarkdownText text={body} />
+      </div>
       {evidence.length > 0 && (
         <ul className="chatbot-evidence" aria-label={t("assistant.evidence")}>
           {evidence.map((e, i) => (

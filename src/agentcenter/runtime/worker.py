@@ -82,6 +82,32 @@ def handle_runtime_run(store: Any, settings: Any, job: dict[str, Any]) -> None:
     provider = OpenAICompatAgentProvider(settings)
     from .conversation.identity import run_actor
 
+    actor = run_actor(store, org, run_id)
+    from .assistant_graph import ASSISTANT_NAME, run_assistant
+
+    if str(agent_def.get("name") or "") == ASSISTANT_NAME:
+        # 단일 챗봇 에이전트 — LangGraph 그래프로 실행한다(역할별 도구·검증·교정).
+        if resume:  # 쓰기 도구가 없어 승인 재개는 없다 — 재시도는 처음부터 다시 실행한다
+            task = storeio.find_run_task(
+                store, organization_id=org, session_id=runtime_sid, run_id=run_id
+            )
+        result = run_assistant(
+            store=store,
+            settings=settings,
+            provider=provider,
+            run_id=run_id,
+            session_id=runtime_sid,
+            agent_def=agent_def,
+            task=task,
+            actor=actor,
+            resume=resume,
+        )
+        logger.info(
+            "assistant run finished run=%s status=%s steps=%s",
+            run_id, result.get("status"), result.get("steps"),
+        )
+        return
+
     result = engine.run_agent_loop(
         store=store,
         settings=settings,
@@ -91,7 +117,7 @@ def handle_runtime_run(store: Any, settings: Any, job: dict[str, Any]) -> None:
         agent_def=agent_def,
         task=task,
         resume=resume,
-        actor=run_actor(store, org, run_id),
+        actor=actor,
     )
     logger.info(
         "runtime_run finished run=%s status=%s steps=%s",
