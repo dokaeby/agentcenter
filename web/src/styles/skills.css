@@ -16,9 +16,19 @@
   display: grid; gap: 2px; padding: 10px 14px; border: 1px solid var(--outline-variant); border-radius: 10px;
   background: var(--surface-container);
 }
-.skills-kpi-label { font-size: 12px; color: var(--muted); }
-.skills-kpi-value { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.skills-kpi-label { font-size: 12px; line-height: 16px; color: var(--muted); }
+.skills-kpi-value { font-size: 22px; line-height: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .skills-filter-group { display: inline-flex; gap: 4px; }
+
+/* 필터 행 — 검색·선택·버튼의 높이와 간격을 44px 기준으로 통일 */
+.skills-panel form.work-controls { align-items: center; gap: 8px; }
+.skills-panel form.work-controls > :is(button, select, .search, .usage-since, .skills-filter-group) { min-height: 44px; }
+.skills-panel form.work-controls select { min-height: 44px; padding-block: 8px; font-size: 13px; line-height: 1.4; max-width: 100%; }
+.skills-panel form.work-controls .usage-since { margin-left: 0; gap: 6px; font-size: 12px; }
+.skills-panel form.work-controls .usage-since select { min-width: 180px !important; }
+.skills-panel form.work-controls .search { padding: 0 10px; }
+.skills-panel form.work-controls .search input { min-height: 42px; padding: 0 12px; border: 0; background: transparent; font-size: 13px; }
+.skills-panel form.work-controls .skills-filter-group { align-items: center; gap: 8px; }
 
 /* Stitch 카드 그리드 — 설치 스킬 목록 */
 .skills-card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 12px; }
@@ -284,4 +294,11 @@ dialog.skill-publication-modal .dialog-content .panel-head .dialog-close {
   min-height: 44px; min-width: 44px;
 }
 .skills-topic-filter { margin: 0 0 16px; }
+.skills-topic-filter .radar-topics-bar { padding: 12px 20px; }
+.skills-topic-filter .radar-topics-heading { padding-right: 0; margin-bottom: 6px; }
+.skills-topic-filter .radar-topics-note { margin: 0 0 10px; }
+.skills-topic-filter .radar-topics-preview { gap: 8px; }
+.skills-topic-filter .radar-topics-bar > p[role="status"] { margin: 10px 0 0; font-size: 13px; color: var(--on-surface-variant); }
+.skills-topic-filter .radar-topics-bar:has(.radar-topics-more) .radar-topics-heading { padding-right: 96px; }
+.skills-topic-filter .radar-topics-bar:has(.radar-topics-more) .radar-topics-note { margin-right: 96px; }
 

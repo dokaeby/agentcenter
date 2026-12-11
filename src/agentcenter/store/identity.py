@@ -203,6 +203,17 @@ class IdentityStoreMixin:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    def list_org_user_ids_by_email(self, organization_id: str, email: str) -> list[str]:
+        """현재 조직 active 멤버 중 이메일이 일치하는 사용자 id.
+        이메일은 소문자 정규화·trim 후 비교한다 — 최대 2건(모호성 감지용)."""
+        rows = self._conn.execute(
+            "SELECT u.id FROM users u JOIN memberships m ON m.user_id = u.id"
+            " WHERE m.organization_id=? AND m.status='active' AND u.email=?"
+            " ORDER BY u.id LIMIT 2",
+            (organization_id, email.strip().lower()),
+        ).fetchall()
+        return [str(r["id"]) for r in rows]
+
     def list_user_memberships(self, user_id: str) -> list[dict[str, Any]]:
         rows = self._conn.execute(
             "SELECT * FROM memberships WHERE user_id=? AND status='active' ORDER BY created_at ASC",
