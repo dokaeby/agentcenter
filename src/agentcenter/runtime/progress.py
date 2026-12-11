@@ -24,6 +24,10 @@ LABEL_QUEUED = "요청을 접수했습니다"
 LABEL_RUNNING = "요청을 처리하는 중"
 LABEL_WRITING = "답변을 작성하는 중"
 LABEL_APPROVAL = "승인을 기다리는 중"
+# 단일 에이전트 그래프 단계(2026-12-11) — runtime.graph_node 이벤트의 node 이름으로 고른다.
+LABEL_VERIFYING = "답변을 검토하는 중"
+LABEL_REVISING = "답변을 보완하는 중"
+LABEL_WRAPUP = "확인한 내용으로 답변을 정리하는 중"
 
 
 def tool_label(tool: str) -> str:
@@ -44,8 +48,21 @@ def progress_for_event(event_type: str, payload: dict[str, Any]) -> dict[str, An
             "step": step,
         }
     if event_type == "runtime.tool_result":
-        # 도구가 끝나면 모델이 다음 단계를 쓴다.
+        # 도구가 끝나면 모델이 다음 단계를 쓴다. 같은 단계의 도구가 더 남았으면(last_in_step=False)
+        # 조회 문구를 그대로 둔다 — 표시가 없는 실행 경로는 예전처럼 매번 작성 문구.
+        if payload.get("last_in_step") is False:
+            return None
         return {"code": "writing", "label": LABEL_WRITING, "step": step}
+    if event_type == "runtime.graph_node":
+        node = str(payload.get("node") or "")
+        if node == "verify_start":
+            return {"code": "verifying", "label": LABEL_VERIFYING, "step": None}
+        if node == "verify" and payload.get("passed") is False:
+            # 다음 이벤트가 verify_giveup이 아니면 모델이 피드백을 받아 다시 쓴다.
+            return {"code": "revising", "label": LABEL_REVISING, "step": None}
+        if node == "budget_wrapup":
+            return {"code": "wrapping_up", "label": LABEL_WRAPUP, "step": None}
+        return None
     if event_type == "runtime.state_transition":
         target = str(payload.get("to") or "")
         if target == "running":

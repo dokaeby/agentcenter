@@ -187,7 +187,6 @@ export default function RuntimePage() {
                   <tr>
                     <th>{t("runtime.th.question")}</th>
                     <th>{t("runtime.th.calledTools")}</th>
-                    <th>{t("runtime.th.toolOrder")}</th>
                     <th>{t("runtime.th.created")}</th>
                     <th>{t("runtime.th.answeredAt")}</th>
                   </tr>
@@ -195,11 +194,15 @@ export default function RuntimePage() {
                 <tbody>
                   {sessionItems.map((session) => {
                     const tools = (session.agent_id ? agentTools.get(session.agent_id) : undefined) ?? [];
+                    const sessionRun = runItems.find((r) => r.session_id === session.id) ?? null;
                     return (
-                      <tr key={session.id}>
+                      <tr
+                        key={session.id}
+                        style={sessionRun ? { cursor: "pointer" } : undefined}
+                        onClick={() => { if (sessionRun) setSelected(sessionRun); }}
+                      >
                         <td title={session.id}>{session.title || session.id}</td>
                         <td title={tools.join(", ")}>{tools.length > 0 ? tools.join(", ") : "–"}</td>
-                        <td title={tools.join(" → ")}>{tools.length > 0 ? tools.join(" → ") : "–"}</td>
                         <td>{fmtTime(session.created_at)}</td>
                         <td>{fmtTime(session.updated_at)}</td>
                       </tr>
