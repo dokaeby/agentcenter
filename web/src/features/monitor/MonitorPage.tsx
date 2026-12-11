@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useApi } from "../../api/hooks";
 import { apiPost, newIdempotencyKey } from "../../api/client";
 import type { Agent, Page } from "../../api/metrics";
@@ -59,6 +59,21 @@ export default function MonitorPage() {
   const machineOwners = new Map(
     (machines.data?.items ?? []).map((m) => [m.id, m.owner_user_id ?? ""]),
   );
+  // 사용자 필터 드롭다운은 머신을 하나라도 소유한 사용자만 표시 —
+  // 머신 없는 사용자는 수집 데이터를 낼 수 없어 선택 의미가 없다.
+  const machineOwnerIds = new Set(
+    [...machineOwners.values()].filter((id) => id !== ""),
+  );
+  const filterableMembers = (members.data?.items ?? []).filter((m) =>
+    machineOwnerIds.has(m.user_id),
+  );
+  // 선택한 사용자의 머신이 모두 사라지면 옵션에서 빠진다 — 표시는 전체인데
+  // 집계만 필터되는 어중간한 상태를 막기 위해 선택을 해제한다.
+  useEffect(() => {
+    if (userFilter && members.data && machines.data && !filterableMembers.some((m) => m.user_id === userFilter)) {
+      setUserFilter("");
+    }
+  }, [userFilter, filterableMembers, members.data, machines.data]);
   const runItems = filterRunsByCutoff(
     filterByUser(runs.data?.items ?? [], machineOwners, userFilter), cutoff,
   );
@@ -116,11 +131,16 @@ export default function MonitorPage() {
         </div>
         <label className="usage-since">
           {t("monitor.userFilter")}{" "}
-          <select value={userFilter} onChange={(event) => setUserFilter(event.target.value)} aria-label={t("monitor.userFilterAria")}>
+          <select
+            value={userFilter}
+            onChange={(event) => setUserFilter(event.target.value)}
+            aria-label={t("monitor.userFilterAria")}
+            style={{ minWidth: 240 }}
+          >
             <option value="">{t("monitor.userAll")}</option>
-            {(members.data?.items ?? []).map((m) => (
+            {filterableMembers.map((m) => (
               <option key={m.user_id} value={m.user_id}>
-                {m.display_name || m.email || m.user_id}
+                {m.email || m.display_name || m.user_id}
               </option>
             ))}
           </select>
