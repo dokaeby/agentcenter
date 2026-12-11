@@ -18,7 +18,7 @@ type Tab = "overview" | "inspection" | "history" | "usage" | "korean";
 
 const TABS: Tab[] = ["overview", "inspection", "history", "usage", "korean"];
 
-/** 로컬 상세. onOp는 실제 작업 및 인벤토리 확인이 끝난 결과를 반환한다. */
+/** 로컬 상세. 삭제 접수 시 부모가 모달을 닫고 작업·인벤토리 추적을 계속한다. */
 export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted, operation, disabledReason, initialConfirmDelete = false, fileActionsDisabled = false }: {
   item: SkillItem;
   /** op 큐잉 래퍼 — 목록 갱신+폴링 틱을 공통 처리한다. */
@@ -118,14 +118,14 @@ export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted, operatio
     setBusy("delete");
     try {
       const rec = await onOp("uninstall", opBase);
-      if (!rec) return;
+      if (!rec || !mounted.current) return;
       onNotice(t("skills.operation.completed"));
       setConfirmDelete(false);
       onDeleted?.();
     } catch (e) {
       reportErr(e);
     } finally {
-      setBusy(null);
+      if (mounted.current) setBusy(null);
     }
   };
 
