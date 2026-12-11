@@ -177,6 +177,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             "host_label": _clean_str(payload.get("host_label")),
         }
         agent_version = status_json.get("agent_version")
+        fp = _clean_str(payload.get("fingerprint"), max_len=128) or ""
         # 감사 로그는 첫 보고시에만 남긴다 — 60초 주기 스냅샷마다 감사 행을
         # 추가하면 append-only 감사 DB가 지속적으로 팽창한다(감사 대상은
         # 상태 전이가 아니라 "수집기가 처음 보고를 시작했다"는 사실).
@@ -186,6 +187,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             str(agent_version) if isinstance(agent_version, str) else None,
             status_json,
             received_at,
+            reported_fingerprint=fp,
         )
         if row is None:
             # credential 조회 이후 철회된 경우 — 최신 스냅샷을 남길 수 없다.
@@ -193,10 +195,9 @@ def register(app: FastAPI, ctx: Any) -> None:
 
         # fingerprint 백필 — credential이 machine_id를 증명하는 경로라
         # 클라이언트 주장값을 그대로 쓸 수 있다. 이미 값이 있는 머신은
-        # store가 절대 덮어쓰지 않는다(행 재사용 탈취 차단). 같은
+        # store가 절대 덮어쓰지 않는다(dedup 매칭 탈취 차단). 같은
         # fingerprint가 다른 머신에 이미 등록된 클론 환경에서는 UNIQUE
         # 위반이 나므로 백필만 포기하고 상태 보고는 성공시킨다.
-        fp = _clean_str(payload.get("fingerprint"), max_len=128)
         if fp and scope.machine_id:
             try:
                 store.backfill_machine_fingerprint(scope.org_id, scope.machine_id, fp)

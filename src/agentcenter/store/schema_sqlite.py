@@ -115,6 +115,9 @@ CREATE TABLE IF NOT EXISTS connectors (
   agent_version TEXT,
   collector_status TEXT,
   collector_status_at TEXT,
+  -- credential로 인증된 수집기가 보고한 하드웨어 fingerprint — 내부 dedup 전용,
+  -- 공개 상태 JSON에는 싣지 않는다.
+  reported_fingerprint TEXT NOT NULL DEFAULT '',
   runtime_observations TEXT,
   runtime_observed_at TEXT,
   -- install key로 enroll된 경우 그 키 id — 키 폐기 시 파생 credential

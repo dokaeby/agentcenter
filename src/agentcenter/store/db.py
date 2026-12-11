@@ -220,6 +220,9 @@ class Store(
         self._run_migration(
             28, "local_korean_translations", self._migrate_local_korean_translations
         )
+        self._run_migration(
+            29, "connector_reported_fingerprint", self._migrate_connector_reported_fingerprint
+        )
 
     @property
     def _conn(self) -> Any:

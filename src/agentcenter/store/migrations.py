@@ -74,20 +74,23 @@ class MigrationStoreMixin:
             raise
 
     def _ensure_pre_schema_columns(self) -> None:
-        """SCHEMA executescript 이전에 인덱스 의존 컬럼을 기존 테이블에 보강.
+        """SCHEMA executescript 이전에 런타임 필수 컬럼을 기존 테이블에 보강.
 
         신규 DB는 대상 테이블이 아직 없어 건너뛴다 — SCHEMA의 CREATE TABLE이
-        전체 컬럼을 만든다. foundation 스키마는 인덱스 의존 지연 컬럼이
-        없으므로 현재는 no-op이지만, 향후 도메인 테이블 추가 시 같은
-        패턴을 사용한다."""
+        전체 컬럼을 만든다. 기존 DB에서 런타임 경로가 곧바로 읽는 컬럼은
+        schema_migrations 기록과 무관하게 여기서 먼저 보강한다."""
         tables = self._existing_tables()
         if "connectors" in tables:
             # install key enroll 추적 컬럼 — spec 도입 이전 DB 보강.
             # create_connector INSERT가 이 컬럼을 항상 쓰므로 ALTER 없이는
-            # 모든 커넥터 생성이 실패한다.
+            # 모든 커넥터 생성이 실패한다. reported_fingerprint도 enroll의
+            # 레거시 dedup 조회가 항상 읽으므로 같은 선행 보강이 필요하다.
             self._ensure_columns(
                 "connectors",
-                {"install_key_id": "TEXT NOT NULL DEFAULT ''"},
+                {
+                    "install_key_id": "TEXT NOT NULL DEFAULT ''",
+                    "reported_fingerprint": "TEXT NOT NULL DEFAULT ''",
+                },
             )
         if "operation_targets" in tables:
             # spec 003 fix-diff R1 — 기존 DB의 operation_targets에
@@ -601,7 +604,7 @@ class MigrationStoreMixin:
         return True
 
     def _migrate_machine_fingerprint(self) -> bool:
-        """machines.fingerprint — enroll 재등록 시 동일 물리 머신 행 재사용용.
+        """machines.fingerprint — enroll 재등록 시 동일 물리 머신 식별용.
 
         _ensure_columns가 컬럼을 보강하고 인덱스는 양 방언 모두
         IF NOT EXISTS로 멱등 생성한다."""
@@ -638,6 +641,16 @@ class MigrationStoreMixin:
             logger.error("machines fingerprint uidx failed: %s", e)
             return False
         return True
+
+    def _migrate_connector_reported_fingerprint(self) -> bool:
+        """connectors.reported_fingerprint — credential-bound 상태 보고의
+        하드웨어 fingerprint를 공개 상태 JSON과 분리해 내부 dedup에 쓴다."""
+        tables = self._existing_tables()
+        if "connectors" not in tables:
+            return True
+        return self._ensure_columns(
+            "connectors", {"reported_fingerprint": "TEXT NOT NULL DEFAULT ''"}
+        )
 
     def _migrate_asset_version_embedding(self) -> bool:
         """asset_versions.embedding — 의미 유사도용 임베딩 벡터(JSON TEXT).
