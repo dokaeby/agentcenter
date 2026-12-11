@@ -174,6 +174,35 @@ class CatalogAssetsStoreMixin:
         ).fetchall()
         return [dict(row) for row in rows]
 
+    def list_skill_canonical_version_rows(
+        self, organization_id: str, names: list[str]
+    ) -> list[dict[str, Any]]:
+        """Canonical Skill versions broadly matching one of the requested names.
+
+        The manifest LIKE clause is only a prefilter for selected_skill_path;
+        callers must parse the manifest and exact-match the install name."""
+        requested = sorted({str(name) for name in names if str(name)})
+        if not requested:
+            return []
+        values = ",".join("(?,?)" for _ in requested)
+        params: list[Any] = []
+        for name in requested:
+            params.extend((name, _like_escape(name)))
+        rows = self._conn.execute(
+            f"WITH requested(name,escaped_name) AS (VALUES {values})"  # noqa: S608 — fixed placeholders
+            " SELECT DISTINCT a.id AS asset_id,a.name AS asset_name,v.id AS version_id,"
+            "v.source_ref,v.manifest,c.package_sha256"
+            " FROM skill_content_versions cv"
+            " JOIN skill_contents c ON c.id=cv.content_id AND c.organization_id=cv.organization_id"
+            " JOIN asset_versions v ON v.id=cv.asset_version_id"
+            " JOIN assets a ON a.id=v.asset_id"
+            " WHERE cv.organization_id=? AND a.organization_id=? AND a.asset_type='skill'"
+            " AND EXISTS (SELECT 1 FROM requested r WHERE a.name=r.name"
+            " OR v.manifest LIKE '%' || r.escaped_name || '%' ESCAPE '\\')",
+            (*params, organization_id, organization_id),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
     def create_skill_review_link(
         self,
         organization_id: str,

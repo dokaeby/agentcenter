@@ -25,9 +25,10 @@ describe("connected skill UI", () => {
     expect(html).not.toContain("<script>");
   });
   it("does not mark missing security or package inspection as passed", () => {
-    const html = renderToStaticMarkup(<SkillInspectionTags duplicates={["other/repo"]} basis="summary-cache-sha256" />);
-    expect(html).toContain("검사 결과 미제공");
-    expect(html).toContain("패키지 완전 중복을 뜻하지 않습니다");
+    const html = renderToStaticMarkup(<SkillInspectionTags />);
+    expect(html).toContain("보안: 검사 결과 미제공");
+    expect(html).toContain("무결성: 원본 불명");
+    expect(html).not.toContain("중복:");
   });
   it("searches names and descriptions and Korean summaries", () => {
     const items = [{ repo: "Org/Docs", description: "Documentation", summary: ["문서 정리"] }, { repo: "Org/Code" }];

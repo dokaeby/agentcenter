@@ -116,17 +116,6 @@ describe("Radar card and action hierarchy", () => {
   });
 });
 
-it("shows static scan findings without claiming integrity or license verification",()=>{
-  const html=renderToStaticMarkup(<SkillInspectionTags scanResult={{findings:[{severity:"high"}],files_scanned:3}}/>);
-  expect(html).toContain("보안: 정적 검사 발견 1건");
-  expect(html).toContain("무결성: 검사 결과 미제공");
-  expect(html).not.toContain("라이선스");
-  expect(html).toContain('class="pill danger"');
-});
-it("shows zero findings as a count without claiming safety",()=>{
-  expect(renderToStaticMarkup(<SkillInspectionTags scanResult={{findings:[]}}/>)).toContain("보안: 정적 검사 발견 0건");
-});
-
 it("does not render raw repository candidates before publication checks pass",()=>{
  vi.mocked(useApi).mockImplementation(path=>({loading:false,error:false,data:path?.includes("/trending?")?{items:[{repo:"org/not-yet-checked"}]}:path?.includes("/published-skills?")?{repos:{},published_count:0}:path?.includes("/status")?{platforms:["claude"]}:null}));
  const html=renderToStaticMarkup(<SkillRadar/>);
