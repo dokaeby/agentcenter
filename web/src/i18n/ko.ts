@@ -101,10 +101,10 @@ export const ko: Record<string, string> = {
 
   // run 상태 라벨 (server enum → 표시 라벨: 7종 통일)
   "runStatus.unknown": "미확인",
-  "runStatus.idle": "대기",
-  "runStatus.queued": "대기",
+  "runStatus.idle": "유휴",
+  "runStatus.queued": "큐 대기",
   "runStatus.running": "작업 중",
-  "runStatus.waiting_input": "대기",
+  "runStatus.waiting_input": "입력 대기",
   "runStatus.waiting_approval": "승인 대기",
   "runStatus.completed": "완료",
   "runStatus.failed": "실패",

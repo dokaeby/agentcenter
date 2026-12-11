@@ -53,9 +53,17 @@ function AppShell() {
   const [hours, setHours] = useState(24);
   const [metricDays, setMetricDays] = useState<7 | 30>(7);
   const metricUsage = useApi<UsageSummary>(view === "dashboard" ? usageApi.summary(metricDays) : null, 60000);
-  const account = useApi<{ user?: { role?: string } }>("/api/v1/account", false);
-  const userRole = account.data?.user?.role;
-  const isAdmin = userRole === "operator" || userRole === "admin";
+  const account = useApi<{
+    user?: { role?: string };
+    current_org_id?: string;
+    organizations?: { id: string; role: string }[];
+  }>("/api/v1/me", false);
+  // 감사 로그는 조직 멤버십 role이 operator 이상이어야 한다(백엔드 RBAC).
+  // 전역 user.role은 admin만 operator로 승격 인정(deps.py USER_ROLE_TO_RBAC).
+  const orgRole = account.data?.organizations?.find(
+    (o) => o.id === account.data?.current_org_id,
+  )?.role;
+  const isAdmin = orgRole === "operator" || account.data?.user?.role === "admin";
   const [machineId, setMachineId] = useState("");
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [lang, setLangState] = useState<Lang>(getLang);
@@ -178,7 +186,14 @@ function AppShell() {
         </nav>
       </aside>
       <main className="page">
-        {view === "skills" ? <SkillManager /> : view === "radar" ? <SkillRadar /> : view === "usage" ? <UsagePage /> : view === "monitor" ? <MonitorPage /> : view === "sessions" ? <SessionsPage /> : view === "runtime" ? <RuntimePage /> : (view === "audit" && isAdmin) ? <AuditPage /> : view === "infra" ? <InfraPage /> : <>
+        {view === "skills" ? <SkillManager /> : view === "radar" ? <SkillRadar /> : view === "usage" ? <UsagePage /> : view === "monitor" ? <MonitorPage /> : view === "sessions" ? <SessionsPage /> : view === "runtime" ? <RuntimePage /> : view === "audit" ? (
+          isAdmin ? <AuditPage /> : account.loading ? null : (
+            <div className="page-head">
+              <h1>{t("audit.titlePre")}<em>{t("audit.titleEm")}</em></h1>
+              <p className="notice" role="status">{t("audit.denied403")}</p>
+            </div>
+          )
+        ) : view === "infra" ? <InfraPage /> : <>
           <div className="page-head">
             <div className="page-head-main">
               <h1>{t("section.dashboard")}</h1>

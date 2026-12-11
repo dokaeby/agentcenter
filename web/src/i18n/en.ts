@@ -101,10 +101,10 @@ export const en: Record<string, string> = {
   "common.totalCount": "{n} total",
 
   "runStatus.unknown": "Unknown",
-  "runStatus.idle": "Waiting",
-  "runStatus.queued": "Waiting",
+  "runStatus.idle": "Idle",
+  "runStatus.queued": "Queued",
   "runStatus.running": "Working",
-  "runStatus.waiting_input": "Waiting",
+  "runStatus.waiting_input": "Waiting for input",
   "runStatus.waiting_approval": "Waiting for approval",
   "runStatus.completed": "Completed",
   "runStatus.failed": "Failed",

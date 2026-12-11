@@ -109,7 +109,8 @@ def test_start_issues_device_and_user_codes(store: Store, tmp_path) -> None:
         assert _USER_CODE_RE.match(body["user_code"])
         # 사람이 오독하는 문자 제외
         assert not set(body["user_code"]) & set("0O1I")
-        assert body["verification_uri"].endswith(f"/app/#device?code={body['user_code']}")
+        # 승인 화면의 정식 해시는 #infra — #device는 리다이렉트용 레거시.
+        assert body["verification_uri"].endswith(f"/app/#infra?code={body['user_code']}")
         assert body["interval"] == 5
         assert body["expires_at"]
 
@@ -226,6 +227,36 @@ def test_start_verify_approve_token_happy_path(store: Store, tmp_path) -> None:
     assert store.get_machine(str(issued["machine_id"]))["owner_user_id"] == str(user["id"])
     assert _audits(store, "device_enroll_approved"), "approve audit missing"
     assert _audits(store, "device_enroll_consumed"), "consume audit missing"
+
+
+def test_reinstall_same_fingerprint_reuses_machine_row(store: Store, tmp_path) -> None:
+    """재설치 시나리오 — 새 device code로 같은 fingerprint를 재등록하면
+    새 머신 행을 만들지 않고 기존 행을 재사용한다 (spec 009 US:
+    '이미 등록된 PC에 재설치하면 중복 머신을 만들지 않는다')."""
+    org, user, sess = _operator(store, org_name="OrgReinstall", sub="op-reinstall")
+    app = _make_app(store, tmp_path)
+    machine_ids: list[str] = []
+    with TestClient(app) as c:
+        for _ in range(2):
+            started = _start(c).json()
+            c.cookies.set(SESSION_COOKIE, sess)
+            assert (
+                c.post(_VERIFY_PATH, json={"user_code": started["user_code"]}).status_code == 200
+            )
+            c.cookies.clear()
+            r = c.post(
+                "/api/v1/collector/device/token",
+                json={"device_code": started["device_code"]},
+            )
+            assert r.status_code == 200
+            machine_ids.append(str(r.json()["machine_id"]))
+
+    # 두 번의 등록이 같은 머신 행을 가리키고 행은 하나뿐이다.
+    assert machine_ids[0] == machine_ids[1]
+    machines = store.list_machines(str(org["id"]))
+    assert len(machines) == 1
+    assert machines[0]["fingerprint"] == "fp-device-1"
+    assert machines[0]["owner_user_id"] == str(user["id"])
 
 
 def test_poll_pending_returns_202(store: Store, tmp_path) -> None:

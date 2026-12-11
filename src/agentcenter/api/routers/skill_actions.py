@@ -447,10 +447,14 @@ def register(app: FastAPI, ctx: Any) -> None:
         if denied is not None:
             return denied
         assert conn is not None
+        machine_id = str(conn.get("machine_id") or "")
         # 실행 머신이 죽어 running에 갇힌 액션 회수 — 폴링 시점에
         # claimed_at 임계(30분) 초과 행을 queued로 되돌린다.
-        store.requeue_stale_skill_actions(str(conn["id"]), older_than_seconds=1800)
-        rows = store.list_pending_skill_actions(str(conn["id"]))
+        store.requeue_stale_skill_actions(
+            str(conn["organization_id"]), machine_id, older_than_seconds=1800
+        )
+        # 큐는 머신 스코프 — 커넥터 재등록·교체와 무관하게 그대로 따라온다.
+        rows = store.list_pending_skill_actions(str(conn["organization_id"]), machine_id)
         # claim_token 필드는 계약상 항상 포함 — queued 행은 아직 토큰이
         # 없으므로 ""이고, 실제 토큰은 claim 응답이 발급한다.
         return {"items": [_action_json(r, include_claim_token=True) for r in rows]}
@@ -464,22 +468,23 @@ def register(app: FastAPI, ctx: Any) -> None:
         assert conn is not None
         org_id = str(conn["organization_id"])
         connector_id = str(conn["id"])
+        machine_id = str(conn.get("machine_id") or "")
         row = store.get_skill_action(action_id)
         if (row is not None and str(row.get("organization_id") or "") == org_id
-                and str(row.get("connector_id") or "") == connector_id
+                and str(row.get("machine_id") or "") == machine_id
                 and row.get("action") == "install"):
             return ctx.err(
                 403, "skill_registration_blocked", "Skill service approval is required", request,
                 details=registration_status(),
             )
         claimed = store.claim_skill_action(
-            action_id, organization_id=org_id, connector_id=connector_id
+            action_id, organization_id=org_id, machine_id=machine_id, connector_id=connector_id
         )
         if claimed is None:
             row = store.get_skill_action(action_id)
             if row is None or str(row.get("organization_id") or "") != org_id:
                 return ctx.err(404, "not_found", "skill action not found", request)
-            if str(row.get("connector_id") or "") != connector_id:
+            if str(row.get("machine_id") or "") != machine_id:
                 return ctx.err(404, "not_found", "skill action not found", request)
             return ctx.err(
                 409,

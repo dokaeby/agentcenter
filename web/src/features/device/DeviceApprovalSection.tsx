@@ -175,7 +175,8 @@ export default function DeviceApprovalSection() {
                 </div>
               ) : d.status === "expired" ? (
                 <p className="notice" role="status">{t("device.expiredNote")}</p>
-              ) : (
+              ) : notice ? null : (
+                // 승인 성공 직후에는 성공 안내가 있으므로 "대기 중인 요청이 아닙니다"를 띄우지 않는다.
                 <p className="empty">{t("device.alreadyApproved")}</p>
               )}
             </>

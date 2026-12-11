@@ -7,9 +7,11 @@
 export const USER_CODE_LENGTH = 8;
 const USER_CODE = /^[A-Z0-9]{8}$/;
 
-/** 입력 문자열에서 코드 문자만 남긴다 — 대문자, 영숫자 8자 상한. */
+/** 입력 문자열에서 코드 문자만 남긴다 — 대문자, 영숫자만. 8자 초과분은
+ *  잘라내지 않는다: 잘린 앞 8자가 다른 유효 코드로 조회·승인될 수 있어
+ *  초과 입력은 isCompleteUserCode가 거부해야 한다. */
 export function normalizeUserCode(raw: string): string {
-  return raw.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, USER_CODE_LENGTH);
+  return raw.toUpperCase().replace(/[^A-Z0-9]/g, "");
 }
 
 /** 표시용 하이픈 표기 — 4자 초과분에만 하이픈을 넣는다(입력 중에도 안전). */

@@ -421,8 +421,14 @@ def ensure_monitoring_agents(store: Any, organization_id: str, model: str) -> di
 
 
 def ensure_builtin_agents(store: Any, organization_id: str, model: str) -> dict[str, str]:
-    """챗봇이 라우팅하는 기본 제공 에이전트 전체(대화 2종 + 관제 2종)를 준비한다."""
+    """챗봇이 라우팅하는 기본 제공 에이전트 전체(대화 2종 + 관제 2종 + 단일 챗봇)를 준비한다.
+
+    단일 챗봇(AgentCenter Assistant)이 없으면 auto 라우팅이 레거시 영역 분류로만 돌아
+    LangGraph 경로에 도달하지 못한다 — 자동 준비(runs의 첫 `auto` 요청)도 이 함수를 부른다."""
+    from ..assistant_graph import ensure_assistant_agent  # 지연 import — 모듈 순환 회피
+
     return {
         **ensure_conversation_agents(store, organization_id, model),
         **ensure_monitoring_agents(store, organization_id, model),
+        "agent_assistant": ensure_assistant_agent(store, organization_id, model),
     }

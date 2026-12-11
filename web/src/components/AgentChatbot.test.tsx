@@ -30,7 +30,7 @@ describe("AgentChatbot", () => {
     expect(html).not.toContain('id="chatbot-popover"');
   });
 
-  it("requests /api/v1/account without auto-polling", () => {
+  it("requests /api/v1/me without auto-polling", () => {
     mockUseApi.mockReturnValue({
       data: { user: { display_name: "Admin", role: "operator" } },
       loading: false,
@@ -38,6 +38,6 @@ describe("AgentChatbot", () => {
     });
 
     renderToStaticMarkup(<AgentChatbot />);
-    expect(mockUseApi).toHaveBeenCalledWith("/api/v1/account", false);
+    expect(mockUseApi).toHaveBeenCalledWith("/api/v1/me", false);
   });
 });
