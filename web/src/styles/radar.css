@@ -197,3 +197,33 @@
 .personal-install-flow button { min-height: 44px; }
 .personal-install-flow pre { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
 .personal-install-flow fieldset > label { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+
+.radar-skill-list { border-top: 1px solid var(--outline-variant); margin-top: 12px; padding-top: 12px; min-width: 0; }
+.radar-skill-list-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.radar-skill-rows { display: grid; min-width: 0; max-height: min(480px, 55dvh); overflow-y: auto; overscroll-behavior: auto; scrollbar-gutter: stable; padding-right: 8px; }
+.radar-skill-row { padding: 12px 0; border-bottom: 1px solid var(--outline-variant); min-width: 0; }
+.radar-skill-row small { display: block; overflow-wrap: anywhere; }
+.radar-skill-badges { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.radar-skill-list button, .radar-install-review button, .radar-install-review select { min-height: 40px; }
+.radar-install-review { overflow-wrap: anywhere; display: grid; gap: 10px; }
+
+.radar-publication-status { display: flex; flex-wrap: wrap; gap: 10px 20px; padding: 12px 16px; margin: 12px 0; border: 1px solid var(--outline-variant); border-radius: 10px; color: var(--on-surface-variant); }
+
+.radar-skill-pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; }
+.radar-skill-pagination span { color: var(--on-surface-variant); font-variant-numeric: tabular-nums; }
+.radar-skill-list-heading strong { min-width: 0; overflow-wrap: anywhere; }
+.radar-skill-list-heading > button { flex-shrink: 0; }
+
+.radar-detail-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.radar-detail-scroll > .radar-detail-pane { flex: none; overflow: visible; }
+.radar-detail-scroll > .radar-skill-list { margin: 0 20px 20px; padding-top: 16px; }
+
+.radar-skill-access { margin: 12px 0; }
+.radar-skill-rows:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+.radar-bulk-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:12px 0; }
+.radar-bulk-toolbar label, .radar-skill-select { display:flex; align-items:center; gap:10px; }
+.radar-bulk-toolbar input, .radar-skill-select input { width:18px; height:18px; flex-shrink:0; }
+.radar-bulk-toolbar span { color:var(--muted); }
+.radar-bulk-review { max-height:35dvh; overflow-y:auto; overflow-wrap:anywhere; }
+.radar-bulk-review > div { padding:10px 0; border-bottom:1px solid var(--outline-variant); }

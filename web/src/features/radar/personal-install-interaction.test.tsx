@@ -1,7 +1,7 @@
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { apiGet, apiPost } from "../../api/client";
-import { InstallExecution } from "./PinnedInstallFlow";
+import { InstallExecution, PinnedInstallFlow } from "./PinnedInstallFlow";
 const driver=vi.hoisted(()=>({cursor:0,slots:[] as unknown[]}));
 vi.mock("react",async original=>({...await original<typeof import("react")>(),
   useState:<T,>(initial:T)=>{const i=driver.cursor++;if(!(i in driver.slots))driver.slots[i]=initial;return [driver.slots[i],(next:T | ((old:T)=>T))=>{driver.slots[i]=typeof next==="function" ? (next as (old:T)=>T)(driver.slots[i] as T) : next;}];},
@@ -42,4 +42,18 @@ it("refreshes status using GET without applying an installation",async()=>{
   expect(apiGet).toHaveBeenCalledWith("/api/v1/skills/personal-installs/c");
   expect(apiPost).not.toHaveBeenCalled();
   expect(find(render(),"동의에 따른 설치 계획 생성")?.props.disabled).toBe(true);
+});
+
+it("imports the exact pinned archive instead of the repository landing page", async()=>{
+  const commit="a".repeat(40);
+  driver.cursor=0;
+  const tree=PinnedInstallFlow({repo:"owner/repo",commit,path:"skills/example"});
+  expect(apiPost).not.toHaveBeenCalled();
+  vi.mocked(apiPost).mockResolvedValueOnce({job_id:"job"});
+  const button=find(tree,"선택 버전 가져오기 요청")!;
+  await (button.props.onClick as ()=>Promise<void>)();
+  expect(apiPost).toHaveBeenCalledWith("/api/v1/asset-imports",{
+    source_url:`https://github.com/owner/repo/archive/${commit}.zip`,
+    ref:commit,skill_path:"skills/example",radar_repo:"owner/repo",
+  },expect.objectContaining({idempotencyKey:expect.any(String)}));
 });
