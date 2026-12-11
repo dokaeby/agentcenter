@@ -2,7 +2,7 @@ import { defineConfig, loadEnv, type ProxyOptions } from "vite";
 import react from "@vitejs/plugin-react";
 import { createLocalApiGuard } from "./dev/live-api-guard";
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ mode, command }) => {
   const guard = createLocalApiGuard();
   // Private dev-server configuration only: never expose this as a VITE_* variable.
   const devEnv = loadEnv(mode, process.cwd(), "AGENTCENTER_DEV_");
@@ -30,9 +30,10 @@ export default defineConfig(({ mode }) => {
   return {
     // FastAPI가 /app/ 아래 정적 서빙할 때도 동작하도록 상대 경로
     base: "./",
+    define: { "import.meta.env.AGENTCENTER_READ_ONLY_PREVIEW": JSON.stringify(command === "serve" ? "true" : "false"), "import.meta.env.AGENTCENTER_LOCAL_SKILL_MANAGE": JSON.stringify(command === "serve" ? "true" : "false") },
     server: {
       host: "127.0.0.1",
-      // Mutation buttons stay blocked; only an explicitly requested list_trash read may POST.
+      // Exact set_enabled and uninstall schemas only; all other writes stay blocked.
       proxy: {
         "/api": apiProxy,
       },
@@ -47,3 +48,7 @@ export default defineConfig(({ mode }) => {
     build: { chunkSizeWarningLimit: 900 },
   };
 });
+
+
+
+

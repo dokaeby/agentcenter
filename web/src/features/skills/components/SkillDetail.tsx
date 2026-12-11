@@ -1,3 +1,4 @@
+import { LocalKoreanContent } from "./KoreanGeneration";
 import { useEffect, useRef, useState } from "react";
 import { ApiError } from "../../../api/client";
 import { t } from "../../../i18n";
@@ -13,12 +14,12 @@ import { SkillOperationStatus } from "./SkillOperationStatus";
 import { skillOpSettled } from "../api";
 import { LocalAssetReview } from "./LocalAssetReview";
 
-type Tab = "overview" | "inspection" | "history" | "usage";
+type Tab = "overview" | "inspection" | "history" | "usage" | "korean";
 
-const TABS: Tab[] = ["overview", "inspection", "history", "usage"];
+const TABS: Tab[] = ["overview", "inspection", "history", "usage", "korean"];
 
 /** 로컬 상세. onOp는 실제 작업 및 인벤토리 확인이 끝난 결과를 반환한다. */
-export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted, operation, disabledReason, initialConfirmDelete = false }: {
+export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted, operation, disabledReason, initialConfirmDelete = false, fileActionsDisabled = false }: {
   item: SkillItem;
   /** op 큐잉 래퍼 — 목록 갱신+폴링 틱을 공통 처리한다. */
   onOp: (op: Parameters<typeof createSkillOp>[0], payload: Record<string, unknown>) => Promise<SkillOpRecord | null>;
@@ -29,6 +30,7 @@ export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted, operatio
   operation?: SkillOpRecord;
   disabledReason?: string;
   initialConfirmDelete?: boolean;
+  fileActionsDisabled?: boolean;
 }) {
   const [tab, setTab] = useState<Tab>("overview");
   const [editing, setEditing] = useState(false);
@@ -182,13 +184,14 @@ export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted, operatio
           ))}
         </div>
 
+        {tab === "korean" && <LocalKoreanContent key={JSON.stringify([item.machine_id, item.source_id, item.name])} item={item} disabled={locked || busy != null} />}
         {tab === "overview" && (
           <div>
             <div className="panel" style={{ padding: "14px 16px", marginBottom: "12px" }}>
               <div className="skill-detail-content-head">
                 <span className="skill-detail-label">{t("skills.detail.content")}</span>
                 {!editing && hasContent && (
-                  <button className="panel-link" disabled={busy != null || locked} onClick={startEdit}>
+                  <button className="panel-link" disabled={fileActionsDisabled || busy != null || locked} onClick={startEdit}>
                     {t("skills.detail.edit")}
                   </button>
                 )}
@@ -206,7 +209,7 @@ export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted, operatio
                     <button disabled={busy != null} onClick={() => setEditing(false)}>
                       {t("skills.detail.cancel")}
                     </button>
-                    <button disabled={busy != null || locked} onClick={() => void save()}>
+                    <button disabled={fileActionsDisabled || busy != null || locked} onClick={() => void save()}>
                       {busy === "save" ? t("skills.detail.saving") : t("skills.detail.save")}
                     </button>
                   </div>
@@ -217,7 +220,7 @@ export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted, operatio
                 <div className="skill-detail-empty">
                   <span className="empty">{t("skills.detail.noContent")}</span>
                   {readState === "idle" && item.has_skill_md !== false && (
-                    <button disabled={busy != null || locked} onClick={() => void loadContent()}>
+                    <button disabled={fileActionsDisabled || busy != null || locked} onClick={() => void loadContent()}>
                       {t("skills.detail.loadContent")}
                     </button>
                   )}
@@ -301,3 +304,7 @@ export function SkillDetail({ item, onOp, onNotice, onClose, onDeleted, operatio
     </section>
   );
 }
+
+
+
+

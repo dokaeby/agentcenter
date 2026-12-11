@@ -23,7 +23,9 @@ describe("target_exists guidance", () => {
   it("shows the refusal and links to the exact disabled local Skill without submitting writes", () => {
     const html = renderToStaticMarkup(<InstallFailureNotice result={failure} machineId="pc-1" />);
     expect(html).toContain("덮어쓰지 않았습니다");
-    expect(html).toContain("삭제(백업됨)한 뒤 다시 설치");
+    expect(html).toContain("삭제한 뒤 다시 설치");
+    expect(html).toContain("삭제는 복구 불가능할 수 있습니다");
+    expect(html).not.toContain("삭제(백업됨)");
     expect(html).toContain("delete_machine=pc-1&amp;delete_source=claude&amp;delete_name=docs+%26+notes");
     expect(html).toContain("자동 삭제·자동 재설치는 하지 않습니다");
     expect(html).not.toContain("<button");
@@ -108,3 +110,4 @@ describe("delete-confirmation navigation and recovery remain explicit", () => {
     expect(apiPost).not.toHaveBeenCalled();
   });
 });
+

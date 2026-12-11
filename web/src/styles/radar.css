@@ -184,3 +184,16 @@
 @media (max-width: 900px) {
   .radar-layout { grid-template-columns: minmax(0, 1fr); }
 }
+
+.personal-install-flow { min-width: 0; overflow-wrap: anywhere; }
+.personal-install-steps { display: flex; flex-wrap: wrap; gap: 10px 22px; padding-left: 24px; }
+.personal-install-steps [aria-current="step"] { color: var(--accent, #58d5df); font-weight: 700; }
+.personal-install-choice { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px; }
+.personal-install-choice code { display: block; overflow-wrap: anywhere; }
+.personal-install-flow .skills-card code { overflow-wrap: anywhere; }
+
+.personal-install-flow fieldset { min-width: 0; display: grid; gap: 12px; margin-top: 12px; }
+.personal-install-flow select { max-width: 100%; min-height: 44px; }
+.personal-install-flow button { min-height: 44px; }
+.personal-install-flow pre { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
+.personal-install-flow fieldset > label { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }

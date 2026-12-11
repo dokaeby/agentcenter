@@ -1,3 +1,5 @@
+import { RadarPersonalInstall } from "./RadarPersonalInstall";
+import { KoreanGeneration, type GeneratedContent } from "../skills/components/KoreanGeneration";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { apiPost, ApiError, newIdempotencyKey } from "../../api/client";
 import { useApi } from "../../api/hooks";
@@ -18,7 +20,6 @@ import {
   type SkillTargetsResponse,
   type StatusResponse,
   type TopicsResponse,
-  type KoreanContentResponse,
   type SkillActionsResponse,
 } from "./api";
 import { SkillActionButtons } from "./SkillActions";
@@ -345,7 +346,7 @@ export default function SkillRadar() {
                           {it.taxonomy && <span className="pill">{taxLabel(it.taxonomy)}</span>}
                           {it.language && <span className="pill">{it.language}</span>}
                           {it.license
-                            ? <span className="pill" title={t("radarUi.licenseScope")}>{t("radarUi.declaredLicense", { license: licenseShort(it.license) })}</span>
+                            ? <span className="pill" title={t("radarUi.licenseScope")}>{licenseShort(it.license)}</span>
                             : <span className="pill">{t("radar.noLicense")}</span>}
                           {(it.appearances ?? 1) > 1 && <span className="pill stale">{t("radar.appearances", { n: it.appearances ?? 0 })}</span>}
                         </div>
@@ -357,7 +358,7 @@ export default function SkillRadar() {
                             ))}
                           </div>
                         )}
-                        <SkillInspectionTags duplicates={it.duplicates} basis={it.duplicate_basis} neutral />
+                        <SkillInspectionTags duplicates={it.duplicates} basis={it.duplicate_basis} neutral showLicense={false} />
                         <footer className="radar-card-foot">
                           <button className="radar-detail-btn" onClick={() => n && setRepoName(n)}>{t("radar.detail")}</button>
                           <div className="radar-card-actions">
@@ -418,11 +419,14 @@ export function RepoDetail({ item, lang, machineId, noMachine, onTopic }: {
   const repoName_ = name(item);
   const repoUrl = safeHttp(link(item));
   const [tab, setTab] = useState("overview");
-  const korean = useApi<KoreanContentResponse>(radarApi.koreanContent(repoName_), false);
+  const [koreanTick, setKoreanTick] = useState(0);
+  const korean = useApi<GeneratedContent>(`${radarApi.koreanContent(repoName_)}&_r=${koreanTick}`, false);
   const history = useApi<SkillActionsResponse>(tab === "history" ? radarApi.skillActions({ refreshTick: 0,
     repo: repoName_, machineId }) : null, 10_000);
   return (
     <section className="radar-repo-detail" aria-label={repoName_}>
+      <KoreanGeneration key={repoName_} repo={repoName_} content={korean.error ? null : korean.data} onRefresh={() => setKoreanTick(n => n + 1)} />
+      <RadarPersonalInstall key={repoName_} repo={repoName_} />
       <div className="radar-detail-toolbar">
       <div className="skill-tabs" role="tablist" aria-label={t("skills.detail.title")}>
         {["overview", "inspection", "history", "usage"].map((key) => <button key={key} type="button" role="tab"
@@ -501,3 +505,5 @@ export function RepoDetail({ item, lang, machineId, noMachine, onTopic }: {
     </section>
   );
 }
+
+
