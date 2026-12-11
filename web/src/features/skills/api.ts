@@ -91,6 +91,8 @@ export type SkillOpType =
   | "upload"
   | "uninstall"
   | "recovery_status"
+  | "list_trash"
+  | "purge_trash"
   | "restore";
 
 export type SkillOpPayload = Record<string, unknown>;

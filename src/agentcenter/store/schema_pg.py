@@ -838,6 +838,8 @@ CREATE TABLE IF NOT EXISTS skills (
   has_skill_md INTEGER NOT NULL DEFAULT 0,
   parse_error TEXT NOT NULL DEFAULT '',
   package_sha256 TEXT NOT NULL DEFAULT '',
+  inspection_json TEXT NOT NULL DEFAULT '',
+  inspected_at TEXT,
   synced_at TEXT,
   UNIQUE(organization_id, machine_id, source_id, name)
 );
@@ -845,6 +847,22 @@ CREATE INDEX IF NOT EXISTS idx_skills_org ON skills(organization_id);
 CREATE INDEX IF NOT EXISTS idx_skills_source
   ON skills(organization_id, machine_id, source_id);
 CREATE INDEX IF NOT EXISTS idx_skills_name ON skills(organization_id, name);
+
+CREATE TABLE IF NOT EXISTS skill_inspection_decisions (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  machine_id TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  package_sha256 TEXT NOT NULL,
+  rule_set_version TEXT NOT NULL,
+  decision TEXT NOT NULL,
+  decided_by TEXT NOT NULL DEFAULT '',
+  decided_at TEXT NOT NULL,
+  UNIQUE(organization_id, machine_id, source_id, name, package_sha256, rule_set_version)
+);
+CREATE INDEX IF NOT EXISTS idx_skill_inspection_decisions_machine
+  ON skill_inspection_decisions(organization_id, machine_id);
 
 CREATE TABLE IF NOT EXISTS skill_ops (
   id TEXT PRIMARY KEY,

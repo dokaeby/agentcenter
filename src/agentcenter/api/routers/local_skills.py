@@ -25,11 +25,17 @@ contracts/local-skills.md:
 - GET  /api/v1/skills — {sources, items, ops_pending}. q/source/
   enabled/machine_id 필터. jobMate skills_list 의미를 조직 스코프로
   이식 — 소스별 요약 + 스킬 행 + pending op 수.
+  항목마다 inspection/duplicate/review 파생 필드(docs/skill-inspection-v1.json r2).
+- GET  /api/v1/skills/review-queue — 검토 필요(위험·중복·검사 불가·규칙 변경)
+  이면서 유효한 keep/dismiss 결정이 없는 스킬. 읽기 전용, op를 만들지 않는다.
+- POST /api/v1/skills/review-decisions (operator+) — keep/dismiss 기록(파일 변경 없음).
+  (machine, source, name, package_sha256, rule_set_version) 결합 + 현재 값 CAS, 감사 로그.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -37,6 +43,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from ...services import local_skills as svc
+from ...services import skill_inspection as inspection_svc
+from ...services.rules import RULE_SET_VERSION
 from ...services.skill_registration import INSTALL_OPS, registration_status
 from ..deps import OrgScope, principal_id, require_org
 from ..pagination import next_cursor, parse_cursor
@@ -254,6 +262,9 @@ def register(app: FastAPI, ctx: Any) -> None:
                     "name",
                     "trashed",
                     "restored",
+                    "purged",
+                    "already_purged",
+                    "purge_reason",
                     "enabled",
                     "inventory_sync",
                     "execution_receipt",
@@ -592,6 +603,7 @@ def register(app: FastAPI, ctx: Any) -> None:
         )
         items = [_skill_row_json(r) for r in rows]
         _attach_asset_matches(store, org_id, items)
+        inspection_svc.attach_inspection(store, org_id, items)
 
         # 소스 요약 — skill_sources 행 + (machine,source)별 집계.
         # 집계에만 있고 소스 행이 없는 과도기 데이터도 노출한다
@@ -642,6 +654,151 @@ def register(app: FastAPI, ctx: Any) -> None:
             "items": items,
             "ops_pending": ops_pending,
         }
+
+    # ---- 조직 경로: 정적 검사 검토 큐 (skill-inspection-v1 r2) ----
+
+    @app.get("/api/v1/skills/review-queue")
+    def get_skill_review_queue(request: Request, machine_id: str = "") -> Any:
+        """검토 필요 스킬 목록 — 읽기 전용. 파일 변경·op 생성 없음."""
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        machine_id = machine_id.strip()
+        if len(machine_id) > 128:
+            return ctx.err(
+                422, "validation_failed", "machine_id too long", request,
+                details={"field": "machine_id"},
+            )
+        if machine_id:
+            machine = store.get_machine(machine_id)
+            if not machine or machine.get("organization_id") != scope.org_id:
+                return ctx.err(404, "not_found", "machine not found", request)
+        limit = 2000
+        rows = store.list_skills(scope.org_id, machine_id=machine_id or None, limit=limit)
+        items = [_skill_row_json(r) for r in rows]
+        inspection_svc.attach_inspection(store, scope.org_id, items)
+        queue = [i for i in items if i["review"]["required"] and i["review"]["decision"] is None]
+        queue.sort(key=inspection_svc.queue_sort_key)
+        return {
+            "items": queue,
+            "count": len(queue),
+            "truncated": len(rows) >= limit,
+            "current_rule_set_version": RULE_SET_VERSION,
+            "service_catalog_eligible": False,
+        }
+
+    @app.post("/api/v1/skills/review-decisions", status_code=201)
+    async def create_skill_review_decision(request: Request) -> Any:
+        """keep/dismiss 결정 기록 — 파일을 바꾸지 않는다(비활성화·삭제는 기존 ops).
+
+        요청 값이 현재 행/검사 결과와 다르면 409 inspection_changed(CAS).
+        같은 결합 키가 이미 있으면 200 + created=false(멱등, 첫 결정 유지)."""
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="operator")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        body = await request.body()
+        payload, err = _load_json_object(
+            body, request, ctx, max_bytes=16 * 1024, what="review decision"
+        )
+        if err is not None:
+            return err
+        assert payload is not None
+        body_obj: dict[str, Any] = payload
+
+        def field(key: str, max_len: int) -> str | None:
+            value = body_obj.get(key)
+            if not isinstance(value, str) or not value.strip() or len(value) > max_len:
+                return None
+            return value.strip()
+
+        values = {
+            "machine_id": field("machine_id", 128),
+            "source_id": field("source_id", 100),
+            "name": field("name", 128),
+            "package_sha256": field("package_sha256", 64),
+            "rule_set_version": field("rule_set_version", 64),
+            "decision": field("decision", 16),
+        }
+        for key, value in values.items():
+            if value is None:
+                return ctx.err(
+                    422, "validation_failed", f"{key} is required", request,
+                    details={"field": key},
+                )
+        if values["decision"] not in inspection_svc.DECISIONS:
+            return ctx.err(
+                422, "validation_failed", "decision must be keep or dismiss", request,
+                details={"field": "decision"},
+            )
+        if not re.fullmatch(r"[0-9a-f]{64}", str(values["package_sha256"])):
+            return ctx.err(
+                422, "validation_failed", "package_sha256 must be 64 lowercase hex", request,
+                details={"field": "package_sha256"},
+            )
+        machine_id = str(values["machine_id"])
+        source_id = str(values["source_id"])
+        name = str(values["name"])
+        row = store.get_local_skill(
+            scope.org_id, machine_id=machine_id, source_id=source_id, name=name
+        )
+        if row is None:
+            return ctx.err(404, "not_found", "skill not found", request)
+        items = [_skill_row_json(row)]
+        inspection_svc.attach_inspection(store, scope.org_id, items)
+        item = items[0]
+        current_digest = str(item.get("package_sha256") or "")
+        current_rule = str(item["inspection"].get("rule_set_version") or "")
+        if not current_digest:
+            return ctx.err(
+                409, "digest_unavailable",
+                "skill has no package identity; a decision cannot be bound", request,
+            )
+        if current_digest != values["package_sha256"] or current_rule != values["rule_set_version"]:
+            return ctx.err(
+                409, "inspection_changed", "skill content or inspection changed; reload", request,
+                details={
+                    "current_package_sha256": current_digest,
+                    "current_rule_set_version": current_rule or None,
+                },
+            )
+        if not item["review"]["required"]:
+            return ctx.err(
+                409, "review_not_required", "skill is not in the review queue", request
+            )
+        record, created = store.create_skill_inspection_decision(
+            scope.org_id,
+            machine_id=machine_id,
+            source_id=source_id,
+            name=name,
+            package_sha256=current_digest,
+            rule_set_version=current_rule,
+            decision=str(values["decision"]),
+            decided_by=principal_id(scope),
+        )
+        if created:
+            ctx._audit(
+                request,
+                "skill_inspection_decision_created",
+                organization_id=scope.org_id,
+                actor_type=scope.kind,
+                actor_id=principal_id(scope),
+                details={
+                    "decision_id": record.get("id"),
+                    "machine_id": machine_id,
+                    "source_id": source_id,
+                    "name": name,
+                    "package_sha256": current_digest,
+                    "rule_set_version": current_rule,
+                    "decision": values["decision"],
+                    "reasons": item["review"]["reasons"],
+                },
+            )
+        out = {"decision": inspection_svc.decision_json(record), "created": created}
+        return out if created else JSONResponse(out, status_code=200)
 
     # ---- 조직 경로: op 생성·조회 (operator+ — 파일 내용·FS 변경 관련) ----
     # read_file 결과에는 파일 본문이 실리므로 viewer에게도 열지 않는다.

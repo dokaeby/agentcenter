@@ -1,25 +1,49 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv, type ProxyOptions } from "vite";
 import react from "@vitejs/plugin-react";
+import { createLocalApiGuard } from "./dev/live-api-guard";
 
-export default defineConfig({
-  plugins: [react()],
-  // FastAPI가 /app/ 아래 정적 서빙할 때도 동작하도록 상대 경로
-  base: "./",
-  server: {
-    proxy: {
-      // Coolify proxy(:80)가 Host 헤더로 앱을 라우팅 — 도메인 Host를 넘겨야
-      // /api 요청이 agentcenter 앱에 도달한다 (localhost:8000은 Coolify UI).
-      "/api": {
-        target: "http://127.0.0.1:8000",
-        changeOrigin: true,
-        headers: { Host: "agentcenter.tail9fdb3c.ts.net" },
-      },
-      "/health": {
-        target: "http://127.0.0.1:8000",
-        changeOrigin: true,
-        headers: { Host: "agentcenter.tail9fdb3c.ts.net" },
+export default defineConfig(({ mode }) => {
+  const guard = createLocalApiGuard();
+  // Private dev-server configuration only: never expose this as a VITE_* variable.
+  const devEnv = loadEnv(mode, process.cwd(), "AGENTCENTER_DEV_");
+  const session = devEnv.AGENTCENTER_DEV_SESSION_COOKIE?.trim();
+  if (session && !/^[A-Za-z0-9_-]{20,512}$/.test(session)) {
+    throw new Error("AGENTCENTER_DEV_SESSION_COOKIE must contain only the session cookie value.");
+  }
+  const apiProxy: ProxyOptions = {
+    target: "https://agentcenter.tail9fdb3c.ts.net",
+    changeOrigin: true,
+    secure: true,
+    configure(proxy) {
+      proxy.on("proxyReq", (request, incoming) => {
+        // Do not forward unrelated localhost cookies to the real server.
+        request.removeHeader("cookie");
+        if (session) request.setHeader("cookie", `agentcenter_session=${session}`);
+        guard.forward(request, incoming);
+      });
+      proxy.on("proxyRes", (response) => {
+        // The remote session remains server-side, never a localhost browser cookie.
+        delete response.headers["set-cookie"];
+      });
+    },
+  };
+  return {
+    // FastAPI가 /app/ 아래 정적 서빙할 때도 동작하도록 상대 경로
+    base: "./",
+    server: {
+      host: "127.0.0.1",
+      // Mutation buttons stay blocked; only an explicitly requested list_trash read may POST.
+      proxy: {
+        "/api": apiProxy,
       },
     },
-  },
-  build: { chunkSizeWarningLimit: 900 },
+    plugins: [react(), {
+      name: "agentcenter-read-only-preview",
+      apply: "serve",
+      configureServer(server) {
+        server.middlewares.use(guard.middleware);
+      },
+    }],
+    build: { chunkSizeWarningLimit: 900 },
+  };
 });

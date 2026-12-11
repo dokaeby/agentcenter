@@ -215,6 +215,7 @@ class Store(
         self._run_migration(23, "runtime_run_agent", self._migrate_runtime_run_agent)
         self._run_migration(24, "run_reasoning_effort", self._migrate_run_reasoning_effort)
         self._run_migration(25, "session_search_metadata", self._migrate_session_search_metadata)
+        self._run_migration(26, "skill_inspection", self._migrate_skill_inspection)
 
     @property
     def _conn(self) -> Any:

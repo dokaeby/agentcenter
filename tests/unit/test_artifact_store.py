@@ -254,3 +254,34 @@ def test_artifact_download_http(tmp_path, monkeypatch: pytest.MonkeyPatch) -> No
         r = c.get("/api/v1/artifacts/nonexistent", headers=auth)
         assert r.status_code == 404
     store.close()
+
+
+def test_deep_root_put_read_head_delete(tmp_path) -> None:
+    """QA 2026-12-10 (E-3): 깊은 승인 루트(240자 이상)에서도 전 수명주기가 동작한다.
+
+    Windows LongPathsEnabled=0 호스트에서는 대상 경로가 MAX_PATH(260)를 넘는다.
+    """
+    root = tmp_path
+    while len(str(root)) < 240:
+        root = root / ("d" * 40)
+    deep = LocalArtifactStore(root / "artifacts")
+    res = deep.put(ORG_A, b"deep payload")
+    assert len(str(deep.root / res["storage_key"])) > 260
+    assert deep.read(ORG_A, res["storage_key"]) == b"deep payload"
+    assert deep.head(ORG_A, res["storage_key"])["size_bytes"] == len(b"deep payload")
+    deep.delete(ORG_A, res["storage_key"])
+    with pytest.raises(ArtifactNotFound):
+        deep.read(ORG_A, res["storage_key"])
+
+
+def test_os_path_prefix_is_windows_only() -> None:
+    from pathlib import Path
+
+    from agentcenter.artifacts.local import _os_path
+
+    if os.name != "nt":
+        assert _os_path(Path("/srv/a/b")) == "/srv/a/b"
+        return
+    assert _os_path(Path("C:/a/b")) == "\\\\?\\C:\\a\\b"
+    assert _os_path(Path("//srv/share/a")) == "\\\\?\\UNC\\srv\\share\\a"
+    assert _os_path(Path("rel/a")) == "rel\\a"

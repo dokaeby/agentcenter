@@ -1,6 +1,5 @@
 import { t } from "../i18n";
 import { useApi } from "../api/hooks";
-import type { SuccessStats } from "../api/metrics";
 import { usageApi, type UsageSummary } from "../features/usage/api";
 import { hudApi, type HudTokensResponse } from "../features/usage/hud/api";
 import { fmtTokens } from "./common";
@@ -8,9 +7,6 @@ import { fmtTokens } from "./common";
 interface Props {
   agentCount: string | null;
   sessionCount: string | null;
-  success?: number | null;
-  /** 성공률의 분모(결과 보고 건수)와 미보고 내역 — 페이지가 잘리면 null. */
-  successCoverage?: SuccessStats | null;
 }
 
 const cards: { labelKey: string; tone: string }[] = [
@@ -47,13 +43,11 @@ export default function KpiCards({ agentCount, sessionCount }: Props) {
     fmtUsd(effectiveCost),
   ];
   return (
-    <section className="kpi-grid" aria-label={t("kpi.aria")}>
+    <section className="kpi-grid kpi-grid-5" aria-label={t("kpi.aria")}>
       {cards.map((card, index) => (
         <article className={`kpi-card${card.tone ? ` ${card.tone}` : ""}`} key={card.labelKey}>
           <span className="kpi-label">{t(card.labelKey)}</span>
-          <div>
-            <div className="kpi-value">{values[index] ?? "–"}</div>
-          </div>
+          <div className="kpi-value">{values[index] ?? "–"}</div>
         </article>
       ))}
     </section>
