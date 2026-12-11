@@ -11,10 +11,12 @@ from . import radar_skill_korean
 from .catalog import run_import
 from .catalog.importer import _default_fetch_url
 from .conflict_rules import manifest_of
+from .radar_skill_cards import PUBLISHABLE_RISKS
 from .rules import RULE_SET_VERSION
 from .scanner import execute_scan, scan_report_matches
 
 JOB_KIND = "radar_publish_prepare"
+DESCRIBE_JOB_KIND = "radar_korean_describe"
 logger = logging.getLogger(__name__)
 
 
@@ -93,7 +95,7 @@ def _describe_ready(store, settings, org, repo, commit, path, version, scan):
     """Korean description only for Skills that already passed the publication gate."""
     if not (
         scan.get("status") == "completed"
-        and scan.get("risk") == "low"
+        and scan.get("risk") in PUBLISHABLE_RISKS
         and scan.get("completeness") == "complete"
     ):
         return
@@ -164,7 +166,6 @@ def handle_job(store, settings, job):
                 if reports and scan_report_matches(
                     reports[0], content_hash=version["content_hash"], rule_version=RULE_SET_VERSION
                 ):
-                    _describe_ready(store, settings, org, repo, commit, path, version, reports[0])
                     continue
             else:
                 imported = run_import(
@@ -195,11 +196,6 @@ def handle_job(store, settings, job):
                 findings=outcome.findings,
                 uninspected=outcome.uninspected,
             )
-            _describe_ready(
-                store, settings, org, repo, commit, path, version,
-                {"status": outcome.status, "risk": outcome.risk,
-                 "completeness": outcome.completeness},
-            )
         except Exception as error:
             if report:
                 store.update_scan_report(
@@ -211,7 +207,54 @@ def handle_job(store, settings, job):
                 path,
                 type(error).__name__,
             )
+    else:
+        # Korean descriptions never run inside the scan loop: a slow or failing model call must
+        # not delay scanning or publication. They run as their own job after the scan pass.
+        enqueue_describe(store, org, repo, commit)
     logger.info("Radar preparation processed repo=%s commit=%s", repo, commit)
 
 
+def enqueue_describe(store, organization_id, repo, commit):
+    payload = {"repo": repo, "commit": commit, "rules": RULE_SET_VERSION}
+    resource_id = json.dumps(payload, sort_keys=True)
+    with store.tx(immediate=True):
+        for job in store.list_jobs(organization_id, limit=1000):
+            if (
+                job["kind"] == DESCRIBE_JOB_KIND
+                and job["resource_id"] == resource_id
+                and job["state"] in {"queued", "running"}
+            ):
+                return job
+        return store.create_job(
+            DESCRIBE_JOB_KIND, organization_id=organization_id, resource_id=resource_id
+        )
+
+
+def handle_describe_job(store, settings, job):
+    """Korean description for already published Skills of one repository commit.
+
+    Reads only: the pinned candidate list, the linked version and its current scan report.
+    Failures are logged per Skill and never raised (the list and scans never depend on this)."""
+    resource = json.loads(job["resource_id"])
+    org, repo, commit = job["organization_id"], resource["repo"], resource["commit"]
+    known = store.latest_radar_install_candidates(repo, statuses=("completed",))
+    if known is None or known.get("commit_sha") != commit:
+        return  # a newer commit was discovered; its own preparation schedules its own job
+    started = time.monotonic()
+    for candidate in ri.candidates_json(known)["candidates"]:
+        if time.monotonic() - started > 150:
+            enqueue_describe(store, org, repo, commit)  # continue in a new claim
+            return
+        path = candidate["skill_path"]
+        version = _existing(store, org, repo, path, commit)
+        if not version:
+            continue
+        reports = store.list_scan_reports(org, asset_version_id=version["id"], limit=1)
+        if reports and scan_report_matches(
+            reports[0], content_hash=version["content_hash"], rule_version=RULE_SET_VERSION
+        ):
+            _describe_ready(store, settings, org, repo, commit, path, version, reports[0])
+
+
 register_handler(JOB_KIND, handle_job)
+register_handler(DESCRIBE_JOB_KIND, handle_describe_job)

@@ -136,7 +136,6 @@ def test_skill_list_persisted_scans_exact_duplicates_and_installation(env):
     "change",
     [
         {"current": False},
-        {"risk": "medium"},
         {"risk": "high"},
         {"risk": "critical"},
         {"risk": "unknown"},
@@ -157,6 +156,24 @@ def test_publication_withholds_every_unverified_outcome(change):
     }
     assert publishable(row)
     row["scan"].update(change)
+    assert not publishable(row)
+
+
+def test_medium_risk_is_listed_but_high_critical_unknown_are_not():
+    from agentcenter.services.radar_skill_cards import publishable
+
+    row = {
+        "package_sha256": "a" * 64,
+        "duplicates": {"versions": 0},
+        "integrity": {"state": "verified"},
+        "scan": {"current": True, "status": "completed", "risk": "low", "completeness": "complete"},
+    }
+    row["scan"]["risk"] = "medium"
+    assert publishable(row)
+    for blocked in ("high", "critical", "unknown"):
+        row["scan"]["risk"] = blocked
+        assert not publishable(row)
+    row["scan"].update(risk="medium", completeness="partial")
     assert not publishable(row)
 
 
@@ -302,6 +319,18 @@ def test_automatic_preparation_scans_all_candidates_and_groups_exact_duplicates(
         assert public["items"][0]["duplicates"]["versions"] == 1
         # Per-Skill Korean description from SKILL.md, one model call for the shared package,
         # bound to the version and package digest, and present on both list payloads.
+        # Scanning/publication never waits for the model: the description is its own job.
+        assert len(provider.calls) == 0
+        assert public["items"][0]["description_ko"] is None
+        from agentcenter.services.radar_prepare import DESCRIBE_JOB_KIND, handle_describe_job
+
+        described = run_dispatch_cycle(
+            store,
+            {DESCRIBE_JOB_KIND: lambda job: handle_describe_job(store, settings, job)},
+            max_attempts=1,
+        )
+        assert described["completed"] == 1
+        public = skill_cards(store, oid, REPO, mid)
         description = public["items"][0]["description_ko"]
         assert description == "표를 보기 좋게 정리하는 서식 안내 스킬입니다."
         assert len(provider.calls) == 1

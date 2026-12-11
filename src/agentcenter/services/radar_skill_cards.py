@@ -168,6 +168,11 @@ def candidate_cards(store, organization_id, repo, machine_id="", state=None):
     }
 
 
+# Medium risk is listed (flagged "caution"); high, critical and unknown stay hidden.
+# Installing still needs the personal consent of radar-install-v1 (P2).
+PUBLISHABLE_RISKS = ("low", "medium")
+
+
 def publishable(row):
     scan = row.get("scan") or {}
     return bool(
@@ -176,7 +181,7 @@ def publishable(row):
         and row.get("duplicates") is not None
         and scan.get("current")
         and scan.get("status") == "completed"
-        and scan.get("risk") == "low"
+        and scan.get("risk") in PUBLISHABLE_RISKS
         and scan.get("completeness") == "complete"
     )
 

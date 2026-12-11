@@ -584,6 +584,38 @@ def _educational_quote(line: str) -> bool:
     return bool(_EDUCATIONAL_HINT.search(line))
 
 
+_DOC_EXTS = frozenset({"md", "mdx", "markdown", "txt", "rst"})
+_PLACEHOLDER_HINT = re.compile(
+    r"(?:your|example|sample|placeholder|changeme|dummy|redacted|xxxx|\*\*\*\*|"
+    r"insert|replace|todo|fake|test[_-]?key)",
+    re.IGNORECASE,
+)
+_ENV_REFERENCE = re.compile(
+    r"^(?:os\.environ|process\.env|getenv|env\.|config\.|settings\.)", re.IGNORECASE
+)
+
+
+def _is_doc_file(path: str) -> bool:
+    """Documentation-only file (examples there are not executable)."""
+    name = _basename(path)
+    return "." in name and name.rsplit(".", 1)[-1].lower() in _DOC_EXTS
+
+
+def _looks_like_non_secret_value(value: str) -> bool:
+    """generic_secret value that is a placeholder, an env/config reference or an identifier.
+
+    A value of letters joined by ``_ . -`` and without any digit or base64 symbol
+    (``my_api_key_variable``) is a variable name, not a secret. A long separator-free letter
+    run is still reported. Known token formats (AWS, GitHub, JWT, private keys) have their own
+    rules and are unaffected."""
+    if not value:
+        return False
+    if _PLACEHOLDER_HINT.search(value) or _ENV_REFERENCE.match(value):
+        return True
+    has_secret_chars = any(ch.isdigit() or ch in "+/=" for ch in value)
+    return not has_secret_chars and any(ch in "_.-" for ch in value)
+
+
 # ---------------------------------------------------------------------------
 # 규칙 실행
 # ---------------------------------------------------------------------------
@@ -722,17 +754,29 @@ def _emit_regex_rule(
                 return False
             line_no, line = index.line_of(m.start())
             end_line = index.end_line_of(m.end())
+            secret = ""
+            if rule.rule_id == "info_access.generic_secret":
+                secret = m.group(1) if m.lastindex and m.lastindex >= 1 else ""
+                if _looks_like_non_secret_value(secret):
+                    continue  # placeholder / env reference / identifier — not a credential
             if rule.mask:
                 evidence = _masked_evidence(line, m.group(0))
             elif rule.rule_id == "info_access.generic_secret":
                 # 값 그룹(1)만 마스킹 — 키 이름은 근거로 남긴다.
-                secret = m.group(1) if m.lastindex and m.lastindex >= 1 else ""
                 evidence = _masked_evidence(line, secret)
             else:
                 evidence = _safe_evidence(line)
             severity = rule.severity
             review = False
             review_note = ""
+            if _is_doc_file(scanned.path):
+                # Examples in documentation are not executable: lower and flag for review.
+                if rule.rule_id == "info_access.generic_secret":
+                    severity = _SEVERITY_DOWNGRADE[severity]
+                    review, review_note = True, "documentation_example"
+                elif rule.rule_id == "network.private_endpoint":
+                    severity = "low"
+                    review, review_note = True, "documentation_example"
             if rule.category == CATEGORY_PROMPT_INJECTION and _educational_quote(line):
                 severity = _SEVERITY_DOWNGRADE[severity]
                 review = True
