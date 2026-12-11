@@ -35,7 +35,7 @@
 }
 
 /* Detail actions retain the stronger surface used by the supplied reference. */
-.skill-ui button:not(.skill-switch):is(.radar-detail-btn, .skills-card-name, .radar-repo) {
+.skill-ui button:not(.skill-switch):is(.radar-detail-btn, .skills-card-detail, .skills-card-name, .radar-repo) {
   background: var(--surface-high);
   color: var(--on-surface);
   font-weight: 600;
