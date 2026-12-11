@@ -19,7 +19,81 @@ export function resolveSkillDetail(
 ): SkillItem | null {
   if (!selectedKey || error) return null;
   if (current) return current;
-  return loading && cached && skillKey(cached) === selectedKey ? cached : null;
+  return loading && cached && matchesSkillKey(cached, selectedKey) ? cached : null;
+}
+
+/* ---------------- 동일 콘텐츠 설치 그룹핑 ---------------- */
+
+/** 그룹 카드 항목 — 2건 이상이 묶인 경우에만 installations/groupSize가 붙는
+ *  새 객체다. 단일 설치 카드는 입력 객체를 그대로 반환해 참조 동일성과
+ *  하위 memo를 보존한다(이 필드들은 undefined). installations는 primary를
+ *  포함한 전체 멤버를 입력 순서로 담는다. */
+export interface GroupedSkillItem extends SkillItem {
+  installations?: SkillItem[];
+  groupSize?: number;
+}
+
+/** 같은 머신에서 콘텐츠가 같은(package_sha256 동일) 설치를 한 카드로 묶는다.
+ *
+ *  배경: 수집기는 소스 디렉터리(~/.agents/skills, ~/.claude/skills, …)마다
+ *  별도 source_id로 스캔하고, 심링크 전파로 같은 스킬이 여러 소스에 보이면
+ *  소스별로 1행씩 적재된다(UNIQUE(org,machine,source,name)라 같은 소스 내
+ *  중복 행은 있을 수 없다). 머신이 다르면 절대 합치지 않고, digest가 없는
+ *  행은 묶지 않는다.
+ *
+ *  primary는 활성 설치를 우선, 없으면 입력 첫 행 — 결정적이다.
+ *  op(set_enabled/uninstall 등)은 primary 설치 1건에만 적용된다 — 백엔드
+ *  op가 (machine, source, name) 단위이고 수집기도 소스 루트별로하게
+ *  적용(<root>/.disabled 이동)하므로. */
+export function groupSkillInstallations(items: SkillItem[]): GroupedSkillItem[] {
+  const groups = new Map<string, SkillItem[]>();
+  const order: string[] = [];
+  for (const it of items) {
+    const digest = (it.package_sha256 ?? "").trim();
+    const key = digest ? `${it.machine_id ?? ""} ${digest}` : `row${skillKey(it)}`;
+    let list = groups.get(key);
+    if (!list) {
+      list = [];
+      groups.set(key, list);
+      order.push(key);
+    }
+    list.push(it);
+  }
+  return order.map((key) => {
+    const members = groups.get(key) ?? [];
+    if (members.length === 1) return members[0] as GroupedSkillItem;
+    const primary = members.find((m) => skillEnabled(m)) ?? members[0];
+    return { ...primary, installations: members, groupSize: members.length } as GroupedSkillItem;
+  });
+}
+
+/** 그룹 카드의 키 매칭 — primary뿐 아니라 그룹 내 어떤 설치 키와도 매칭된다.
+ *  삭제 네비게이션처럼 특정 설치를 지목한 키가 primary가 아닐 수 있기 때문. */
+export function matchesSkillKey(it: SkillItem, key: string | null): boolean {
+  if (!key) return false;
+  if (skillKey(it) === key) return true;
+  const inst = (it as GroupedSkillItem).installations;
+  return Array.isArray(inst) && inst.some((x) => skillKey(x) === key);
+}
+
+/** 그룹 카드에서 key가 지목하는 설치 행을 고른다 — key가 비primary 설치를
+ *  가리키면(삭제 네비게이션 등) 그 설치를 반환해 op이 정확한 (source,name)에
+ *  적용되게 한다. 매칭이 없거나 비그룹이면 카드 그대로(primary). */
+export function resolveInstallation(it: SkillItem, key: string | null): SkillItem {
+  const inst = (it as GroupedSkillItem).installations;
+  if (!key || !Array.isArray(inst)) return it;
+  return inst.find((x) => skillKey(x) === key) ?? it;
+}
+
+/** 카드 외 추가 설치 수 — 단일 설치(비그룹)는 0. */
+export function groupExtraCount(it: SkillItem): number {
+  return ((it as GroupedSkillItem).groupSize ?? 1) - 1;
+}
+
+/** 그룹 설치의 소스 id 목록(입력 순서) — 비그룹이면 자기 소스만. */
+export function groupSourceIds(it: SkillItem): string[] {
+  const inst = (it as GroupedSkillItem).installations;
+  return Array.isArray(inst) ? inst.map((x) => x.source_id) : [it.source_id];
 }
 
 /** enabled는 서버가 생략할 수 있으므로 undefined를 활성으로 본다(jobMate 규약 동일). */
@@ -121,8 +195,9 @@ export interface SkillFilters {
 }
 
 /** 서버 필터와 동일 규칙의 클라이언트측 재적용 — 방어적 이중 필터.
- *  q는 name/description/relpath 소문자 부분일치. */
-export function applyFilters(items: SkillItem[], f: SkillFilters): SkillItem[] {
+ *  q는 name/description/relpath 소문자 부분일치. 그룹 카드 등 SkillItem
+ *  확장 타입은 제네릭으로 보존한다(filter는 객체를 복사하지 않는다). */
+export function applyFilters<T extends SkillItem>(items: T[], f: SkillFilters): T[] {
   const needle = (f.q ?? "").trim().toLowerCase();
   return items.filter((it) => {
     if (f.topic && skillTopic(it) !== f.topic) return false;

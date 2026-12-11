@@ -1,4 +1,5 @@
-import { SkillCardDescription } from "./components/SkillCardDescription";
+import { SkillCardDescription, type SkillDescLang } from "./components/SkillCardDescription";
+import { licenseShort } from "../radar/model";
 /** Skill Manager — 로컬 스킬 인벤토리 목록/주제 필터/3D 그래프 + 관리 ops.
  *  spec 010 US2+US3 — workmateboard v2/features/skills/index.tsx 이식.
  *  모든 변경은 POST /api/v1/skills/ops로 op를 큐잉하고 수집기가 비동기
@@ -24,6 +25,11 @@ const SkillsGraph3D = lazy(() =>
 );
 import {
   applyFilters,
+  groupExtraCount,
+  groupSkillInstallations,
+  groupSourceIds,
+  matchesSkillKey,
+  resolveInstallation,
   skillEnabled,
   skillKey,
   resolveSkillDetail,
@@ -73,6 +79,7 @@ export default function SkillManager() {
   const controllers = useRef(new Map<string, AbortController>());
   useEffect(() => () => { controllers.current.forEach((ctrl) => ctrl.abort()); }, []);
   const [enabledFilter, setEnabledFilter] = useState<EnabledFilter>("all");
+  const [descLang, setDescLang] = useState<SkillDescLang>("ko");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [deleteRequested, setDeleteRequested] = useState(false);
   const [confirmKey, setConfirmKey] = useState<string | null>(null);
@@ -104,10 +111,13 @@ export default function SkillManager() {
   const rawItems = data?.items ?? [];
   const opsPending = data?.ops_pending ?? 0;
 
-  // 서버 필터 결과에 동일 규칙을 한 번 더 적용(방어적 이중 필터).
+  // 서버 필터 결과에 동일 규칙을 한 번 더 적용(방어적 이중 필터)하고,
+  // 같은 머신·같은 콘텐츠(심링크 전파 등) 설치는 한 카드로 묶는다.
   const baseItems = useMemo(
-    () => applyFilters(rawItems, { q, source, enabled: enabledFilter })
-      .filter((item) => !machineId || item.machine_id === machineId),
+    () => groupSkillInstallations(
+      applyFilters(rawItems, { q, source, enabled: enabledFilter })
+        .filter((item) => !machineId || item.machine_id === machineId),
+    ),
     [rawItems, q, source, enabledFilter, machineId],
   );
   const topicChoices = useMemo(() => skillTopicChoices(baseItems), [baseItems]);
@@ -116,12 +126,18 @@ export default function SkillManager() {
   // 재조회 중에는 items가 잠시 비어 상세 모달이 언마운트된다. 그러면 모달 내부 상태
   // (삭제 확인 단계 등)가 초기화되므로, 선택 항목을 ref로 유지해 재사용한다.
   const lastSelected = useRef<SkillItem | null>(null);
-  const foundSelected = items.find((i) => skillKey(i) === selectedKey) ?? null;
+  // 그룹 카드가 매칭되면 키가 지목하는 설치 행을 고른다 — 삭제 네비게이션이
+  // 비primary 설치를 지목해도 op이 정확한 (source,name)에 적용되게 한다.
+  const selectedGroup = items.find((i) => matchesSkillKey(i, selectedKey)) ?? null;
+  const foundSelected = selectedGroup ? resolveInstallation(selectedGroup, selectedKey) : null;
   if (foundSelected && !error) lastSelected.current = foundSelected;
   const selected = resolveSkillDetail(selectedKey, foundSelected, lastSelected.current, loading, error);
   const detailDialogRef = useDialogFocus(selected !== null);
   // 카드의 삭제 버튼 → 화면 중앙 삭제 확인 팝업(상세 모달과 별개).
-  const confirmItem = confirmKey ? items.find((i) => skillKey(i) === confirmKey) ?? null : null;
+  // 확인창은 열 때 지목한 설치에 고정한다 — 갱신으로 primary가 바뀌어도
+  // 확인한 대상과 삭제되는 대상이 달라지면 안 된다.
+  const confirmGroup = confirmKey ? items.find((i) => matchesSkillKey(i, confirmKey)) ?? null : null;
+  const confirmItem = confirmGroup ? resolveInstallation(confirmGroup, confirmKey) : null;
   const confirmDialogRef = useDialogFocus(confirmItem !== null);
   useEffect(() => {
     if (error || (!loading && !foundSelected)) {
@@ -373,6 +389,11 @@ export default function SkillManager() {
                     </button>
                   ))}
                 </span>
+                <select aria-label={t("skills.descLangAria")} value={descLang} onChange={(e) => setDescLang(e.target.value as SkillDescLang)}>
+                  <option value="ko">한국어</option>
+                  <option value="en">English</option>
+                  <option value="zh">中文</option>
+                </select>
               </form>
 
               <div className="skills-topic-filter">
@@ -394,6 +415,7 @@ export default function SkillManager() {
                       const operation = operations[key];
                       const pending = !!operation && !skillOpSettled(operation);
                       const available = sources.some((s) => s.id === it.source_id && s.machine_id === it.machine_id && s.reachable === true);
+                      const license = it.asset_matches?.[0]?.license_state;
                       return (
                         <article className="skills-card" key={key}>
                           <header className="skills-card-head">
@@ -412,7 +434,10 @@ export default function SkillManager() {
                             </div>
                           </header>
                           <div className="skills-card-chips">
-                            <span className="pill start">{it.source_id}</span>
+                            {license && license !== "unknown" && (
+                              <span className="pill" title={t("radarUi.licenseScope")}>{licenseShort(license)}</span>
+                            )}
+                            <span className="pill start" title={groupExtraCount(it) > 0 ? groupSourceIds(it).join(", ") : undefined}>{it.source_id}{groupExtraCount(it) > 0 ? ` +${groupExtraCount(it)}` : ""}</span>
                             <span className="pill">{topicLabel(skillTopic(it))}</span>
                             <span className={`pill ${enabled ? "online" : "stale"}`}>
                               {enabled ? t("skills.filterEnabled") : t("skills.filterDisabled")}
@@ -422,8 +447,8 @@ export default function SkillManager() {
                             {(it.file_count ?? 0) > 1 && <span className="pill">{t("skills.detail.files", { n: it.file_count ?? 0 })}</span>}
                             {it.machine_name && <span className="pill">{it.machine_name}</span>}
                           </div>
-                          <SkillCardDescription item={it} />
-                          <SkillInspectionTags neutral inspection={it.inspection} duplicate={it.duplicate} hasAssetMatch={!!it.asset_matches?.length} licenseState={it.asset_matches?.[0]?.license_state} />
+                          <SkillCardDescription item={it} lang={descLang} />
+                          <SkillInspectionTags neutral inspection={it.inspection} duplicate={it.duplicate} hasAssetMatch={!!it.asset_matches?.length} />
                           <footer className="skills-card-foot">
                             <span className="skills-card-actions">
                               <button

@@ -1199,6 +1199,19 @@ class MigrationStoreMixin:
             return []
         return [dict(r) for r in rows]
 
+    def _migrate_local_korean_translations(self) -> bool:
+        """local_skill_korean_content에 description_en/description_zh 보강 (korean-details-2).
+
+        생성 작업 1회가 ko/en/zh 설명을 함께 만든다 — 기존 행은 빈 문자열
+        기본값으로 남고 config_version 갱신으로 재생성 대상이 된다. additive만."""
+        return self._ensure_columns(
+            "local_skill_korean_content",
+            {
+                "description_en": "TEXT NOT NULL DEFAULT ''",
+                "description_zh": "TEXT NOT NULL DEFAULT ''",
+            },
+        )
+
     def _migration_applied(self, name: str) -> bool:
         row = self._conn.execute("SELECT 1 FROM schema_migrations WHERE name=?", (name,)).fetchone()
         return row is not None

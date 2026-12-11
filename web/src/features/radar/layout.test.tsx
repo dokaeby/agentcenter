@@ -112,7 +112,7 @@ describe("Radar card and action hierarchy", () => {
     const neutral = renderToStaticMarkup(<SkillInspectionTags neutral />);
     expect(neutral).not.toContain('class="pill stale"');
     expect(neutral).toContain("검사 결과 미제공");
-    expect(neutral).toContain("라이선스: 검사 결과 미제공");
+    expect(neutral).not.toContain("라이선스");
   });
 });
 
@@ -120,7 +120,7 @@ it("shows static scan findings without claiming integrity or license verificatio
   const html=renderToStaticMarkup(<SkillInspectionTags scanResult={{findings:[{severity:"high"}],files_scanned:3}}/>);
   expect(html).toContain("보안: 정적 검사 발견 1건");
   expect(html).toContain("무결성: 검사 결과 미제공");
-  expect(html).toContain("라이선스: 검사 결과 미제공");
+  expect(html).not.toContain("라이선스");
   expect(html).toContain('class="pill danger"');
 });
 it("shows zero findings as a count without claiming safety",()=>{

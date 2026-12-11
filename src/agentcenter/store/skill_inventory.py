@@ -319,6 +319,8 @@ class SkillInventoryStoreMixin:
         {
             "status",
             "description_ko",
+            "description_en",
+            "description_zh",
             "usage_ko",
             "unverified_json",
             "validation_reasons_json",
@@ -422,7 +424,8 @@ class SkillInventoryStoreMixin:
         """조직의 (machine,source,name)별 최신 행 — 목록 표시용(본문 제외 컬럼만)."""
         rows = self._conn.execute(
             "SELECT id,machine_id,source_id,name,package_sha256,status,description_ko,"
-            "created_at FROM local_skill_korean_content WHERE organization_id=?"
+            "description_en,description_zh,created_at"
+            " FROM local_skill_korean_content WHERE organization_id=?"
             " AND config_version=? ORDER BY created_at DESC, id DESC",
             (organization_id, config_version),
         ).fetchall()

@@ -217,6 +217,9 @@ class Store(
         self._run_migration(25, "session_search_metadata", self._migrate_session_search_metadata)
         self._run_migration(26, "skill_inspection", self._migrate_skill_inspection)
         self._run_migration(27, "session_title_backfill", self._migrate_session_title_backfill)
+        self._run_migration(
+            28, "local_korean_translations", self._migrate_local_korean_translations
+        )
 
     @property
     def _conn(self) -> Any:

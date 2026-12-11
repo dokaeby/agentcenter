@@ -25,3 +25,33 @@ it("labels original fallback and the reason without inventing translation",()=>{
     expect(html).toContain(label);
   }
 });
+it("en shows the original description without the translations key",()=>{
+  const html=renderToStaticMarkup(<SkillCardDescription item={{...item,korean:{basis:"generated",state:"partial",description_ko:"저장된 한국어 설명"}}} lang="en"/>);
+  expect(html).toContain("Original English text");
+  expect(html).not.toContain("저장된 한국어 설명");
+  expect(html).not.toContain("원문");
+});
+it("en prefers the server-provided English translation when present",()=>{
+  const html=renderToStaticMarkup(<SkillCardDescription item={{...item,translations:{en:{state:"ready",basis:"generated",text:"Cleaned English text"}}}} lang="en"/>);
+  expect(html).toContain("Cleaned English text");
+  expect(html).not.toContain("Original English text");
+});
+it("zh shows the server-provided Chinese translation when present",()=>{
+  const html=renderToStaticMarkup(<SkillCardDescription item={{...item,translations:{zh:{state:"ready",basis:"generated",text:"中文说明"}}}} lang="zh"/>);
+  expect(html).toContain("中文说明");
+  expect(html).not.toContain("Original English text");
+});
+it("zh falls back to the original with an unavailable note when translation is missing",()=>{
+  for(const it of [{...item},{...item,translations:{zh:{state:"pending",basis:"generated",text:null}}}]){
+    const html=renderToStaticMarkup(<SkillCardDescription item={it} lang="zh"/>);
+    expect(html).toContain("원문");
+    expect(html).toContain("Original English text");
+    expect(html).toContain("중국어 설명 미제공");
+  }
+});
+it("never crashes on empty or missing translation and description fields",()=>{
+  for(const lang of ["ko","en","zh"] as const){
+    const html=renderToStaticMarkup(<SkillCardDescription item={{name:"demo",source_id:"agents",translations:{en:{state:"ready",text:"  "},zh:{state:"ready",text:""}}}} lang={lang}/>);
+    expect(html).not.toContain("undefined");
+  }
+});

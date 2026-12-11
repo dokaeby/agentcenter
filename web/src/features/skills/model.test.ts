@@ -5,6 +5,10 @@ import {
   assignSourceColors,
   fmtMtimeShort,
   fmtSize,
+  groupSkillInstallations,
+  matchesSkillKey,
+  resolveInstallation,
+  resolveSkillDetail,
   skillEnabled,
   skillKey,
   skillKpis,
@@ -150,6 +154,109 @@ describe("assignSourceColors", () => {
     expect(a.get("a")).toBe(b.get("a"));
     expect(a.get("a")).not.toBe(a.get("b"));
     expect(assignSourceColors([]).size).toBe(0);
+  });
+});
+
+describe("groupSkillInstallations", () => {
+  const DIGEST = "a".repeat(64);
+
+  it("같은 머신·같은 digest 설치는 한 카드로 묶고 전체 설치를 보존한다", () => {
+    const rows = [
+      item({ source_id: "claude", machine_id: "m1", package_sha256: DIGEST }),
+      item({ source_id: "agents", machine_id: "m1", package_sha256: DIGEST }),
+      item({ source_id: "devin", machine_id: "m1", package_sha256: DIGEST }),
+    ];
+    const grouped = groupSkillInstallations(rows);
+    expect(grouped).toHaveLength(1);
+    expect(grouped[0]!.groupSize).toBe(3);
+    expect(grouped[0]!.installations!.map((i) => i.source_id)).toEqual(["claude", "agents", "devin"]);
+  });
+
+  it("머신이 다르면 같은 digest도 합치지 않는다", () => {
+    const rows = [
+      item({ source_id: "claude", machine_id: "m1", package_sha256: DIGEST }),
+      item({ source_id: "claude", machine_id: "m2", package_sha256: DIGEST }),
+    ];
+    const grouped = groupSkillInstallations(rows);
+    expect(grouped).toHaveLength(2);
+    // 단일 설치 카드는 입력 객체 그대로(참조 동일) — 그룹 필드 없음.
+    expect(grouped[0]).toBe(rows[0]);
+    expect(grouped[0]!.groupSize).toBeUndefined();
+    expect(grouped[0]!.installations).toBeUndefined();
+  });
+
+  it("digest가 없거나 다르면 묶지 않는다", () => {
+    const grouped = groupSkillInstallations([
+      item({ source_id: "claude", machine_id: "m1", package_sha256: DIGEST }),
+      item({ source_id: "agents", machine_id: "m1", package_sha256: "b".repeat(64) }),
+      item({ source_id: "devin", machine_id: "m1" }),
+      item({ source_id: "codex", machine_id: "m1", package_sha256: "" }),
+    ]);
+    expect(grouped).toHaveLength(4);
+  });
+
+  it("primary는 활성 설치를 우선하고 카드 필드는 primary 것이다", () => {
+    const grouped = groupSkillInstallations([
+      item({ source_id: "claude", machine_id: "m1", package_sha256: DIGEST, enabled: false }),
+      item({ source_id: "agents", machine_id: "m1", package_sha256: DIGEST, enabled: true }),
+    ]);
+    expect(grouped[0]!.source_id).toBe("agents");
+    // 모두 비활성이면 입력 첫 행이 primary — 결정적.
+    const allDisabled = groupSkillInstallations([
+      item({ source_id: "claude", machine_id: "m1", package_sha256: DIGEST, enabled: false }),
+      item({ source_id: "agents", machine_id: "m1", package_sha256: DIGEST, enabled: false }),
+    ]);
+    expect(allDisabled[0]!.source_id).toBe("claude");
+  });
+
+  it("matchesSkillKey는 그룹 내 비primary 설치 키에도 매칭된다", () => {
+    const grouped = groupSkillInstallations([
+      item({ source_id: "claude", machine_id: "m1", package_sha256: DIGEST }),
+      item({ source_id: "agents", machine_id: "m1", package_sha256: DIGEST }),
+    ])[0]!;
+    expect(matchesSkillKey(grouped, skillKey(grouped))).toBe(true);
+    expect(matchesSkillKey(grouped, skillKey(grouped.installations![1]!))).toBe(true);
+    expect(matchesSkillKey(grouped, "m1 devin other")).toBe(false);
+    expect(matchesSkillKey(grouped, null)).toBe(false);
+    // 비그룹 항목은 자기 키만 매칭된다.
+    expect(matchesSkillKey(item({ source_id: "claude" }), skillKey(item({ source_id: "claude" })))).toBe(true);
+  });
+
+  it("resolveInstallation은 키가 지목하는 설치 행을 정확히 고른다", () => {
+    const grouped = groupSkillInstallations([
+      item({ source_id: "claude", machine_id: "m1", package_sha256: DIGEST }),
+      item({ source_id: "agents", machine_id: "m1", package_sha256: DIGEST }),
+    ])[0]!;
+    // primary 키 → primary 설치 행(원본 row).
+    expect(resolveInstallation(grouped, skillKey(grouped))).toBe(grouped.installations![0]);
+    // 비primary 키 → 그 설치 행 — op이 정확한 소스에 적용된다.
+    expect(resolveInstallation(grouped, skillKey(grouped.installations![1]!))).toBe(grouped.installations![1]);
+    // 모르는 키/널 → 카드 그대로.
+    expect(resolveInstallation(grouped, "m1 devin x")).toBe(grouped);
+    expect(resolveInstallation(grouped, null)).toBe(grouped);
+    // 비그룹 항목은 항상 자기 자신.
+    const single = item({ source_id: "claude" });
+    expect(resolveInstallation(single, skillKey(single))).toBe(single);
+  });
+
+  it("resolveSkillDetail은 비primary 설치 키로 선택돼도 캐시를 재사용한다", () => {
+    const grouped = groupSkillInstallations([
+      item({ source_id: "claude", machine_id: "m1", package_sha256: DIGEST }),
+      item({ source_id: "agents", machine_id: "m1", package_sha256: DIGEST }),
+    ])[0]!;
+    const nonPrimaryKey = skillKey(grouped.installations![1]!);
+    expect(resolveSkillDetail(nonPrimaryKey, null, grouped, true, false)).toBe(grouped);
+    expect(resolveSkillDetail(nonPrimaryKey, null, grouped, false, false)).toBeNull();
+  });
+
+  it("applyFilters는 그룹 카드 타입과 첨부 필드를 보존한다", () => {
+    const grouped = groupSkillInstallations([
+      item({ source_id: "claude", machine_id: "m1", package_sha256: DIGEST }),
+      item({ source_id: "agents", machine_id: "m1", package_sha256: DIGEST }),
+    ]);
+    const filtered = applyFilters(grouped, {});
+    expect(filtered[0]!.groupSize).toBe(2);
+    expect(filtered[0]!.installations).toHaveLength(2);
   });
 });
 
