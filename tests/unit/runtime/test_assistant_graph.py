@@ -197,14 +197,18 @@ def test_corrections_are_capped_at_two(store, monkeypatch) -> None:
     assert len(provider.calls) == 1 + ag.MAX_CORRECTIONS
 
 
-def test_verify_unavailable_does_not_block_answer(store, monkeypatch) -> None:
+def test_verify_unavailable_blocks_unverified_draft(store, monkeypatch) -> None:
+    # 2026-12-11 정책 변경: 검증 모델을 부르지 못하면 초안 대신 검증 불가 안내로 끝낸다.
     d = _seed(store)
     _p, run, events, msgs = _run(
         store, d, monkeypatch, who="viewer", task="q", responses=["답"],
         verdicts=[RuntimeError("down")],
     )  # fmt: skip
-    assert run["status"] == "completed" and msgs[-1]["content"] == "답"
-    assert any(n.get("skipped") == "RuntimeError" for n in _nodes(events) if n["node"] == "verify")
+    assert run["status"] == "completed"
+    assert msgs[-1]["content"] == ag.VERIFY_UNAVAILABLE_ANSWER
+    assert all("답" != m["content"] for m in msgs if m["role"] == "assistant")
+    v = [n for n in _nodes(events) if n["node"] == "verify"]
+    assert v[-1]["skipped"] == "RuntimeError" and v[-1]["blocked"] is True
 
 
 def test_injection_in_task_and_tool_result_is_recorded_by_name_only(store, monkeypatch) -> None:
@@ -486,3 +490,114 @@ def test_verifier_input_has_today_and_partial_reading_rule(monkeypatch) -> None:
     assert ag._default_verify(ctx, "그제 대화", "그제(2026-12-09) 내용입니다.").category == "ok"
     assert seen["user"].startswith(spec.today_label())
     assert "has_more" in seen["system"] and "일부만 확인했다고 밝히면 ok" in seen["system"]
+
+
+# ---- 2026-12-11 그래프 단계 진행 문구 ----
+
+
+def test_graph_steps_produce_progress_labels(store, monkeypatch) -> None:
+    from agentcenter.runtime import progress
+
+    d = _seed(store)
+    _, run, events, _ = _run(
+        store, d, monkeypatch, who="viewer", task="어제 비용",
+        responses=[_RUNS_CALL, "비용은 100달러입니다.", "조회 기록이 없어 찾지 못했습니다."],
+        verdicts=[_verdict("unsupported_claim", "100달러 없음"), _verdict()],
+    )  # fmt: skip
+    assert run["status"] == "completed"
+    labels = [
+        item["label"]
+        for e in events
+        if (item := progress.progress_for_event(e["type"], e["payload"])) is not None
+    ]
+    i = labels.index(progress.LABEL_VERIFYING)
+    assert labels[i + 1] == progress.LABEL_REVISING  # 첫 검토 실패 → 보완
+    assert labels[i + 2] == progress.LABEL_VERIFYING  # 다시 검토
+    assert progress.LABEL_REVISING not in labels[i + 3 :]  # 두 번째는 통과
+
+
+def test_progress_maps_wrapup_and_ignores_other_nodes() -> None:
+    from agentcenter.runtime import progress as pg
+
+    wrap = pg.progress_for_event("runtime.graph_node", {"node": "budget_wrapup", "steps": 8})
+    assert wrap == {"code": "wrapping_up", "label": pg.LABEL_WRAPUP, "step": None}
+    assert pg.progress_for_event("runtime.graph_node", {"node": "verify", "passed": True}) is None
+    assert pg.progress_for_event("runtime.graph_node", {"node": "bind_viewer"}) is None
+    assert pg.progress_for_event("runtime.graph_node", {"node": "verify", "passed": None}) is None
+
+
+def test_parallel_tool_results_show_writing_only_after_the_last() -> None:
+    from agentcenter.runtime import progress as pg
+
+    assert pg.progress_for_event("runtime.tool_result", {"step": 1, "last_in_step": False}) is None
+    last = pg.progress_for_event("runtime.tool_result", {"step": 1, "last_in_step": True})
+    assert last is not None and last["label"] == pg.LABEL_WRITING
+    legacy = pg.progress_for_event("runtime.tool_result", {"step": 1})  # 표시 없는 경로
+    assert legacy is not None and legacy["label"] == pg.LABEL_WRITING
+
+
+def test_graph_marks_last_tool_result_in_a_step(store, monkeypatch) -> None:
+    d = _seed(store)
+    two = {
+        "content": "",
+        "tool_calls": [
+            {"name": "monitor_sessions_own", "arguments": {}},
+            {"name": "monitor_usage_own", "arguments": {}},
+        ],
+    }
+    _, run, events, _ = _run(
+        store, d, monkeypatch, who="viewer", task="세션 수랑 비용",
+        responses=[two, "세션 1개, 비용 없음입니다."],
+    )  # fmt: skip
+    assert run["status"] == "completed"
+    results = [e["payload"] for e in events if e["type"] == "runtime.tool_result"]
+    assert [r["last_in_step"] for r in results] == [False, True]
+
+
+# ---- 2026-12-11 호출 상한·중복 재사용 ----
+
+
+def test_calls_over_limit_are_not_executed(store, monkeypatch) -> None:
+    d = _seed(store)
+    five = {
+        "content": "",
+        "tool_calls": [
+            {"name": "monitor_sessions_own", "arguments": {"day_offset": -i}} for i in range(5)
+        ],
+    }
+    _, run, events, msgs = _run(
+        store, d, monkeypatch, who="viewer", task="닷새 세션",
+        responses=[five, "세션 없음입니다."],
+    )  # fmt: skip
+    assert run["status"] == "completed"
+    calls = [e["payload"] for e in events if e["type"] == "runtime.tool_call"]
+    results = [e["payload"] for e in events if e["type"] == "runtime.tool_result"]
+    assert len(calls) == ag.MAX_CALLS_PER_STEP == len(results)
+    assert [r["last_in_step"] for r in results] == [False, False, False, True]
+    assert {"node": "call_limit", "requested": 5, "executed": 4}.items() <= next(
+        n for n in _nodes(events) if n["node"] == "call_limit"
+    ).items()
+    tool_msgs = [m["content"] for m in msgs if m["role"] == "tool"]
+    assert len(tool_msgs) == 5 and tool_msgs.count(ag._CALL_LIMIT_RESULT) == 1
+    assert tool_msgs[-1] == ag._CALL_LIMIT_RESULT  # 호출 순서대로 — 다섯 번째가 마지막
+
+
+def test_repeated_call_reuses_previous_result(store, monkeypatch) -> None:
+    d = _seed(store)
+    executed: list[str] = []
+    real = ag.ToolRegistry.execute
+
+    def spy(self, name, args, **kw):
+        executed.append(name)
+        return real(self, name, args, **kw)
+
+    monkeypatch.setattr(ag.ToolRegistry, "execute", spy)
+    _, run, events, _ = _run(
+        store, d, monkeypatch, who="viewer", task="세션",
+        responses=[_RUNS_CALL, _RUNS_CALL, "세션 없음입니다."],
+    )  # fmt: skip
+    assert run["status"] == "completed"
+    assert executed == ["monitor_sessions_own"]  # 두 번째는 실행하지 않음
+    results = [e["payload"] for e in events if e["type"] == "runtime.tool_result"]
+    assert [r["reused"] for r in results] == [False, True]
+    assert results[1]["ok"] is True

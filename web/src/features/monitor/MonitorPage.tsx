@@ -4,9 +4,7 @@ import { apiPost, newIdempotencyKey } from "../../api/client";
 import type { Agent, Page } from "../../api/metrics";
 import type { EventView, RunView } from "../../api/types";
 import {
-  dash,
   fmtTime,
-  modelOf,
   RUN_STATUS_LABELS,
   runPillClass,
 } from "../../components/common";
@@ -60,7 +58,7 @@ export default function MonitorPage() {
 
   const {
     totalRuns, statusCounts, terminalCount, failedCount, cancelledCount,
-    activeCount, failureRate, orderedStatuses, recentFailed,
+    activeCount, failureRate, orderedStatuses,
   } = summarizeRuns(runItems);
 
   const modelRows = aggregateByModel(runItems);
@@ -184,90 +182,44 @@ export default function MonitorPage() {
             <KpiCard icon="user" tone="purple" label={t("monitor.kpiClients")} value={String(clientRows.length)} />
           </section>
 
-          <section className="panel">
-            <header className="panel-head">
-              <h2>{t("monitor.statusDist")} <small>{t("monitor.statusDistSub", { period: periodLabel, n: totalRuns })}</small></h2>
-            </header>
-            <div className="panel-body">
-              {totalRuns === 0 ? (
-                <p className="empty">{t("monitor.emptyRuns")}</p>
-              ) : (
-                <table className="usage-table">
-                  <thead>
-                    <tr>
-                      <th>{t("runs.f.status")}</th>
-                      <th className="num">{t("monitor.th.count")}</th>
-                      <th className="num">{t("monitor.th.share")}</th>
-                      <th style={{ width: "30%" }} />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {orderedStatuses.map((s) => {
-                      const count = statusCounts.get(s) ?? 0;
-                      return (
-                        <tr key={s}>
-                          <td>
-                            <span className={`pill ${runPillClass(s)}`}>
-                              {RUN_STATUS_LABELS[s] ?? s}
-                            </span>
-                          </td>
-                          <td className="num">{count}</td>
-                          <td className="num">{pct(count, totalRuns)}</td>
-                          <td>
-                            <span className="usage-share-track" style={{ width: "100%" }}>
-                              <i style={{ width: `${totalRuns ? (count / totalRuns) * 100 : 0}%`, background: "#099fff" }} />
-                            </span>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          </section>
-
           <div className="usage-grid">
             <section className="panel">
               <header className="panel-head">
-                <h2>{t("monitor.failTitle")} <small>{t("monitor.failSub", { n: recentFailed.length })}</small></h2>
+                <h2>{t("monitor.statusDist")} <small>{t("monitor.statusDistSub", { period: periodLabel, n: totalRuns })}</small></h2>
               </header>
-              <div className="panel-body">
-                <div className="usage-pace" style={{ marginBottom: 10 }}>
-                  <div><span>{t("monitor.stat.failed")}</span><strong>{failedCount}</strong></div>
-                  <div><span>{t("monitor.stat.cancelled")}</span><strong>{cancelledCount}</strong></div>
-                  <div><span>{t("monitor.stat.terminal")}</span><strong>{terminalCount}</strong></div>
-                  <div><span>{t("monitor.stat.failRate")}</span><strong>{failureRate != null ? `${(failureRate * 100).toFixed(1)}%` : "–"}</strong></div>
-                </div>
-                {recentFailed.length === 0 ? (
-                  <p className="empty">{t("monitor.emptyFail")}</p>
+              <div className="panel-body" style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center" }}>
+                {totalRuns === 0 ? (
+                  <p className="empty">{t("monitor.emptyRuns")}</p>
                 ) : (
                   <table className="usage-table">
                     <thead>
                       <tr>
                         <th>{t("runs.f.status")}</th>
-                        <th>{t("monitor.th.work")}</th>
-                        <th>{t("monitor.th.client")}</th>
-                        <th>{t("monitor.th.model")}</th>
-                        <th>{t("runs.f.lastObserved")}</th>
+                        <th className="num">{t("monitor.th.count")}</th>
+                        <th className="num">{t("monitor.th.share")}</th>
+                        <th style={{ width: "30%" }} />
                       </tr>
                     </thead>
                     <tbody>
-                      {recentFailed.map((r) => (
-                        <tr key={r.id}>
-                          <td>
-                            <span className={`pill ${runPillClass(r.status)}`}>
-                              {RUN_STATUS_LABELS[r.status] ?? r.status}
-                            </span>
-                          </td>
-                          <td title={r.external_run_id ?? r.id}>
-                            {dash(r.external_run_id) !== "–" ? r.external_run_id : r.id}
-                          </td>
-                          <td>{dash(r.client_name)}</td>
-                          <td title={modelOf(r, t("common.unknown"))}>{modelOf(r, t("common.unknown"))}</td>
-                          <td style={{ whiteSpace: "nowrap" }}>{fmtTime(r.last_observed_at || r.updated_at)}</td>
-                        </tr>
-                      ))}
+                      {orderedStatuses.map((s) => {
+                        const count = statusCounts.get(s) ?? 0;
+                        return (
+                          <tr key={s}>
+                            <td>
+                              <span className={`pill ${runPillClass(s)}`}>
+                                {RUN_STATUS_LABELS[s] ?? s}
+                              </span>
+                            </td>
+                            <td className="num">{count}</td>
+                            <td className="num">{pct(count, totalRuns)}</td>
+                            <td>
+                              <span className="usage-share-track" style={{ width: "100%" }}>
+                                <i style={{ width: `${totalRuns ? (count / totalRuns) * 100 : 0}%`, background: "#099fff" }} />
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 )}
@@ -278,7 +230,7 @@ export default function MonitorPage() {
               <header className="panel-head">
                 <h2>{t("monitor.modelTitle")} <small>{t("monitor.modelSub", { n: modelRows.length })}</small></h2>
               </header>
-              <div className="panel-body">
+              <div className="panel-body" style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center" }}>
                 {modelRows.length === 0 ? (
                   <p className="empty">{t("monitor.emptyAgg")}</p>
                 ) : (
@@ -318,7 +270,7 @@ export default function MonitorPage() {
               <header className="panel-head">
                 <h2>{t("monitor.clientTitle")} <small>{t("monitor.clientSub", { n: clientRows.length })}</small></h2>
               </header>
-              <div className="panel-body">
+              <div className="panel-body" style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center" }}>
                 {clientRows.length === 0 ? (
                   <p className="empty">{t("monitor.emptyAgg")}</p>
                 ) : (
@@ -359,7 +311,7 @@ export default function MonitorPage() {
               <header className="panel-head">
                 <h2>{t("monitor.agentTitle")} <small>{t("monitor.agentSub", { n: agents.data ? agents.data.items.length : "–" })}</small></h2>
               </header>
-              <div className="panel-body">
+              <div className="panel-body" style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center" }}>
                 {agents.loading && !agents.data ? (
                   <p className="empty" role="status">{t("common.loading")}</p>
                 ) : agents.error && !agents.data ? (
@@ -393,7 +345,7 @@ export default function MonitorPage() {
               <header className="panel-head">
                 <h2>{t("monitor.eventTypes")} <small>{t("monitor.eventSub", { n: typeRows.length, period: periodLabel })}</small></h2>
               </header>
-              <div className="panel-body">
+              <div className="panel-body" style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center" }}>
                 {typeRows.length === 0 ? (
                   <p className="empty">{t("monitor.emptyEvents")}</p>
                 ) : (
@@ -435,7 +387,7 @@ export default function MonitorPage() {
               <header className="panel-head">
                 <h2>{t("monitor.eventFlow")} <small>{t("monitor.eventFlowSub")}</small></h2>
               </header>
-              <div className="panel-body">
+              <div className="panel-body" style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center" }}>
                 {hourCounts.every((c) => c === 0) ? (
                   <p className="empty">{t("monitor.emptyFlow")}</p>
                 ) : (

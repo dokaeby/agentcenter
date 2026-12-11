@@ -59,6 +59,20 @@ _BUDGET_NOTE = (
     "이 안내나 단계 상한은 사용자에게 언급하지 마세요."
 )
 NOT_FOUND_ANSWER = "질문에 답할 근거를 찾지 못했습니다."
+# 검증 모델을 끝내 부르지 못했을 때(클라이언트 재시도 1회 포함) — 검증 안 된 초안은 내보내지 않는다
+# (2026-12-11 사용자 결정). "근거 없음"과 구분되는 문구.
+VERIFY_UNAVAILABLE_ANSWER = (
+    "지금은 답변을 검증할 수 없어 결과를 드리지 못했습니다. 잠시 뒤 다시 시도해 주세요."
+)
+# 한 응답의 도구 호출 상한 — 넘는 호출은 실행하지 않고 "나눠 부르라"는 결과를 돌려준다.
+MAX_CALLS_PER_STEP = 4
+_CALL_LIMIT_RESULT = (
+    "error: 한 번에 최대 4개 도구만 실행합니다. 이 호출은 실행하지 않았습니다. "
+    "필요하면 다음 응답에서 다시 호출하세요."
+)
+_REUSED_NOTE = (
+    "(이번 요청에서 같은 도구·같은 조건으로 이미 조회한 결과입니다. 다시 부르지 마세요.)\n"
+)
 _TERMINAL = {"completed", "failed", "cancelled"}
 # 검증 모델에 넘기는 근거 — 도구 결과 1건은 모델이 본 것과 같은 길이(8000자)로, 전체는 최근
 # 결과부터 통째로 채운다. 예전(건당 4000자·전체 뒤 12000자)에는 대화 원문 5턴이 잘려 원문 대조를
@@ -210,6 +224,8 @@ class _Ctx:
     registry: ToolRegistry | None = None
     evidence: list[str] = field(default_factory=list)
     bound_tools: list[str] = field(default_factory=list)
+    # (도구, 인자) → 성공한 결과. 같은 호출은 다시 실행하지 않고 이 결과를 돌려준다.
+    call_cache: dict[str, str] = field(default_factory=dict)
     verify_fn: Any = None
 
     def emit(self, event_type: str, payload: dict[str, Any]) -> None:
@@ -476,9 +492,13 @@ def build_graph(ctx: _Ctx) -> Any:
         assert ctx.registry is not None
         messages = list(state.get("messages") or [])
         step = int(state.get("steps") or 0)
-        for call in state.get("pending") or []:
+        pending = list(state.get("pending") or [])
+        run_now = pending[:MAX_CALLS_PER_STEP]
+        for index, call in enumerate(run_now):
             args = call["arguments"] if isinstance(call["arguments"], dict) else {}
             row = ctx.registry.get(call["name"]) or {}
+            key = json.dumps([call["name"], args], sort_keys=True, default=str)
+            reused = key in ctx.call_cache
             ctx.emit(
                 "runtime.tool_call",
                 {
@@ -486,16 +506,22 @@ def build_graph(ctx: _Ctx) -> Any:
                     "tool": call["name"],
                     "args_hash": str(abs(hash(json.dumps(args, sort_keys=True, default=str)))),
                     "requires_approval": tool_needs_approval(row) if row else False,
+                    "reused": reused,
                 },
             )
-            outcome = ctx.registry.execute(call["name"], args, run_ctx=_run_ctx(ctx))
-            if outcome.needs_approval:  # 쓰기 도구는 이 그래프에 묶지 않는다
-                content, ok = (
-                    "error: tool requires approval (not available in this assistant)",
-                    False,
-                )
+            if reused:  # 같은 호출 반복 — 다시 실행하지 않고 직전 결과를 돌려준다
+                content, ok = ctx.call_cache[key], True
             else:
-                content, ok = outcome.message_content, outcome.ok
+                outcome = ctx.registry.execute(call["name"], args, run_ctx=_run_ctx(ctx))
+                if outcome.needs_approval:  # 쓰기 도구는 이 그래프에 묶지 않는다
+                    content, ok = (
+                        "error: tool requires approval (not available in this assistant)",
+                        False,
+                    )
+                else:
+                    content, ok = outcome.message_content, outcome.ok
+                if ok:
+                    ctx.call_cache[key] = content
             patterns = injection.scan(content)
             if patterns:
                 storeio.record_audit(
@@ -511,13 +537,15 @@ def build_graph(ctx: _Ctx) -> Any:
                         tool=call["name"],
                     ),
                 )
-            ctx.evidence.append(
-                f"[{call['name']}] "
-                + ctx.registry.model_message_content(content)[:_EVIDENCE_ITEM_LIMIT]
-            )
+            if not reused:  # 같은 근거를 검증 문맥에 두 번 넣지 않는다
+                ctx.evidence.append(
+                    f"[{call['name']}] "
+                    + ctx.registry.model_message_content(content)[:_EVIDENCE_ITEM_LIMIT]
+                )
             wrapped = wrap_untrusted(
                 f"tool:{call['name']}",
-                sanitize_untrusted(ctx.registry.model_message_content(content))[:8000],
+                (_REUSED_NOTE if reused else "")
+                + sanitize_untrusted(ctx.registry.model_message_content(content))[:8000],
             )
             messages.append({"role": "tool", "tool_call_id": call["id"], "content": wrapped})
             ctx.persist({"role": "tool", "content": content, "tool_call_id": call["id"]})
@@ -529,8 +557,21 @@ def build_graph(ctx: _Ctx) -> Any:
                     "ok": ok,
                     "result_excerpt": content[:500],
                     "injection_patterns": patterns,
+                    "reused": reused,
+                    # 같은 단계의 여러 도구 중 마지막 결과에서만 "답변을 작성하는 중"을 띄운다.
+                    "last_in_step": index == len(run_now) - 1,
                 },
             )
+        # 상한 초과 — 실행하지 않고 호출 순서대로 결과만 채운다(모든 호출에 결과가 있어야 함).
+        for call in pending[MAX_CALLS_PER_STEP:]:
+            messages.append(
+                {"role": "tool", "tool_call_id": call["id"], "content": _CALL_LIMIT_RESULT}
+            )
+            ctx.persist(
+                {"role": "tool", "content": _CALL_LIMIT_RESULT, "tool_call_id": call["id"]}
+            )
+        if len(pending) > MAX_CALLS_PER_STEP:
+            node_event("call_limit", requested=len(pending), executed=len(run_now))
         return {"messages": messages, "pending": []}
 
     def verify(state: AssistantState) -> AssistantState:
@@ -556,16 +597,20 @@ def build_graph(ctx: _Ctx) -> Any:
                                   category="missing_evidence",
                                   problem=ctx.registry.conversation_feedback())
             else:
+                # 검증 모델 호출은 수 초 걸린다 — 화면 진행 문구("답변을 검토하는 중")용 이벤트.
+                node_event("verify_start", attempt=corrections)
                 verdict = (ctx.verify_fn or _default_verify)(
                     ctx, str(state.get("task") or ""), answer
                 )
-        except Exception as e:  # 검증 불가는 답변을 막지 않고 기록한다
+        except Exception as e:  # 검증 불가 — 검증 안 된 초안은 내보내지 않는다(2026-12-11)
             logger.warning("assistant verify failed run=%s: %s", ctx.run_id, e)
-            node_event("verify", passed=None, skipped=type(e).__name__, attempt=corrections)
-            return {"answer": answer, "retry": False}
+            node_event("verify", passed=None, skipped=type(e).__name__, blocked=True,
+                       attempt=corrections)
+            return {"answer": VERIFY_UNAVAILABLE_ANSWER, "retry": False}
         if verdict is None:
-            node_event("verify", passed=None, skipped="unavailable", attempt=corrections)
-            return {"answer": answer, "retry": False}
+            node_event("verify", passed=None, skipped="unavailable", blocked=True,
+                       attempt=corrections)
+            return {"answer": VERIFY_UNAVAILABLE_ANSWER, "retry": False}
         passed = verdict.grounded and verdict.answers_question and verdict.category == "ok"
         node_event(
             "verify",
