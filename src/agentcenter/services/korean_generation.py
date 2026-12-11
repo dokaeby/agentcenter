@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -582,29 +583,109 @@ def local_content(
     }
 
 
+_HANGUL = re.compile(r"[가-힣]")
+_LETTER = re.compile(r"[^\W\d_]")
+
+
+def is_korean_text(text: str) -> bool:
+    """Original text already written in Korean: >= 4 Hangul syllables and >= half
+    of all letters. Shown as original Korean text, never labelled a translation."""
+    letters = _LETTER.findall(text or "")
+    hangul = sum(1 for ch in letters if _HANGUL.match(ch))
+    return hangul >= 4 and hangul * 2 >= len(letters)
+
+
+def _card_asset_description(
+    store: Store, org_id: str, digest: str, cache: dict[str, dict[str, Any] | None]
+) -> dict[str, Any] | None:
+    """Stored Korean description of an exactly matching catalog Asset (no transfer)."""
+    if digest not in cache:
+        matched = _asset_match_content(store, org_id, digest)
+        description = (matched or {}).get("description_ko")
+        cache[digest] = (
+            {
+                "state": matched.get("content_state") or "partial",
+                "matched_asset_id": matched.get("matched_asset_id"),
+                "description_ko": description,
+            }
+            if matched and isinstance(description, str) and description.strip()
+            else None
+        )
+    return cache[digest]
+
+
+def _card_reason(row: dict[str, Any] | None, digest: str) -> str:
+    if not digest:
+        return "package_hash_unavailable"
+    if row is None:
+        return "not_generated"
+    status = str(row.get("status") or "")
+    if row.get("package_sha256") != digest:
+        return "source_changed_since_generation"
+    if status in _ACTIVE:
+        return "generation_in_progress"
+    if status == "failed":
+        return "generation_failed"
+    return "description_not_generated"
+
+
 def attach_korean(store: Store, org_id: str, items: list[dict[str, Any]]) -> None:
-    """GET /skills items: add korean {state, basis, description_ko} (no model calls)."""
+    """GET /skills items: add the card's Korean description (reads only; no model call,
+    no collector op, no generation request).
+
+    Priority (contract korean-content-v2 local_skills.card):
+    1. basis generated: own (machine, source, name) row bound to the current
+       package_sha256, status completed/partial, description_ko present
+    2. basis asset_match: stored Korean description of a same-organization catalog
+       Asset whose canonical content digest equals package_sha256
+    3. basis original_korean: the original description is already Korean
+    4. otherwise description_ko null + reason; the UI shows the original labelled.
+    Names never link content; machines, sources and organizations never share rows.
+    """
     latest = {
         (str(r["machine_id"]), str(r["source_id"]), str(r["name"])): r
         for r in store.list_local_korean_latest(org_id, config_version=CONFIG_VERSION)
     }
+    asset_cache: dict[str, dict[str, Any] | None] = {}
     for item in items:
+        digest = str(item.get("package_sha256") or "")
         row = latest.get(
             (str(item.get("machine_id") or ""), str(item.get("source_id") or ""),
              str(item.get("name") or ""))
         )
-        if row is None:
-            item["korean"] = {"state": "missing", "basis": "none", "description_ko": None}
+        status = str(row.get("status") or "") if row else ""
+        generation = {"status": status, "request_id": row.get("id")} if row else None
+        common = {"review_status": "needs_review", "generation": generation}
+        if (
+            row is not None and digest and row.get("package_sha256") == digest
+            and status in _DONE and row.get("description_ko")
+        ):
+            item["korean"] = {"state": status, "basis": "generated",
+                              "description_ko": row["description_ko"], "reason": None, **common}
             continue
-        stale = row.get("package_sha256") != str(item.get("package_sha256") or "")
-        status = str(row.get("status") or "")
-        item["korean"] = {
-            "state": "stale" if stale and status in _DONE else status,
-            "basis": "generated",
-            "description_ko": (row.get("description_ko") or None)
-            if status in _DONE and not stale
-            else None,
-        }
+        matched = _card_asset_description(store, org_id, digest, asset_cache) if digest else None
+        if matched is not None:
+            item["korean"] = {"state": matched["state"], "basis": "asset_match",
+                              "match_basis": "package-sha256-exact",
+                              "matched_asset_id": matched["matched_asset_id"],
+                              "description_ko": matched["description_ko"], "reason": None,
+                              **common}
+            continue
+        original = str(item.get("description") or "")
+        if is_korean_text(original):
+            item["korean"] = {"state": "original_korean", "basis": "original_korean",
+                              "description_ko": original[:1000], "reason": None,
+                              "review_status": "not_applicable", "generation": generation}
+            continue
+        if row is None:
+            state = "missing"
+        elif status in _DONE and row.get("package_sha256") != digest:
+            state = "stale"
+        else:
+            state = status
+        item["korean"] = {"state": state, "basis": "generated" if row else "none",
+                          "description_ko": None, "reason": _card_reason(row, digest),
+                          **common}
 
 
 register_handler(RADAR_JOB_KIND, handle_radar_job)

@@ -1,6 +1,6 @@
 {
   "contract_version": "korean-content-v2",
-  "status": "approved_by_user_2026-12-10 (decisions D1-D5 settled); implemented 2026-12-11 on psm-backend (uncommitted, implemented_unverified)",
+  "status": "approved_by_user_2026-12-10 (decisions D1-D5 settled); implemented 2026-12-11 on psm-backend (uncommitted, implemented_unverified); card field (local_skills.card) added 2026-12-11 (implemented_unverified)",
   "extends": "korean-content-v1 (read endpoints unchanged: reads never call a model or an external API)",
   "scope": "Generate Korean description (description_ko) and Korean usage guide (usage_ko) for Radar repositories and local Skills. Radar 3-line summaries stay as they are.",
   "gap_observed_2026-12-10": {
@@ -56,6 +56,28 @@
     "api_read": {
       "GET /api/v1/skills": "items add korean {state, basis none|asset_match|generated, description_ko or null}",
       "GET /api/v1/skills/korean-content?machine_id=&source_id=&name=": "viewer+; stored result with v1 state vocabulary"
+    },
+    "card": {
+      "endpoint": "GET /api/v1/skills items[].korean (viewer+; same request, no extra call per card; reads never call a model, create a collector op or a generation request)",
+      "fields": {
+        "state": "completed | partial (generated) | asset content_state (asset_match) | original_korean | missing | reading | queued | running | failed | stale",
+        "basis": "generated | asset_match | original_korean | none",
+        "description_ko": "string or null; non-null only for the priority sources below",
+        "reason": "null when description_ko is set, else not_generated | package_hash_unavailable | source_changed_since_generation | generation_in_progress | generation_failed | description_not_generated",
+        "review_status": "needs_review (generated, asset_match) | not_applicable (original_korean)",
+        "generation": "{status, request_id} of the latest own request or null",
+        "match_basis": "package-sha256-exact (asset_match only)",
+        "matched_asset_id": "asset id (asset_match only)"
+      },
+      "priority": [
+        "1 generated: own (machine_id, source_id, name) row, package_sha256 equal to the item's current package_sha256, status completed/partial, description_ko present",
+        "2 asset_match: same-organization catalog Asset whose canonical content digest equals package_sha256, stored description_ko present",
+        "3 original_korean: the original description is already Korean (>= 4 Hangul syllables and >= half of letters); shown as original, never as a translation",
+        "4 none: description_ko null + reason; UI shows the original description labelled '원문'"
+      ],
+      "never": "names, other machines/sources/organizations, unknown package hash (no asset lookup), stale or failed results",
+      "refresh": "the card reflects a new result on the next GET /api/v1/skills after the generation job finishes; there is no push",
+      "not_covered": "local Skills with an English original, no exact Asset match and no generated result stay basis none until a generation is requested under D3 (server switch + consent); automatic background generation for private Skills is not authorized"
     }
   },
   "budget": {
