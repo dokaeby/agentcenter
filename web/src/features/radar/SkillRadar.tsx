@@ -1,4 +1,5 @@
-import { RadarPersonalInstall } from "./RadarPersonalInstall";
+import { RadarSkillList } from "./RadarSkillList";
+import type { SkillList } from "./skill-list-flow";
 import { KoreanGeneration, type GeneratedContent } from "../skills/components/KoreanGeneration";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { apiPost, ApiError, newIdempotencyKey } from "../../api/client";
@@ -6,7 +7,6 @@ import { useApi } from "../../api/hooks";
 import { Modal } from "../../components/common";
 import { RadarReviewLinks } from "../skills/components/RadarReviewLinks";
 import { KoreanContent } from "../skills/components/KoreanContent";
-import { SkillInspectionTags } from "../skills/components/SkillInspectionTags";
 import {
   radarApi,
   type DatesResponse,
@@ -22,7 +22,6 @@ import {
   type TopicsResponse,
   type SkillActionsResponse,
 } from "./api";
-import { SkillActionButtons } from "./SkillActions";
 import { RadarTopics } from "./RadarTopics";
 import { RadarActionHistory } from "./RadarActionHistory";
 import { t } from "../../i18n";
@@ -75,6 +74,7 @@ export default function SkillRadar() {
   const [jobIds, setJobIds] = useState<string[]>([]);
   // 스킬 액션 대상 머신 — 유효 커넥터가 있는 머신만 선택지에 나온다.
   const [machineId, setMachineId] = useState("");
+
 
   const statusQ = useApi<StatusResponse>(radarApi.status(), false);
   const targetsQ = useApi<SkillTargetsResponse>(radarApi.skillTargets(), 30_000);
@@ -144,6 +144,24 @@ export default function SkillRadar() {
     () => searchRadarItems(filterItems(raw, taxFilter, minStars), search),
     [raw, taxFilter, minStars, search],
   );
+
+  const publicationNames=useMemo(()=>Array.from(new Set(items.map(name).filter(Boolean))).sort().slice(0,40),[items]);
+  const publicationKey=JSON.stringify(publicationNames);
+  const publicAccount=useApi<{current_org_id:string;organizations?:{id:string;role:string}[]}>("/api/v1/me",false);
+  const publication=useApi<{repos:Record<string,SkillList>;published_count:number;progress?:{queued:number;running:number;completed:number;unavailable:number}}>(publicationNames.length?
+    `/api/v1/radar/published-skills?${new URLSearchParams({repos:publicationNames.join(","),machine_id:actionMachineId})}`:null,5000);
+  const requestedPublication=useRef(new Set<string>());
+  const [publicationError,setPublicationError]=useState(false);
+  useEffect(()=>{
+    if(!publicAccount.data?.organizations?.some(org=>org.id===publicAccount.data?.current_org_id && org.role==="operator"))return;
+    const pending=publicationNames.filter(repo=>!requestedPublication.current.has(repo));
+    if(!pending.length)return;
+    pending.forEach(repo=>requestedPublication.current.add(repo));
+    void apiPost("/api/v1/radar/prepare",{repos:pending},{idempotencyKey:newIdempotencyKey()})
+      .catch(()=>setPublicationError(true));
+  },[publicationKey,publicAccount.data]);
+  const publishedRepos=publication.error?{}:publication.data?.repos??{};
+  const visibleItems=items.filter(item=>publishedRepos[name(item)]?.items?.length);
 
   const listLoading = listQuery.loading;
   const listError = listQuery.error;
@@ -328,8 +346,18 @@ export default function SkillRadar() {
                   </p>
                 </div></section>
               ) : (
+                <div>
+                <p className="panel-sub" role="status">{t("radarList.publicationPolicy")}</p>
+                {publication.data?.progress && <div className="radar-publication-status" role="status">
+                  <strong>{t("radarList.readyCount",{n:publication.data.published_count})}</strong>
+                  <span>{t("radarList.pendingCount",{n:publication.data.progress.queued})}</span>
+                  <span>{t("radarList.runningCount",{n:publication.data.progress.running})}</span>
+                  {!!publication.data.progress.unavailable && <span>{t("radarList.unavailableCount",{n:publication.data.progress.unavailable})}</span>}
+                </div>}
+                {(publicationError || publication.error) && <p role="alert">{t("radarList.publicationError")}</p>}
+                {!visibleItems.length && <p className="empty">{t("radarList.waitingPublication")}</p>}
                 <div className="radar-cards">
-                  {items.map((it, i) => {
+                  {visibleItems.map((it, i) => {
                     const n = name(it);
                     const u = safeHttp(link(it));
                     return (
@@ -350,7 +378,16 @@ export default function SkillRadar() {
                             : <span className="pill">{t("radar.noLicense")}</span>}
                           {(it.appearances ?? 1) > 1 && <span className="pill stale">{t("radar.appearances", { n: it.appearances ?? 0 })}</span>}
                         </div>
-                        <p className="radar-card-excerpt">{(it.summary ?? []).filter((line) => line.trim()).slice(0, 2).join(" ") || it.description || t("radarUi.descriptionMissing")}</p>
+                        {(() => {
+                          const summary = (it.summary ?? []).filter((line) => line.trim()).slice(0, 2).join(" ");
+                          // The stored summary can be an untranslated fallback: prefer the generated Korean description.
+                          const original = lang === "ko" && it.summary_is_korean === false;
+                          const text = original ? (it.description_ko || summary) : summary;
+                          return <>
+                            <p className="radar-card-excerpt">{text || it.description || t("radarUi.descriptionMissing")}</p>
+                            {original && !it.description_ko && <span className="panel-sub">{t("skills.korean.original_fallback")}</span>}
+                          </>;
+                        })()}
                         {(it.topics ?? []).length > 0 && (
                           <div className="radar-card-topics">
                             {(it.topics ?? []).slice(0, 4).map((tp) => (
@@ -358,17 +395,17 @@ export default function SkillRadar() {
                             ))}
                           </div>
                         )}
-                        <SkillInspectionTags duplicates={it.duplicates} basis={it.duplicate_basis} neutral showLicense={false} />
+                        {n && <RadarSkillList key={`${n}:${actionMachineId}`} repo={n} machineId={actionMachineId} published={publishedRepos[n]} />}
                         <footer className="radar-card-foot">
                           <button className="radar-detail-btn" onClick={() => n && setRepoName(n)}>{t("radar.detail")}</button>
                           <div className="radar-card-actions">
-                            {n && <SkillActionButtons repo={n} machineId={actionMachineId} noMachine={noMachine} compact />}
                             {u &&<a className="panel-link" href={u} target="_blank" rel="noopener noreferrer">GitHub ↗</a>}
                           </div>
                         </footer>
                       </article>
                     );
                   })}
+                </div>
                 </div>
               )}
             </div>
@@ -408,7 +445,7 @@ function JobStatus({ jobId, onSettled }: { jobId: string; onSettled?: () => void
   );
 }
 
-export function RepoDetail({ item, lang, machineId, noMachine, onTopic }: {
+export function RepoDetail({ item, lang, machineId, onTopic }: {
   item: RadarRepoDetail; lang: Lang; machineId: string; noMachine: boolean;
   onBack: () => void; onTopic: (tp: string) => void;
 }) {
@@ -425,8 +462,6 @@ export function RepoDetail({ item, lang, machineId, noMachine, onTopic }: {
     repo: repoName_, machineId }) : null, 10_000);
   return (
     <section className="radar-repo-detail" aria-label={repoName_}>
-      <KoreanGeneration key={repoName_} repo={repoName_} content={korean.error ? null : korean.data} onRefresh={() => setKoreanTick(n => n + 1)} />
-      <RadarPersonalInstall key={repoName_} repo={repoName_} />
       <div className="radar-detail-toolbar">
       <div className="skill-tabs" role="tablist" aria-label={t("skills.detail.title")}>
         {["overview", "inspection", "history", "usage"].map((key) => <button key={key} type="button" role="tab"
@@ -435,17 +470,14 @@ export function RepoDetail({ item, lang, machineId, noMachine, onTopic }: {
       </div>
         {repoUrl && <a className="panel-link" href={repoUrl} target="_blank" rel="noopener noreferrer">GitHub ↗</a>}
       </div>
+      <div className="radar-detail-scroll">
       <div className="radar-detail-pane" role="tabpanel" id={`radar-pane-${tab}`} aria-labelledby={`radar-tab-${tab}`} tabIndex={0}>
       {tab === "inspection" && <div className="radar-detail-sections">
         <RadarReviewLinks repo={repoName_} />
         <section className="radar-detail-section">
           <h3>{t("radarDetail.machineInspection")}</h3>
           <p className="panel-sub">{t("radarDetail.inspectionScope")}</p>
-          {repoName_ && <details className="radar-detail-disclosure">
-            <summary>{t("radarDetail.machineActions")}</summary>
-            <p className="panel-sub">{t("skills.detail.inspectionNote")}</p>
-            <SkillActionButtons repo={repoName_} machineId={machineId} noMachine={noMachine} />
-          </details>}
+
         </section>
       </div>}
       {tab === "history" && <RadarActionHistory items={history.data?.items ?? []} repo={repoName_} machineId={machineId}
@@ -455,6 +487,7 @@ export function RepoDetail({ item, lang, machineId, noMachine, onTopic }: {
         <KoreanContent content={korean.data} loading={korean.loading} error={korean.error} section="usage" compactNotice />
       </section>}
       {tab === "overview" && <div className="radar-detail-sections radar-overview">
+      <KoreanGeneration key={repoName_} repo={repoName_} content={korean.error ? null : korean.data} onRefresh={() => setKoreanTick(n => n + 1)} />
         <section className="radar-detail-section">
           <h3>{t("radar.summaryTitle")}</h3>
           {langs.length > 1 && <div className="radar-summary-languages" role="group" aria-label={t("radar.lang")}>
@@ -501,6 +534,8 @@ export function RepoDetail({ item, lang, machineId, noMachine, onTopic }: {
             </div>
           </details>}
       </div>}
+      </div>
+      <RadarSkillList key={`${repoName_}:${machineId}`} repo={repoName_} machineId={machineId} />
       </div>
     </section>
   );

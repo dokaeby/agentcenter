@@ -572,4 +572,27 @@ def handle_radar_job(store: Store, settings: Settings, job: dict[str, Any]) -> d
     platform = str(job.get("resource_id") or "all") or "all"
     job_id = str(job.get("id") or "")
     result = run_radar_pipeline(store, settings, platform=platform, job_id=job_id)
+    if result.get("date"):
+        from ..services.radar_prepare import enqueue
+
+        # The scheduled job has no organization: prepare for every organization that has a
+        # registered machine. A job created for one organization prepares only for it.
+        job_org = str(job.get("organization_id") or "")
+        orgs = (
+            [job_org]
+            if job_org
+            else [
+                str(o["id"])
+                for o in store.list_organizations()
+                if store.list_machines(str(o["id"]), limit=1)
+            ]
+        )
+        repos = set()
+        for source in result.get("platforms", []):
+            snapshot = store.radar_snapshot(source, result["date"])
+            if snapshot:
+                repos.update(row["repo_full_name"] for row in store.radar_items(snapshot["id"]))
+        for org in orgs:
+            for repo in sorted(repos):
+                enqueue(store, org, repo)
     return result

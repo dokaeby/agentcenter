@@ -131,7 +131,7 @@ export function PinnedInstallFlow({repo,commit,path}: {repo:string;commit:string
     <p><code>{repo} · {commit} · {path}</code></p>
     <div className="work-controls">
       <button type="button" disabled={busy || (!!job && job.status?.state!=="failed")} onClick={()=>void run(async()=>{
-        const result=await post<{job_id:string}>("/api/v1/asset-imports",{source_url:`https://github.com/${repo}`,ref:commit,skill_path:path,radar_repo:repo});
+        const result=await post<{job_id:string}>("/api/v1/asset-imports",{source_url:`https://github.com/${repo}/archive/${commit}.zip`,ref:commit,skill_path:path,radar_repo:repo});
         if(alive.current){setJob({id:result.job_id});setVersion(null);setScan(null);setConsent(null);}
       })}>{t("personalInstall.importPinned")}</button>
       <button type="button" disabled={busy || !job} onClick={()=>void run(refreshImport)}>{t("personalInstall.refreshImport")}</button>

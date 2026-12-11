@@ -10,6 +10,8 @@ import { SkillInspectionTags } from "../skills/components/SkillInspectionTags";
 vi.mock("../../api/hooks", () => ({ useApi: vi.fn() }));
 vi.mock("../../api/client", async (original) => ({ ...await original<typeof import("../../api/client")>(), apiPost: vi.fn() }));
 
+const publishedFixture=(repo:string)=>({repos:{[repo]:{repo,discovery:{status:"completed"},inventory_available:false,sources:[],items:[{skill_path:"demo",folder_name:"demo",commit_sha:"a".repeat(40),version_id:"v",package_sha256:"b".repeat(64),scan:{id:"s",status:"completed",current:true,risk:"low",completeness:"complete",finding_count:0},duplicates:{versions:0,basis:"exact-package-sha256"},installed:[],conflicts:[]}]}}});
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(useApi).mockReturnValue({ data: null, loading: false, error: false });
@@ -59,20 +61,22 @@ describe("Radar card and action hierarchy", () => {
     vi.mocked(useApi).mockImplementation((path) => ({ loading: false, error: false,
       data: path?.includes("/trending?") ? { items: [{ repo: "org/demo", stars: 100, license: "MIT",
         description: "Original full description", summary: ["요약 첫째", "요약 둘째", "나머지 상세 요약"] }] }
+        : path?.includes("/published-skills?") ? publishedFixture("org/demo")
         : path?.includes("/status") ? { platforms: ["claude"] } : null,
     }));
     const html = renderToStaticMarkup(<SkillRadar />);
-    const card = html.match(/<article\b[\s\S]*?<\/article>/)?.[0] || "";
+    const card = html;
     expect(card).toContain("요약 첫째 요약 둘째");
     expect(card).not.toContain("나머지 상세 요약");
     expect(card).toMatch(/title="저장소에 선언된 라이선스이며, 라이선스 검토 통과를 의미하지 않습니다\.">MIT<\/span>/);
     expect(card).not.toContain("선언: MIT");
     expect(card).not.toContain("라이선스: 검사 결과 미제공");
-    expect(card).toContain("보안: 검사 결과 미제공");
+    expect(card).toContain("스킬별 검사·설치");
     expect(card).not.toContain('class="pill stale"');
     expect(card).toContain("상세보기");
-    expect(card).toContain('class="work-controls skill-actions"');
-    expect(card).toMatch(/<button[^>]*disabled=""[^>]*>설치<\/button>/);
+    expect(card).not.toContain('class="radar-skill-rows"');
+    expect(card).toContain('aria-expanded="false"');
+    expect(card).not.toContain('class="work-controls skill-actions"');
     expect(html).not.toContain('class="radar-install-note"');
     expect(html).not.toContain('href="#skills?section=catalog"');
     expect(html).not.toContain('href="#skills?section=review"');
@@ -90,15 +94,16 @@ describe("Radar card and action hierarchy", () => {
   it("keeps a single explicit missing-license label when repository metadata has no license", () => {
     vi.mocked(useApi).mockImplementation((path) => ({ loading: false, error: false,
       data: path?.includes("/trending?") ? { items: [{ repo: "org/no-license" }] }
+        : path?.includes("/published-skills?") ? publishedFixture("org/no-license")
         : path?.includes("/status") ? { platforms: ["claude"] } : null,
     }));
     const html = renderToStaticMarkup(<SkillRadar />);
-    const card = html.match(/<article\b[\s\S]*?<\/article>/)?.[0] || "";
+    const card = html;
     expect(card.match(/라이선스 없음/g)).toHaveLength(1);
     expect(card).not.toContain("라이선스: 검사 결과 미제공");
-    expect(card).toContain("보안: 검사 결과 미제공");
-    expect(card).toContain("무결성: 검사 결과 미제공");
-    expect(card).toContain("중복: 검사 결과 미제공");
+    expect(card).toContain("스킬별 검사·설치");
+    expect(card).not.toContain("무결성: 검사 결과 미제공");
+    expect(card).not.toContain("중복: 검사 결과 미제공");
     expect(apiPost).not.toHaveBeenCalled();
   });
   it("keeps Manager inspection styling unchanged unless neutral presentation is requested", () => {
@@ -108,4 +113,23 @@ describe("Radar card and action hierarchy", () => {
     expect(neutral).toContain("검사 결과 미제공");
     expect(neutral).toContain("라이선스: 검사 결과 미제공");
   });
+});
+
+it("shows static scan findings without claiming integrity or license verification",()=>{
+  const html=renderToStaticMarkup(<SkillInspectionTags scanResult={{findings:[{severity:"high"}],files_scanned:3}}/>);
+  expect(html).toContain("보안: 정적 검사 발견 1건");
+  expect(html).toContain("무결성: 검사 결과 미제공");
+  expect(html).toContain("라이선스: 검사 결과 미제공");
+  expect(html).toContain('class="pill danger"');
+});
+it("shows zero findings as a count without claiming safety",()=>{
+  expect(renderToStaticMarkup(<SkillInspectionTags scanResult={{findings:[]}}/>)).toContain("보안: 정적 검사 발견 0건");
+});
+
+it("does not render raw repository candidates before publication checks pass",()=>{
+ vi.mocked(useApi).mockImplementation(path=>({loading:false,error:false,data:path?.includes("/trending?")?{items:[{repo:"org/not-yet-checked"}]}:path?.includes("/published-skills?")?{repos:{},published_count:0}:path?.includes("/status")?{platforms:["claude"]}:null}));
+ const html=renderToStaticMarkup(<SkillRadar/>);
+ expect(html).not.toContain('class="panel radar-card"');
+ expect(html).not.toContain("org/not-yet-checked");
+ expect(html).toContain("공개 조건을 충족한 스킬이 아직 없습니다");
 });

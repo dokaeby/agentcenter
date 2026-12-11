@@ -22,6 +22,8 @@ export interface RadarItem {
   duplicates?: string[];
   duplicate_basis?: string;
   korean_content_state?: string;
+  summary_is_korean?: boolean;
+  description_ko?: string | null;
   service_catalog_eligible?: boolean;
   registration_state?: string;
 }
