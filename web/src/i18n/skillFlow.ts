@@ -1,9 +1,9 @@
 /** Shared key list keeps the publication and recovery dictionaries aligned. */
 const messages: [string, string, string][] = [
-  ["targetExists", "같은 이름의 Skill이 이미 설치되어 있어 덮어쓰지 않았습니다. 기존 Skill을 삭제(백업됨)한 뒤 다시 설치하세요.", "A Skill with the same name is already installed and was not overwritten. Delete the existing Skill (backed up), then install again."],
+  ["targetExists", "같은 이름의 Skill이 이미 설치되어 있어 덮어쓰지 않았습니다. 기존 Skill을 삭제한 뒤 다시 설치하세요. 삭제는 복구 불가능할 수 있습니다.", "A Skill with the same name is already installed and was not overwritten. Delete the existing Skill, then install again. Deletion may be irreversible."],
   ["sameNameWarning", "같은 이름의 Skill이 있어 설치가 거부됩니다(동일성 미확인).", "A Skill with the same name exists, so installation will be refused (package identity unverified)."],
   ["openDeleteConfirmation", "이 Skill의 삭제 확인 화면 열기", "Open deletion confirmation for this Skill"],
-  ["deleteThenReinstall", "링크는 삭제 확인 화면만 엽니다. 자동 삭제·자동 재설치는 하지 않습니다. 삭제 후 서버 이력의 백업 ID를 확인하고, 필요하면 복구 상태 확인 → 확인 후 복구 흐름을 이용하세요.", "The link only opens deletion confirmation. Nothing is automatically deleted or reinstalled. After deletion, check the backup ID in server history and use recovery verification → confirmed restore if needed."],
+  ["deleteThenReinstall", "링크는 삭제 확인 화면만 엽니다. 자동 삭제·자동 재설치는 하지 않습니다. 삭제는 수집기에 따라 복구할 수 없을 수 있습니다. 서버 이력에 복구 확인 요청이 제공된 경우에만 복구 상태 확인 → 확인 후 복구 흐름을 이용하세요.", "The link only opens deletion confirmation. Nothing is automatically deleted or reinstalled. Deletion may be irreversible depending on the collector. Use recovery verification and confirmed restore only when server history provides a recovery request."],
   ["conflictTargetMissing", "정확한 디바이스·설치 이름 정보가 부족해 특정 Skill의 삭제 확인을 연결할 수 없습니다. Manager에서 대상을 확인하세요.", "The exact device or install name is unavailable, so a specific deletion confirmation cannot be linked. Locate the target in Manager."],
   ["nameConflictNotObserved", "현재 보고 목록(최대 1000개)에서 같은 이름을 찾지 못했습니다. 미설치나 설치 가능을 보장하지 않습니다.", "No same-name Skill was found in the current report (up to 1000 items). This does not guarantee absence or installation readiness."],
   ["nameComparison", "설치 전 같은 이름 확인", "Check for an existing name before installation"],
@@ -119,3 +119,4 @@ const messages: [string, string, string][] = [
 ];
 export const skillFlowKo: Record<string, string> = Object.fromEntries(messages.map(([key, ko]) => [`skillFlow.${key}`, ko]));
 export const skillFlowEn: Record<string, string> = Object.fromEntries(messages.map(([key, , en]) => [`skillFlow.${key}`, en]));
+

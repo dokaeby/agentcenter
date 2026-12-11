@@ -65,7 +65,9 @@ describe("Radar card and action hierarchy", () => {
     const card = html.match(/<article\b[\s\S]*?<\/article>/)?.[0] || "";
     expect(card).toContain("요약 첫째 요약 둘째");
     expect(card).not.toContain("나머지 상세 요약");
-    expect(card).toContain("선언: MIT");
+    expect(card).toMatch(/title="저장소에 선언된 라이선스이며, 라이선스 검토 통과를 의미하지 않습니다\.">MIT<\/span>/);
+    expect(card).not.toContain("선언: MIT");
+    expect(card).not.toContain("라이선스: 검사 결과 미제공");
     expect(card).toContain("보안: 검사 결과 미제공");
     expect(card).not.toContain('class="pill stale"');
     expect(card).toContain("상세보기");
@@ -85,10 +87,25 @@ describe("Radar card and action hierarchy", () => {
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>설치<\/button>/);
     expect(apiPost).not.toHaveBeenCalled();
   });
+  it("keeps a single explicit missing-license label when repository metadata has no license", () => {
+    vi.mocked(useApi).mockImplementation((path) => ({ loading: false, error: false,
+      data: path?.includes("/trending?") ? { items: [{ repo: "org/no-license" }] }
+        : path?.includes("/status") ? { platforms: ["claude"] } : null,
+    }));
+    const html = renderToStaticMarkup(<SkillRadar />);
+    const card = html.match(/<article\b[\s\S]*?<\/article>/)?.[0] || "";
+    expect(card.match(/라이선스 없음/g)).toHaveLength(1);
+    expect(card).not.toContain("라이선스: 검사 결과 미제공");
+    expect(card).toContain("보안: 검사 결과 미제공");
+    expect(card).toContain("무결성: 검사 결과 미제공");
+    expect(card).toContain("중복: 검사 결과 미제공");
+    expect(apiPost).not.toHaveBeenCalled();
+  });
   it("keeps Manager inspection styling unchanged unless neutral presentation is requested", () => {
     expect(renderToStaticMarkup(<SkillInspectionTags />)).toContain('class="pill stale"');
     const neutral = renderToStaticMarkup(<SkillInspectionTags neutral />);
     expect(neutral).not.toContain('class="pill stale"');
     expect(neutral).toContain("검사 결과 미제공");
+    expect(neutral).toContain("라이선스: 검사 결과 미제공");
   });
 });

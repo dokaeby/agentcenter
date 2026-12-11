@@ -53,6 +53,8 @@ _DOMAIN_MODULES = (
     "agentcenter.services.catalog",
     "agentcenter.services.inventory",
     "agentcenter.services.readme_analysis",
+    "agentcenter.services.korean_generation",
+    "agentcenter.services.radar_install",
     "agentcenter.services.scanner",
     "agentcenter.services.operations",
     "agentcenter.services.conflict_check",

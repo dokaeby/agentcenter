@@ -1,18 +1,23 @@
 import { Buffer } from "node:buffer";
 import type { ClientRequest, IncomingMessage, ServerResponse } from "node:http";
 
-/** Only this exact collector read is exempt from the local preview write barrier. */
-export function isTrashListRequest(value: unknown): boolean {
+/** User-authorized local management only: never permit arbitrary collector operations. */
+export function isAllowedLocalSkillRequest(value: unknown): boolean {
+
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const body = value as Record<string, unknown>;
-  if (Object.keys(body).length !== 3 || body.op !== "list_trash") return false;
+  if (Object.keys(body).length !== 3 || !["op", "machine_id", "payload"].every(key => Object.hasOwn(body, key))) return false;
   const identifier = (id: unknown) => typeof id === "string" && id.length > 0 && id.length <= 512
     && id.trim() === id && !/[\u0000-\u001f\u007f]/.test(id);
   if (!identifier(body.machine_id) || !body.payload || typeof body.payload !== "object" || Array.isArray(body.payload)) return false;
   const payload = body.payload as Record<string, unknown>;
-  return Object.keys(payload).length === 1 && identifier(payload.source_id);
+  if (!identifier(payload.source_id) || !identifier(payload.name)) return false;
+  const name = payload.name as string;
+  if (name.length > 128 || name === "." || name === ".." || /[/\\]/.test(name)) return false;
+  // Deletion is explicitly confirmed by the UI; recovery is not guaranteed.
+  if (body.op === "uninstall") return Object.keys(payload).length === 2;
+  return body.op === "set_enabled" && Object.keys(payload).length === 3 && typeof payload.enabled === "boolean";
 }
-
 export function createLocalApiGuard() {
   // Stream is consumed for validation, then the exact validated bytes are replayed to the proxy.
   const bodies = new WeakMap<IncomingMessage, Buffer>();
@@ -28,7 +33,7 @@ export function createLocalApiGuard() {
         response.end(JSON.stringify({ error: {
           code: oidc ? "dev_session_required" : "dev_read_only",
           message: oidc ? "Configure the private development session to view live data."
-            : "Only explicit list_trash reads are allowed; live API changes are disabled in this local preview.",
+            : "Only set_enabled and uninstall with the exact approved schemas are allowed in this local preview.",
         } }));
       };
       if (oidc || request.method !== "POST" || request.url !== "/api/v1/skills/ops"
@@ -50,7 +55,7 @@ export function createLocalApiGuard() {
       const end = () => {
         cleanup();
         const body = Buffer.concat(chunks);
-        try { if (!isTrashListRequest(JSON.parse(body.toString("utf8")))) return deny(); }
+        try { if (!isAllowedLocalSkillRequest(JSON.parse(body.toString("utf8")))) return deny(); }
         catch { return deny(); }
         bodies.set(request, body); next();
       };
@@ -67,3 +72,6 @@ export function createLocalApiGuard() {
     },
   };
 }
+
+
+

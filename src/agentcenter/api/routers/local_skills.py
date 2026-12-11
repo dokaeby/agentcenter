@@ -42,6 +42,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from ...services import korean_generation, personal_install
 from ...services import local_skills as svc
 from ...services import skill_inspection as inspection_svc
 from ...services.rules import RULE_SET_VERSION
@@ -262,9 +263,6 @@ def register(app: FastAPI, ctx: Any) -> None:
                     "name",
                     "trashed",
                     "restored",
-                    "purged",
-                    "already_purged",
-                    "purge_reason",
                     "enabled",
                     "inventory_sync",
                     "execution_receipt",
@@ -560,6 +558,10 @@ def register(app: FastAPI, ctx: Any) -> None:
                 "status": status,
             },
         )
+        if fresh.get("op") == "read_skill_doc":
+            # korean-content-v2: verify digests, redact, queue generation, drop the text.
+            korean_generation.on_skill_doc_result(store, fresh)
+            fresh = store.get_skill_op(op_id) or fresh
         return _op_json(fresh)
 
     # ---- 조직 경로 ------------------------------------------------------
@@ -604,6 +606,7 @@ def register(app: FastAPI, ctx: Any) -> None:
         items = [_skill_row_json(r) for r in rows]
         _attach_asset_matches(store, org_id, items)
         inspection_svc.attach_inspection(store, org_id, items)
+        korean_generation.attach_korean(store, org_id, items)
 
         # 소스 요약 — skill_sources 행 + (machine,source)별 집계.
         # 집계에만 있고 소스 행이 없는 과도기 데이터도 노출한다
@@ -799,6 +802,216 @@ def register(app: FastAPI, ctx: Any) -> None:
             )
         out = {"decision": inspection_svc.decision_json(record), "created": created}
         return out if created else JSONResponse(out, status_code=200)
+
+    # ---- 조직 경로: 개인 설치 동의 (radar-install-v1 stage 4) ----
+
+    @app.post("/api/v1/skills/personal-installs")
+    async def post_personal_install_consent(request: Request) -> Any:
+        """기기 소유자 본인의 개인 설치 동의(관리자 승인 대체, 이 경로 전용).
+
+        operator+ 사용자 세션. 소유자·소스·정적 검사(P2)·라이선스(P3)·현재값 CAS를
+        확인하고 24시간 1회용 동의를 만든다. 승인 원장·증거·카탈로그 게시는 없다."""
+        store = request.app.state.store
+        settings = getattr(request.app.state, "settings", None)
+        scope, denied = require_org(request, ctx, store, min_role="operator")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        body = await request.body()
+        payload, err = _load_json_object(body, request, ctx, max_bytes=4 * 1024, what="request")
+        if err is not None:
+            return err
+        assert payload is not None
+        user_id = str(scope.user_id or "") if scope.kind == "session" else ""
+        try:
+            row = personal_install.create_consent(
+                store, settings, organization_id=scope.org_id, user_id=user_id, payload=payload
+            )
+        except personal_install.ConsentError as e:
+            return ctx.err(e.status, e.code, str(e), request, details=e.details or None)
+        ctx._audit(
+            request,
+            "personal_install_consented",
+            organization_id=scope.org_id,
+            actor_type=scope.kind,
+            actor_id=principal_id(scope),
+            details={
+                "consent_id": row["id"],
+                "machine_id": row["machine_id"],
+                "skill_source_id": row["skill_source_id"],
+                "asset_version_id": row["asset_version_id"],
+                "package_sha256": row["package_sha256"],
+                "scan_report_id": row["scan_report_id"],
+                "risk": row["risk"],
+                "license_state": row["license_state"],
+            },
+        )
+        return JSONResponse(status_code=201, content=personal_install.consent_json(row))
+
+    @app.get("/api/v1/skills/personal-installs/{consent_id}")
+    def get_personal_install_consent(request: Request, consent_id: str) -> Any:
+        """동의 상태 조회(viewer+, 같은 조직, 읽기 전용): valid | used | expired."""
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        row = store.get_personal_install_consent(consent_id[:64])
+        if row is None or row.get("organization_id") != scope.org_id:
+            return ctx.err(404, "not_found", "consent not found", request)
+        out = personal_install.consent_json(row)
+        out["install"] = personal_install.install_status(store, row)
+        return out
+
+    @app.get("/api/v1/skills/personal-installs")
+    def list_personal_install_consents(request: Request) -> Any:
+        """내 최근 개인 설치 동의·설치 상태(읽기 전용, 사용자 세션 본인 것만)."""
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        if scope.kind != "session" or not scope.user_id:
+            return {"items": []}
+        items = []
+        for row in store.list_personal_install_consents(scope.org_id, str(scope.user_id)):
+            item = personal_install.consent_json(row)
+            item["install"] = personal_install.install_status(store, row)
+            items.append(item)
+        return {"items": items}
+
+    @app.post("/api/v1/skills/personal-installs/{consent_id}/operation")
+    async def post_personal_install_operation(request: Request, consent_id: str) -> Any:
+        """동의 → 설치 작업(awaiting_approval) + 동의 근거 승인 행(radar-install-v1 stage 5).
+
+        동의한 사용자 본인만. 소유자·검사·해시·소스 재확인, 같은 이름 설치 시 409
+        target_exists. 적용은 POST /operations/{id}/apply로 따로 요청한다."""
+        store = request.app.state.store
+        settings = getattr(request.app.state, "settings", None)
+        scope, denied = require_org(request, ctx, store, min_role="operator")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        user_id = str(scope.user_id or "") if scope.kind == "session" else ""
+        try:
+            result = personal_install.start_install(
+                store, settings, organization_id=scope.org_id, user_id=user_id,
+                consent_id=consent_id[:64],
+            )
+        except personal_install.ConsentError as e:
+            return ctx.err(e.status, e.code, str(e), request, details=e.details or None)
+        op, approval = result["operation"], result["approval"]
+        ctx._audit(
+            request,
+            "personal_install_operation_created",
+            organization_id=scope.org_id,
+            actor_type=scope.kind,
+            actor_id=principal_id(scope),
+            details={"consent_id": consent_id[:64], "operation_id": op["id"],
+                     "approval_id": approval["id"]},
+        )
+        return JSONResponse(status_code=201, content={
+            "consent_id": consent_id[:64],
+            "operation_id": op["id"],
+            "operation_status": op["status"],
+            "plan_hash": op.get("plan_hash"),
+            "expected_version": approval.get("expected_version"),
+            "approval_id": approval["id"],
+            "apply_url": f"/api/v1/operations/{op['id']}/apply",
+        })
+
+    # ---- 조직 경로: 로컬 스킬 한국어 설명·사용법 (korean-content-v2) ----
+
+    @app.post("/api/v1/skills/korean-content/generate")
+    async def post_skill_korean_generate(request: Request) -> Any:
+        """SKILL.md 한국어 설명·사용법 생성 요청 — 서버 스위치 + 요청별 동의 필수.
+
+        SKILL.md만 수집기 op(read_skill_doc)로 읽고, 비밀값을 가린 뒤 외부 모델로
+        보낸다. 정적 검사 high/critical 정보 접근 발견이 있으면 거부한다."""
+        store = request.app.state.store
+        settings = getattr(request.app.state, "settings", None)
+        scope, denied = require_org(request, ctx, store, min_role="operator")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        body = await request.body()
+        payload, err = _load_json_object(body, request, ctx, max_bytes=8 * 1024, what="request")
+        if err is not None:
+            return err
+        assert payload is not None
+        values: dict[str, str] = {}
+        for key, limit in (("machine_id", 128), ("source_id", 100), ("name", 128),
+                           ("package_sha256", 64)):
+            value = payload.get(key)
+            if not isinstance(value, str) or not value.strip() or len(value) > limit:
+                return ctx.err(
+                    422, "validation_failed", f"{key} is required", request,
+                    details={"field": key},
+                )
+            values[key] = value.strip()
+        try:
+            row, created = korean_generation.enqueue_local(
+                store,
+                settings,
+                organization_id=scope.org_id,
+                consent=payload.get("consent"),
+                requested_by=principal_id(scope),
+                **values,
+            )
+        except korean_generation.GenerationError as e:
+            return ctx.err(e.status, e.code, str(e), request, details=e.details)
+        out = {"created": created, "request": korean_generation.request_json(row)}
+        if created:
+            ctx._audit(
+                request,
+                "skill_korean_generation_requested",
+                organization_id=scope.org_id,
+                actor_type=scope.kind,
+                actor_id=principal_id(scope),
+                details={
+                    "request_id": row.get("id"),
+                    "machine_id": values["machine_id"],
+                    "source_id": values["source_id"],
+                    "name": values["name"],
+                    "package_sha256": values["package_sha256"],
+                    "read_op_id": row.get("read_op_id"),
+                    "consent_external_model": True,
+                },
+            )
+            return JSONResponse(status_code=202, content=out)
+        return out
+
+    @app.get("/api/v1/skills/korean-content")
+    def get_skill_korean_content(
+        request: Request, machine_id: str = "", source_id: str = "", name: str = ""
+    ) -> Any:
+        """로컬 스킬 한국어 콘텐츠 조회 — 저장된 결과만(모델 호출 없음)."""
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        if (
+            not machine_id or not source_id or not name
+            or len(machine_id) > 128 or len(source_id) > 100 or len(name) > 128
+        ):
+            return ctx.err(
+                422, "validation_failed", "machine_id, source_id and name are required", request
+            )
+        skill = store.get_local_skill(
+            scope.org_id, machine_id=machine_id, source_id=source_id, name=name
+        )
+        if skill is None:
+            return ctx.err(404, "not_found", "skill not found", request)
+        return {
+            **korean_generation.local_content(store, scope.org_id, skill),
+            "machine_id": machine_id,
+            "source_id": source_id,
+            "name": name,
+            "private_generation_enabled": korean_generation.private_skills_allowed(
+                getattr(request.app.state, "settings", None)
+            ),
+        }
 
     # ---- 조직 경로: op 생성·조회 (operator+ — 파일 내용·FS 변경 관련) ----
     # read_file 결과에는 파일 본문이 실리므로 viewer에게도 열지 않는다.

@@ -129,6 +129,35 @@ def _detail_fields(fields: dict, source: str | None) -> tuple[dict, dict, list[s
     return out, states, issues
 
 
+def preservation_issues(
+    source: str | None, usage: Any, translation: Any = None
+) -> tuple[list[str], int]:
+    """Lexical preservation checks of usage/translation against the source.
+
+    Returns (issues, protected_tokens_missing_count). Shared by the read path and the
+    korean-content-v2 generator so both report the same reasons; nothing is corrected."""
+    issues: list[str] = []
+    if source is None:
+        return ["preservation_unverified_without_source"], 0
+    if isinstance(usage, str) and usage.strip():
+        missing = len(preserve_violations(source, usage))
+    else:
+        missing = len(extract_protected_tokens(source))
+    if missing:
+        issues.append("usage_protected_tokens_missing")
+    options = set(re.findall(r"(?<![\w-])--[A-Za-z][A-Za-z0-9-]*", source))
+    if any(not _token_present(option, usage or "") for option in options):
+        issues.append("usage_option_missing")
+    if re.search(r"\b(?:do not|must not|never)\b|禁止|不得|금지|하지 마", source, re.I):
+        if not any(marker in (usage or "") for marker in ("금지", "않", "안 됩니다", "하지 마")):
+            issues.append("negative_marker_missing")
+    if isinstance(translation, str) and translation.strip() and preserve_violations(
+        source, translation
+    ):
+        issues.append("translation_protected_tokens_missing")
+    return issues, missing
+
+
 def evaluate_content(
     *,
     source: str | None,
@@ -179,30 +208,8 @@ def evaluate_content(
     for key in ("translation", "description"):
         if states[key] == "language_unverified":
             issues.append(key + "_language_unverified")
-    missing = 0
-    if source is not None:
-        if isinstance(usage, str) and usage.strip():
-            missing = len(preserve_violations(source, usage))
-        else:
-            missing = len(extract_protected_tokens(source))
-        if missing:
-            issues.append("usage_protected_tokens_missing")
-        options = set(re.findall(r"(?<![\w-])--[A-Za-z][A-Za-z0-9-]*", source))
-        if any(not _token_present(option, usage or "") for option in options):
-            issues.append("usage_option_missing")
-        if re.search(r"\b(?:do not|must not|never)\b|禁止|不得|금지|하지 마", source, re.I):
-            if not any(
-                marker in (usage or "") for marker in ("금지", "않", "안 됩니다", "하지 마")
-            ):
-                issues.append("negative_marker_missing")
-        if (
-            isinstance(translation, str)
-            and translation.strip()
-            and preserve_violations(source, translation)
-        ):
-            issues.append("translation_protected_tokens_missing")
-    else:
-        issues.append("preservation_unverified_without_source")
+    preservation, missing = preservation_issues(source, usage, translation)
+    issues.extend(preservation)
     if binding != "matched":
         issues.append("source_binding_" + binding)
     if generation_status in {"queued", "running", "failed", "missing"}:
@@ -320,7 +327,86 @@ def get_asset_content(
     }
 
 
-def get_radar_content(row: dict) -> dict:
+def _details_json(detail: dict) -> dict:
+    """Public generation record of korean-content-v2 (no source text)."""
+    return {
+        "request_id": detail.get("id"),
+        "status": detail.get("status"),
+        "config_version": detail.get("config_version"),
+        "model_version": detail.get("model_version") or None,
+        "source_sha256": detail.get("source_sha256") or None,
+        "source_truncated": bool(detail.get("source_truncated")),
+        "cache_reused": bool(detail.get("cache_reused")),
+        "failure_reason": detail.get("failure_reason") or None,
+        "requested_at": detail.get("created_at"),
+        "updated_at": detail.get("updated_at"),
+    }
+
+
+def get_radar_content(row: dict, detail: dict | None = None) -> dict:
+    """Radar Korean content. ``detail`` is the latest korean-content-v2 generation row
+    for the repo (radar_korean_details) or None; reads never generate anything."""
+    if detail is not None and detail.get("status") in ("completed", "partial"):
+        return _radar_content_with_details(row, detail)
+    result = _radar_legacy_content(row)
+    if detail is not None:
+        # queued/running/failed generation is reported as such, never as empty content.
+        result["details_generation"] = _details_json(detail)
+        if detail.get("status") in ("queued", "running", "failed"):
+            result["content_state"] = detail["status"]
+            result["generation_status"] = detail["status"]
+    else:
+        result["details_generation"] = None
+    return result
+
+
+def _radar_content_with_details(row: dict, detail: dict) -> dict:
+    legacy = _radar_legacy_content(row)
+    source, reasons = _source(detail.get("source_text"))
+    if detail.get("source_truncated"):
+        reasons.append("source_truncated")
+    excerpt = str(row.get("readme_excerpt") or "")
+    full = str(detail.get("source_text") or "")
+    # The snapshot excerpt was cut at 3000 chars (possibly mid-line); compare whole lines.
+    head = excerpt.rsplit("\n", 1)[0] if "\n" in excerpt else excerpt
+    snapshot_binding = (
+        "source_matches_snapshot"
+        if head and full.startswith(head)
+        else "source_differs_from_snapshot"
+    )
+    if snapshot_binding != "source_matches_snapshot":
+        reasons.append(snapshot_binding)
+    try:
+        stored = decode(str(detail.get("validation_reasons_json") or "[]"))
+    except (Violation, UnicodeError):
+        stored = ["stored_validation_invalid_json"]
+    reasons.extend(r for r in (stored if isinstance(stored, list) else []) if isinstance(r, str))
+    result = evaluate_content(
+        source=source,
+        summary=legacy["summary_ko"],
+        usage=detail.get("usage_ko") or None,
+        description=detail.get("description_ko") or None,
+        generation_status=str(detail.get("status") or "unknown"),
+        binding="matched" if source is not None else "unverified",
+        reasons=reasons,
+    )
+    return {
+        **result,
+        "repo_full_name": row.get("repo_full_name"),
+        "stored_summary_status": legacy["stored_summary_status"],
+        "result_origin": "generated_details",
+        "generation_mode": "on_demand",
+        "source_scope": "full_readme",
+        "snapshot_binding": snapshot_binding,
+        "summary_cache_sha256": row.get("content_hash"),
+        "current_prompt_sha256": legacy["current_prompt_sha256"],
+        "generation_prompt_sha256": None,
+        "cache_reused": bool(detail.get("cache_reused")),
+        "details_generation": _details_json(detail),
+    }
+
+
+def _radar_legacy_content(row: dict) -> dict:
     source, reasons = _source(row.get("readme_excerpt"))
     data = {
         "summary_" + lang: str(row.get("summary_" + lang) or "").splitlines()
