@@ -339,3 +339,54 @@ def test_rules_engine_has_no_shell_or_network() -> None:
     for path in _RULES_PKG.glob("*.py"):
         source = path.read_text(encoding="utf-8")
         assert not forbidden.search(source), f"{path.name} must not execute/shell/network"
+
+
+# ---- rules-0.3.0: fewer false positives on placeholders and documentation examples ----
+
+
+def _risk_of(path: str, text: str) -> str:
+    return risk_from_findings(_scan(path, text).findings)
+
+
+def test_generic_secret_ignores_placeholders_env_references_and_identifiers():
+    for value in (
+        "your-api-key-here-1234",
+        "example_token_value",
+        "os.environ.get",
+        "process.env.OPENAI_API_KEY",
+        "my_api_key_variable",
+        "xxxxxxxxxxxxxxxx",
+    ):
+        out = _scan("tool.py", f'api_key = "{value}"\n')
+        assert _by_rule(out, "info_access.generic_secret") == [], value
+
+
+def test_generic_secret_still_flags_realistic_values_in_code():
+    for value in ("abcdefghijklmnopqrstuvwxyz", "k3Jf9Zq2LmN8vB1xQ7rT", "Zm9vYmFyYmF6cXV4"):
+        out = _scan("tool.py", f'api_key = "{value}"\n')
+        found = _by_rule(out, "info_access.generic_secret")
+        assert found and found[0].severity == "high", value
+        assert value not in found[0].evidence
+
+
+def test_documentation_examples_are_lowered_and_flagged_for_review():
+    doc = "Set api_key = k3Jf9Zq2LmN8vB1xQ7rT and open http://localhost:3000 to test.\n"
+    out = _scan("README.md", doc)
+    secret = _by_rule(out, "info_access.generic_secret")[0]
+    endpoint = _by_rule(out, "network.private_endpoint")[0]
+    assert (secret.severity, secret.review, secret.review_note) == (
+        "medium",
+        True,
+        "documentation_example",
+    )
+    assert (endpoint.severity, endpoint.review) == ("low", True)
+    assert _risk_of("README.md", doc) == "medium"
+    # The same content in an executable file keeps the strict severity.
+    code = _scan("run.sh", doc)
+    assert _by_rule(code, "network.private_endpoint")[0].severity == "high"
+    assert _by_rule(code, "info_access.generic_secret")[0].severity == "high"
+
+
+def test_critical_secret_formats_are_never_lowered_in_documentation():
+    out = _scan("README.md", "token AKIAABCDEFGHIJKLMNOP\n")
+    assert risk_from_findings(out.findings) == "critical"

@@ -587,12 +587,15 @@ def handle_radar_job(store: Store, settings: Settings, job: dict[str, Any]) -> d
                 if store.list_machines(str(o["id"]), limit=1)
             ]
         )
-        repos = set()
+        # Highest ranked repositories first (items are rank ordered); duplicates across
+        # platforms are prepared once. Queue order decides what the list shows first.
+        repos: dict[str, None] = {}
         for source in result.get("platforms", []):
             snapshot = store.radar_snapshot(source, result["date"])
             if snapshot:
-                repos.update(row["repo_full_name"] for row in store.radar_items(snapshot["id"]))
+                for row in store.radar_items(snapshot["id"]):
+                    repos.setdefault(row["repo_full_name"], None)
         for org in orgs:
-            for repo in sorted(repos):
+            for repo in repos:
                 enqueue(store, org, repo)
     return result

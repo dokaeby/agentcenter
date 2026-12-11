@@ -46,6 +46,26 @@ def _poll_seconds() -> float:
     return max(0.5, value)
 
 
+def _worker_kinds() -> set[str] | None:
+    """AGENTCENTER_WORKER_KINDS: comma separated job kinds this process handles.
+
+    Unset/empty keeps the single-process behaviour (all registered kinds). Splitting kinds
+    across processes keeps a slow kind (e.g. radar_publish_prepare) from blocking the others;
+    claiming is lease + fencing based, so several processes can safely share one kind."""
+    raw = os.environ.get("AGENTCENTER_WORKER_KINDS", "").strip()
+    kinds = {k.strip() for k in raw.split(",") if k.strip()}
+    return kinds or None
+
+
+def _jobs_per_kind() -> int:
+    raw = os.environ.get("AGENTCENTER_WORKER_JOBS_PER_KIND", "").strip()
+    try:
+        return max(1, int(raw)) if raw else 1
+    except ValueError:
+        logger.warning("invalid AGENTCENTER_WORKER_JOBS_PER_KIND=%r — using 1", raw)
+        return 1
+
+
 def _maybe_enqueue_daily_radar(store: Store, settings: Settings, state: dict) -> None:
     """KST 06:00 이후 첫 사이클에 플랫폼별 radar_collect job을 큐잉한다.
 
@@ -125,6 +145,15 @@ def run_forever(
     (테스트·시그널 핸들러 주입용)."""
     interval = poll_seconds if poll_seconds is not None else _poll_seconds()
     handlers = default_handlers(store, settings)
+    only = _worker_kinds()
+    if only is not None:
+        unknown = only - set(handlers)
+        if unknown:
+            logger.warning("AGENTCENTER_WORKER_KINDS has unregistered kinds=%s", sorted(unknown))
+        handlers = {k: h for k, h in handlers.items() if k in only}
+    # Scheduling/housekeeping runs once: in the unrestricted worker or the one owning radar_collect.
+    housekeeping = only is None or "radar_collect" in only
+    per_kind = _jobs_per_kind()
     state: dict = {}
     # 분석 비용 상한은 usage_hud 가격표가 있어야 집행된다 — API 프로세스의
     # 폴링 루프 없이 worker만 뜨는 배포에서도 표를 보장한다(24h 스로틀은
@@ -143,10 +172,11 @@ def run_forever(
     stop = should_stop if should_stop is not None else (lambda: False)
     while not stop():
         try:
-            _maybe_enqueue_daily_radar(store, settings, state)
-            _maybe_purge_conversations(store, state)
-            _maybe_embed_conversations(store, settings, state)
-            stats = run_dispatch_cycle(store, handlers, max_jobs_per_kind=1)
+            if housekeeping:
+                _maybe_enqueue_daily_radar(store, settings, state)
+                _maybe_purge_conversations(store, state)
+                _maybe_embed_conversations(store, settings, state)
+            stats = run_dispatch_cycle(store, handlers, max_jobs_per_kind=per_kind)
             if any(stats.values()):
                 logger.info("dispatch cycle stats=%s", stats)
         except Exception:
