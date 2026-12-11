@@ -239,3 +239,65 @@ def test_start_run_rolls_back_run_when_job_creation_fails(
             store, settings, org_id=ORG, agent_id=agent["id"], task="x"
         )
     assert store.list_runs(ORG) == []
+
+
+def _named_agent(store: Store, name: str, prompt: str, model: str) -> dict:
+    return svc.create_agent_definition(
+        store, organization_id=ORG, name=name, description="", system_prompt=prompt,
+        model=model, tools=[], step_budget=3, memory_policy="session", graph=None,
+    )  # fmt: skip
+
+
+def _system_text(provider: FakeAgentProvider, call: int) -> str:
+    msgs = provider.calls[call]["messages"]
+    return " ".join(str(m.get("content") or "") for m in msgs if m.get("role") == "system")
+
+
+def test_run_executes_with_its_own_agent_in_existing_session(
+    store: Store, settings, monkeypatch
+) -> None:
+    """SV08-V01·V02 — 같은 세션에 다른 agent_id로 보낸 run은 그 에이전트로 실행된다."""
+    a = _named_agent(store, "agent-a", "PROMPT-A", "model-a")
+    b = _named_agent(store, "agent-b", "PROMPT-B", "model-b")
+    provider = FakeAgentProvider([{"content": "ok", "tool_calls": []}])
+    monkeypatch.setattr(
+        "agentcenter.llm.provider.OpenAICompatAgentProvider", lambda *x, **k: provider
+    )
+    first = svc.start_run(store, settings, org_id=ORG, agent_id=a["id"], task="q1")
+    _run_job(store, first["run_id"])
+    second = svc.start_run(
+        store, settings, org_id=ORG, agent_id=b["id"], task="q2", session_id=first["session_id"]
+    )
+    _run_job(store, second["run_id"])
+
+    assert second["session_id"] == first["session_id"]  # 같은 대화 맥락
+    assert "PROMPT-A" in _system_text(provider, 0)
+    assert "PROMPT-B" in _system_text(provider, 1)
+    assert "PROMPT-A" not in _system_text(provider, 1)
+    run2 = svc.get_run(store, ORG, second["run_id"])
+    assert run2 is not None and run2["runtime_agent_id"] == b["id"]
+    assert run2["requested_model"] == "model-b"
+    # 두 번째 run에서도 첫 질문 이력은 이어받는다
+    assert any("q1" in str(m.get("content")) for m in provider.calls[1]["messages"])
+
+
+def test_legacy_run_without_agent_falls_back_to_session_agent(
+    store: Store, settings, monkeypatch
+) -> None:
+    a = _named_agent(store, "agent-a", "PROMPT-A", "model-a")
+    provider = FakeAgentProvider([{"content": "ok", "tool_calls": []}])
+    monkeypatch.setattr(
+        "agentcenter.llm.provider.OpenAICompatAgentProvider", lambda *x, **k: provider
+    )
+    out = svc.start_run(store, settings, org_id=ORG, agent_id=a["id"], task="q")
+    store._conn.execute("UPDATE runs SET runtime_agent_id='' WHERE id=?", (out["run_id"],))
+    _run_job(store, out["run_id"])
+    assert "PROMPT-A" in _system_text(provider, 0)
+    run = svc.get_run(store, ORG, out["run_id"])
+    assert run is not None and run["status"] == "completed"
+
+
+def test_run_with_other_org_agent_is_rejected(store: Store, settings) -> None:
+    a = _named_agent(store, "agent-a", "PROMPT-A", "model-a")
+    with pytest.raises(Exception):  # noqa: B017, PT011 — 서비스 오류 형식과 무관하게 거부
+        svc.start_run(store, settings, org_id="other-org", agent_id=a["id"], task="q")

@@ -19,7 +19,7 @@ class FakeHTTP:
 
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
-        self.mode = "ok"  # ok | offline | server_error | reject_all
+        self.mode = "ok"  # ok | offline | server_error | reject_all | reject_in_progress
 
     def post_json(self, path, payload, *, idempotency_key=None):
         self.calls.append({"path": path, "body": payload, "key": idempotency_key})
@@ -29,7 +29,9 @@ class FakeHTTP:
             return 500, None
         results = []
         for t in payload["turns"]:
-            if self.mode == "reject_all":
+            if self.mode == "reject_all" or (
+                self.mode == "reject_in_progress" and t["status"] == cs.IN_PROGRESS_STATUS
+            ):  # reject_in_progress: in_progress를 모르는 옛 서버
                 results.append({"turn_key": t["turn_key"], "status": "rejected", "reason": "bad"})
             else:
                 results.append({"turn_key": t["turn_key"], "status": "inserted"})
@@ -72,21 +74,94 @@ def test_upload_is_off_by_default():
     assert cs.upload_enabled({cs.UPLOAD_ENV: "1"}) is True
 
 
-def test_last_turn_waits_until_settled_then_sends_once(tmp_path):
+def _sent(http) -> list[tuple[str, str]]:
+    return [(t["turn_key"], t["status"]) for c in http.calls for t in c["body"]["turns"]]
+
+
+def test_last_turn_sent_in_progress_then_finalized_once(tmp_path):
     p = _claude_session(tmp_path / "claude", "s1", 3)
     clock = Clock(p.stat().st_mtime + 10)  # 방금 바뀜
     http = FakeHTTP()
     sync, _ = _sync(tmp_path, http, clock)
     stats = sync.cycle()
-    sent = [t["turn_key"] for c in http.calls for t in c["body"]["turns"]]
-    assert len(sent) == 2 and stats["deferred"] >= 1  # 마지막 턴은 보류
-    clock.t += 400  # 300초 이상 변화 없음
+    sent = _sent(http)
+    # 마지막 턴도 바로 보내되 진행 중으로 표시, 앞의 턴은 원래 상태
+    assert [s for _, s in sent] == ["complete", "complete", cs.IN_PROGRESS_STATUS]
+    assert stats["deferred"] == 1
+    n = len(http.calls)
     sync.cycle()
-    sent = [t["turn_key"] for c in http.calls for t in c["body"]["turns"]]
-    assert len(sent) == 3 and len(set(sent)) == 3
+    assert len(http.calls) == n  # 내용이 그대로면 진행 중 턴도 다시 보내지 않음
+    clock.t += 400  # 300초 이상 변화 없음 → 확정
+    sync.cycle()
+    assert _sent(http)[3:] == [(sent[2][0], "complete")]  # 마지막 턴만 원래 상태로 덮어씀
     n = len(http.calls)
     sync.cycle()
     assert len(http.calls) == n  # 더 보낼 것 없음
+
+
+def test_default_settle_is_90_seconds(tmp_path, monkeypatch):
+    monkeypatch.delenv(cs.SETTLE_ENV, raising=False)
+    p = _claude_session(tmp_path / "claude", "s13", 1)
+    roots = {"claude": tmp_path / "claude", "codex": tmp_path / "none", "antigravity": []}
+    clock = Clock(p.stat().st_mtime + 60)
+    http = FakeHTTP()
+    sync = cs.ConversationSync(http, tmp_path / "state", roots=roots, clock=clock)
+    sync.cycle()
+    assert _sent(http)[-1][1] == cs.IN_PROGRESS_STATUS  # 60초: 아직 진행 중
+    clock.t = p.stat().st_mtime + 95
+    sync.cycle()
+    assert _sent(http)[-1][1] == "complete"  # 90초 지나면 확정
+
+
+def test_in_progress_turn_is_resent_while_answer_grows(tmp_path):
+    p = _claude_session(tmp_path / "claude", "s9", 1)
+    clock = Clock(p.stat().st_mtime + 10)
+    http = FakeHTTP()
+    sync, _ = _sync(tmp_path, http, clock)
+    sync.cycle()
+    with p.open("a", encoding="utf-8") as f:
+        extra = {
+            "type": "assistant",
+            "sessionId": "s9",
+            "message": {"content": [{"type": "text", "text": "이어지는 답변"}]},
+        }
+        f.write("\n" + json.dumps(extra, ensure_ascii=False))
+    clock.t = p.stat().st_mtime + 10
+    sync.cycle()
+    last = http.calls[-1]["body"]["turns"][0]
+    assert last["status"] == cs.IN_PROGRESS_STATUS and last["final_answer_text"] == "이어지는 답변"
+
+
+def test_finalized_turn_is_not_downgraded_by_metadata_append(tmp_path):
+    p = _claude_session(tmp_path / "claude", "s10", 2)
+    clock = Clock(p.stat().st_mtime + 1000)  # 이미 확정
+    http = FakeHTTP()
+    sync, _ = _sync(tmp_path, http, clock)
+    sync.cycle()
+    assert [s for _, s in _sent(http)] == ["complete", "complete"]
+    with p.open("a", encoding="utf-8") as f:  # 턴이 아닌 기록만 덧붙음
+        f.write("\n" + json.dumps({"type": "file-history-snapshot", "sessionId": "s10"}))
+    clock.t = p.stat().st_mtime + 10  # 방금 바뀜(미확정 구간)
+    n = len(http.calls)
+    stats = sync.cycle()
+    assert len(http.calls) == n and stats["deferred"] == 0  # 진행 중으로 되돌리지 않음
+
+
+def test_old_server_rejecting_in_progress_still_gets_final_turn(tmp_path):
+    p = _claude_session(tmp_path / "claude", "s11", 2)
+    clock = Clock(p.stat().st_mtime + 10)
+    http = FakeHTTP()
+    http.mode = "reject_in_progress"
+    sync, _ = _sync(tmp_path, http, clock)
+    sync.cycle()  # 진행 중 턴은 거부되지만 실패·백오프로 처리하지 않음
+    last_key = _sent(http)[-1][0]
+    assert _sent(http)[-1][1] == cs.IN_PROGRESS_STATUS
+    n = len(http.calls)
+    sync.cycle()
+    assert len(http.calls) == n  # 같은 진행 중 내용은 다시 보내지 않음
+    clock.t += 400
+    sync.cycle()
+    assert _sent(http)[-1] == (last_key, "complete")  # 확정 후에는 원래 상태로 받아들여짐
 
 
 def test_payload_content_and_masking(tmp_path):
@@ -229,6 +304,164 @@ def test_antigravity_symlinked_session_is_skipped(tmp_path):
     srcs = list(cs.discover(set(), [], roots=roots))
     assert [s.key for s in srcs] == ["normal"]
     assert srcs[0].path.resolve() == (normal / "logs" / "transcript.jsonl").resolve()
+
+
+# ---- 마지막 턴 종료 신호(1211) ----
+def _write_jsonl(p: Path, rows: list[dict[str, Any]]) -> Path:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")
+    return p
+
+
+def _claude_rows(sid: str, last_stop: str | None) -> list[dict[str, Any]]:
+    return [
+        {"type": "user", "sessionId": sid, "message": {"content": "질문"}},
+        {
+            "type": "assistant",
+            "sessionId": sid,
+            "message": {
+                "content": [{"type": "tool_use", "name": "Read"}],
+                "stop_reason": "tool_use",
+            },
+        },
+        {
+            "type": "user",
+            "sessionId": sid,
+            "message": {"content": [{"type": "tool_result", "content": "x"}]},
+        },
+        {
+            "type": "assistant",
+            "sessionId": sid,
+            "message": {"content": [{"type": "text", "text": "답변"}], "stop_reason": last_stop},
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    ("last_stop", "ended"),
+    [
+        ("end_turn", True),
+        ("stop_sequence", True),
+        ("tool_use", False),
+        ("max_tokens", False),
+        (None, False),
+    ],
+)
+def test_claude_end_signal(tmp_path, last_stop, ended):
+    p = _write_jsonl(tmp_path / "c.jsonl", _claude_rows("c1", last_stop))
+    assert cx.extract_claude(p)["last_turn_ended"] is ended
+
+
+def test_claude_end_signal_resets_on_new_question_and_interrupt(tmp_path):
+    rows = _claude_rows("c2", "end_turn") + [
+        {"type": "user", "sessionId": "c2", "message": {"content": "다음 질문"}}
+    ]
+    p = _write_jsonl(tmp_path / "c.jsonl", rows)
+    assert cx.extract_claude(p)["last_turn_ended"] is False  # 새 질문에 아직 답 없음
+    rows.append(
+        {"type": "user", "sessionId": "c2", "message": {"content": "[Request interrupted by user]"}}
+    )
+    _write_jsonl(p, rows)
+    s = cx.extract_claude(p)
+    assert s["last_turn_ended"] is True and s["turns"][-1]["status"] == "aborted"
+
+
+def _codex_rows(*events: str) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = [{"type": "session_meta", "payload": {"id": "x1"}}]
+    for ev in events:
+        if ev == "user":
+            item = {"type": "UserMessage", "content": [{"text": "질문"}]}
+            rows.append({"type": "event_msg", "payload": {"type": "item_completed", "item": item}})
+        elif ev == "answer":
+            item = {"type": "AgentMessage", "phase": "final_answer", "content": [{"text": "답"}]}
+            rows.append({"type": "event_msg", "payload": {"type": "item_completed", "item": item}})
+        else:
+            rows.append({"type": "event_msg", "payload": {"type": ev}})
+    return rows
+
+
+@pytest.mark.parametrize(
+    ("events", "ended"),
+    [
+        (("task_started", "user", "answer", "task_complete"), True),
+        (("task_started", "user", "answer"), False),
+        (("task_started", "user", "turn_aborted"), True),
+        (("task_started", "user", "answer", "task_complete", "task_started"), False),
+        (("task_started", "user", "answer", "task_complete", "user"), False),
+    ],
+)
+def test_codex_end_signal(tmp_path, events, ended):
+    p = _write_jsonl(tmp_path / "rollout-x.jsonl", _codex_rows(*events))
+    assert cx.extract_codex(p)["last_turn_ended"] is ended
+
+
+def _agy_steps(*steps: tuple[str, str, bool]) -> list[dict[str, Any]]:
+    rows = [
+        {
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "step_index": 0,
+            "content": "<USER_REQUEST>질문</USER_REQUEST>",
+        }
+    ]
+    for i, (ty, st, tools) in enumerate(steps, start=1):
+        r: dict[str, Any] = {"type": ty, "status": st, "step_index": i, "content": "답"}
+        if tools:
+            r["tool_calls"] = [{"name": "run"}]
+        rows.append(r)
+    return rows
+
+
+@pytest.mark.parametrize(
+    ("steps", "ended"),
+    [
+        (
+            (
+                ("PLANNER_RESPONSE", "DONE", True),
+                ("GENERIC", "DONE", False),
+                ("PLANNER_RESPONSE", "DONE", False),
+            ),
+            True,
+        ),
+        ((("PLANNER_RESPONSE", "DONE", True),), False),
+        ((("PLANNER_RESPONSE", "DONE", True), ("GENERIC", "DONE", False)), False),
+        ((("PLANNER_RESPONSE", "RUNNING", False),), False),
+        ((("PLANNER_RESPONSE", "CANCELED", False),), True),
+        ((("PLANNER_RESPONSE", "DONE", False), ("SYSTEM_MESSAGE", "DONE", False)), False),
+    ],
+)
+def test_antigravity_end_signal(tmp_path, steps, ended):
+    brain = tmp_path / "brain" / "a1"
+    _write_jsonl(brain / "logs" / "transcript.jsonl", _agy_steps(*steps))
+    assert cx.extract_agy(brain, "a1")["last_turn_ended"] is ended
+
+
+def test_end_signal_settles_without_waiting(tmp_path):
+    root = tmp_path / "claude" / "proj"
+    p = _write_jsonl(root / "s20.jsonl", _claude_rows("s20", "end_turn"))
+    clock = Clock(p.stat().st_mtime + 5)  # 방금 바뀜 — 시간 기준으로는 미확정
+    http = FakeHTTP()
+    sync, _ = _sync(tmp_path, http, clock)
+    stats = sync.cycle()
+    assert _sent(http) == [(_sent(http)[0][0], "complete")] and stats["deferred"] == 0
+    n = len(http.calls)
+    sync.cycle()  # 같은 파일이면 다시 읽지도 보내지도 않음
+    clock.t += 400  # 시간 기준 확정 시점에도 이미 보낸 내용이라 전송 없음
+    sync.cycle()
+    assert len(http.calls) == n
+
+
+def test_no_end_signal_still_waits_for_settle(tmp_path):
+    root = tmp_path / "claude" / "proj"
+    p = _write_jsonl(root / "s21.jsonl", _claude_rows("s21", "tool_use"))
+    clock = Clock(p.stat().st_mtime + 5)
+    http = FakeHTTP()
+    sync, _ = _sync(tmp_path, http, clock)
+    sync.cycle()
+    assert _sent(http)[-1][1] == cs.IN_PROGRESS_STATUS
+    clock.t += 400
+    sync.cycle()
+    assert _sent(http)[-1][1] == "complete"
 
 
 # ---- 추출기: 수정 전 추출기와 같은 결과(복사본이 있을 때만) ----

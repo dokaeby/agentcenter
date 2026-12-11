@@ -63,6 +63,8 @@ def row(i, owner="a", name="홍길동", email="h@x.test"):
         "id": f"t{i}", "agent_session_id": f"s{i}", "turn_no": i,
         "occurred_at": "2026-12-01T00:00:00Z",
         "agent": "claude", "score": 0.5, "user_text": "q" * 300, "final_answer_text": "a",
+        "session_title": "배포 오류 해결", "session_started_at": "2026-12-01T00:00:00Z",
+        "session_ended_at": "2026-12-01T01:00:00Z",
         "owner_user_id": owner, "display_name": name, "email": email,
     }  # fmt: skip
 
@@ -82,6 +84,10 @@ def test_own_search_filters_owner_in_sql_and_hides_owner_field():
     sql, params = store.cur.log[1]
     assert "m.owner_user_id=?" in sql and "a" in params and ORG in params
     assert out["results"][0].keys() >= {"turn_id", "session_id", "turn_no", "score"}
+    assert "LEFT JOIN agent_sessions s" in sql
+    assert "s.organization_id=t.organization_id" in sql
+    assert out["results"][0]["session_title"] == "배포 오류 해결"
+    assert out["results"][0]["session_started_at"] == "2026-12-01T00:00:00Z"
     assert "owner" not in out["results"][0]
     assert len(out["results"][0]["snippet_user"]) == 200
     assert "hnsw.iterative_scan" in store.cur.log[0][0]
@@ -99,6 +105,48 @@ def test_admin_unassigned_owner_label():
         FakeStore([row(1, owner="", name="", email="")]), "user:op", {"query": "q"}, admin=True
     )
     assert out["results"][0]["owner"] == "(소유자 미지정)"
+
+
+def test_search_keeps_turn_when_session_metadata_is_missing():
+    missing = dict(row(1), session_title=None, session_started_at=None, session_ended_at=None)
+    out = run(FakeStore([missing]), "user:op", {"query": "q"}, admin=True)
+    assert out["results"][0]["session_title"] == ""
+    assert out["results"][0]["session_started_at"] is None
+
+
+def test_search_returns_project_and_grounded_summary_metadata():
+    metadata = dict(
+        row(1), project_id="p1", project_name="agentcenter",
+        summary_text="소유자 조회 권한을 점검했다.", topics_json='["owner_user_id"]',
+    )
+    store = FakeStore([metadata])
+    result = run(store, "user:a", {"query": "권한"})["results"][0]
+    assert result["project_id"] == "p1"
+    assert result["session_topics"] == ["owner_user_id"]
+    assert result["session_summary"] == "소유자 조회 권한을 점검했다."
+
+
+def test_session_metadata_persists_across_store_reopen(tmp_path):
+    path = tmp_path / "metadata.db"
+    db = DatabaseStore(path)
+    try:
+        with db.tx() as c:
+            c.execute(
+                "INSERT INTO agent_session_metadata VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    "s", ORG, "summary", '[]', '[]', '{}', "m", "v1",
+                    "references_checked", "now", "now",
+                ),
+            )
+    finally:
+        db.close()
+    db = DatabaseStore(path)
+    try:
+        assert db._conn.execute(
+            "SELECT summary_text FROM agent_session_metadata WHERE session_id=?", ("s",)
+        ).fetchone()["summary_text"] == "summary"
+    finally:
+        db.close()
 
 
 def test_admin_owner_filter_and_own_ignores_owner_argument():
@@ -192,10 +240,59 @@ def test_setup_upgrades_legacy_agent_once(tmp_path):
             "conversation_search_own" in upgraded["tools"] and "추측" in upgraded["system_prompt"]
         )
         assert ensure_conversation_agents(db, oid, "m") == ids
-        assert PERSONAL_TOOLS == {"conversation_read_own", "conversation_search_own"}
+        assert {"conversation_read_own", "conversation_search_own"} <= PERSONAL_TOOLS
         db.update_agent_definition(ids["agent_admin"], fields={"tools": ["other"]})
         with pytest.raises(ValueError):
             ensure_conversation_agents(db, oid, "m")
+    finally:
+        db.close()
+
+
+def test_setup_refreshes_only_previous_default_search_prompts(tmp_path):
+    from agentcenter.runtime.conversation import setup
+
+    db = DatabaseStore(tmp_path / "prompts.db")
+    try:
+        oid = str(db.create_organization("O")["id"])
+        ids = ensure_conversation_agents(db, oid, "m")
+        old_own = setup._PROMPT_PRE_D30.format(owner_rule="")
+        old_admin = setup._PROMPT_PRE_D30.format(
+            owner_rule=" 소유자 이름이 있으면 함께 적으세요."
+        )
+        db.update_agent_definition(ids["agent_own"], fields={"system_prompt": old_own})
+        db.update_agent_definition(ids["agent_admin"], fields={"system_prompt": old_admin})
+
+        assert ensure_conversation_agents(db, oid, "m") == ids
+        for key in ("agent_own", "agent_admin"):
+            agent = db.get_agent_definition(ids[key])
+            assert "원문에서 가져온 한 문장" in agent["system_prompt"]
+            assert "conversation_search_" in agent["tools"]
+
+        db.update_agent_definition(ids["agent_own"], fields={"system_prompt": "custom"})
+        assert ensure_conversation_agents(db, oid, "m") == ids
+        assert db.get_agent_definition(ids["agent_own"])["system_prompt"] == "custom"
+    finally:
+        db.close()
+
+
+def test_setup_refreshes_d30_default_prompts_to_no_retry_wording(tmp_path):
+    """검색 불가 시 '잠시 후 다시'를 약속하지 않는 새 문구로, 수정 흔적 없는 D30 기본값만 바꾼다."""
+    from agentcenter.runtime.conversation import setup
+
+    db = DatabaseStore(tmp_path / "d30.db")
+    try:
+        oid = str(db.create_organization("O")["id"])
+        ids = ensure_conversation_agents(db, oid, "m")
+        d30_own = setup._PROMPT_COMMON_D30.format(owner_rule="")
+        d30_admin = setup._PROMPT_D30_ADMIN_BASE + setup._RAG_RULE
+        db.update_agent_definition(ids["agent_own"], fields={"system_prompt": d30_own})
+        db.update_agent_definition(ids["agent_admin"], fields={"system_prompt": d30_admin})
+
+        assert ensure_conversation_agents(db, oid, "m") == ids
+        assert db.get_agent_definition(ids["agent_own"])["system_prompt"] == setup._PROMPT_OWN
+        assert db.get_agent_definition(ids["agent_admin"])["system_prompt"] == setup._PROMPT_ADMIN
+        assert "재시도하겠다고 말하지 마세요" in setup._PROMPT_OWN
+        assert "재시도하겠다고" not in d30_own
     finally:
         db.close()
 
@@ -212,3 +309,28 @@ def test_sqlite_search_reports_unavailable(tmp_path):
         assert out["error"] == "vector_search_unavailable"
     finally:
         db.close()
+
+
+def test_min_score_filters_low_results_and_reports_it():
+    rows = [dict(row(1), score=0.62), dict(row(2), score=0.41), dict(row(3), score=0.39)]
+    out = run(FakeStore(rows), "user:a", {"query": "q"})
+    assert [r["turn_no"] for r in out["results"]] == [1, 2]
+    assert out["below_min_score"] == 1 and out["min_score"] == 0.4 and out["has_more"] is False
+
+
+def test_all_below_min_score_is_distinguishable_from_empty():
+    out = run(FakeStore([dict(row(1), score=0.2)]), "user:a", {"query": "q"})
+    assert out["results"] == [] and out["below_min_score"] == 1
+
+
+def test_min_score_comes_from_settings():
+    S = SimpleNamespace
+
+    rows = [dict(row(1), score=0.62), dict(row(2), score=0.55)]
+    out = run(
+        FakeStore(rows),
+        "user:a",
+        {"query": "q"},
+        settings=S(**vars(SETTINGS), conversation_search_min_score=0.6),
+    )
+    assert [r["turn_no"] for r in out["results"]] == [1] and out["min_score"] == 0.6

@@ -11,6 +11,12 @@
   Claude      ``~/.claude/projects/<slug>/<id>.jsonl`` — type=user|assistant 줄의 text 블록.
   Codex       ``~/.codex/sessions/**/rollout-*.jsonl`` — item_completed, turn_aborted.
   Antigravity ``<base>/brain/<id>/.system_generated/logs/transcript.jsonl``.
+
+마지막 턴 종료 신호(1211) — 세션의 ``last_turn_ended``가 True면 수집기가 정착 대기 없이 확정한다:
+  Claude      마지막 assistant 줄의 ``stop_reason``이 end_turn·stop_sequence, 또는 사용자 중단.
+  Codex       마지막 턴 뒤 ``task_complete``·``turn_aborted`` 이벤트(다시 ``task_started``면 해제).
+  Antigravity 마지막 단계가 ``tool_calls`` 없는 ``PLANNER_RESPONSE``(DONE), 또는 취소.
+신호가 없거나 도구 단계·시스템 메시지로 끝나면 False — 수집기가 시간 기준으로 판단한다.
 """
 
 from __future__ import annotations
@@ -89,11 +95,15 @@ def _claude_text(content: Any) -> str:
     )
 
 
+_CLAUDE_END_STOPS = ("end_turn", "stop_sequence")
+
+
 def extract_claude(path: Path) -> dict[str, Any]:
     turns: list[dict[str, Any]] = []
     cur: dict[str, Any] | None = None
     title = None
     sid = path.stem
+    ended = False  # 마지막 턴 종료 신호
     for pos, line in enumerate(_read_lines(path)):
         try:
             d = json.loads(line)
@@ -123,17 +133,24 @@ def extract_claude(path: Path) -> dict[str, Any]:
             if text.startswith("[Request interrupted"):
                 if cur is not None:
                     cur["flags"].append("aborted")
+                    ended = True
                 continue
             if text.startswith(_CLAUDE_SKIP_PREFIX):
                 continue
             cur = _turn(len(turns) + 1, {"text": mask(text), "pos": pos, "ts": ts})
             turns.append(cur)
-        elif cur is not None and text:
-            cur["answers"].append({"kind": "commentary", "text": mask(text), "pos": pos, "ts": ts})
+            ended = False
+        elif cur is not None:
+            # 도구 호출(tool_use)·길이 초과면 아직 진행 중, end_turn이면 답변 완료
+            ended = msg.get("stop_reason") in _CLAUDE_END_STOPS
+            if text:
+                cur["answers"].append(
+                    {"kind": "commentary", "text": mask(text), "pos": pos, "ts": ts}
+                )
     _finish(turns)
     if not title and turns:
         title = turns[0]["user"]["text"][:40]
-    return _session("claude", sid, title, turns)
+    return _session("claude", sid, title, turns, last_turn_ended=bool(turns) and ended)
 
 
 # ---------------------------------------------------------------- Codex
@@ -159,6 +176,7 @@ def extract_codex(path: Path) -> dict[str, Any]:
     cur: dict[str, Any] | None = None
     sid = path.stem
     source: Any = None
+    ended = False  # 마지막 턴 종료 신호
     for pos, line in enumerate(_read_lines(path)):
         try:
             d = json.loads(line)
@@ -175,8 +193,13 @@ def extract_codex(path: Path) -> dict[str, Any]:
         if et != "event_msg":
             continue
         pt = pl.get("type")
+        if pt == "task_started":
+            ended = False
+        elif pt == "task_complete":
+            ended = True
         if pt == "turn_aborted" and cur is not None:
             cur["flags"].append("aborted")
+            ended = True
         elif pt == "item_completed":
             it = pl.get("item") or {}
             ty = it.get("type")
@@ -197,13 +220,16 @@ def extract_codex(path: Path) -> dict[str, Any]:
                 else:
                     cur = _turn(len(turns) + 1, {"text": mask(text), "pos": pos, "ts": ts})
                 turns.append(cur)
+                ended = False
             elif cur is not None and text:
                 kind = "final_answer" if it.get("phase") == "final_answer" else "commentary"
                 cur["answers"].append({"kind": kind, "text": mask(text), "pos": pos, "ts": ts})
     _finish(turns, promote=False)
     title = turns[0]["user"]["text"][:40] if turns else None
     helper = isinstance(source, dict) and "subagent" in source
-    return _session("codex", sid, title, turns, helper_session=helper)
+    return _session(
+        "codex", sid, title, turns, helper_session=helper, last_turn_ended=bool(turns) and ended
+    )
 
 
 # ---------------------------------------------------------------- Antigravity
@@ -281,6 +307,7 @@ def extract_agy(brain_dir: Path, sid: str, agy_db: Path | None = None) -> dict[s
     turns: list[dict[str, Any]] = []
     cur: dict[str, Any] | None = None
     inherited_turns = 0
+    ended = False  # 마지막 턴 종료 신호 — 마지막 단계가 도구 호출 없는 AI 답변(DONE)이면 True
     for pos, line in enumerate(_read_lines(tpath)):
         try:
             d = json.loads(line)
@@ -301,10 +328,13 @@ def extract_agy(brain_dir: Path, sid: str, agy_db: Path | None = None) -> dict[s
             cur = _turn(len(turns) + 1, {"text": mask(text), "pos": step,
                                          "ts": d.get("created_at")})
             turns.append(cur)
+            ended = False
         elif cur is None:
             continue
         elif ty == "PLANNER_RESPONSE":
-            if d.get("status") == "CANCELED":  # AI 답변 단계 취소 = 사용자가 답변 도중 중단
+            st = d.get("status")
+            ended = st == "CANCELED" or (st == "DONE" and not d.get("tool_calls"))
+            if st == "CANCELED":  # AI 답변 단계 취소 = 사용자가 답변 도중 중단
                 cur["flags"].append("aborted")
             text = (d.get("content") or "").strip()
             if text:
@@ -312,6 +342,7 @@ def extract_agy(brain_dir: Path, sid: str, agy_db: Path | None = None) -> dict[s
                                        "ts": d.get("created_at")})
                 cur["_run_pending"] = False
         elif ty == "GENERIC":
+            ended = False  # 도구 단계로 끝나면 신호 없음(시간 기준으로 판단)
             st = d.get("status")
             if st == "RUNNING":
                 # 백그라운드 작업 시작 알림 — 뒤에 AI 답변이 이어지지 않을 때만 미완료로 본다.
@@ -320,13 +351,22 @@ def extract_agy(brain_dir: Path, sid: str, agy_db: Path | None = None) -> dict[s
                 cur["flags"].append("aborted")
             elif st == "ERROR":
                 cur["flags"].append("tool_error")
+        else:
+            ended = False  # 시스템 메시지·체크포인트 등으로 끝나면 신호 없음
     for t in turns:
         if t.pop("_run_pending", False):
             t["flags"].append("tool_incomplete")
     _finish(turns)
     title = turns[0]["user"]["text"][:40] if turns else None
-    return _session("antigravity", sid, title, turns, parent=parent,
-                    inherited_user_steps=inherited_turns)
+    return _session(
+        "antigravity",
+        sid,
+        title,
+        turns,
+        parent=parent,
+        inherited_user_steps=inherited_turns,
+        last_turn_ended=bool(turns) and ended,
+    )
 
 
 def to_wire_turns(session: dict[str, Any]) -> list[dict[str, Any]]:

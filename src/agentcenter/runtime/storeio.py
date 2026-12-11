@@ -232,6 +232,7 @@ def create_runtime_run(
             organization_id,
             runtime_session_id=session_id,
             created_by=actor,
+            agent_id=agent_id,
         )
         out = dict(row or {})
         run_id = str(out.get("run_id") or out.get("id") or "")

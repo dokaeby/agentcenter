@@ -146,6 +146,7 @@ class RunsMixin:
         response_model: Any = _UNSET,
         model_evidence: str | None = None,
         snapshot_id: str | None = None,
+        reasoning_effort: Any = _UNSET,
     ) -> dict[str, Any] | None:
         """Run 투영 갱신 — terminal 불변은 호출부(서비스) 판정 + 이 UPDATE의
         CAS 가드가 이중으로 강제한다.
@@ -183,6 +184,9 @@ class RunsMixin:
         if model_evidence is not None:
             sets.append("model_evidence=?")
             params.append(model_evidence)
+        if reasoning_effort is not _UNSET:
+            sets.append("reasoning_effort=?")
+            params.append(reasoning_effort)
         if snapshot_id is not None:
             sets.append("snapshot_id=?")
             params.append(snapshot_id)

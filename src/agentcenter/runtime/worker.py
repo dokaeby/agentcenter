@@ -59,9 +59,12 @@ def handle_runtime_run(store: Any, settings: Any, job: dict[str, Any]) -> None:
     sess = storeio.get_runtime_session(store, runtime_sid) if runtime_sid else None
     if sess is None:
         raise RuntimeError(f"runtime session unresolved for run={run_id}")
+    # SV08 — 실행 에이전트는 run이 정한다. 값이 없는 기존 run은 세션의 에이전트로 실행한다.
     agent_def = storeio.get_agent_definition(
-        store, str(sess.get("agent_id") or "")
+        store, str(run.get("runtime_agent_id") or sess.get("agent_id") or "")
     )
+    if agent_def is not None and str(agent_def.get("organization_id") or "") != org:
+        raise RuntimeError(f"agent definition outside organization for run={run_id}")
     if agent_def is None:
         raise RuntimeError(f"agent definition missing for run={run_id}")
 

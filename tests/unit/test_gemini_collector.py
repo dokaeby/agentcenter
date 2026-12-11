@@ -1211,3 +1211,22 @@ def test_collector_keeps_desktop_client_name_in_events(tmp_path):
     started = [e for b in http.batches for e in b if e["type"] == "session_started"]
     assert started and started[0]["payload"]["client_name"] == "antigravity-desktop"
     assert started[0]["payload"]["surface"] == "desktop-app"
+
+
+@pytest.mark.parametrize(
+    "label,expected",
+    [
+        ("Gemini 4 Hydrogen (High)", "high"),
+        ("Gemini 4 Carbon (Medium)", "medium"),
+        ("Gemini 4 Hydrogen (low)", "low"),
+        ("Gemini 4 Hydrogen (Ultra)", ""),  # 미관측 단계는 추측하지 않는다
+        ("Gemini 4 Hydrogen", ""),
+    ],
+)
+def test_scan_effort_from_model_label(tmp_path, label, expected):
+    root = tmp_path / "conversations"
+    stem = "14659217-c72c-4edb-a1fb-6820e0eb441a"
+    _make_gen_db(root / f"{stem}.db", [_gen_row("gemini-4-hydrogen", label)])
+    states = scan_gemini(root, NOW)
+    assert states[0].model == "gemini-4-hydrogen"
+    assert states[0].effort == expected

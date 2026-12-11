@@ -65,6 +65,7 @@ from connector.collector_common import (
     _mtime,
     _read_edges,
     _usage_int,
+    normalize_effort,
 )
 from connector.process_snapshot import ProcessInfo as CodexProcess
 from connector.process_snapshot import read_windows_processes as _windows_codex_processes
@@ -357,6 +358,7 @@ def _scan_rollout_ex(
     title = ""
     model = ""
     requested_model = ""
+    effort = ""
     client_name, surface = _codex_origin(None)
     is_agentcenter_probe = any(
         _codex_title_entry(entry).startswith("AgentCenter demo health check.")
@@ -473,6 +475,10 @@ def _scan_rollout_ex(
                 }
             continue
         if etype == "turn_context":
+            # 턴별 추론 강도(실측: turn_context.effort). 마지막 관측값을 취한다.
+            ev = normalize_effort(p.get("effort"))
+            if ev:
+                effort = ev
             tid = str(p.get("turn_id") or "")
             if tid and tid not in turn_info:
                 turn_info[tid] = {
@@ -568,6 +574,7 @@ def _scan_rollout_ex(
             doing=doing or pending_call,
             model=model,
             requested_model=requested_model,
+            effort=effort,
             tokens_in=tokens_in,
             tokens_out=tokens_out,
             tokens_cached=tokens_cached,

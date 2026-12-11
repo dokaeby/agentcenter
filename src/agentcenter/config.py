@@ -60,6 +60,14 @@ class Settings(BaseSettings):
     # 임베딩 전용 엔드포인트·키 — 채팅(LLM_*)과 분리한다(22번 D24). 폴백 없음.
     embedding_base_url: str = ""  # AGENTCENTER_EMBEDDING_BASE_URL
     embedding_api_key: str = ""  # AGENTCENTER_EMBEDDING_API_KEY — 로그 출력 금지
+    # 대화 검색 하한(코사인 유사도, 22번 D28·D30) — 이 미만은 결과에서 뺀다.
+    # 관련 여부의 최종 판정은 에이전트의 원문 확인이 맡는다.
+    conversation_search_min_score: float = 0.4  # AGENTCENTER_CONVERSATION_SEARCH_MIN_SCORE
+    # 실행 진행 안내 SSE(SV06-S1-a) — DB 조회 주기와 연결 유지 한도(초)
+    runtime_stream_poll_seconds: float = 0.4  # AGENTCENTER_RUNTIME_STREAM_POLL_SECONDS
+    runtime_stream_max_seconds: float = 900.0  # AGENTCENTER_RUNTIME_STREAM_MAX_SECONDS
+    runtime_router_timeout_seconds: float = 8.0  # AGENTCENTER_RUNTIME_ROUTER_TIMEOUT_SECONDS
+    runtime_router_model: str = ""  # AGENTCENTER_RUNTIME_ROUTER_MODEL (비면 LLM 모델→에이전트 모델)
     github_token: str = ""  # AGENTCENTER_GITHUB_TOKEN — GitHub API 인증 (로그 출력 금지)
     radar_platforms: str = "claude,chatgpt,gemini"  # 쉼표 구분 수집 플랫폼
     radar_per_query: int = 10  # GitHub search 쿼리당 결과 수

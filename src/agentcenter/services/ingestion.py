@@ -351,7 +351,10 @@ def _same_legacy_step(prior: dict[str, Any], item: dict[str, Any]) -> bool:
         f"step:{item.get('session_id')}:{new.get('step_key')}"[:256]
     ):
         return False
-    volatile = {"attempt", "title", "response_model", "requested_model", "model_label", "project"}
+    volatile = {
+        "attempt", "title", "response_model", "requested_model", "model_label", "project",
+        "reasoning_effort",
+    }
     return {k: v for k, v in old.items() if k not in volatile} == {
         k: v for k, v in new.items() if k not in volatile
     }
