@@ -237,6 +237,85 @@ class RadarStoreMixin:
         ).fetchone()
         return int(row["n"] if row else 0)
 
+    # ---- radar skill Korean description (per skill_path, bound to version + package) ----
+    _RADAR_SKILL_KOREAN_UPDATABLE = frozenset(
+        {"repo_full_name", "commit_sha", "skill_path", "status", "source_sha256",
+         "description_ko", "validation_reasons_json", "failure_reason", "model_version",
+         "cache_reused"}
+    )
+
+    def upsert_radar_skill_korean(
+        self,
+        organization_id: str,
+        asset_version_id: str,
+        package_sha256: str,
+        config_version: str,
+        **fields: Any,
+    ) -> dict[str, Any]:
+        cols = {k: v for k, v in fields.items() if k in self._RADAR_SKILL_KOREAN_UPDATABLE}
+        now = _iso(_now())
+        key = (organization_id, asset_version_id, package_sha256, config_version)
+        with self.tx(immediate=True) as c:
+            row = c.execute(
+                "SELECT id FROM radar_skill_korean WHERE organization_id=? AND"
+                " asset_version_id=? AND package_sha256=? AND config_version=?",
+                key,
+            ).fetchone()
+            if row is None:
+                rid = uuid.uuid4().hex
+                c.execute(
+                    "INSERT INTO radar_skill_korean(id,organization_id,asset_version_id,"
+                    "package_sha256,config_version,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+                    (rid, *key, now, now),
+                )
+            else:
+                rid = str(row["id"])
+            if cols:
+                sets = ",".join(f"{k}=?" for k in cols)
+                c.execute(
+                    f"UPDATE radar_skill_korean SET {sets},updated_at=? WHERE id=?",  # noqa: S608 — whitelisted columns
+                    (*cols.values(), now, rid),
+                )
+        out = self._conn.execute("SELECT * FROM radar_skill_korean WHERE id=?", (rid,)).fetchone()
+        return dict(out)
+
+    def list_radar_skill_korean(
+        self, organization_id: str, asset_version_ids: list[str], config_version: str
+    ) -> dict[str, dict[str, Any]]:
+        """Usable rows (completed/partial) by asset_version_id; one query per 500 ids."""
+        found: dict[str, dict[str, Any]] = {}
+        ids = sorted(set(asset_version_ids))
+        for start in range(0, len(ids), 500):
+            chunk = ids[start : start + 500]
+            marks = ",".join("?" for _ in chunk)
+            sql = (
+                "SELECT * FROM radar_skill_korean WHERE organization_id=? AND config_version=?"  # noqa: S608 — placeholders only
+                " AND status IN ('completed','partial') AND asset_version_id IN (" + marks + ")"
+            )
+            rows = self._conn.execute(sql, (organization_id, config_version, *chunk)).fetchall()
+            for row in rows:
+                found[str(row["asset_version_id"])] = dict(row)
+        return found
+
+    def find_radar_skill_korean_by_digest(
+        self, organization_id: str, package_sha256: str, config_version: str
+    ) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM radar_skill_korean WHERE organization_id=? AND package_sha256=?"
+            " AND config_version=? AND status IN ('completed','partial') AND description_ko<>''"
+            " ORDER BY updated_at DESC LIMIT 1",
+            (organization_id, package_sha256, config_version),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def count_radar_skill_korean_since(self, since_iso: str) -> int:
+        """Model-backed attempts (not cache reuse) since the given time, server wide."""
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM radar_skill_korean WHERE updated_at>=? AND cache_reused=0",
+            (since_iso,),
+        ).fetchone()
+        return int(row["n"] if row else 0)
+
     # ---- radar-install-v1 stage 1 (install candidates) ----
     _RADAR_INSTALL_CAND_UPDATABLE = frozenset(
         {"status", "commit_sha", "candidates_json", "truncated", "failure_reason",

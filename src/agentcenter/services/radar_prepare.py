@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 from ..workers.jobs import register_handler
 from . import radar_install as ri
+from . import radar_skill_korean
 from .catalog import run_import
 from .catalog.importer import _default_fetch_url
 from .conflict_rules import manifest_of
@@ -88,6 +89,33 @@ def _existing(store, org, repo, path, commit):
     return None
 
 
+def _describe_ready(store, settings, org, repo, commit, path, version, scan):
+    """Korean description only for Skills that already passed the publication gate."""
+    if not (
+        scan.get("status") == "completed"
+        and scan.get("risk") == "low"
+        and scan.get("completeness") == "complete"
+    ):
+        return
+    digest = (manifest_of(version).get("skill_package") or {}).get("package_sha256")
+    if not digest:
+        return
+    try:
+        radar_skill_korean.describe(
+            store,
+            settings,
+            organization_id=org,
+            repo=repo,
+            commit=commit,
+            skill_path=path,
+            version=version,
+            package_sha256=digest,
+        )
+    except Exception as error:
+        logger.warning("Radar Korean description skipped repo=%s path=%s reason=%s",
+                       repo, path, type(error).__name__)
+
+
 def handle_job(store, settings, job):
     resource = json.loads(job["resource_id"])
     org, repo = job["organization_id"], resource["repo"]
@@ -136,6 +164,7 @@ def handle_job(store, settings, job):
                 if reports and scan_report_matches(
                     reports[0], content_hash=version["content_hash"], rule_version=RULE_SET_VERSION
                 ):
+                    _describe_ready(store, settings, org, repo, commit, path, version, reports[0])
                     continue
             else:
                 imported = run_import(
@@ -165,6 +194,11 @@ def handle_job(store, settings, job):
                 completeness=outcome.completeness,
                 findings=outcome.findings,
                 uninspected=outcome.uninspected,
+            )
+            _describe_ready(
+                store, settings, org, repo, commit, path, version,
+                {"status": outcome.status, "risk": outcome.risk,
+                 "completeness": outcome.completeness},
             )
         except Exception as error:
             if report:

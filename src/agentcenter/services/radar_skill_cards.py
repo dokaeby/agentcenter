@@ -5,6 +5,7 @@ import json
 from .conflict_rules import manifest_of
 from .personal_install import license_state
 from .radar_install import candidates_json
+from .radar_skill_korean import descriptions_for
 from .rules import RULE_SET_VERSION
 from .scanner import scan_report_matches
 
@@ -99,6 +100,13 @@ def candidate_cards(store, organization_id, repo, machine_id="", state=None):
             ]
             break
         items.append(item)
+    described = descriptions_for(
+        store,
+        organization_id,
+        [(i["version_id"], i["package_sha256"]) for i in items if i["version_id"]],
+    )
+    for item in items:
+        item["description_ko"] = described.get(item["version_id"])
     return {
         "repo": repo,
         "discovery": discovery,

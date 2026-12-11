@@ -163,7 +163,16 @@ def test_automatic_preparation_scans_all_candidates_and_groups_exact_duplicates(
     from agentcenter.workers.dispatcher import run_dispatch_cycle
 
     store, app, settings, _calls = env
-    settings = settings.model_copy(update={"artifact_root": tmp_path / "artifacts"})
+    settings = settings.model_copy(
+        update={"artifact_root": tmp_path / "artifacts", "llm_model": "fake-model"}
+    )
+    from agentcenter.llm.provider import FakeProvider
+    from agentcenter.services import korean_generation as kg
+
+    provider = FakeProvider(
+        [{"description_ko": "표를 보기 좋게 정리하는 서식 안내 스킬입니다.", "usage_ko": ""}]
+    )
+    monkeypatch.setattr(kg, "_make_provider", lambda _settings: provider)
     oid, mid, _cid, _cred, op, viewer = _seed(store)
     _radar(store)
     store.create_source(organization_id=oid, source_url="https://github.com", allowed=True)
@@ -208,6 +217,27 @@ def test_automatic_preparation_scans_all_candidates_and_groups_exact_duplicates(
         assert len(public["items"]) == 1
         assert public["items"][0]["scan"]["risk"] == "low"
         assert public["items"][0]["duplicates"]["versions"] == 1
+        # Per-Skill Korean description from SKILL.md, one model call for the shared package,
+        # bound to the version and package digest, and present on both list payloads.
+        description = public["items"][0]["description_ko"]
+        assert description == "표를 보기 좋게 정리하는 서식 안내 스킬입니다."
+        assert len(provider.calls) == 1
+        assert all("description_ko" in row for row in candidate_cards(store, oid, REPO)["items"])
+        assert all(
+            row["description_ko"] == description
+            for row in candidate_cards(store, oid, REPO)["items"]
+        )
+        assert (
+            published_lists(store, oid, [REPO], mid)["repos"][REPO]["items"][0]["description_ko"]
+            == description
+        )
+        version_id = public["items"][0]["version_id"]
+        stored = store.list_radar_skill_korean(oid, [version_id], kg.CONFIG_VERSION)
+        assert stored[version_id]["skill_path"]
+        # A changed package digest never reuses a stored description (reads stay bound).
+        from agentcenter.services.radar_skill_korean import descriptions_for
+
+        assert descriptions_for(store, oid, [(version_id, "0" * 64)]) == {}
         assert enqueue(store, oid, REPO)["state"] == "completed"
         second = "demo/second-pack"
         snapshot = store.save_radar_snapshot("claude", "2026-12-12", {})
