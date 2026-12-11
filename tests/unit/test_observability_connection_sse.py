@@ -127,3 +127,48 @@ def test_ut029_cursor_expiry_boundary(tmp_path) -> None:
         assert c2 >= min_c  # type: ignore[operator]
     finally:
         store.close()
+
+def test_agent_view_decays_ghost_online_at_read_time(tmp_path) -> None:
+    """유령 online 회귀 — 저장 캐시(agents.connection_state)는 heartbeat
+    시점에만 쓰여 감쇠하지 않지만, 읽기 경로(_agent_view)는 저장값이 아니라
+    connectors.last_seen_at으로 매 요청 재계산한다.
+
+    운영 DB 실측 재현: last_seen이 20시간 전인데 저장값은 online — API
+    표현은 offline이어야 한다(머신이 꺼지면 offline)."""
+    from agentcenter.api.routers.observability._common import _agent_view
+    from agentcenter.config import Settings
+
+    store = Store(tmp_path / "t.db")
+    try:
+        org = store.create_organization("o1")
+        oid = str(org["id"])
+        machine = store.create_machine(oid, "m1")
+        mid = str(machine["id"])
+        conn = store.create_connector(oid, mid, "cred-hash")
+        cid = str(conn["id"])
+        store.touch_connector_seen(cid)
+        seen = str(store.get_connector(cid)["last_seen_at"])
+        agent = store.create_agent(
+            oid,
+            machine_id=mid,
+            client_name="claude-code",
+            registration_mode="connector",
+            evidence="observed",
+            last_seen_at=seen,
+            connection_state="online",
+        )
+        # 머신 오프 — heartbeat이 20시간 전에 멈췄다.
+        old = (datetime.now(UTC) - timedelta(hours=20)).isoformat()
+        with store.tx() as c:
+            c.execute("UPDATE connectors SET last_seen_at=? WHERE id=?", (old, cid))
+            c.execute("UPDATE agents SET last_seen_at=? WHERE id=?", (old, agent["id"]))
+        row = store.get_agent(agent["id"])
+        assert row is not None
+        # 저장 캐시는 여전히 online(쓰기 시점 캐시 — 감쇠 라이터가 없다)이지만
+        assert row["connection_state"] == "online"
+        # 읽기 표현은 connectors.last_seen_at 기준으로 감쇠해 offline이다.
+        view = _agent_view(store, Settings(), row, {})
+        assert view["connection_state"] == "offline"
+    finally:
+        store.close()
+

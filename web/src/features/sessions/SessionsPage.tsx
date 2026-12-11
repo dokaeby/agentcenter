@@ -16,6 +16,7 @@ import { runsApi } from "../runs/api";
 import { sessionsApi, SESSIONS_LIMIT, SESSIONS_POLL_MS, type SessionView } from "./api";
 import {
   agentLabel,
+  cleanSessionTitle,
   currentSession,
   fmtSessionTime,
   latestModelBySession,
@@ -44,15 +45,16 @@ export function SessionDetailHeading({
   titleMap: Map<string, string>;
   hostName?: string | null;
 }) {
-  const title = sessionTitleParts(
-    session,
+  const matched =
     titleMap.get(session.id) ||
-      (session.external_session_id ? titleMap.get(session.external_session_id) : undefined),
-    hostName,
-  ).title;
+    (session.external_session_id ? titleMap.get(session.external_session_id) : undefined);
+  const label =
+    cleanSessionTitle(session.title, hostName) ||
+    cleanSessionTitle(matched, hostName) ||
+    sessionLabel(session);
   return (
     <h2>
-      {t("sessions.detailTitle")} <small>– {title}</small>
+      {t("sessions.detailTitle")} <small>– {label}</small>
     </h2>
   );
 }

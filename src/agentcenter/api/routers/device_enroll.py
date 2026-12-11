@@ -59,7 +59,9 @@ def _throttled(
 
 def _verification_uri(request: Request, settings: Any, user_code: str) -> str:
     base = str(getattr(settings, "public_base_url", "") or "") or str(request.base_url)
-    return f"{base.rstrip('/')}/app/#device?code={user_code}"
+    # 정식 승인 화면은 인프라 섹션 — #device는 구형 리다이렉트용이라
+    # 새로 열리는 수집기가 레거시 해시로 들어가지 않게 한다.
+    return f"{base.rstrip('/')}/app/#infra?code={user_code}"
 
 
 def register(app: FastAPI, ctx: Any) -> None:

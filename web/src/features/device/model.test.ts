@@ -16,8 +16,8 @@ describe("normalizeUserCode", () => {
     expect(normalizeUserCode("ab!0c")).toBe("AB0C");
   });
 
-  it("caps the code at 8 characters", () => {
-    expect(normalizeUserCode("ABCD-EFGH-Z")).toBe("ABCDEFGH");
+  it("keeps excess characters so validation can reject them", () => {
+    expect(normalizeUserCode("ABCD-EFGH-Z")).toBe("ABCDEFGHZ");
   });
 });
 
@@ -42,12 +42,20 @@ describe("isCompleteUserCode", () => {
     expect(isCompleteUserCode("ABC-DEF")).toBe(false);
     expect(isCompleteUserCode("")).toBe(false);
   });
+
+  it("rejects over-long input instead of truncating to a valid prefix", () => {
+    expect(isCompleteUserCode("ABCDEFGHZZ")).toBe(false);
+    expect(isCompleteUserCode("ABCD-EFGH-ZZ")).toBe(false);
+    expect(isCompleteUserCode("ABCDEFGHZ")).toBe(false);
+  });
 });
 
 describe("deviceCodeFromHash", () => {
-  it("reads the code from the #device query", () => {
+  it("reads the code from the #device and #infra queries", () => {
     expect(deviceCodeFromHash("#device?code=abcd-efgh")).toBe("ABCD-EFGH");
     expect(deviceCodeFromHash("#device?code=abcd%2Defgh")).toBe("ABCD-EFGH");
+    expect(deviceCodeFromHash("#infra?code=abcd-efgh")).toBe("ABCD-EFGH");
+    expect(deviceCodeFromHash("#infra?code=abcd%2Defgh")).toBe("ABCD-EFGH");
   });
 
   it("ignores other routes and missing/partial codes", () => {
@@ -55,6 +63,10 @@ describe("deviceCodeFromHash", () => {
     expect(deviceCodeFromHash("#device?foo=1")).toBe("");
     expect(deviceCodeFromHash("#runs?code=ABCD-EFGH")).toBe("");
     expect(deviceCodeFromHash("#device?code=AB")).toBe("AB");
+  });
+
+  it("does not turn an over-long hash code into a valid lookup", () => {
+    expect(isCompleteUserCode(deviceCodeFromHash("#infra?code=ABCDEFGHZZ"))).toBe(false);
   });
 });
 

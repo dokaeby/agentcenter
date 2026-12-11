@@ -7,9 +7,11 @@
 export const USER_CODE_LENGTH = 8;
 const USER_CODE = /^[A-Z0-9]{8}$/;
 
-/** 입력 문자열에서 코드 문자만 남긴다 — 대문자, 영숫자 8자 상한. */
+/** 입력 문자열에서 코드 문자만 남긴다 — 대문자, 영숫자만. 8자 초과분은
+ *  잘라내지 않는다: 잘린 앞 8자가 다른 유효 코드로 조회·승인될 수 있어
+ *  초과 입력은 isCompleteUserCode가 거부해야 한다. */
 export function normalizeUserCode(raw: string): string {
-  return raw.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, USER_CODE_LENGTH);
+  return raw.toUpperCase().replace(/[^A-Z0-9]/g, "");
 }
 
 /** 표시용 하이픈 표기 — 4자 초과분에만 하이픈을 넣는다(입력 중에도 안전). */
@@ -23,10 +25,13 @@ export function isCompleteUserCode(raw: string): boolean {
   return USER_CODE.test(normalizeUserCode(raw));
 }
 
-/** 해시 라우트에서 코드를 읽는다 — `#device?code=ABCD-EFGH`만 인정한다.
- *  다른 라우트(#runs?...)나 쿼리 없는 #device는 빈 문자열. */
+/** 해시 라우트에서 코드를 읽는다 — 기기 승인이 인프라 섹션으로 옮겨진 뒤에는
+ *  `#infra?code=ABCD-EFGH`가 기준이고, 수집기가 이미 출력한 `#device?code=`
+ *  링크도 하위 호환으로 인정한다. 그 외 라우트나 쿼리 없는 해시는 빈 문자열. */
 export function deviceCodeFromHash(hash: string): string {
-  if (hash !== "#device" && !hash.startsWith("#device?")) return "";
+  const isDevice = hash === "#device" || hash.startsWith("#device?");
+  const isInfra = hash === "#infra" || hash.startsWith("#infra?");
+  if (!isDevice && !isInfra) return "";
   const queryStart = hash.indexOf("?");
   if (queryStart < 0) return "";
   return formatUserCode(new URLSearchParams(hash.slice(queryStart + 1)).get("code") ?? "");

@@ -49,4 +49,36 @@ describe("session detail heading", () => {
     expect(html).toContain("연결기 검증");
     expect(html).not.toContain("abcd1234");
   });
+
+  it("keeps the session id when there is no title or project", () => {
+    const html = renderToStaticMarkup(
+      <SessionDetailHeading
+        session={session({ external_session_id: "12345678-abcd" })}
+        titleMap={new Map()}
+      />,
+    );
+    expect(html).toContain("12345678-abcd");
+  });
+
+  it("keeps the session id when only a project name exists", () => {
+    const html = renderToStaticMarkup(
+      <SessionDetailHeading
+        session={session({ external_session_id: "12345678-abcd", project_id: "agentcenter" })}
+        titleMap={new Map()}
+      />,
+    );
+    expect(html).toContain("12345678-abcd");
+  });
+
+  it("keeps a literal untitled string when it is the real title", () => {
+    const html = renderToStaticMarkup(
+      <SessionDetailHeading
+        session={session({ external_session_id: "12345678-abcd", title: "(제목 없음)" })}
+        titleMap={new Map()}
+      />,
+    );
+    expect(html).toContain("(제목 없음)");
+    expect(html).not.toContain("12345678");
+  });
+
 });

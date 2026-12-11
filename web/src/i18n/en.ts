@@ -102,10 +102,10 @@ export const en: Record<string, string> = {
   "common.totalCount": "{n} total",
 
   "runStatus.unknown": "Unknown",
-  "runStatus.idle": "Waiting",
-  "runStatus.queued": "Waiting",
+  "runStatus.idle": "Idle",
+  "runStatus.queued": "Queued",
   "runStatus.running": "Working",
-  "runStatus.waiting_input": "Waiting",
+  "runStatus.waiting_input": "Waiting for input",
   "runStatus.waiting_approval": "Waiting for approval",
   "runStatus.completed": "Completed",
   "runStatus.failed": "Failed",
@@ -1172,7 +1172,6 @@ export const en: Record<string, string> = {
   "radar.jobsLabel": "Collect jobs",
   "radar.jobError": "fetch failed",
   // ── device code approval ───────────────────────────────
-  "nav.device": "Device Approval",
   "section.device": "Device Approval",
   "device.titlePre": "Device ",
   "device.titleEm": "Approval",

@@ -162,6 +162,37 @@ def test_sync_whitelist_drops_skill_md_and_unknown_fields(api_env) -> None:
         assert not any("x" * 500 in str(v) for v in row.values())
 
 
+def test_sync_disabled_relpath_forces_enabled_false(api_env) -> None:
+    """relpath가 `.disabled/` 아래면 커넥터의 enabled 보고와 무관하게
+    enabled=0으로 저장한다 — 비활성 스킬은 파일시스템 위치가 유일한 진실이다.
+
+    운영 결함: `.disabled/apk-redteam-pipeline`인데 enabled=1인 행 —
+    서버가 커넥터 보고 enabled를 맹신하고 relpath를 교차 검증하지 않았다."""
+    store, app = api_env
+    oid, _mid, _cid, cred, _op, _vw = _seed(store)
+    with TestClient(app) as c:
+        # enabled=True로 보고돼도 relpath가 .disabled/ 아래면 비활성이어야 한다.
+        raw = _skill("apk-redteam-pipeline", relpath=".disabled/apk-redteam-pipeline", enabled=True)
+        r = _sync(c, cred, _sync_body(_source("claude", [raw])))
+        assert r.status_code == 200, r.text
+        rows = store.list_skills(oid)
+        assert len(rows) == 1
+        assert rows[0]["relpath"] == ".disabled/apk-redteam-pipeline"
+        assert rows[0]["enabled"] == 0
+        # 최상위 relpath는 enabled 보고를 그대로 신뢰한다(기존 계약 유지).
+        raw2 = _skill("alpha", relpath="alpha", enabled=True)
+        raw3 = _skill("beta", relpath="beta", enabled=False)
+        r = _sync(c, cred, _sync_body(_source("claude", [
+            _skill("apk-redteam-pipeline", relpath=".disabled/apk-redteam-pipeline", enabled=False),
+            raw2, raw3,
+        ])))
+        assert r.status_code == 200, r.text
+        rows = {row["name"]: row for row in store.list_skills(oid)}
+        assert rows["alpha"]["enabled"] == 1
+        assert rows["beta"]["enabled"] == 0
+
+
+
 def test_sync_source_and_skill_limits(api_env) -> None:
     store, app = api_env
     _oid, _mid, _cid, cred, _op, _vw = _seed(store)

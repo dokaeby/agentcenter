@@ -203,10 +203,17 @@ def normalize_skill_row(raw: Any) -> dict[str, Any] | None:
     if len(relpath) > _PATH_MAX:
         relpath = ""
     package_sha256 = _clean_package_sha256(raw.get("package_sha256"))
+    enabled = _clean_bool(raw.get("enabled"))
+    # 비활성 스킬의 유일한 진실은 파일시스템 위치다 — relpath가 .disabled/
+    # 아래면 커넥터의 enabled 보고(구버전·경합으로 어긋날 수 있다)와 무관하게
+    # 비활성으로 강제한다(.disabled/apk-redteam-pipeline인데 enabled=1로
+    # 저장된 운영 결함).
+    if relpath.split("/", 1)[0] == ".disabled":
+        enabled = False
     return {
         "name": name,
         "relpath": relpath,
-        "enabled": _clean_bool(raw.get("enabled")),
+        "enabled": enabled,
         "description": _clean_str(raw.get("description"), max_len=_DESCRIPTION_MAX),
         "version": _clean_str(raw.get("version"), max_len=_VERSION_MAX),
         "allowed_tools": _clean_allowed_tools(raw.get("allowed_tools")),

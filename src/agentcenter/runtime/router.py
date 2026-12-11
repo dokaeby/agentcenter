@@ -1,6 +1,9 @@
 """대화 도우미 라우터 (SV08-3, D35) — 한 화면 챗봇이 질문마다 담당 에이전트를 고른다.
 
 `POST /runtime/runs`에 `agent_id="auto"`를 주면 서버가 이 모듈로 에이전트를 정한다.
+- **단일 챗봇 에이전트(AgentCenter Assistant)를 시작할 수 있으면 후보는 그 하나다** —
+  영역 분류 없이 그래프가 역할별 도구 묶음으로 전 영역을 처리한다(assistant_graph).
+  없거나 꺼 둔 조직은 아래 레거시 영역 분류로 떨어진다.
 - 후보는 **호출자가 이미 시작할 수 있는** 에이전트(`tool_policy.may_start`)로만 만든다.
   분류 결과는 후보 중 하나일 뿐이라 라우터는 권한을 넓히지 못한다.
 - 후보가 하나면 모델을 부르지 않는다. 둘 이상이면 모델이 영역 key 하나를 고르고
@@ -19,6 +22,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from ..radar.guards import sanitize_untrusted, wrap_untrusted
+from .assistant_graph import ASSISTANT_NAME
 from .tool_policy import may_start
 
 logger = logging.getLogger("agentcenter.runtime.router")
@@ -75,8 +79,17 @@ ROUTES: tuple[Route, ...] = (
 )
 
 
+# 단일 챗봇 에이전트의 라우트 — ROUTES에 넣지 않는다. 영역 분류 후보가 아니라, 시작할 수
+# 있으면 분류 자체를 생략하고 후보 전체를 대체하는 단일 실행 경로이기 때문이다.
+ASSISTANT_ROUTE = Route(
+    "assistant",
+    ASSISTANT_NAME,
+    "전 영역 — 단일 챗봇 에이전트가 로그인 역할에 맞는 도구로 대화·관제·문서를 모두 조회한다.",
+)
+
+
 # 챗봇이 라우팅하는 기본 제공 에이전트 이름 — 없으면 첫 `auto` 요청에서 준비한다.
-BUILTIN_AGENT_NAMES = frozenset(r.agent_name for r in ROUTES)
+BUILTIN_AGENT_NAMES = frozenset(r.agent_name for r in ROUTES) | {ASSISTANT_ROUTE.agent_name}
 
 
 @dataclass(frozen=True)
@@ -101,8 +114,17 @@ def _enabled(agent: dict[str, Any]) -> bool:
 
 
 def candidates_for(agents: list[dict[str, Any]], *, role: str, scope_kind: str) -> list[Candidate]:
-    """조직의 에이전트 중 호출자가 시작할 수 있는 라우트 후보를 ROUTES 순서로 만든다."""
+    """조직의 에이전트 중 호출자가 시작할 수 있는 라우트 후보를 ROUTES 순서로 만든다.
+
+    단일 챗봇 에이전트를 시작할 수 있으면 그 하나만 돌려준다 — 그래프가 역할별 도구
+    묶음으로 전 영역을 처리하므로 영역 분류가 필요 없다. 없거나 꺼 둔 조직·시작할 수
+    없는 호출자(API 키)는 레거시 영역 후보로 떨어진다."""
     by_name = {str(a.get("name")): a for a in agents if _enabled(a)}
+    assistant = by_name.get(ASSISTANT_ROUTE.agent_name)
+    if assistant is not None and may_start(assistant, role=role, scope_kind=scope_kind):
+        return [
+            Candidate(ASSISTANT_ROUTE, str(assistant["id"]), str(assistant.get("model") or ""))
+        ]
     out: list[Candidate] = []
     for route in ROUTES:
         agent = by_name.get(route.agent_name)

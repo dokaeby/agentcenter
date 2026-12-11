@@ -1,7 +1,8 @@
 # mypy: disable-error-code="attr-defined"
 """SkillActionsStoreMixin — SkillRadar 스킬 액션 큐 저장소.
 
-skill_actions 테이블은 connector credential이 폴링하는 경량 명령 큐다 —
+skill_actions 테이블은 **머신 스코프** 경량 명령 큐다 — 같은 머신의
+커넥터는 누구든 폴링할 수 있고 claim CAS가 실행 배정을 원자 확정한다.
 operations commands(UNIQUE(connector_id,operation_target_id)·fencing·
 write_grant)와 달리 대상당 복수 행을 순서대로 처리할 수 있다.
 
@@ -104,16 +105,25 @@ class SkillActionsStoreMixin:
         params.append(n)
         return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
 
-    def list_pending_skill_actions(self, connector_id: str) -> list[dict[str, Any]]:
-        """커넥터 폴링 대상 — queued만, 발행 순(ASC)."""
+    def list_pending_skill_actions(
+        self, organization_id: str, machine_id: str
+    ) -> list[dict[str, Any]]:
+        """머신 폴링 대상 — queued만, 발행 순(ASC).
+
+        큐는 **머신 스코프**다 — 액션은 머신에 대한 작업(스킬 스캔·설치)이므로
+        같은 머신의 어떤 커넥터가 폴링해도 같은 큐를 본다. 커넥터 재등록으로
+        credential이 바뀌어도 큐는 그대로 따라오며, 복수 폴링자의 중복 실행은
+        claim CAS가 원자적으로 막는다(패자는 409 — 정상 경합)."""
         rows = self._conn.execute(
-            "SELECT * FROM skill_actions WHERE connector_id=? AND status='queued'"
-            " ORDER BY created_at ASC, id ASC",
-            (connector_id,),
+            "SELECT * FROM skill_actions WHERE organization_id=? AND machine_id=?"
+            " AND status='queued' ORDER BY created_at ASC, id ASC",
+            (organization_id, machine_id),
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def requeue_stale_skill_actions(self, connector_id: str, *, older_than_seconds: float) -> int:
+    def requeue_stale_skill_actions(
+        self, organization_id: str, machine_id: str, *, older_than_seconds: float
+    ) -> int:
         """running 상태로 claimed_at이 임계보다 오래된 행을 queued로
         되돌린다 — 실행 머신 크래시/네트워크 단절로 result 보고를 못 한
         액션이 영구 running에 갇혀 중복 큐잉을 막는 것을 방지한다.
@@ -126,28 +136,10 @@ class SkillActionsStoreMixin:
         with self.tx(immediate=True) as c:
             cur = c.execute(
                 "UPDATE skill_actions SET status='queued', claimed_at=NULL,"
-                " updated_at=? WHERE connector_id=? AND status='running'"
+                " updated_at=? WHERE organization_id=? AND machine_id=?"
+                " AND status='running'"
                 " AND claimed_at IS NOT NULL AND claimed_at < ?",
-                (_iso(_now()), connector_id, cutoff),
-            )
-            return int(getattr(cur, "rowcount", 0) or 0)
-
-    def adopt_orphaned_skill_actions(
-        self, organization_id: str, machine_id: str, connector_id: str
-    ) -> int:
-        """커넥터 재등록으로 이전 connector_id에 묶여 영구 queued가 된 행을
-        같은 머신의 현재 커넥터로 넘긴다. queued만 대상 — running은 이전
-        실행자의 fencing 토큰이 걸려 있어 stale requeue 후에 넘어온다.
-        호출자는 connector_id가 그 머신의 최신 비철회 커넥터인지 확인한다.
-        반환값은 넘긴 행 수."""
-        if not organization_id or not machine_id or not connector_id:
-            return 0
-        with self.tx(immediate=True) as c:
-            cur = c.execute(
-                "UPDATE skill_actions SET connector_id=?, updated_at=?"
-                " WHERE organization_id=? AND machine_id=? AND status='queued'"
-                " AND connector_id<>?",
-                (connector_id, _iso(_now()), organization_id, machine_id, connector_id),
+                (_iso(_now()), organization_id, machine_id, cutoff),
             )
             return int(getattr(cur, "rowcount", 0) or 0)
 
@@ -167,19 +159,21 @@ class SkillActionsStoreMixin:
         return dict(r) if r else None
 
     def claim_skill_action(
-        self, action_id: str, *, organization_id: str, connector_id: str
+        self, action_id: str, *, organization_id: str, machine_id: str, connector_id: str
     ) -> dict[str, Any] | None:
-        """queued → running 원자 CAS. 소유자(connector)·조직 불일치나
-        이미 running/종료된 행은 None. claim마다 새 fencing 토큰을
-        발급해 claim_token에 저장한다 — finish는 이 토큰 일치를 요구."""
+        """queued → running 원자 CAS. 같은 (org,machine) 큐의 행만 —
+        이미 running/종료된 행은 None(경합 패자 포함, 호출부가 409로 매핑).
+        성공하면 connector_id를 claim한 커넥터로 옮긴다 — 이 필드는
+        큐 바인딩이 아니라 **실행 배정** 기록이며, finish는 이 배정과
+        claim_token fencing을 함께 요구한다."""
         now = _iso(_now())
         token = uuid.uuid4().hex
         with self.tx(immediate=True) as c:
             cur = c.execute(
                 "UPDATE skill_actions SET status='running', claimed_at=?,"
-                " claim_token=?, updated_at=? WHERE id=? AND organization_id=?"
-                " AND connector_id=? AND status='queued'",
-                (now, token, now, action_id, organization_id, connector_id),
+                " claim_token=?, connector_id=?, updated_at=? WHERE id=?"
+                " AND organization_id=? AND machine_id=? AND status='queued'",
+                (now, token, connector_id, now, action_id, organization_id, machine_id),
             )
             if int(getattr(cur, "rowcount", 0) or 0) == 0:
                 return None
