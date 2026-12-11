@@ -862,7 +862,66 @@ def register(app: FastAPI, ctx: Any) -> None:
         row = store.get_personal_install_consent(consent_id[:64])
         if row is None or row.get("organization_id") != scope.org_id:
             return ctx.err(404, "not_found", "consent not found", request)
-        return personal_install.consent_json(row)
+        out = personal_install.consent_json(row)
+        out["install"] = personal_install.install_status(store, row)
+        return out
+
+    @app.get("/api/v1/skills/personal-installs")
+    def list_personal_install_consents(request: Request) -> Any:
+        """내 최근 개인 설치 동의·설치 상태(읽기 전용, 사용자 세션 본인 것만)."""
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        if scope.kind != "session" or not scope.user_id:
+            return {"items": []}
+        items = []
+        for row in store.list_personal_install_consents(scope.org_id, str(scope.user_id)):
+            item = personal_install.consent_json(row)
+            item["install"] = personal_install.install_status(store, row)
+            items.append(item)
+        return {"items": items}
+
+    @app.post("/api/v1/skills/personal-installs/{consent_id}/operation")
+    async def post_personal_install_operation(request: Request, consent_id: str) -> Any:
+        """동의 → 설치 작업(awaiting_approval) + 동의 근거 승인 행(radar-install-v1 stage 5).
+
+        동의한 사용자 본인만. 소유자·검사·해시·소스 재확인, 같은 이름 설치 시 409
+        target_exists. 적용은 POST /operations/{id}/apply로 따로 요청한다."""
+        store = request.app.state.store
+        settings = getattr(request.app.state, "settings", None)
+        scope, denied = require_org(request, ctx, store, min_role="operator")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        user_id = str(scope.user_id or "") if scope.kind == "session" else ""
+        try:
+            result = personal_install.start_install(
+                store, settings, organization_id=scope.org_id, user_id=user_id,
+                consent_id=consent_id[:64],
+            )
+        except personal_install.ConsentError as e:
+            return ctx.err(e.status, e.code, str(e), request, details=e.details or None)
+        op, approval = result["operation"], result["approval"]
+        ctx._audit(
+            request,
+            "personal_install_operation_created",
+            organization_id=scope.org_id,
+            actor_type=scope.kind,
+            actor_id=principal_id(scope),
+            details={"consent_id": consent_id[:64], "operation_id": op["id"],
+                     "approval_id": approval["id"]},
+        )
+        return JSONResponse(status_code=201, content={
+            "consent_id": consent_id[:64],
+            "operation_id": op["id"],
+            "operation_status": op["status"],
+            "plan_hash": op.get("plan_hash"),
+            "expected_version": approval.get("expected_version"),
+            "approval_id": approval["id"],
+            "apply_url": f"/api/v1/operations/{op['id']}/apply",
+        })
 
     # ---- 조직 경로: 로컬 스킬 한국어 설명·사용법 (korean-content-v2) ----
 

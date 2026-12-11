@@ -1519,16 +1519,31 @@ class LocalAgentCollector(CollectorEngine):
         self._last_skill_install_poll = 0.0
         self._skill_install_lock = threading.Lock()
         self._skill_install_runner: SkillInstallCommandRunner | None = None
+        # radar-install-v1 R3: 개인 설치가 지정할 수 있는 소스 허용 목록
+        # AGENTCENTER_SKILL_INSTALL_SOURCES(쉼표, 기본 codex,claude,agents) ∩ SKILL_DIRS 키.
+        # 기존 단일 AGENTCENTER_SKILL_INSTALL_SOURCE는 소스를 지정하지 않는 패키지의 기본값.
+        skill_dirs = parse_skill_dirs_env()
         install_source = os.environ.get("AGENTCENTER_SKILL_INSTALL_SOURCE", "").strip()
-        install_dir = parse_skill_dirs_env().get(install_source) if install_source else None
-        if self._skill_install_interval > 0 and install_dir is not None:
+        install_dir = skill_dirs.get(install_source) if install_source else None
+        allowed = os.environ.get("AGENTCENTER_SKILL_INSTALL_SOURCES", "codex,claude,agents")
+        source_dirs = {
+            key: skill_dirs[key]
+            for key in (part.strip() for part in allowed.split(","))
+            if key and key in skill_dirs
+        }
+        if self._skill_install_interval > 0 and (install_dir is not None or source_dirs):
             self._skill_install_runner = SkillInstallCommandRunner(
-                self.http, "self", install_dir, stage=ServerPackageStager(self.http)
+                self.http,
+                "self",
+                install_dir,
+                stage=ServerPackageStager(self.http),
+                source_dirs=source_dirs,
+                after_install=lambda: self._skill_sync.sync_once(force=True),
             )
         elif self._skill_install_interval > 0:
             self._log.warning(
-                "skill install executor disabled: AGENTCENTER_SKILL_INSTALL_SOURCE not set "
-                "to a configured skill source"
+                "skill install executor disabled: no install source matches a configured "
+                "skill source (AGENTCENTER_SKILL_INSTALL_SOURCE / _SOURCES)"
             )
 
     # -- 스킬 인벤토리 sync ------------------------------------------------

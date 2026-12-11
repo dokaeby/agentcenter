@@ -248,7 +248,8 @@ class SkillInventoryStoreMixin:
     def create_personal_install_consent(self, **fields: Any) -> dict[str, Any]:
         cid = uuid.uuid4().hex
         cols = (
-            "organization_id", "user_id", "machine_id", "skill_source_id", "asset_version_id",
+            "organization_id", "user_id", "machine_id", "skill_source_id",
+            "planned_folder_name", "asset_version_id",
             "package_sha256", "scan_report_id", "risk", "completeness", "license_state",
             "acknowledged_at", "expires_at",
         )
@@ -268,6 +269,39 @@ class SkillInventoryStoreMixin:
             "SELECT * FROM personal_install_consents WHERE id=?", (consent_id,)
         ).fetchone()
         return dict(row) if row else None
+
+    def personal_install_consent_for_operation(
+        self, organization_id: str, operation_id: str
+    ) -> dict[str, Any] | None:
+        if not operation_id:
+            return None
+        row = self._conn.execute(
+            "SELECT * FROM personal_install_consents WHERE organization_id=? AND operation_id=?"
+            " ORDER BY created_at DESC LIMIT 1",
+            (organization_id, operation_id),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def list_personal_install_consents(
+        self, organization_id: str, user_id: str, *, limit: int = 20
+    ) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM personal_install_consents WHERE organization_id=? AND user_id=?"
+            " ORDER BY created_at DESC, id DESC LIMIT ?",
+            (organization_id, user_id, _clamp_limit(limit, default=20, maximum=100)),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def find_inventory_skills(
+        self, organization_id: str, machine_id: str, source_id: str, name: str
+    ) -> list[dict[str, Any]]:
+        """같은 이름의 인벤토리 스킬 행(활성·비활성 모두) — 설치 사전 점검·확인용."""
+        rows = self._conn.execute(
+            "SELECT * FROM skills WHERE organization_id=? AND machine_id=? AND source_id=?"
+            " AND name=?",
+            (organization_id, machine_id, source_id, name),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     def consume_personal_install_consent(self, consent_id: str, operation_id: str) -> bool:
         """1회용 소비 — 아직 operation에 묶이지 않은 경우에만(CAS). 성공 여부 반환."""

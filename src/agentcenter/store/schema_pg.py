@@ -362,6 +362,7 @@ CREATE TABLE IF NOT EXISTS personal_install_consents (
   user_id TEXT NOT NULL,
   machine_id TEXT NOT NULL,
   skill_source_id TEXT NOT NULL,
+  planned_folder_name TEXT NOT NULL DEFAULT '',
   asset_version_id TEXT NOT NULL,
   package_sha256 TEXT NOT NULL,
   scan_report_id TEXT NOT NULL,
@@ -375,6 +376,8 @@ CREATE TABLE IF NOT EXISTS personal_install_consents (
 );
 CREATE INDEX IF NOT EXISTS idx_personal_install_consents_bind
   ON personal_install_consents(organization_id, user_id, machine_id, asset_version_id);
+CREATE INDEX IF NOT EXISTS idx_personal_install_consents_op
+  ON personal_install_consents(operation_id);
 
 -- ---- 자산 카탈로그·구성 (07_DB_설계서 §4, spec 002) ----
 -- sources.organization_id='' 는 공개 카탈로그(전 조직 공통 승인 출처).

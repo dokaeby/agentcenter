@@ -212,8 +212,14 @@ def verify_install_authorization(
         raise blocked
     status = evaluate_version(store, organization_id, version)
     if not status["service_catalog_eligible"]:
-        blocked.details = status
-        raise blocked
+        # radar-install-v1: personal consent path (owner + machine + digest + scan).
+        from .personal_install import consent_for_operation
+
+        consent = consent_for_operation(store, organization_id, op)
+        target_machine = str(target.get("machine_id") or "")
+        if consent is None or consent.get("machine_id") != target_machine:
+            blocked.details = status
+            raise blocked
     if require_hash:
         package = manifest_of(version).get("skill_package")
         expected = package.get("package_sha256") if isinstance(package, dict) else None
@@ -272,4 +278,13 @@ def install_package(store: Any, organization_id: str, command: dict[str, Any]) -
     name = selected or str(asset.get("name") or "")
     if not _INSTALL_NAME_RE.fullmatch(name) or name.endswith("."):
         raise InstallBlocked(409, "invalid_skill_name", "no safe Skill directory name")
-    return {"package_sha256": expected, "name": name, "artifact_ref": ref}
+    out = {"package_sha256": expected, "name": name, "artifact_ref": ref}
+    from .personal_install import consent_for_operation
+
+    consent = consent_for_operation(store, organization_id, op)
+    if consent is not None:
+        # Personal install: the connector installs only into the consented source.
+        if consent.get("planned_folder_name") != name or consent.get("package_sha256") != expected:
+            raise InstallBlocked(409, "package_mismatch", "package differs from the consent")
+        out["skill_source_id"] = str(consent.get("skill_source_id") or "")
+    return out
