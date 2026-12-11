@@ -1,0 +1,271 @@
+import { useState, useRef, useEffect, type FormEvent } from "react";
+import { t } from "../i18n";
+import { useApi } from "../api/hooks";
+import { apiPost, ApiError, newIdempotencyKey } from "../api/client";
+import { errorKey, splitEvidence } from "../features/assistant/model";
+import { useRunStream } from "../features/assistant/useRunStream";
+import { LogoMark } from "./icons";
+
+interface ChatMessage {
+  id: string;
+  sender: "assistant" | "user";
+  text: string;
+  isError?: boolean;
+  /** 서버가 받은 run — 있으면 이 run의 진행 안내·답변을 스트림으로 보여 준다. */
+  runId?: string;
+}
+
+/** 한 번의 답변 — GET /runtime/runs/{id}/stream으로 진행 안내를 보이고 완료되면 답변을 표시한다. */
+function Reply({ runId, onSettled }: { runId: string; onSettled: () => void }) {
+  const stream = useRunStream(runId);
+  const failed =
+    stream.error ||
+    (stream.done && stream.done.status !== "completed" ? stream.done.errorCode || "generic" : "");
+  const finished = Boolean(stream.done || stream.error);
+  useEffect(() => {
+    if (finished) onSettled();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [finished]);
+
+  if (failed) {
+    return <p className="chatbot-bubble-text">{t(errorKey(failed))}</p>;
+  }
+  if (!stream.done) {
+    return (
+      <p className="chatbot-bubble-text as-progress" role="status" aria-live="polite">
+        <span className="as-spin" aria-hidden="true" />
+        {stream.label || t("assistant.queued")}…
+      </p>
+    );
+  }
+  const { body, evidence } = splitEvidence(stream.done.answer || t("assistant.empty"));
+  return (
+    <>
+      <p className="chatbot-bubble-text" style={{ whiteSpace: "pre-wrap" }}>{body}</p>
+      {evidence.length > 0 && (
+        <ul className="chatbot-evidence" aria-label={t("assistant.evidence")}>
+          {evidence.map((e, i) => (
+            <li key={i}>
+              <code>{e.sessionId}</code> · {t("assistant.turn", { n: e.turn })}
+              {e.owner ? ` · ${e.owner}` : ""}
+              {e.quote ? <q>{e.quote}</q> : null}
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+const QUICK_PROMPTS = ["chatbot.quickCost", "chatbot.quickErrors"] as const;
+
+export default function AgentChatbot() {
+  const [open, setOpen] = useState(false);
+  const [input, setInput] = useState("");
+  const [sending, setSending] = useState(false);
+  const account = useApi<{
+    user?: { display_name?: string; email?: string; role?: string };
+  }>("/api/v1/account", false);
+  const userName =
+    account.data?.user?.display_name ||
+    account.data?.user?.email ||
+    t("chatbot.defaultUser");
+  const userRole = account.data?.user?.role;
+  const isAdmin = userRole === "operator" || userRole === "admin";
+  const welcomeText = isAdmin
+    ? t("chatbot.welcomeAdmin", { name: userName })
+    : t("chatbot.welcome", { name: userName });
+
+  const [messages, setMessages] = useState<ChatMessage[]>(() => [
+    { id: "welcome", sender: "assistant", text: welcomeText },
+  ]);
+
+  // 같은 대화로 이어 묻기 위한 서버 세션. 새 대화를 시작하면 비운다.
+  const [sessionId, setSessionId] = useState("");
+
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (open && listRef.current) {
+      listRef.current.scrollTop = listRef.current.scrollHeight;
+    }
+  }, [open, messages.length]);
+
+  async function sendMessage(rawText: string) {
+    const text = rawText.trim();
+    if (!text || sending) return;
+
+    const userMsg: ChatMessage = {
+      id: `user-${Date.now()}`,
+      sender: "user",
+      text,
+    };
+    setMessages((prev) => [...prev, userMsg]);
+    setInput("");
+    setSending(true);
+
+    try {
+      // agent_id "auto" — 서버가 호출자 권한 안에서 담당 에이전트를 고른다(SV08-3).
+      const res = await apiPost<{ run_id: string; session_id: string }>(
+        "/api/v1/runtime/runs",
+        { agent_id: "auto", task: text, ...(sessionId ? { session_id: sessionId } : {}) },
+        { idempotencyKey: newIdempotencyKey() },
+      );
+      setSessionId(res.session_id || sessionId);
+      setMessages((prev) => [
+        ...prev,
+        { id: `bot-${res.run_id}`, sender: "assistant", text: "", runId: res.run_id },
+      ]);
+      return; // sending은 답변이 끝나면(Reply.onSettled) 해제한다.
+    } catch (err) {
+      const known = err instanceof ApiError ? err : null;
+      const key =
+        known?.code === "no_routable_agent"
+          ? "chatbot.noAgent"
+          : known?.status === 401
+            ? "assistant.err.auth"
+            : known && (known.status === 403 || known.status === 404)
+              ? "chatbot.forbidden"
+              : "chatbot.error";
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `err-${Date.now()}`,
+          sender: "assistant",
+          // 원인을 알 수 있도록 상태 코드·서버 오류 코드를 덧붙인다(권한/CSRF/설정 구분).
+          text: known
+            ? `${t(key)} (${known.status}${known.code ? ` ${known.code}` : ""})`
+            : t(key),
+          isError: true,
+        },
+      ]);
+      setSending(false);
+    }
+  }
+
+  function startNewChat() {
+    setSessionId("");
+    setSending(false);
+    setMessages([{ id: "welcome", sender: "assistant", text: welcomeText }]);
+  }
+
+  function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    void sendMessage(input);
+  }
+
+  return (
+    <div className="chatbot-dock">
+      {open && (
+        <section
+          id="chatbot-popover"
+          className="chatbot-popover"
+          aria-label={t("chatbot.aria")}
+        >
+          <header className="chatbot-header">
+            <div className="chatbot-header-info">
+              <div className="chatbot-avatar" aria-hidden="true">
+                <LogoMark />
+              </div>
+              <div className="chatbot-header-text">
+                <span className="chatbot-title">{t("chatbot.title")}</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="chatbot-close"
+              aria-label={t("chatbot.new")}
+              title={t("chatbot.new")}
+              onClick={startNewChat}
+              disabled={sending}
+            >
+              ↺
+            </button>
+            <button
+              type="button"
+              className="chatbot-close"
+              aria-label={t("chatbot.close")}
+              onClick={() => setOpen(false)}
+            >
+              ×
+            </button>
+          </header>
+
+          <div className="chatbot-messages" ref={listRef}>
+            {messages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`chatbot-bubble ${
+                  msg.sender === "user"
+                    ? "chatbot-bubble-user"
+                    : msg.isError
+                      ? "chatbot-bubble-error"
+                      : "chatbot-bubble-assistant"
+                }`}
+              >
+                {msg.sender === "assistant" && (
+                  <span className="chatbot-bubble-sender">AgentCenter</span>
+                )}
+                {msg.runId ? (
+                  <Reply runId={msg.runId} onSettled={() => setSending(false)} />
+                ) : (
+                  <p className="chatbot-bubble-text">{msg.text}</p>
+                )}
+              </div>
+            ))}
+
+            <div className="chatbot-quick-list">
+              {QUICK_PROMPTS.map((key) => {
+                const label = t(key);
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    className="chatbot-quick-chip"
+                    disabled={sending}
+                    onClick={() => void sendMessage(label)}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <form className="chatbot-footer" onSubmit={handleSubmit}>
+            <input
+              type="text"
+              className="chatbot-input"
+              placeholder={t("chatbot.placeholder")}
+              aria-label={t("chatbot.inputAria")}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              disabled={sending}
+            />
+            <button
+              type="submit"
+              className="chatbot-send"
+              aria-label={t("chatbot.send")}
+              disabled={sending || !input.trim()}
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+                <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />
+              </svg>
+            </button>
+          </form>
+        </section>
+      )}
+
+      <button
+        type="button"
+        className="chatbot-trigger"
+        aria-label={open ? t("chatbot.close") : t("chatbot.open")}
+        aria-expanded={open}
+        aria-controls="chatbot-popover"
+        onClick={() => setOpen((v) => !v)}
+      >
+        <LogoMark />
+        <span>{t("chatbot.trigger")}</span>
+      </button>
+    </div>
+  );
+}

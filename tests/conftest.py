@@ -33,6 +33,13 @@ _SECRET_EXACT = {
 for _name in _SECRET_EXACT:
     os.environ[_name] = ""
 
+# 빈 문자열 env는 pydantic-settings(env_ignore_empty)가 무시하고 .env 값을 읽는다.
+# 개발용 .env의 AGENTCENTER_DATABASE_URL(Supabase 등 실DB)이 테스트에 새어
+# 마이그레이션·데이터가 실DB에 쓰이는 일을 막기 위해 테스트에서는 .env 파일을 읽지 않는다.
+from agentcenter.config import Settings as _Settings  # noqa: E402
+
+_Settings.model_config["env_file"] = None
+
 # 모드 관련 env도 고정 — 개발 셸의 AGENTCENTER_MODE=release가
 # 테스트의 debug 기대(루프백 오픈 모드 등)를 깨지 않게 한다.
 os.environ["AGENTCENTER_MODE"] = "debug"

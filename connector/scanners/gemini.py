@@ -65,6 +65,7 @@ from connector.collector_common import (
     _clip,
     _iso,
     _mtime,
+    normalize_effort,
 )
 
 logger = logging.getLogger("agentcenter.gemini_collector")
@@ -495,6 +496,38 @@ def _gemini_model(con: sqlite3.Connection, tables: set[str]) -> str:
     return label
 
 
+_EFFORT_IN_LABEL_RE = re.compile(r"\((low|medium|high)\)\s*$", re.IGNORECASE)
+
+
+def _gemini_effort(con: sqlite3.Connection, tables: set[str]) -> str:
+    """gen_metadata 가장 최근 행의 모델 표시명(필드 21) 끝 괄호에서 추론 강도를 읽는다.
+
+    실측 표시명 'Gemini 4 Hydrogen (High)'의 'High'. low/medium/high 외 값이나
+    괄호가 없으면 추측하지 않고 빈 문자열이다. 프롬프트·응답 본문은 읽지 않는다."""
+    if "gen_metadata" not in tables:
+        return ""
+    try:
+        rows = con.execute(
+            "SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT ?",
+            (_GEN_METADATA_ROWS,),
+        ).fetchall()
+    except sqlite3.Error:
+        return ""
+    for (blob,) in rows:
+        if not isinstance(blob, (bytes, bytearray)) or not blob:
+            continue
+        inner = _pb_fields(bytes(blob)).get(1)
+        if not isinstance(inner, (bytes, bytearray)):
+            continue
+        label = _pb_text(
+            _pb_fields(bytes(inner)).get(_GEN_MODEL_LABEL_FIELD), _MODEL_LABEL_RE
+        )
+        m = _EFFORT_IN_LABEL_RE.search(label)
+        if m:
+            return normalize_effort(m.group(1))
+    return ""
+
+
 _DESKTOP_DIR_NAME = "antigravity"
 _CLI_DIR_NAME = "antigravity-cli"
 
@@ -560,6 +593,7 @@ def scan_gemini(
         mtimes[path.stem] = mtime
         doing = "gemini session"
         model = ""
+        effort = ""
         steps: list[dict] = []
         steps_unmatched = 0
         usage_turns: list[TurnSnapshot] = []
@@ -574,6 +608,7 @@ def scan_gemini(
                 }
                 # 모델은 steps 파싱 실패와 무관하게 읽는다(스키마 불안정 대비).
                 model = _gemini_model(con, tables)
+                effort = _gemini_effort(con, tables)
                 usage_turns = _gemini_usage(con, tables, path.stem, strict=include_inactive)
                 if "steps" in tables and not include_inactive:
                     row = con.execute(
@@ -598,6 +633,7 @@ def scan_gemini(
                 status=_base_status(mtime, now),
                 doing=doing,
                 model=model,
+                effort=effort,
                 turns=usage_turns,
                 tokens_in=sum(t.tokens_in or 0 for t in usage_turns) if usage_turns else None,
                 tokens_out=sum(t.tokens_out or 0 for t in usage_turns) if usage_turns else None,

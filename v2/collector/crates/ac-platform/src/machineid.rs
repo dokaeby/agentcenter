@@ -38,6 +38,7 @@ fn detect() -> Option<String> {
     }
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
         let out = std::process::Command::new("reg")
             .args([
                 "query",
@@ -45,6 +46,7 @@ fn detect() -> Option<String> {
                 "/v",
                 "MachineGuid",
             ])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
             .output()
             .ok()?;
         out.status

@@ -466,7 +466,7 @@ def test_migration_22_fresh_and_upgrade(tmp_path):
     store = Store(db)
     names = {r["name"] for r in store._conn.execute("PRAGMA table_info(skills)").fetchall()}
     assert {"inspection_json", "inspected_at"} <= names
-    assert any(m["version"] == 22 and m["name"] == "skill_inspection"
+    assert any(m["version"] == 26 and m["name"] == "skill_inspection"
                for m in store.schema_migrations())
     store.close()
 
@@ -474,7 +474,7 @@ def test_migration_22_fresh_and_upgrade(tmp_path):
     raw.execute("ALTER TABLE skills DROP COLUMN inspection_json")
     raw.execute("ALTER TABLE skills DROP COLUMN inspected_at")
     raw.execute("DROP TABLE skill_inspection_decisions")
-    raw.execute("DELETE FROM schema_migrations WHERE version=22")
+    raw.execute("DELETE FROM schema_migrations WHERE version=26")
     raw.commit()
     raw.close()
 

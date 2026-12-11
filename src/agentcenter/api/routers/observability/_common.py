@@ -130,6 +130,7 @@ def _run_view(run: dict[str, Any]) -> dict[str, Any]:
         "client_name": run.get("agent_client_name"),
         "requested_model": run.get("requested_model"),
         "response_model": run.get("response_model"),
+        "reasoning_effort": run.get("reasoning_effort"),
         "model_evidence": run.get("model_evidence"),
         "status": run.get("status"),
         # 세션 수명 종료 시각 — run 상태가 terminal이 아니어도 세션이

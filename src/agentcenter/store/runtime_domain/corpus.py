@@ -125,14 +125,16 @@ class RuntimeCorpusStoreMixin:
         """청크 일괄 삽입 — 각 항목 {chunk_index, content, embedding?}.
         삽입 후 문서의 chunk_count를 실제 행 수로 맞춘다. 삽입 행 수 반환."""
         now = _iso(_now())
+        vec_ready = self._corpus_vec_ready()
         with self.tx() as c:
             for ch in chunks:
+                chunk_id = _new_id()
                 c.execute(
                     "INSERT INTO corpus_chunks(id,document_id,organization_id,"
                     "chunk_index,content,embedding,created_at)"
                     " VALUES(?,?,?,?,?,?,?)",
                     (
-                        _new_id(),
+                        chunk_id,
                         document_id,
                         organization_id,
                         int(ch.get("chunk_index", 0)),
@@ -141,6 +143,19 @@ class RuntimeCorpusStoreMixin:
                         now,
                     ),
                 )
+                emb = ch.get("embedding")
+                if vec_ready and isinstance(emb, dict):
+                    vector = emb.get("vector")
+                    if isinstance(vector, list) and len(vector) == 1536:
+                        c.execute(
+                            "UPDATE corpus_chunks SET embedding_vec=?::vector,"
+                            "embedding_model=? WHERE id=?",
+                            (
+                                "[" + ",".join(repr(float(x)) for x in vector) + "]",
+                                str(emb.get("model") or "unknown"),
+                                chunk_id,
+                            ),
+                        )
             c.execute(
                 "UPDATE corpus_documents SET chunk_count="
                 "(SELECT COUNT(*) FROM corpus_chunks WHERE document_id=?)"
@@ -148,6 +163,49 @@ class RuntimeCorpusStoreMixin:
                 (document_id, now, document_id),
             )
         return len(chunks)
+
+    def _corpus_vec_ready(self) -> bool:
+        """PostgreSQL이고 corpus_chunks.embedding_vec 컬럼이 있으면 True(결과 캐시)."""
+        cached = getattr(self, "_corpus_vec_cache", None)
+        if cached is not None:
+            return bool(cached)
+        ready = False
+        if getattr(self, "_pg", False):
+            try:
+                row = self._conn.execute(
+                    "SELECT 1 FROM information_schema.columns WHERE table_name='corpus_chunks'"
+                    " AND column_name='embedding_vec' AND table_schema=current_schema()"
+                ).fetchone()
+                ready = row is not None
+            except Exception:
+                ready = False
+        if ready:  # 없으면 마이그레이션 직후 다시 확인할 수 있게 캐시하지 않는다.
+            self._corpus_vec_cache = True
+        return ready
+
+    def search_corpus_vectors(
+        self, organization_id: str, vector: list[float], model: str, *, top_k: int = 5
+    ) -> list[dict[str, Any]] | None:
+        """pgvector 코사인 검색(조직·모델 조건을 SQL에 둔다). 사용 불가면 None.
+
+        score = 1 − 코사인 거리(D18). None이면 호출부가 Python 검색으로 폴백한다."""
+        if len(vector) != 1536 or not model or not self._corpus_vec_ready():
+            return None
+        literal = "[" + ",".join(repr(float(x)) for x in vector) + "]"
+        try:
+            with self.tx() as c:
+                c.execute("SET LOCAL hnsw.iterative_scan = relaxed_order")
+                rows = c.execute(
+                    "SELECT id,document_id,organization_id,chunk_index,content,"
+                    " 1-(embedding_vec <=> ?::vector) AS score FROM corpus_chunks"
+                    " WHERE organization_id=? AND embedding_model=?"
+                    " AND embedding_vec IS NOT NULL"
+                    " ORDER BY embedding_vec <=> ?::vector LIMIT ?",
+                    (literal, organization_id, model, literal, max(1, int(top_k))),
+                ).fetchall()
+        except Exception:
+            return None
+        return [dict(r) for r in rows]
 
     def list_corpus_chunks(
         self, document_id: str, *, organization_id: str = ""

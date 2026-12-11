@@ -124,7 +124,10 @@ def test_agent_definitions_have_separate_read_only_tools(tmp_path):
         assert personal is not None
         assert personal["tools"] == '["conversation_read_own", "conversation_search_own"]'
         assert admin is not None
-        assert admin["tools"] == '["conversation_read_admin", "conversation_search_admin"]'
+        assert admin["tools"] == (
+            '["conversation_read_admin", "conversation_search_admin", "rag_search"]'
+        )
+        assert "rag_search" not in personal["tools"]  # SV08-2 — 개인 에이전트에는 문서 검색 없음
         assert all(tool["side_effect"] == "read" for tool in db.list_runtime_tools(oid))
         personal_registry = ToolRegistry(db, organization_id=oid, agent_def=personal)
         assert personal_registry.names() == ["conversation_read_own", "conversation_search_own"]

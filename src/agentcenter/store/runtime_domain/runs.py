@@ -45,6 +45,7 @@ class RuntimeRunsStoreMixin:
         external_run_id: str = "",
         requested_model: str | None = None,
         created_by: str = "",
+        agent_id: str = "",
     ) -> dict[str, Any]:
         """런타임 run 생성 — runs 행(origin='runtime', status='queued').
 
@@ -60,6 +61,13 @@ class RuntimeRunsStoreMixin:
         definition = self.get_agent_definition(str(sess["agent_id"]))
         if definition is None or definition["organization_id"] != organization_id:
             raise ValueError("agent definition not found in organization")
+        # 관측 미러(agents·agent_sessions)는 세션을 시작한 에이전트 기준으로 유지하고,
+        # 실제로 실행할 에이전트와 모델은 run의 agent_id를 따른다(SV08 라우팅).
+        run_def = definition
+        if agent_id and agent_id != str(sess["agent_id"]):
+            run_def = self.get_agent_definition(agent_id)
+            if run_def is None or run_def["organization_id"] != organization_id:
+                raise ValueError("agent definition not found in organization")
         with self.tx(immediate=True) as c:
             agent_row = self._ensure_runtime_agent_row(c, organization_id, definition)
             obs_session = self._ensure_runtime_agent_session(
@@ -72,7 +80,7 @@ class RuntimeRunsStoreMixin:
                 requested_model=(
                     requested_model
                     if requested_model is not None
-                    else str(definition.get("model") or "") or None
+                    else str(run_def.get("model") or "") or None
                 ),
                 status="queued",
                 last_observed_at=_iso(_now()) or "",
@@ -80,8 +88,8 @@ class RuntimeRunsStoreMixin:
             # create_run은 origin 컬럼을 모르므로(공용 INSERT) 여기서
             # 마킹한다 — spec 012 runs.origin='runtime'.
             c.execute(
-                "UPDATE runs SET origin='runtime', created_by=? WHERE id=?",
-                (created_by, run["id"]),
+                "UPDATE runs SET origin='runtime', created_by=?, runtime_agent_id=? WHERE id=?",
+                (created_by, str(run_def["id"]), run["id"]),
             )
         row = self.get_run(str(run["id"]))
         assert row is not None

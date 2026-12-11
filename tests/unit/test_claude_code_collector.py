@@ -146,6 +146,7 @@ def _assistant(
     tool_ids: list[str] | None = None,
     timestamp: str | None = None,
     cwd: str = "/repo/proj",
+    effort: str | None = None,
 ) -> dict:
     content: list[dict] = []
     if text:
@@ -166,6 +167,9 @@ def _assistant(
     }
     if timestamp:
         e["timestamp"] = timestamp
+    if effort is not None:
+        e["perTurnEffort"] = effort
+        e["effort"] = effort
     return e
 
 
@@ -271,6 +275,22 @@ def test_scan_basic(tmp_path):
     assert s.tokens_in == 150
     assert s.tokens_out == 50
     assert s.requests == 2
+
+
+def test_scan_effort_last_observed_and_unknown_dropped(tmp_path):
+    """assistant 항목의 perTurnEffort 마지막 관측값. 미관측 값은 빈 값."""
+    root = tmp_path / "projects"
+    _write_jsonl(root, "-repo-proj", "e1", [
+        _user("go"), _assistant("a", effort="low"), _assistant("b", effort="medium"),
+    ])
+    _write_jsonl(root, "-repo-proj", "e2", [
+        _user("go"), _assistant("a", effort="medium"), _assistant("b", effort="max"),
+    ])
+    _write_jsonl(root, "-repo-proj", "e3", [_user("go"), _assistant("a")])
+    by_key = {s.session_key: s for s in scan_claude(root, NOW)}
+    assert by_key["e1"].effort == "medium"
+    assert by_key["e2"].effort == "medium"  # 미관측 'max'는 무시, 직전 관측값 유지
+    assert by_key["e3"].effort == ""
 
 
 def test_scan_stale_skipped(tmp_path):

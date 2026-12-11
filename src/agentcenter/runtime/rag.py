@@ -18,7 +18,7 @@ logger = logging.getLogger("agentcenter.runtime.rag")
 DEFAULT_TOP_K = 5
 DEFAULT_THRESHOLD = 0.0
 _SCAN_LIMIT = 10000  # 도메인 list_corpus_chunks_with_embeddings 상한과 동일
-SNIPPET_LEN = 500    # 도구 결과에 노출하는 청크 텍스트 상한
+SNIPPET_LEN = 500  # 도구 결과에 노출하는 청크 텍스트 상한
 
 
 def parse_embedding(raw: Any) -> list[float] | None:
@@ -126,6 +126,41 @@ def _chunks_for_org(store: Any, organization_id: str) -> Any:
     return iter([dict(r) for r in (rows or [])])
 
 
+def _search_pgvector(
+    store: Any, org: str, vec: list[float], k: int, thr: float
+) -> list[dict[str, Any]] | None:
+    """PostgreSQL(pgvector)면 DB 검색 — 불가·실패는 None(Python 검색으로 폴백)."""
+    fn = getattr(store, "search_corpus_vectors", None)
+    if not callable(fn) or not getattr(store, "_pg", False):
+        return None
+    try:
+        from ..config import get_settings
+        from ..llm.embed import embedding_settings
+
+        cfg = embedding_settings(get_settings())
+        if cfg is None:
+            return None
+        rows = fn(org, vec, cfg[2], top_k=k)
+    except Exception as e:
+        logger.warning("rag pgvector search failed org=%s: %s", org, e)
+        return None
+    if rows is None:
+        return None
+    out = [
+        {
+            "chunk_id": str(r.get("id") or ""),
+            "document_id": str(r.get("document_id") or ""),
+            "chunk_index": int(r.get("chunk_index") or 0),
+            "score": round(float(r.get("score") or 0.0), 6),
+            "content": str(r.get("content") or ""),
+        }
+        for r in rows
+        if str(r.get("organization_id") or org) == org and float(r.get("score") or 0.0) >= thr
+    ]
+    out.sort(key=lambda r: (-float(r["score"]), str(r["chunk_id"])))
+    return out[:k]
+
+
 def search_corpus(
     store: Any,
     organization_id: str,
@@ -148,6 +183,10 @@ def search_corpus(
         k, thr = DEFAULT_TOP_K, DEFAULT_THRESHOLD
     if vec is None or not org or k == 0:
         return []
+
+    hits = _search_pgvector(store, org, vec, k, thr)
+    if hits is not None:
+        return hits
 
     scored: list[dict[str, Any]] = []
     for row in _chunks_for_org(store, org):

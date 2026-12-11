@@ -11,6 +11,8 @@ contracts/runtime-api.md 기준:
   GET /api/v1/runtime/sessions/{id}/messages,
   POST /api/v1/runtime/runs(202 + Idempotency-Key),
   GET /api/v1/runtime/runs/{id}, GET /api/v1/runtime/runs/{id}/events,
+  GET /api/v1/runtime/runs/{id}/stream(진행 안내 SSE, SV06-S1-a),
+  GET /api/v1/runtime/conversation-agents, POST .../conversation-agents/ensure(SV07-U1),
   POST /api/v1/runtime/runs/{id}/cancel, POST /api/v1/runtime/runs/{id}/resume.
 - Corpus: POST/GET /api/v1/runtime/corpus/documents,
   DELETE /api/v1/runtime/corpus/documents/{id}.
@@ -71,10 +73,12 @@ from typing import Any
 from fastapi import FastAPI
 
 from . import agents as _agents
+from . import conversation_agents as _conversation_agents
 from . import corpus as _corpus
 from . import feedback as _feedback
 from . import runs as _runs
 from . import sessions as _sessions
+from . import stream as _stream
 from . import tools as _tools
 
 
@@ -83,6 +87,8 @@ def register(app: FastAPI, ctx: Any) -> None:
     _tools.register(app, ctx)
     _sessions.register(app, ctx)
     _runs.register(app, ctx)
+    _stream.register(app, ctx)
+    _conversation_agents.register(app, ctx)
     _corpus.register(app, ctx)
     _feedback.register(app, ctx)
 

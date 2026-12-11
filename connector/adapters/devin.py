@@ -63,6 +63,7 @@ _KIND_TO_TYPE = {
 _PASSTHROUGH_KEYS = (
     "requested_model",
     "response_model",
+    "reasoning_effort",
     "model_label",
     "snapshot_id",
     "provider_family",

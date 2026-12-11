@@ -196,11 +196,14 @@ def _thread_settings(model: str) -> dict:
     }
 
 
-def _turn_context(turn_id: str) -> dict:
+def _turn_context(turn_id: str, effort: str | None = None) -> dict:
+    payload = {"turn_id": turn_id, "model": "gpt-5"}
+    if effort is not None:
+        payload["effort"] = effort
     return {
         "timestamp": "2026-11-27T05:23:00.000Z",
         "type": "turn_context",
-        "payload": {"turn_id": turn_id, "model": "gpt-5"},
+        "payload": payload,
     }
 
 
@@ -277,6 +280,24 @@ def test_scan_requested_model_from_thread_settings(tmp_path):
     s = states[0]
     assert s.requested_model == "gpt-6-luna"
     assert s.model == "gpt-6.2-sol"
+
+
+def test_scan_effort_takes_last_observed_turn_value(tmp_path):
+    """turn_context.effort는 턴마다 기록되며 마지막으로 관측된 값을 취한다."""
+    root = tmp_path / "sessions"
+    _write_rollout(
+        root,
+        [_meta(), _turn_context("t1", "low"), _msg("user", "hi"), _turn_context("t2", "high")],
+    )
+    assert scan_codex(root, NOW)[0].effort == "high"
+
+
+@pytest.mark.parametrize("raw", [None, "xhigh", "minimal", ""])
+def test_scan_effort_unobserved_values_are_empty(tmp_path, raw):
+    """관측하지 않은 값·누락은 추측해 매핑하지 않고 빈 값으로 둔다."""
+    root = tmp_path / "sessions"
+    _write_rollout(root, [_meta(), _turn_context("t1", raw), _msg("user", "hi")])
+    assert scan_codex(root, NOW)[0].effort == ""
 
 
 def test_scan_turns_completed_and_running(tmp_path):

@@ -30,8 +30,18 @@ fn raw_hostname() -> String {
         .ok()
         .filter(|h| !h.trim().is_empty())
         .or_else(|| {
-            std::process::Command::new("hostname")
-                .output()
+            std::env::var("COMPUTERNAME")
+                .ok()
+                .filter(|h| !h.trim().is_empty())
+        })
+        .or_else(|| {
+            let mut cmd = std::process::Command::new("hostname");
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW — 콘솔 없는 프로세스에서 창 깜빡임 방지
+            }
+            cmd.output()
                 .ok()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 .filter(|h| !h.is_empty())
