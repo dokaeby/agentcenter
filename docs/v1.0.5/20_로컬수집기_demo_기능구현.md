@@ -2365,3 +2365,14 @@ SV05-V07(내용 변경 시 재임베딩), V08(5초 이내), V09(실패 재시도
 - **대화 도우미(`#assistant`) 테마 통일**: `web/src/styles/assistant.css`, `web/src/features/assistant/AssistantPage.tsx`를 다크 커맨드 센터 테마·글씨체로 통일하고, 풀다운 박스(`.as-tools select`) 및 보내기 버튼(`.chatbot-send`) 스타일 정비.
 - **WSL 수집기 종료 기준 단축**: WSL `~/.local/share/agentcenter-demo/connector/collector_common.py`의 `ENDED_SECONDS`를 `600.0` → `60.0`으로 변경하고 `agentcenter-demo-pc.service`, `agentcenter-demo-collector.service` 재시작.
 - **검증**: `web` 디렉터리에서 `tsc --noEmit && npm run build` 통과(모든 프론트엔드 수정 후 최종 빌드 통과). 웹 단위 테스트(`npm test`) 및 백엔드(`SV04`~`SV06`) 완료 후 `SV07` 전체 연동은 미실시.
+
+### 1211 대화 전송 규칙 변경 — 진행 중 턴도 바로 저장 (Claude, 2026-12-11, 사용자 지시)
+- **변경:** 1209-SV02 저장 계약 3번("답변이 확정된 턴만 전송")을 바꾼다. 세션의 마지막 턴은 파일이 `AGENTCENTER_CONV_SETTLE_SECONDS`(300초) 동안 멈춰야 확정으로 보는 것은 그대로지만, 그 전에도 `status=in_progress`로 먼저 보내 서버에 저장한다. 확정되면 같은 `turn_key`로 원래 상태(`complete` 등)를 다시 보내 덮어쓴다. 이유: 대기 5분 동안 대화가 DB에 없어 조회되지 않는 문제(사용자 요청).
+- **유지되는 것:** 대화 검색·임베딩은 계속 `complete` 턴만 쓴다(덜 끝난 답변이 검색·인용되지 않음). `runtime/conversation/search.py`·`services/conversation_embedding.py`는 수정하지 않았다.
+- **수정:** 서버 `services/conversations.py` 허용 상태에 `in_progress` 추가. 수집기 `connector/conversation_sync.py` — 미확정 마지막 턴을 진행 중으로 전송, 이미 원래 상태로 보낸 턴은 파일에 메타데이터만 덧붙어도 진행 중으로 되돌리지 않음. 진행 중 내용이 바뀌면 다음 주기(60초)에 다시 보낸다.
+- **호환:** `in_progress`를 모르는 옛 서버는 그 턴만 거부하고, 수집기는 실패·백오프 없이 넘어간 뒤 확정 시 원래 상태로 보낸다 — 기존 동작(확정 후 전송)과 같아진다.
+- **데스크탑 앱:** Claude Desktop(Code 탭)·Codex Desktop 대화는 CLI와 같은 세션 파일(`~/.claude/projects`, `~/.codex/sessions`)에 쌓여 같은 `conversation_sync`로 올라가므로 별도 작업이 없다. Rust 수집기(`collector-rs`)는 대화 전송 기능 자체가 없다.
+
+- **보충(1211 확정 대기 단축, 사용자 결정):** `AGENTCENTER_CONV_SETTLE_SECONDS` 기본값을 300초 → **90초**로 바꿨다(`DEFAULT_SETTLE_SECONDS`). 저장은 이미 진행 중 상태로 먼저 되므로, 이 값은 "끝난 턴"으로 보고 검색·임베딩에 넣는 시점만 정한다. 데모 수집기 env 파일에는 이 설정이 없어 기본값을 그대로 쓴다. 참고: Claude(`stop_reason: end_turn`)·Codex(`task_complete`) 세션 파일에는 턴 종료 신호가 있어 이를 쓰면 대기 없이 확정할 수 있다 — 채택하지 않았고 후보로 남긴다(Antigravity는 뚜렷한 신호 없음).
+
+- **보충(1211 종료 신호 확정 채택·구현, 사용자 결정):** 앞 보충의 후보를 채택했다. 추출기가 세션마다 `last_turn_ended`를 판정하고, 수집기는 신호가 있으면 정착 대기(90초) 없이 다음 전송 주기에 확정한다. Claude — 마지막 assistant 줄 `stop_reason`이 `end_turn`·`stop_sequence`이거나 사용자 중단. Codex — 마지막 턴 뒤 `task_complete`·`turn_aborted`(다시 `task_started`면 해제). Antigravity — 마지막 단계가 `tool_calls` 없는 `PLANNER_RESPONSE`(DONE) 또는 취소(사용자 의견대로 다른 앱과 같은 방식). 신호가 없거나 도구 단계·시스템 메시지로 끝나면 90초 기준을 그대로 쓴다. 신호 뒤 작업이 이어지면 내용이 바뀌어 다시 보내고 벡터도 다시 만든다. 서버 변경 없음. 데스크탑 앱(Claude Desktop·Codex Desktop)은 같은 파일을 써서 그대로 적용된다.

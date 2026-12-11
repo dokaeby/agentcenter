@@ -21,6 +21,7 @@ MAX_QUERY_CHARS = 500
 MAX_TOP_K = 10
 DEFAULT_TOP_K = 5
 SNIPPET_CHARS = 200
+SESSION_SUMMARY_CHARS = 1000
 
 
 def _error(code: str) -> dict[str, Any]:
@@ -108,9 +109,30 @@ def search_conversations(
     sql = (
         "SELECT t.id,t.agent_session_id,t.turn_no,t.occurred_at,a.client_name AS agent,"  # noqa: S608
         " 1-(v.embedding <=> ?::vector) AS score,t.user_text,t.final_answer_text,"
-        " m.owner_user_id,u.display_name,u.email"
+        " m.owner_user_id,u.display_name,u.email,s.title AS session_title,"
+        " s.started_at AS session_started_at,s.ended_at AS session_ended_at,"
+        " s.project_id,p.name AS project_name,sm.summary_text,sm.topics_json"
         " FROM conversation_turn_vectors v"
         " JOIN conversation_turns t ON t.id=v.turn_id"
+        " LEFT JOIN agent_sessions s ON s.id=t.agent_session_id"
+        " AND s.organization_id=t.organization_id"
+        " LEFT JOIN projects p ON p.id=s.project_id AND p.organization_id=t.organization_id"
+        " LEFT JOIN agent_session_metadata sm ON sm.session_id=s.id"
+        " AND sm.organization_id=t.organization_id AND sm.validation_status='references_checked'"
+        " AND (SELECT count(DISTINCT COALESCE(mm.owner_user_id,''))"
+        " FROM conversation_turns ot LEFT JOIN connectors oc ON oc.id=ot.connector_id"
+        " AND oc.organization_id=ot.organization_id LEFT JOIN machines mm ON mm.id=oc.machine_id"
+        " AND mm.organization_id=ot.organization_id WHERE ot.agent_session_id=s.id"
+        " AND ot.organization_id=t.organization_id)<=1"
+        " AND NOT EXISTS (SELECT 1 FROM conversation_turns st"
+        " WHERE st.agent_session_id=s.id AND st.organization_id=t.organization_id"
+        " AND st.status='complete'"
+        " AND (sm.source_hashes_json::jsonb->>st.id) IS DISTINCT FROM st.content_hash)"
+        " AND NOT EXISTS (SELECT 1 FROM jsonb_each_text(sm.source_hashes_json::jsonb) sh"
+        " LEFT JOIN conversation_turns st ON st.id=sh.key AND st.organization_id=t.organization_id"
+        " WHERE st.id IS NULL OR st.status<>'complete' OR st.content_hash<>sh.value"
+        " OR st.expires_at<=to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC',"
+        " 'YYYY-MM-DD\"T\"HH24:MI:SS'))"
         " JOIN connectors c ON c.id=t.connector_id AND c.organization_id=t.organization_id"
         " JOIN machines m ON m.id=c.machine_id AND m.organization_id=t.organization_id"
         " LEFT JOIN agents a ON a.id=t.agent_id"
@@ -134,9 +156,18 @@ def search_conversations(
     has_more = len(kept) > top_k
     results: list[dict[str, Any]] = []
     for r in kept[:top_k]:
+        summary = str(r.get("summary_text") or "")
         item = {
             "turn_id": r["id"],
             "session_id": r["agent_session_id"],
+            "session_title": str(r["session_title"] or ""),
+            "session_started_at": r["session_started_at"],
+            "session_ended_at": r["session_ended_at"],
+            "project_id": str(r.get("project_id") or ""),
+            "project_name": str(r.get("project_name") or ""),
+            "session_summary": summary[:SESSION_SUMMARY_CHARS],
+            "session_summary_truncated": len(summary) > SESSION_SUMMARY_CHARS,
+            "session_topics": storeio.loads_json(r.get("topics_json"), []),
             "turn_no": r["turn_no"],
             "occurred_at": r["occurred_at"],
             "agent": r["agent"] or "",

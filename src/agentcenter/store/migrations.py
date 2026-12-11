@@ -836,6 +836,23 @@ class MigrationStoreMixin:
             "conversation_turn_vectors", {"content_hash": "TEXT NOT NULL DEFAULT ''"}
         )
 
+    def _migrate_session_search_metadata(self) -> bool:
+        """검색용 세션 요약과 근거·원문 해시를 원문과 별도로 보관한다."""
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS agent_session_metadata ("
+            " session_id TEXT PRIMARY KEY, organization_id TEXT NOT NULL,"
+            " summary_text TEXT NOT NULL, topics_json TEXT NOT NULL DEFAULT '[]',"
+            " evidence_json TEXT NOT NULL DEFAULT '[]', source_hashes_json TEXT NOT NULL,"
+            " model TEXT NOT NULL, prompt_version TEXT NOT NULL,"
+            " validation_status TEXT NOT NULL, created_at TEXT NOT NULL,"
+            " updated_at TEXT NOT NULL)"
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_session_metadata_org"
+            " ON agent_session_metadata(organization_id)"
+        )
+        return True
+
     def _migrate_runtime_run_agent(self) -> bool:
         """run이 실행할 에이전트 정의 id(SV08 라우팅). 기존 행은 빈 값 — 세션의 에이전트로 대체."""
         return self._ensure_columns("runs", {"runtime_agent_id": "TEXT NOT NULL DEFAULT ''"})

@@ -63,6 +63,8 @@ def row(i, owner="a", name="홍길동", email="h@x.test"):
         "id": f"t{i}", "agent_session_id": f"s{i}", "turn_no": i,
         "occurred_at": "2026-12-01T00:00:00Z",
         "agent": "claude", "score": 0.5, "user_text": "q" * 300, "final_answer_text": "a",
+        "session_title": "배포 오류 해결", "session_started_at": "2026-12-01T00:00:00Z",
+        "session_ended_at": "2026-12-01T01:00:00Z",
         "owner_user_id": owner, "display_name": name, "email": email,
     }  # fmt: skip
 
@@ -82,6 +84,10 @@ def test_own_search_filters_owner_in_sql_and_hides_owner_field():
     sql, params = store.cur.log[1]
     assert "m.owner_user_id=?" in sql and "a" in params and ORG in params
     assert out["results"][0].keys() >= {"turn_id", "session_id", "turn_no", "score"}
+    assert "LEFT JOIN agent_sessions s" in sql
+    assert "s.organization_id=t.organization_id" in sql
+    assert out["results"][0]["session_title"] == "배포 오류 해결"
+    assert out["results"][0]["session_started_at"] == "2026-12-01T00:00:00Z"
     assert "owner" not in out["results"][0]
     assert len(out["results"][0]["snippet_user"]) == 200
     assert "hnsw.iterative_scan" in store.cur.log[0][0]
@@ -99,6 +105,48 @@ def test_admin_unassigned_owner_label():
         FakeStore([row(1, owner="", name="", email="")]), "user:op", {"query": "q"}, admin=True
     )
     assert out["results"][0]["owner"] == "(소유자 미지정)"
+
+
+def test_search_keeps_turn_when_session_metadata_is_missing():
+    missing = dict(row(1), session_title=None, session_started_at=None, session_ended_at=None)
+    out = run(FakeStore([missing]), "user:op", {"query": "q"}, admin=True)
+    assert out["results"][0]["session_title"] == ""
+    assert out["results"][0]["session_started_at"] is None
+
+
+def test_search_returns_project_and_grounded_summary_metadata():
+    metadata = dict(
+        row(1), project_id="p1", project_name="agentcenter",
+        summary_text="소유자 조회 권한을 점검했다.", topics_json='["owner_user_id"]',
+    )
+    store = FakeStore([metadata])
+    result = run(store, "user:a", {"query": "권한"})["results"][0]
+    assert result["project_id"] == "p1"
+    assert result["session_topics"] == ["owner_user_id"]
+    assert result["session_summary"] == "소유자 조회 권한을 점검했다."
+
+
+def test_session_metadata_persists_across_store_reopen(tmp_path):
+    path = tmp_path / "metadata.db"
+    db = DatabaseStore(path)
+    try:
+        with db.tx() as c:
+            c.execute(
+                "INSERT INTO agent_session_metadata VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    "s", ORG, "summary", '[]', '[]', '{}', "m", "v1",
+                    "references_checked", "now", "now",
+                ),
+            )
+    finally:
+        db.close()
+    db = DatabaseStore(path)
+    try:
+        assert db._conn.execute(
+            "SELECT summary_text FROM agent_session_metadata WHERE session_id=?", ("s",)
+        ).fetchone()["summary_text"] == "summary"
+    finally:
+        db.close()
 
 
 def test_admin_owner_filter_and_own_ignores_owner_argument():
