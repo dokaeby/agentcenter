@@ -337,7 +337,25 @@ def list_session_messages(
     rows = storeio.load_runtime_messages(
         store, session_id, organization_id=organization_id, limit=1000
     )
-    return _page([dict(r) for r in rows], limit=limit, cursor=cursor)
+    return _page_by_seq([dict(r) for r in rows], limit=limit, cursor=cursor)
+
+
+def _page_by_seq(
+    rows: list[dict[str, Any]],
+    *,
+    limit: int,
+    cursor: tuple[str, str] | None,
+) -> list[dict[str, Any]]:
+    """세션 메시지 — 저장 순번(seq) 순. 커서 형식은 공통 계약((created_at, id))을 유지한다.
+
+    (created_at, id) 정렬은 같은 시각에 저장된 메시지(Windows 시계 해상도 약 15ms)를 무작위
+    id 순으로 섞어 도구 호출 메시지와 최종 답의 순서를 뒤집었다(2026-12-11 간헐 실패 시험 원인).
+    커서는 그 메시지를 찾아 다음부터 돌려주고, 못 찾으면(삭제 등) 예전 키 비교로 대신한다."""
+    rows = sorted(rows, key=lambda r: (int(r.get("seq") or 0), _key(r)))
+    if cursor is not None:
+        at = next((i for i, r in enumerate(rows) if _key(r) == cursor), None)
+        rows = rows[at + 1 :] if at is not None else [r for r in rows if _key(r) > cursor]
+    return rows[: max(1, int(limit or 50))]
 
 
 # ---- corpus documents ----

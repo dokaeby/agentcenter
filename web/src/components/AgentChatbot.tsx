@@ -183,17 +183,18 @@ export default function AgentChatbot() {
               <div className="chatbot-header-text">
                 <span className="chatbot-title">{t("chatbot.title")}</span>
               </div>
+              <button
+                type="button"
+                className="chatbot-close"
+                style={{ marginLeft: 8 }}
+                aria-label={t("chatbot.new")}
+                title={t("chatbot.new")}
+                onClick={startNewChat}
+                disabled={sending}
+              >
+                ↺
+              </button>
             </div>
-            <button
-              type="button"
-              className="chatbot-close"
-              aria-label={t("chatbot.new")}
-              title={t("chatbot.new")}
-              onClick={startNewChat}
-              disabled={sending}
-            >
-              ↺
-            </button>
             <button
               type="button"
               className="chatbot-close"
