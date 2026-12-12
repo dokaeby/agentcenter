@@ -127,6 +127,7 @@ def test_install_status_refresh_is_own_only_and_read_only(api_env) -> None:
     card = mine.json()["card"]
     assert mine.json()["snapshot"] is False
     assert card["display"] == "not_started" and card["consent_id"] == row["id"]
+    assert card["machine_name"] == "a-pc"
     assert (
         same_org.status_code == 404 and operator.status_code == 404 and missing.status_code == 404
     )
@@ -141,7 +142,8 @@ def test_session_history_attaches_cards_to_the_final_answer_only(api_env) -> Non
     oid, op, _vw = _seed(store)
     op_id = str(store.upsert_oidc_user("https://idp.test", "rt-op")["id"])
     machine = store.create_machine(oid, "op-pc", owner_user_id=op_id)
-    _event(store, oid, "run-h", sc.EVENT_TYPE, _envelope("run-h", [_own_card(str(machine["id"]))]), 1)
+    env = _envelope("run-h", [_own_card(str(machine["id"]))])
+    _event(store, oid, "run-h", sc.EVENT_TYPE, env, 1)
     with TestClient(app) as c:
         agent = _create_agent(c, op)
         sid = c.post(
@@ -152,7 +154,7 @@ def test_session_history_attaches_cards_to_the_final_answer_only(api_env) -> Non
             {"id": "m1", "seq": 1, "role": "assistant", "run_id": "run-h", "content": "",
              "tool_calls": '[{"name": "skill_list_own"}]'},
             {"id": "m2", "seq": 2, "role": "assistant", "run_id": "run-h", "content": "doc-helper"},
-            {"id": "m3", "seq": 3, "role": "assistant", "run_id": "run-other", "content": "다른 답"},
+            {"id": "m3", "seq": 3, "role": "assistant", "run_id": "run-other", "content": "답"},
         ]  # fmt: skip
         items = c.get(f"{SESSIONS_URL}/{sid}/messages", headers=_cookie(op)).json()["items"]
     by_id = {i["id"]: i for i in items}

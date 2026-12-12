@@ -167,6 +167,7 @@ def _comparison(result: dict[str, Any], cand: dict[str, Any]) -> dict[str, Any]:
         "skill_path": _s(path, 300),
         "folder_name": _s(cand.get("folder_name"), 128),
         "local_target": {"machine_id": machine_id},
+        "machine_name": None,
         "classification": cand.get("classification"),
         "basis": (result.get("basis") or {}).get(str(cand.get("classification"))),
         "matched_local": [
@@ -201,6 +202,7 @@ def _install_target(result: dict[str, Any]) -> dict[str, Any]:
         "commit_sha": _pinned(handoff.get("commit_sha")),
         "skill_path": _s(handoff.get("skill_path"), 300),
         "machine_id": machine_id,
+        "machine_name": None,
         "source_id": _s(handoff.get("source_id"), 64),
         "asset_version_id": _s(handoff.get("asset_version_id"), 128),
         "package_sha256": _sha(handoff.get("package_sha256")),
@@ -247,6 +249,7 @@ def install_status_card(entry: dict[str, Any]) -> dict[str, Any]:
         "consent_state": entry.get("state"),
         "expires_at": entry.get("expires_at"),
         "machine_id": _s(entry.get("machine_id"), 128),
+        "machine_name": None,
         "source_id": _s(entry.get("skill_source_id"), 64),
         "planned_folder_name": _s(entry.get("planned_folder_name"), 128),
         "asset_version_id": _s(entry.get("asset_version_id"), 128),
@@ -393,6 +396,27 @@ def _latest_envelope(store: Any, org: str, run_id: str) -> dict[str, Any] | None
     return payload if isinstance(payload, dict) and payload.get("contract") == CONTRACT else None
 
 
+def _machine_if_owned(
+    store: Any, org: str, user_id: str, machine_id: str
+) -> dict[str, Any] | None:
+    machine = store.get_machine(machine_id) if machine_id else None
+    if (
+        not machine
+        or str(machine.get("organization_id") or "") != org
+        or str(machine.get("owner_user_id") or "") != user_id
+    ):
+        return None
+    return machine
+
+
+def with_machine_name(
+    store: Any, org: str, user_id: str, card: dict[str, Any], machine_id: str
+) -> dict[str, Any]:
+    """읽는 시점의 기기 이름 — 요청자가 지금 소유한 기기일 때만, 아니면 null."""
+    machine = _machine_if_owned(store, org, user_id, machine_id)
+    return {**card, "machine_name": _s(machine.get("name"), 120) if machine else None}
+
+
 def _withheld(base: dict[str, Any], reason: str) -> dict[str, Any]:
     return {**base, "status": "withheld", "withheld_reason": reason, "cards": [], "notices": [],
             "redacted_count": len(base.get("cards") or [])}  # fmt: skip
@@ -411,12 +435,7 @@ def revalidate(
 
     def own(machine_id: str) -> bool:
         if machine_id not in owned:
-            machine = store.get_machine(machine_id) if machine_id else None
-            owned[machine_id] = bool(
-                machine
-                and str(machine.get("organization_id") or "") == org
-                and str(machine.get("owner_user_id") or "") == user_id
-            )
+            owned[machine_id] = _machine_if_owned(store, org, user_id, machine_id) is not None
         return owned[machine_id]
 
     radar_allowed: bool | None = None
@@ -440,14 +459,25 @@ def revalidate(
                     current = "present"
                 card = {**card, "current_state": current}
         elif kind == "candidate_comparison":
-            allow = own(str((card.get("local_target") or {}).get("machine_id") or ""))
+            machine_id = str((card.get("local_target") or {}).get("machine_id") or "")
+            allow = own(machine_id)
+            if allow:
+                card = with_machine_name(store, org, user_id, card, machine_id)
         elif kind == "install_target":
             allow = own(str(card.get("machine_id") or ""))
+            if allow:
+                card = with_machine_name(
+                    store, org, user_id, card, str(card.get("machine_id") or "")
+                )
         elif kind == "install_status":
             row = store.get_personal_install_consent(str(card.get("consent_id") or ""))
             allow = bool(
                 row and row.get("organization_id") == org and row.get("user_id") == user_id
             )
+            if allow:
+                card = with_machine_name(
+                    store, org, user_id, card, str(card.get("machine_id") or "")
+                )
         elif kind == "radar_repo":
             if radar_allowed is None:
                 scope = SimpleNamespace(kind="session", user_id=user_id, org_id=org)

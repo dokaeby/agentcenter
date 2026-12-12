@@ -74,5 +74,11 @@ def register(app: FastAPI, ctx: Any) -> None:
         return {
             "contract": skill_cards.CONTRACT,
             "snapshot": False,
-            "card": skill_cards.install_status_card(entry),
+            "card": skill_cards.with_machine_name(
+                store,
+                scope.org_id,
+                user_id,
+                skill_cards.install_status_card(entry),
+                str(row.get("machine_id") or ""),
+            ),
         }

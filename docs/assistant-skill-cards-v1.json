@@ -90,7 +90,7 @@
     },
     "candidate_comparison": {
       "key": "candidate_comparison:<machine_id>:<repo>:<skill_path>", "repo": "owner/name", "commit_sha": "40-hex|null",
-      "skill_path": "string|null", "folder_name": "string|null", "local_target": {"machine_id": "string"},
+      "skill_path": "string|null", "folder_name": "string|null", "local_target": {"machine_id": "string"}, "machine_name": "string|null (filled at read time, only for a machine the reader owns now)",
       "classification": "same_package|possible_similar|undetermined|not_installed", "basis": "string|null",
       "matched_local": "[{name, source_id, enabled}] (same digest on that machine)",
       "same_name_different_package": "source_id[]", "package_identity_available": "bool", "functional_equivalence": "unverified",
@@ -98,7 +98,7 @@
     },
     "install_target": {
       "key": "install_target:<machine_id>:<source_id>:<repo>:<skill_path>",
-      "status": "blocked | ready_for_consent_screen", "repo": "", "commit_sha": "40-hex|null", "skill_path": "", "machine_id": "", "source_id": "",
+      "status": "blocked | ready_for_consent_screen", "repo": "", "commit_sha": "40-hex|null", "skill_path": "", "machine_id": "", "machine_name": "string|null (read time, reader-owned machine only)", "source_id": "",
       "asset_version_id": "string|null", "package_sha256": "64-hex|null", "planned_folder_name": "string|null", "license_state": "string|null",
       "blockers": "[{code}] codes: personal_install_disabled, unsupported_capability, not_imported, source_not_allowed, source_unavailable, target_exists, scan_required, scan_pending, scan_failed, scan_stale, risk_blocked, not_found, not_a_skill, package_unavailable, invalid_skill_name",
       "checks": {"server_feature": "enabled|disabled", "install_capability": "verified|not_verified", "collector_install_executor": "not_checked_by_server", "requires_license_acknowledgment": "bool"},
@@ -106,7 +106,7 @@
     },
     "install_status": {
       "key": "install_status:<consent_id>", "consent_id": "string", "consent_state": "valid|used|expired", "expires_at": "string",
-      "machine_id": "", "source_id": "", "planned_folder_name": "", "asset_version_id": "", "package_sha256": "64-hex|null",
+      "machine_id": "", "machine_name": "string|null (read time; null when the reader no longer owns the machine)", "source_id": "", "planned_folder_name": "", "asset_version_id": "", "package_sha256": "64-hex|null",
       "scan": {"scan_report_id": "", "risk": "", "completeness": ""}, "license_state": "",
       "operation_id": "string|null", "operation_status": "string|null", "install_state": "raw install.state",
       "display": "not_started | processing | failed | awaiting_inventory | verified_installed | inventory_mismatch | unknown",

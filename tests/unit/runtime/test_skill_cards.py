@@ -243,6 +243,33 @@ def test_install_status_cards_follow_the_consenting_user(store: Store, world: di
     assert sc.revalidate(store, world["org"], world["b"], env, SETTINGS)["cards"] == []
 
 
+def test_machine_name_is_resolved_at_read_time_for_own_machines(
+    store: Store, world: dict
+) -> None:
+    compare = sc.collect(
+        "skill_compare_own",
+        {
+            "status": "completed",
+            "repo": "acme/x",
+            "machine_id": world["m_a"],
+            "candidates": [{"skill_path": "lint", "classification": "not_installed"}],
+        },
+    )[0][0]
+    target = sc.collect(
+        "skill_install_target_own",
+        {"status": "blocked", "handoff": {"repo": "acme/x", "machine_id": world["m_a"]}},
+    )[0][0]
+    status = sc.install_status_card({"id": "c1", "machine_id": world["m_a"], "install": {}})
+    assert [c["machine_name"] for c in (compare, target, status)] == [None, None, None]
+    out = sc.revalidate(store, world["org"], world["a"], _envelope([compare, target]), SETTINGS)
+    assert [c["machine_name"] for c in out["cards"]] == ["a-pc", "a-pc"]
+    machine_id = world["m_a"]
+    mine = sc.with_machine_name(store, world["org"], world["a"], status, machine_id)
+    assert mine["machine_name"] == "a-pc"
+    other = sc.with_machine_name(store, world["org"], world["b"], status, machine_id)
+    assert other["machine_name"] is None
+
+
 def test_radar_cards_follow_the_access_gate(store: Store, world: dict, monkeypatch) -> None:
     radar = sc.collect("radar_search", {"status": "completed",
                                         "radar": {"items": [{"repo": "acme/x"}]},
