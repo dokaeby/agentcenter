@@ -100,3 +100,15 @@ agentcenter-collector install-service
 
 가짜 서버(로컬)로 `enroll → heartbeat`를 확인했다. 실제 서버 E2E는 스테이징 토큰 발급 후
 `docs/localcenter/rollout.md` 절차로 수행한다.
+
+## Windows 크로스빌드 (macOS → x86_64-pc-windows-gnu)
+
+Homebrew rustc가 PATH 앞에 있으면 `can't find crate for core` 오류가 난다 — rustup
+툴체인의 rustc를 명시해야 한다:
+
+```sh
+RUSTC=$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc \
+  $HOME/.cargo/bin/cargo build --release -p agentcenter-collector --target x86_64-pc-windows-gnu
+```
+
+산출물: `target/x86_64-pc-windows-gnu/release/agentcenter-collector.exe`
