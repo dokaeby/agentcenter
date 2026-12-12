@@ -46,6 +46,10 @@ pub struct Snapshot {
     pub tool_calls: Option<i64>,
     pub event_at: Option<DateTime<Utc>>,
     pub steps: Vec<ToolStep>,
+    /// 에이전트 작업 목록 추출 결과 — specs/014-agent-task-list.
+    /// 모든 에이전트 어댑터가 공유하므로 omp 전용 경로를 만들지 않는다
+    /// (research R8). 스캔이 채우지 않는 에이전트는 NoData — diff는 미발행.
+    pub tasks: crate::tasks::ExtractedTasks,
 }
 
 #[derive(Debug, Clone)]
@@ -169,6 +173,11 @@ pub fn parse_claude_lines<'a>(
     let mut results: HashMap<String, (bool, String, Option<String>)> = HashMap::new();
     let mut attempts: HashMap<String, i64> = HashMap::new();
     let (mut tin, mut tout, mut requests, mut tool_calls) = (0i64, 0i64, 0i64, 0i64);
+    // 작업 목록(TodoWrite) 추출은 이 전방향 단일 패스에 편승한다 — 재읽기·재파싱
+    // 금지(plan.md 수집기 구현 제약 1). 수용된 한계: 스캔은 tail 512KB만 읽으므로
+    // 최신 TodoWrite가 창 밖에 있으면 그 스캔에서는 미수집이다(research R9 —
+    // 허위 표시가 아니라 not_available로 떨어져 정직성 유지).
+    let mut task_scan = crate::tasks::transcript::TranscriptTaskScan::new();
 
     for line in lines {
         let Ok(entry) = serde_json::from_str::<Value>(line) else {
@@ -181,6 +190,7 @@ pub fn parse_claude_lines<'a>(
         {
             continue;
         }
+        task_scan.observe(&entry);
         if let Some(cwd) = entry.get("cwd").and_then(Value::as_str) {
             if let Some(name) = Path::new(cwd).file_name().and_then(|n| n.to_str()) {
                 snap.project = name.to_string();
@@ -285,6 +295,7 @@ pub fn parse_claude_lines<'a>(
     snap.requests = (requests > 0).then_some(requests);
     snap.tool_calls = (tool_calls > 0).then_some(tool_calls);
     snap.event_at = mtime;
+    snap.tasks = task_scan.extract();
 
     let has_decision = pending.iter().any(|(id, (name, _, _))| {
         DECISION_TOOLS.contains(&name.as_str()) && !results.contains_key(id)
@@ -586,6 +597,67 @@ pub fn diff_snapshots(
         track.requests = snap.requests;
         track.tool_calls = snap.tool_calls;
 
+        // task_snapshot 발행 — specs/014-agent-task-list/contracts/task-snapshot-event.md.
+        // fingerprint가 직전 스캔과 다를 때만 발행(변경 시에만). NoData는
+        // "없음을 주장하지 않음"이라 미발행, 빈 phases는 "비워짐"이라 발행.
+        if let crate::tasks::ExtractedTasks::Snapshot {
+            phases,
+            fingerprint,
+            occurred_at: _,
+        } = &snap.tasks
+        {
+            if track.task_fingerprint.as_deref() != Some(fingerprint.as_str()) {
+                track.seq += 1;
+                // wire 변환 시 절단 절차 적용 — fingerprint는 절단 전 값을
+                // 그대로 싣는다(계약서 fingerprint 규격: dedupe은 실제 상태
+                // 변화를 따라야 하고 절단 흔들림은 상태 변화가 아니다).
+                let (wire_phases, truncated) = crate::tasks::truncate_phases(phases);
+                let now = Utc::now();
+                let wire = ac_core::TaskSnapshotWire {
+                    phases: wire_phases,
+                    fingerprint: fingerprint.clone(),
+                    truncated,
+                    agent_vocab: Some(client_name.to_string()),
+                    source_observed_at: Some(
+                        now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                    ),
+                };
+                // 정체성 규칙: status=""+tag="task", seq는 공용 카운터 공유.
+                let id = event_id(
+                    prefix,
+                    &snap.session_key,
+                    EventType::TaskSnapshot.as_str(),
+                    "",
+                    track.seq,
+                    "task",
+                );
+                if !state.seen(&id) {
+                    state.remember(id.clone());
+                    events.push(EventEnvelope {
+                        id,
+                        etype: EventType::TaskSnapshot,
+                        // occurred_at은 스캔 시각 — undo/분기 전환 시 정본 엔트리
+                        // 시각은 과거로 돌아가 서버 upsert(신선도 비교)가 최신 상태를
+                        // 영구 거부하는 결함이 있었다(F1). 스캔 시각은 발행마다 단조
+                        // 증가하므로 순서 보장이 성립한다. 정본 시각은 서버가 무시하는
+                        // source_observed_at 계약과도 일치.
+                        occurred_at: now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                        session_id: snap.session_key.clone(),
+                        run_id: snap.session_key.clone(),
+                        source_epoch: epoch.to_string(),
+                        source_sequence: track.seq,
+                        project_id: String::new(),
+                        payload: EventPayload {
+                            client_name: client_name.to_string(),
+                            task_snapshot: Some(wire),
+                            ..Default::default()
+                        },
+                    });
+                }
+                track.task_fingerprint = Some(fingerprint.clone());
+            }
+        }
+
         for step in &snap.steps {
             // step_key는 SourceState 전체에서 공유 — 세션을 포함해야
             // 다른 세션의 동일 tool_use id와 충돌하지 않는다.
@@ -752,6 +824,43 @@ mod tests {
         assert_eq!(snap.steps[0].duration_ms, Some(2000));
     }
 
+    /// T026 연결 검증 — TodoWrite tool_use가 Snapshot.tasks를 채운다.
+    #[test]
+    fn todowrite_populates_snapshot_tasks() {
+        let snap = parse(&[
+            r#"{"type":"assistant","timestamp":"2026-12-05T09:00:00Z","message":{"content":[{"type":"tool_use","id":"t1","name":"TodoWrite","input":{"todos":[{"content":"scan parser","status":"completed","activeForm":"Scanning"},{"content":"write tests","status":"in_progress","activeForm":"Writing"}]}}]}}"#,
+        ]);
+        match &snap.tasks {
+            crate::tasks::ExtractedTasks::Snapshot { phases, .. } => {
+                assert_eq!(phases.len(), 1, "claude에는 phase가 없어 단일 기본 phase");
+                assert_eq!(phases[0].tasks.len(), 2);
+                assert_eq!(phases[0].tasks[0].content, "scan parser");
+                assert_eq!(phases[0].tasks[0].status, "completed");
+                assert_eq!(phases[0].tasks[1].status, "in_progress");
+            }
+            crate::tasks::ExtractedTasks::NoData => panic!("expected task snapshot"),
+        }
+    }
+
+    /// TodoWrite 미사용 세션은 NoData — 미발행 계약(없음을 주장하지 않음).
+    #[test]
+    fn no_todowrite_leaves_tasks_nodata() {
+        let snap = parse(&[
+            r#"{"type":"assistant","timestamp":"2026-12-05T09:00:00Z","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}"#,
+        ]);
+        assert_eq!(snap.tasks, crate::tasks::ExtractedTasks::NoData);
+    }
+
+    /// 사이드체인(서브에이전트)의 TodoWrite는 메인 목록이 아니다 — 본문 루프의
+    /// sidechain 스킵과 동일한 의미론을 따른다.
+    #[test]
+    fn sidechain_todowrite_is_not_observed() {
+        let snap = parse(&[
+            r#"{"type":"assistant","isSidechain":true,"timestamp":"2026-12-05T09:00:00Z","message":{"content":[{"type":"tool_use","id":"t1","name":"TodoWrite","input":{"todos":[{"content":"sub","status":"pending"}]}}]}}"#,
+        ]);
+        assert_eq!(snap.tasks, crate::tasks::ExtractedTasks::NoData);
+    }
+
     #[test]
     fn pending_decision_tool_marks_waiting_input() {
         let snap = parse(&[
@@ -801,6 +910,218 @@ mod tests {
             .events
             .iter()
             .any(|e| e.etype == EventType::SessionStarted));
+    }
+
+    // ── task_snapshot diff 발행 (T016) ──
+
+    use crate::tasks::ExtractedTasks;
+    use ac_core::TaskPhaseWire;
+
+    fn task_snap_session(phases: Vec<(&str, Vec<(&str, &str)>)>) -> Snapshot {
+        let wire: Vec<TaskPhaseWire> = phases
+            .into_iter()
+            .map(|(name, tasks)| TaskPhaseWire {
+                name: name.into(),
+                tasks: tasks
+                    .into_iter()
+                    .map(|(content, status)| ac_core::TaskItemWire {
+                        content: content.into(),
+                        status: status.into(),
+                    })
+                    .collect(),
+            })
+            .collect();
+        Snapshot {
+            session_key: "sess-1".into(),
+            path: Path::new("/tmp/s.jsonl").to_path_buf(),
+            tasks: ExtractedTasks::snapshot(wire, None),
+            ..Default::default()
+        }
+    }
+
+    fn task_events(diff: &ClaudeDiff) -> Vec<&EventEnvelope> {
+        diff.events
+            .iter()
+            .filter(|e| e.etype == EventType::TaskSnapshot)
+            .collect()
+    }
+
+    #[test]
+    fn diff_publishes_task_snapshot_when_fingerprint_new() {
+        let snap = task_snap_session(vec![("P", vec![("alpha", "in_progress")])]);
+        let diff = diff_snapshots(
+            SourceState::new("omp", "e"),
+            std::slice::from_ref(&snap),
+            "omp-",
+            "e",
+            "omp",
+        );
+        let events = task_events(&diff);
+        assert_eq!(events.len(), 1);
+        let payload = events[0]
+            .payload
+            .task_snapshot
+            .as_ref()
+            .expect("task_snapshot payload");
+        assert_eq!(payload.fingerprint.len(), 64);
+        assert_eq!(payload.phases.len(), 1);
+        assert_eq!(payload.phases[0].name, "P");
+        assert_eq!(payload.phases[0].tasks[0].content, "alpha");
+        assert!(!payload.truncated);
+        assert_eq!(payload.agent_vocab.as_deref(), Some("omp"));
+        assert!(payload.source_observed_at.is_some());
+        // 정체성 규칙: seq는 세션 공용 카운터 공유 — started/state보다 크다.
+        let max_other_seq = diff
+            .events
+            .iter()
+            .filter(|e| e.etype != EventType::TaskSnapshot)
+            .map(|e| e.source_sequence)
+            .max()
+            .unwrap_or(0);
+        assert!(events[0].source_sequence > max_other_seq);
+        // track 갱신 — 같은 지문 재스캔 시 미발행의 근거.
+        assert!(diff.state.sessions["sess-1"].task_fingerprint.is_some());
+    }
+
+    #[test]
+    fn diff_does_not_republish_same_fingerprint() {
+        let snap = task_snap_session(vec![("P", vec![("alpha", "in_progress")])]);
+        let first = diff_snapshots(
+            SourceState::new("omp", "e"),
+            std::slice::from_ref(&snap),
+            "omp-",
+            "e",
+            "omp",
+        );
+        let second = diff_snapshots(first.state, std::slice::from_ref(&snap), "omp-", "e", "omp");
+        assert!(task_events(&second).is_empty());
+    }
+
+    #[test]
+    fn diff_republishes_when_fingerprint_changes() {
+        let snap = task_snap_session(vec![("P", vec![("alpha", "in_progress")])]);
+        let first = diff_snapshots(
+            SourceState::new("omp", "e"),
+            std::slice::from_ref(&snap),
+            "omp-",
+            "e",
+            "omp",
+        );
+        let updated = task_snap_session(vec![("P", vec![("alpha", "completed")])]);
+        let second = diff_snapshots(
+            first.state,
+            std::slice::from_ref(&updated),
+            "omp-",
+            "e",
+            "omp",
+        );
+        let events = task_events(&second);
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].payload.task_snapshot.as_ref().unwrap().phases[0].tasks[0].status,
+            "completed"
+        );
+    }
+
+    #[test]
+    fn diff_publishes_empty_phases_meaning_list_emptied() {
+        // 빈 phases는 "목록 비워짐"이라는 수집된 사실 — 발행해야 한다.
+        let snap = task_snap_session(vec![]);
+        let diff = diff_snapshots(
+            SourceState::new("omp", "e"),
+            std::slice::from_ref(&snap),
+            "omp-",
+            "e",
+            "omp",
+        );
+        let events = task_events(&diff);
+        assert_eq!(events.len(), 1);
+        assert!(events[0]
+            .payload
+            .task_snapshot
+            .as_ref()
+            .unwrap()
+            .phases
+            .is_empty());
+    }
+
+    #[test]
+    fn diff_publishes_nothing_for_nodata() {
+        let snap = parse(&[r#"{"type":"assistant","message":{"content":[]}}"#]);
+        assert_eq!(snap.tasks, ExtractedTasks::NoData);
+        let diff = diff_snapshots(
+            SourceState::new("claude", "e"),
+            std::slice::from_ref(&snap),
+            "claude-",
+            "e",
+            "claude-code",
+        );
+        assert!(task_events(&diff).is_empty());
+        assert!(diff.state.sessions["sess-1"].task_fingerprint.is_none());
+    }
+
+    #[test]
+    fn task_event_occurred_at_ignores_canonical_entry_time_uses_scan_time() {
+        let wire = vec![TaskPhaseWire {
+            name: "P".into(),
+            tasks: vec![],
+        }];
+        let canonical = DateTime::parse_from_rfc3339("2026-12-12T01:00:05.000Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let snap = Snapshot {
+            session_key: "sess-1".into(),
+            path: Path::new("/tmp/s.jsonl").to_path_buf(),
+            tasks: ExtractedTasks::snapshot(wire, Some(canonical)),
+            ..Default::default()
+        };
+        let diff = diff_snapshots(
+            SourceState::new("omp", "e"),
+            std::slice::from_ref(&snap),
+            "omp-",
+            "e",
+            "omp",
+        );
+        let events = task_events(&diff);
+        assert_eq!(events.len(), 1);
+        // 정본 엔트리 시각(2026-12-12T01:00:05Z)이 아니라 스캔 시각이어야 한다 —
+        // undo 시 과거 시각이 서버 upsert를 영구 정체시키는 회귀 방지.
+        assert_ne!(events[0].occurred_at, "2026-12-12T01:00:05.000Z");
+        assert!(events[0].occurred_at.ends_with('Z'));
+    }
+
+    #[test]
+    fn task_event_wire_is_truncated_but_fingerprint_is_pre_truncation() {
+        // 600자 content — wire는 500자로 절단+truncated 플래그, fingerprint는
+        // 절단 전 정규 구조 기준이어야 한다(계약서 fingerprint 규격).
+        let long_content = "c".repeat(600);
+        let wire = vec![TaskPhaseWire {
+            name: "P".into(),
+            tasks: vec![ac_core::TaskItemWire {
+                content: long_content.clone(),
+                status: "pending".into(),
+            }],
+        }];
+        let pre_truncation_fp = crate::tasks::fingerprint_phases(&wire);
+        let snap = Snapshot {
+            session_key: "sess-1".into(),
+            path: Path::new("/tmp/s.jsonl").to_path_buf(),
+            tasks: ExtractedTasks::snapshot(wire, None),
+            ..Default::default()
+        };
+        let diff = diff_snapshots(
+            SourceState::new("omp", "e"),
+            std::slice::from_ref(&snap),
+            "omp-",
+            "e",
+            "omp",
+        );
+        let events = task_events(&diff);
+        assert_eq!(events.len(), 1);
+        let payload = events[0].payload.task_snapshot.as_ref().unwrap();
+        assert!(payload.truncated);
+        assert_eq!(payload.phases[0].tasks[0].content.chars().count(), 500);
+        assert_eq!(payload.fingerprint, pre_truncation_fp);
     }
 
     #[test]

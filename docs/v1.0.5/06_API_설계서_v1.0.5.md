@@ -456,7 +456,7 @@ op 직렬화에는 서버 계산 필드가 붙는다: `inventory_state`(pending/
 
 | Method | 경로 | 권한 | 계약 |
 |---|---|---|---|
-| GET | `/skills` | viewer+ | `?q&source&enabled(true/false/all)&machine_id` → `{sources[], items[], ops_pending}` — 소스별 요약(machine_name·reachable·skill_count·disabled_count·synced_at) + 스킬 행(allowed_tools/frontmatter 파싱본, 최대 1000건) + pending op 수. 잘못된 enabled 값은 422 |
+| GET | `/skills` | viewer+ | `?q&source&enabled(true/false/all)&machine_id&user_id&email` → `{sources[], items[], ops_pending}` — 소스별 요약(machine_name·reachable·skill_count·disabled_count·synced_at) + 스킬 행(allowed_tools/frontmatter 파싱본, 최대 1000건) + pending op 수. 잘못된 enabled 값은 422. `user_id`/`email` 소유자 필터는 user_id 우선(빈 값은 미필터), 현재 조직 active 사용자만 허용 — 불명·조직 외 404, 이메일 모호 409, 소유자 없는 머신은 제외 |
 | GET | `/skills/history` | **operator+** | `?machine_id&limit(1~50, 기본 20)&cursor` → op 이력 `{items, next_cursor, observation:"stored_operation_results_not_live_filesystem", service_catalog_eligible:false}` — payload/result는 화이트리스트 필드만 노출하고, execution_receipt·receipt_state·manual_review_required·복구용 `recovery_status_request`/`reconciliation_request_template` 템플릿을 포함한다. **저장된 결과 기록이지 라이브 파일시스템 상태가 아니다** |
 | POST | `/skills/ops` | **operator+** (read_file 결과에 파일 본문이 실리므로 viewer 미개방) — Idempotency-Key 없음(§1.2) | `{op, machine_id, payload}` → 201 `{op}`. op는 `set_enabled/read_file/write_file/install_git/upload/uninstall/backup/restore/list_backups/recovery_status/reconcile` 11종 — `validate_op_payload`가 op별 스키마 검증(알 수 없는 op·필드 위반 422). machine_id는 같은 조직 머신 필수. install_git/upload는 §1.3으로 403. 감사 `skill_op_created` |
 | GET | `/skills/op/{op_id}` | operator+ | 단건 op 상세 `{op}` — 타 조직 404 |

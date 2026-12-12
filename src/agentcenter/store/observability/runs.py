@@ -4,6 +4,7 @@
 observability 패키지 분할의 일부 — 실행 투영·terminal 가드·목록/통계."""
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from ..util import _clamp_limit, _iso, _now
@@ -88,6 +89,176 @@ class RunsMixin:
             (organization_id, session_id, external_run_id),
         ).fetchone()
         return dict(r) if r else None
+
+    # ---- run_task_states (spec 014) ----
+
+    @staticmethod
+    def _task_counts(phases: list[dict[str, Any]]) -> tuple[int, int]:
+        """(total, done) — done은 completed+abandoned(omp closed 정의)."""
+        total = 0
+        done = 0
+        for phase in phases:
+            tasks = phase.get("tasks") if isinstance(phase, dict) else None
+            if not isinstance(tasks, list):
+                continue
+            total += len(tasks)
+            done += sum(
+                1
+                for task in tasks
+                if isinstance(task, dict)
+                and task.get("status") in {"completed", "abandoned"}
+            )
+        return total, done
+
+    def get_run_task_state(self, run_id: str) -> dict[str, Any] | None:
+        r = self._conn.execute(
+            "SELECT * FROM run_task_states WHERE run_id=?", (run_id,)
+        ).fetchone()
+        return dict(r) if r else None
+
+    def upsert_run_task_state(
+        self,
+        organization_id: str,
+        *,
+        run_id: str,
+        agent_vocab: str = "",
+        fingerprint: str,
+        phases: list[dict[str, Any]],
+        truncated: bool | int = False,
+        occurred_at: str,
+        source_observed_at: str = "",
+        last_event_id: str = "",
+    ) -> dict[str, Any] | None:
+        """run_task_states 최신 스냅샷 투영 — data-model 전이 규칙 4개.
+
+        규칙은 INSERT ... ON CONFLICT의 UPDATE WHERE로 원자적으로 강제한다:
+        1. 행이 없으면 삽입, 2. fingerprint가 같으면 무시,
+        3. incoming occurred_at >= 현재 occurred_at이면 갱신,
+        4. 더 과거면 투영 불변(이력은 events에 별도 보존).
+        반환은 갱신 여부와 무관한 현재 투영 행이다."""
+        phases_json = json.dumps(phases, ensure_ascii=False, separators=(",", ":"))
+        task_total, task_done = self._task_counts(phases)
+        now = _iso(_now())
+        truncated_int = 1 if truncated else 0
+        with self.tx(immediate=True) as c:
+            c.execute(
+                "INSERT INTO run_task_states("
+                "run_id,organization_id,agent_vocab,fingerprint,phases_json,"
+                "truncated,task_total,task_done,occurred_at,source_observed_at,"
+                "last_event_id,updated_at,created_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                " ON CONFLICT(run_id) DO UPDATE SET"
+                " organization_id=excluded.organization_id,"
+                " agent_vocab=excluded.agent_vocab,"
+                " fingerprint=excluded.fingerprint,"
+                " phases_json=excluded.phases_json,"
+                " truncated=excluded.truncated,"
+                " task_total=excluded.task_total,"
+                " task_done=excluded.task_done,"
+                " occurred_at=excluded.occurred_at,"
+                " source_observed_at=excluded.source_observed_at,"
+                " last_event_id=excluded.last_event_id,"
+                " updated_at=excluded.updated_at"
+                " WHERE run_task_states.fingerprint<>excluded.fingerprint"
+                " AND run_task_states.occurred_at<=excluded.occurred_at",
+                (
+                    run_id,
+                    organization_id,
+                    agent_vocab,
+                    fingerprint,
+                    phases_json,
+                    truncated_int,
+                    task_total,
+                    task_done,
+                    occurred_at,
+                    source_observed_at,
+                    last_event_id,
+                    now,
+                    now,
+                ),
+            )
+        return self.get_run_task_state(run_id)
+
+    def reproject_task_states(self) -> dict[str, int]:
+        """events의 task_snapshot 이력에서 run_task_states 투영을 재구축한다 (spec 014 T028).
+
+        data-model §버전 스큐 — 구 서버가 이벤트를 이력으로만 저장한 뒤 서버가
+        업그레이드된 경우의 1회성 절차다. occurred_at ASC(receive_cursor tiebreak)
+        순으로 replay하므로 run별 최신 상태가 마지막에 이기고, upsert의 전이 규칙이
+        순서 흔들림과 이미 최신인 투영을 방어하므로 멱등이다.
+        미해석(resolved_run_id 없음)·비JSON·필수 구조(fingerprint/phases)가 빠진
+        이벤트는 건너뛴다. 구 서버 이력은 검증을 거치지 않은 원시 payload일 수
+        있으나, 화이트리스트는 수집기 측 계약(FR-012)이므로 최소 구조 확인만 둔다.
+        """
+        rows = self._conn.execute(
+            "SELECT id, organization_id, resolved_run_id, occurred_at, payload"
+            " FROM events"
+            " WHERE type='task_snapshot' AND resolved_run_id<>''"
+            " ORDER BY occurred_at ASC, receive_cursor ASC"
+        ).fetchall()
+        stats = {"scanned": 0, "projected": 0, "skipped": 0}
+        for row in rows:
+            stats["scanned"] += 1
+            try:
+                payload = json.loads(str(row["payload"] or ""))
+            except (TypeError, ValueError):
+                payload = None
+            if not isinstance(payload, dict):
+                stats["skipped"] += 1
+                continue
+            fingerprint = payload.get("fingerprint")
+            phases = payload.get("phases")
+            if not isinstance(fingerprint, str) or not isinstance(phases, list):
+                stats["skipped"] += 1
+                continue
+            agent_vocab = payload.get("agent_vocab")
+            source_observed_at = payload.get("source_observed_at")
+            self.upsert_run_task_state(
+                str(row["organization_id"]),
+                run_id=str(row["resolved_run_id"]),
+                agent_vocab=agent_vocab if isinstance(agent_vocab, str) else "",
+                fingerprint=fingerprint,
+                phases=phases,
+                truncated=payload.get("truncated") is True,
+                occurred_at=str(row["occurred_at"] or ""),
+                source_observed_at=(
+                    source_observed_at if isinstance(source_observed_at, str) else ""
+                ),
+                last_event_id=str(row["id"]),
+            )
+            stats["projected"] += 1
+        return stats
+
+    def list_run_task_progress(
+        self, organization_id: str, run_ids: list[str]
+    ) -> dict[str, dict[str, int] | None]:
+        """Run 목록용 작업 진행률 일괄 조회 — runs LEFT JOIN 단일 쿼리.
+
+        반환은 {run_id: {"done","total"} | None}. 투영 행이 없는 기존 Run은
+        None(미표시), 존재하지 않는 Run id는 키 자체가 없다. per-row 조회를
+        금지한 data-model §조회를 위해 목록 라우터는 이 배치만 사용해야 한다."""
+        ids = [str(rid) for rid in run_ids if str(rid)]
+        if not ids:
+            return {}
+        marks = ",".join("?" * len(ids))
+        rows = self._conn.execute(
+            "SELECT r.id AS run_id, t.task_done AS task_done,"  # noqa: S608 — 고정 SQL + 바인딩
+            " t.task_total AS task_total"
+            " FROM runs r"
+            " LEFT JOIN run_task_states t ON t.run_id=r.id"
+            f" WHERE r.organization_id=? AND r.id IN ({marks})",
+            [organization_id, *ids],
+        ).fetchall()
+        out: dict[str, dict[str, int] | None] = {}
+        for row in rows:
+            if row["task_total"] is None:
+                out[str(row["run_id"])] = None
+            else:
+                out[str(row["run_id"])] = {
+                    "done": int(row["task_done"] or 0),
+                    "total": int(row["task_total"] or 0),
+                }
+        return out
 
     def create_run(
         self,

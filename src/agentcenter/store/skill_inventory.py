@@ -180,16 +180,19 @@ class SkillInventoryStoreMixin:
         machine_id: str | None = None,
         q: str | None = None,
         enabled: bool | None = None,
+        owner_user_id: str = "",
         limit: int = 500,
     ) -> list[dict[str, Any]]:
         """조직 스킬 목록 — name/description/relpath 부분일치(q),
-        source_id·machine_id·enabled 필터. machine_name을 LEFT JOIN으로
-        붙인다(머신 삭제돼도 스킬 행은 유지 — name은 '')."""
+        source_id·machine_id·enabled·소유자(owner_user_id) 필터. 삭제된
+        머신에 붙은 고아 행은 목록에서 제외한다(목록 방어 — 본래
+        cascade/backfill이 제거). 소유자 없는 머신은 사용자 필터에서 제외."""
         n = _clamp_limit(limit, default=500, maximum=2000)
         sql = (
             "SELECT s.*, m.name AS machine_name, src.path AS source_path"
             " FROM skills s"
-            " LEFT JOIN machines m ON m.id = s.machine_id"
+            " INNER JOIN machines m ON m.id = s.machine_id"
+            " AND m.organization_id = s.organization_id"
             " LEFT JOIN skill_sources src"
             "  ON src.organization_id = s.organization_id"
             " AND src.machine_id = s.machine_id"
@@ -206,6 +209,9 @@ class SkillInventoryStoreMixin:
         if enabled is not None:
             sql += " AND s.enabled=?"
             params.append(1 if enabled else 0)
+        if owner_user_id:
+            sql += " AND m.owner_user_id=?"
+            params.append(owner_user_id)
         if q:
             # LIKE 특수문자(%_)는 호출부에서 이스케이프된 패턴을 받는다 —
             # 여기서는 '%' 와일드카드만 감싼다.
@@ -216,30 +222,59 @@ class SkillInventoryStoreMixin:
         params.append(n)
         return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
 
-    def skill_source_counts(self, organization_id: str) -> list[dict[str, Any]]:
-        """(machine_id,source_id)별 스킬 수 요약 — 비활성(enabled=0) 수 포함."""
-        rows = self._conn.execute(
+    def skill_source_counts(
+        self,
+        organization_id: str,
+        *,
+        owner_user_id: str = "",
+        machine_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """(machine_id,source_id)별 스킬 수 요약 — 비활성(enabled=0) 수 포함.
+        삭제된 머신의 고아 행은 세지 않는다. 소유자 필터가 있으면 소유자 없는
+        머신도 제외한다. machine_id가 있으면 그 머신의 집계만 반환한다 —
+        머신 필터된 목록 응답에 다른 머신의 합성 소스 행이 섞이지 않게 한다."""
+        sql = (
             "SELECT machine_id, source_id, COUNT(*) AS skill_count,"
             " SUM(CASE WHEN enabled=0 THEN 1 ELSE 0 END) AS disabled_count"
             " FROM skills WHERE organization_id=?"
-            " GROUP BY machine_id, source_id",
-            (organization_id,),
-        ).fetchall()
+        )
+        params: list[Any] = [organization_id]
+        if machine_id:
+            sql += " AND machine_id=?"
+            params.append(machine_id)
+        sql += (
+            " AND EXISTS (SELECT 1 FROM machines m WHERE m.id = skills.machine_id"
+            " AND m.organization_id = skills.organization_id"
+        )
+        if owner_user_id:
+            sql += " AND m.owner_user_id=?"
+            params.append(owner_user_id)
+        sql += ") GROUP BY machine_id, source_id"
+        rows = self._conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
 
     def list_skill_sources(
-        self, organization_id: str, *, machine_id: str | None = None
+        self,
+        organization_id: str,
+        *,
+        machine_id: str | None = None,
+        owner_user_id: str = "",
     ) -> list[dict[str, Any]]:
-        """스킬 소스 디렉터리 목록 — machine_name LEFT JOIN."""
+        """스킬 소스 디렉터리 목록 — 삭제된 머신의 고아 소스는 제외.
+        소유자 필터가 있으면 소유자 없는 머신의 소스도 제외."""
         sql = (
             "SELECT src.*, m.name AS machine_name FROM skill_sources src"
-            " LEFT JOIN machines m ON m.id = src.machine_id"
+            " INNER JOIN machines m ON m.id = src.machine_id"
+            " AND m.organization_id = src.organization_id"
             " WHERE src.organization_id=?"
         )
         params: list[Any] = [organization_id]
         if machine_id:
             sql += " AND src.machine_id=?"
             params.append(machine_id)
+        if owner_user_id:
+            sql += " AND m.owner_user_id=?"
+            params.append(owner_user_id)
         sql += " ORDER BY src.machine_id, src.source_id"
         return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
 
@@ -384,22 +419,41 @@ class SkillInventoryStoreMixin:
         ).fetchone()
         return dict(row) if row else None
 
+    def list_active_local_korean(self) -> list[dict[str, Any]]:
+        """queued/running인 전 조직 행의 경량 목록 — worker의 고립 행 reaper용.
+
+        본문 컬럼(pending_source_text)은 읽지 않는다 — reaper는 어차피
+        지우는 쪽이라 내용을 볼 필요가 없다."""
+        rows = self._conn.execute(
+            "SELECT id, job_id, status FROM local_skill_korean_content"
+            " WHERE status IN ('queued','running')"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     def get_local_korean_by_op(self, op_id: str) -> dict[str, Any] | None:
         row = self._conn.execute(
             "SELECT * FROM local_skill_korean_content WHERE read_op_id=?", (op_id,)
         ).fetchone()
         return dict(row) if row else None
 
-    def update_local_korean(self, request_id: str, **fields: Any) -> None:
+    def update_local_korean(
+        self, request_id: str, *, if_active: bool = False, **fields: Any
+    ) -> bool:
+        """if_active=True면 활성 상태(reading/queued/running)인 행만 갱신한다.
+
+        reaper가 회수한(failed/job_interrupted) 행을 늦게 끝난 핸들러가
+        덮어쓰는 것을 막는 fencing. 반환: 갱신 적용 여부."""
         cols = [k for k in fields if k in self._LOCAL_KOREAN_UPDATABLE]
         if not cols:
-            return
+            return False
         sets = ",".join(f"{k}=?" for k in cols)
+        guard = " AND status IN ('reading','queued','running')" if if_active else ""
         with self.tx() as c:
-            c.execute(
-                f"UPDATE local_skill_korean_content SET {sets},updated_at=? WHERE id=?",  # noqa: S608 — 화이트리스트 컬럼
+            cur = c.execute(
+                f"UPDATE local_skill_korean_content SET {sets},updated_at=? WHERE id=?{guard}",  # noqa: S608 — 화이트리스트 컬럼
                 (*[fields[k] for k in cols], _iso(_now()), request_id),
             )
+        return cur.rowcount > 0
 
     def latest_local_korean(
         self,
@@ -697,18 +751,25 @@ class SkillInventoryStoreMixin:
                 return None
         return self.get_skill_op(op_id)
 
-    def count_pending_skill_ops(self, organization_id: str, *, machine_id: str = "") -> int:
-        """Queued + running operations — GET /api/v1/skills ops_pending."""
+    def count_pending_skill_ops(
+        self, organization_id: str, *, machine_id: str = "", owner_user_id: str = ""
+    ) -> int:
+        """Queued + running operations — GET /api/v1/skills ops_pending.
+        삭제된 머신의 고아 op는 실행될 수 없으므로 제외한다. 소유자 필터가
+        있으면 소유자 없는 머신의 op도 제외한다."""
+        sql = (
+            "SELECT COUNT(*) AS n FROM skill_ops WHERE organization_id=?"
+            " AND status IN ('queued','running')"
+            " AND EXISTS (SELECT 1 FROM machines m WHERE m.id = skill_ops.machine_id"
+            " AND m.organization_id = skill_ops.organization_id"
+        )
+        params: list[Any] = [organization_id]
         if machine_id:
-            r = self._conn.execute(
-                "SELECT COUNT(*) AS n FROM skill_ops WHERE organization_id=?"
-                " AND machine_id=? AND status IN ('queued','running')",
-                (organization_id, machine_id),
-            ).fetchone()
-        else:
-            r = self._conn.execute(
-                "SELECT COUNT(*) AS n FROM skill_ops WHERE organization_id=?"
-                " AND status IN ('queued','running')",
-                (organization_id,),
-            ).fetchone()
+            sql += " AND skill_ops.machine_id=?"
+            params.append(machine_id)
+        if owner_user_id:
+            sql += " AND m.owner_user_id=?"
+            params.append(owner_user_id)
+        sql += ")"
+        r = self._conn.execute(sql, params).fetchone()
         return int(r["n"]) if r else 0

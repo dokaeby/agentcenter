@@ -36,22 +36,28 @@ class ConnectorStatusStoreMixin:
         agent_version: str | None,
         status_json: dict[str, Any],
         status_at: str,
+        reported_fingerprint: str = "",
     ) -> dict[str, Any] | None:
         """커넥터의 최신 수집기 상태 스냅샷을 덮어쓴다.
 
         status_json은 dict로 받아 JSON 문자열로 직렬화한다 — 라우터가
         스키마 검증·화이트리스트·클램프를 끝낸 문서만 전달한다.
         status_at은 서버 수신 시각(클라이언트 주장 시각 미신뢰 — heartbeat와
-        동일 원칙). revoked 커넥터는 갱신하지 않는다. 반환은 갱신된
-        connectors 행, 대상이 없거나 철회됐으면 None."""
+        동일 원칙). reported_fingerprint는 credential로 인증된 내부 dedup
+        단서이며 공개 상태 JSON에는 싣지 않는다. 비어 있는 보고가 이전
+        fingerprint를 지우지 않게 비어 있을 때만 기존 값을 유지한다.
+        revoked 커넥터는 갱신하지 않는다. 반환은 갱신된 connectors 행,
+        대상이 없거나 철회됐으면 None."""
         payload = json.dumps(status_json, ensure_ascii=False)
         now = _iso(_now())
         with self.tx(immediate=True) as c:
             cur = c.execute(
                 "UPDATE connectors SET agent_version=?, collector_status=?,"
-                " collector_status_at=?, updated_at=?"
+                " collector_status_at=?,"
+                " reported_fingerprint=COALESCE(NULLIF(?,''), reported_fingerprint),"
+                " updated_at=?"
                 " WHERE id=? AND revoked_at IS NULL",
-                (agent_version, payload, status_at, now, connector_id),
+                (agent_version, payload, status_at, reported_fingerprint, now, connector_id),
             )
             if int(getattr(cur, "rowcount", 0) or 0) == 0:
                 return None

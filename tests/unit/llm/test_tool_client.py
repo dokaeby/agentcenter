@@ -277,6 +277,36 @@ def test_temperature_rejected_is_dropped_and_remembered(monkeypatch):
     client_mod._NO_TEMPERATURE.discard((model.base_url, model.model))
 
 
+def test_max_tokens_rejected_is_swapped_and_remembered(monkeypatch):
+    """gpt-6-luna 등 신형 모델은 max_tokens를 거부 — max_completion_tokens로 바꿔 재시도한다."""
+    from agentcenter.llm import client as client_mod
+
+    model = ModelConfig(model="gpt-6-luna", base_url="https://api.openai.com/v1", api_key="k")
+    client_mod._NO_MAX_TOKENS.discard((model.base_url, model.model))
+    rejected = _chat_response({}, status_code=400)
+    rejected.text = (
+        '{"error":{"message":"Unsupported parameter: \'max_tokens\' is not supported '
+        'with this model. Use \'max_completion_tokens\' instead."}}'
+    )
+    ok = _chat_response({"content": "안녕", "tool_calls": []})
+    calls = _fake_httpx(monkeypatch, [rejected, ok])
+    result, _ = OpenAICompatClient(max_retries=2, backoff=0).complete_with_tools(
+        model=model, messages=MESSAGES, tools=TOOLS
+    )
+    assert result.content == "안녕"
+    assert "max_tokens" in calls[0]["json"]
+    assert "max_tokens" not in calls[1]["json"]
+    assert calls[1]["json"]["max_completion_tokens"] == model.max_tokens
+    # 기억했으므로 다음 호출은 처음부터 max_completion_tokens로 보낸다
+    calls2 = _fake_httpx(monkeypatch, [ok])
+    OpenAICompatClient(max_retries=2, backoff=0).complete_with_tools(
+        model=model, messages=MESSAGES, tools=TOOLS
+    )
+    assert "max_tokens" not in calls2[0]["json"]
+    assert "max_completion_tokens" in calls2[0]["json"]
+    client_mod._NO_MAX_TOKENS.discard((model.base_url, model.model))
+
+
 def test_other_400_is_still_an_error(monkeypatch):
     bad = _chat_response({}, status_code=400)
     bad.text = '{"error":{"message":"invalid model"}}'

@@ -64,10 +64,25 @@ _NO_STRICT_SCHEMA: set[tuple[str, str]] = set()
 # `temperature`를 더는 받지 않는 모델(예: claude-haiku-5-5, 400 "temperature is deprecated")은
 # 한 번 거절당하면 기억해 이후 호출부터 파라미터를 뺀다.
 _NO_TEMPERATURE: set[tuple[str, str]] = set()
+# `max_tokens`를 더는 받지 않는 모델(예: gpt-6-luna — max_completion_tokens 요구)은
+# 한 번 거절당하면 기억해 이후 호출부터 올바른 키로 보낸다.
+_NO_MAX_TOKENS: set[tuple[str, str]] = set()
 
 
 def _temperature_rejected(status: int, body: str) -> bool:
     return status == 400 and "temperature" in body.lower()
+
+
+def _max_tokens_rejected(status: int, body: str) -> bool:
+    # 신형 OpenAI 모델의 거절 시그니처 — 원인 파라미터('max_tokens')와
+    # 대체 키가 함께 명시될 때만. 무관한 400 본문이 대체 키를 언급해도
+    # 캐시를 오염시키지 않도록 둘 다 요구한다.
+    return status == 400 and "'max_tokens'" in body and "max_completion_tokens" in body
+
+
+def _swap_max_tokens_key(payload: dict[str, Any]) -> None:
+    if "max_tokens" in payload:
+        payload["max_completion_tokens"] = payload.pop("max_tokens")
 
 
 class LLMClient(Protocol):
@@ -157,6 +172,8 @@ class OpenAICompatClient:
         }
         if (model.base_url, model.model) in _NO_TEMPERATURE:
             payload.pop("temperature")
+        if (model.base_url, model.model) in _NO_MAX_TOKENS:
+            _swap_max_tokens_key(payload)
         # schema가 있으면 strict json_schema를 우선 시도한다 — 제공자가
         # 지원하지 않으면(400) json_object로 내려간다. 두 형식 모두
         # 최종 출력은 extract_json + schema.model_validate로 검증한다.
@@ -183,6 +200,14 @@ class OpenAICompatClient:
                     logger.info("llm %s rejects temperature — retrying without it", model.model)
                     _NO_TEMPERATURE.add((model.base_url, model.model))
                     payload.pop("temperature")
+                    continue
+                if "max_tokens" in payload and _max_tokens_rejected(resp.status_code, resp.text):
+                    logger.info(
+                        "llm %s rejects max_tokens — switching to max_completion_tokens",
+                        model.model,
+                    )
+                    _NO_MAX_TOKENS.add((model.base_url, model.model))
+                    _swap_max_tokens_key(payload)
                     continue
                 if resp.status_code in (400, 404, 422) and used_strict_schema:
                     # 구형/비OpenAI 호환 제공자는 json_schema 미지원 —
@@ -271,6 +296,8 @@ class OpenAICompatClient:
         }
         if (model.base_url, model.model) in _NO_TEMPERATURE:
             payload.pop("temperature")
+        if (model.base_url, model.model) in _NO_MAX_TOKENS:
+            _swap_max_tokens_key(payload)
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = tool_choice
@@ -284,6 +311,14 @@ class OpenAICompatClient:
                     logger.info("llm %s rejects temperature — retrying without it", model.model)
                     _NO_TEMPERATURE.add((model.base_url, model.model))
                     payload.pop("temperature")
+                    continue
+                if "max_tokens" in payload and _max_tokens_rejected(resp.status_code, resp.text):
+                    logger.info(
+                        "llm %s rejects max_tokens — switching to max_completion_tokens",
+                        model.model,
+                    )
+                    _NO_MAX_TOKENS.add((model.base_url, model.model))
+                    _swap_max_tokens_key(payload)
                     continue
                 if resp.status_code in (429, 500, 502, 503, 504) and attempt < self._max_retries:
                     logger.warning(

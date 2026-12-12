@@ -74,20 +74,23 @@ class MigrationStoreMixin:
             raise
 
     def _ensure_pre_schema_columns(self) -> None:
-        """SCHEMA executescript 이전에 인덱스 의존 컬럼을 기존 테이블에 보강.
+        """SCHEMA executescript 이전에 런타임 필수 컬럼을 기존 테이블에 보강.
 
         신규 DB는 대상 테이블이 아직 없어 건너뛴다 — SCHEMA의 CREATE TABLE이
-        전체 컬럼을 만든다. foundation 스키마는 인덱스 의존 지연 컬럼이
-        없으므로 현재는 no-op이지만, 향후 도메인 테이블 추가 시 같은
-        패턴을 사용한다."""
+        전체 컬럼을 만든다. 기존 DB에서 런타임 경로가 곧바로 읽는 컬럼은
+        schema_migrations 기록과 무관하게 여기서 먼저 보강한다."""
         tables = self._existing_tables()
         if "connectors" in tables:
             # install key enroll 추적 컬럼 — spec 도입 이전 DB 보강.
             # create_connector INSERT가 이 컬럼을 항상 쓰므로 ALTER 없이는
-            # 모든 커넥터 생성이 실패한다.
+            # 모든 커넥터 생성이 실패한다. reported_fingerprint도 enroll의
+            # 레거시 dedup 조회가 항상 읽으므로 같은 선행 보강이 필요하다.
             self._ensure_columns(
                 "connectors",
-                {"install_key_id": "TEXT NOT NULL DEFAULT ''"},
+                {
+                    "install_key_id": "TEXT NOT NULL DEFAULT ''",
+                    "reported_fingerprint": "TEXT NOT NULL DEFAULT ''",
+                },
             )
         if "operation_targets" in tables:
             # spec 003 fix-diff R1 — 기존 DB의 operation_targets에
@@ -601,7 +604,7 @@ class MigrationStoreMixin:
         return True
 
     def _migrate_machine_fingerprint(self) -> bool:
-        """machines.fingerprint — enroll 재등록 시 동일 물리 머신 행 재사용용.
+        """machines.fingerprint — enroll 재등록 시 동일 물리 머신 식별용.
 
         _ensure_columns가 컬럼을 보강하고 인덱스는 양 방언 모두
         IF NOT EXISTS로 멱등 생성한다."""
@@ -638,6 +641,16 @@ class MigrationStoreMixin:
             logger.error("machines fingerprint uidx failed: %s", e)
             return False
         return True
+
+    def _migrate_connector_reported_fingerprint(self) -> bool:
+        """connectors.reported_fingerprint — credential-bound 상태 보고의
+        하드웨어 fingerprint를 공개 상태 JSON과 분리해 내부 dedup에 쓴다."""
+        tables = self._existing_tables()
+        if "connectors" not in tables:
+            return True
+        return self._ensure_columns(
+            "connectors", {"reported_fingerprint": "TEXT NOT NULL DEFAULT ''"}
+        )
 
     def _migrate_asset_version_embedding(self) -> bool:
         """asset_versions.embedding — 의미 유사도용 임베딩 벡터(JSON TEXT).
@@ -1120,39 +1133,55 @@ class MigrationStoreMixin:
             return False
         return True
 
-    # PG-only like v16: fresh databases also get this through the migration runner.
-    # The legacy table is neither altered nor copied by this DDL.
-    _CONVERSATION_VECTOR_VERSIONS_DDL: tuple[str, ...] = (
-        "CREATE TABLE IF NOT EXISTS conversation_turn_vector_versions ("
-        " turn_id TEXT NOT NULL REFERENCES conversation_turns(id) ON DELETE CASCADE,"
-        " model TEXT NOT NULL,"
-        " preprocess_version TEXT NOT NULL CHECK (preprocess_version='format-v1'),"
-        " input_hash TEXT NOT NULL CHECK (length(input_hash)=64),"
-        " content_hash TEXT NOT NULL,"
-        " dimensions INTEGER NOT NULL CHECK (dimensions=1536),"
-        " embedding vector(1536) NOT NULL,"
-        " created_at TEXT NOT NULL,"
-        " PRIMARY KEY (turn_id,model,preprocess_version))",
-        "CREATE INDEX IF NOT EXISTS idx_conv_vector_versions_hnsw"
-        " ON conversation_turn_vector_versions USING hnsw (embedding vector_cosine_ops)",
-        "CREATE INDEX IF NOT EXISTS idx_conv_vector_versions_model"
-        " ON conversation_turn_vector_versions(model,preprocess_version)",
+    # spec 014 — Run별 최신 작업 목록 투영. TEXT/INTEGER만 쓰는 방언 공통 DDL.
+    # SCHEMA/SCHEMA_PG와 동일 정의이며 additive라 롤백 스크립트는 두지 않는다.
+    _RUN_TASK_STATES_DDL: tuple[str, ...] = (
+        """CREATE TABLE IF NOT EXISTS run_task_states (
+  run_id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  agent_vocab TEXT NOT NULL DEFAULT '',
+  fingerprint TEXT NOT NULL DEFAULT '',
+  phases_json TEXT NOT NULL DEFAULT '[]',
+  truncated INTEGER NOT NULL DEFAULT 0,
+  task_total INTEGER NOT NULL DEFAULT 0,
+  task_done INTEGER NOT NULL DEFAULT 0,
+  occurred_at TEXT NOT NULL DEFAULT '',
+  source_observed_at TEXT NOT NULL DEFAULT '',
+  last_event_id TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+)""",
+        "CREATE INDEX IF NOT EXISTS idx_run_task_states_org"
+        " ON run_task_states(organization_id, updated_at)",
     )
 
-    def _migrate_conversation_vector_versions(self) -> bool:
-        if not self._pg:
-            return True
+    def _migrate_run_task_states(self) -> bool:
+        """spec 014 — run_task_states 테이블·조직 인덱스 보장."""
         try:
-            # Missing pgvector or a failed statement rolls back the whole step.
-            # v16 already manages the extension; do not install it here.
-            with self.tx() as c:
-                for stmt in self._CONVERSATION_VECTOR_VERSIONS_DDL:
-                    c.execute(stmt)
+            for stmt in self._RUN_TASK_STATES_DDL:
+                self._conn.execute(stmt)
         except Exception as e:
-            logger.warning("conversation vector versions ensure failed: %s", type(e).__name__)
+            logger.warning("run_task_states ensure failed: %s", e)
             return False
         return True
 
+    def _migrate_task_snapshot_reproject(self) -> bool:
+        """spec 014 T028 — events의 task_snapshot 이력으로 투영 1회 재구축.
+
+        data-model §버전 스큐: 구 서버는 type을 자유 문자열로 저장하므로
+        payload가 events에 보존된다. 서버 업그레이드 시 이 스텝이 occurred_at
+        순 replay로 영구 공백을 방지한다. 신규 DB는 이벤트가 없어 no-op."""
+        try:
+            stats = self.reproject_task_states()
+        except Exception as e:
+            logger.warning("task_snapshot reproject failed: %s", e)
+            return False
+        if stats["scanned"]:
+            logger.info(
+                "task_snapshot reproject scanned=%d projected=%d skipped=%d",
+                stats["scanned"], stats["projected"], stats["skipped"],
+            )
+        return True
     # develop 병합 후 확정된 번호 — 병합 전(17 runtime_creator·18 machine_owner·19 hash)이나
     # 번호가 뒤섞인 장부를 이 표로 맞춘다. 스킵 판단은 name 기준이라 실행에는 영향이 없고
     # version PK 충돌로 새 기록이 실패하지 않게 하는 정리다.

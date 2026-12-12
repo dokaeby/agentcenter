@@ -69,14 +69,18 @@ _ensured = False
 def is_final_attempt(job: dict[str, Any]) -> bool:
     """claimed job이 dispatcher 재시도 상한의 마지막 시도인지.
 
-    dispatcher._MAX_ATTEMPTS(기본 3)와 결합된 추정치다 — claim이
-    attempts를 +1하므로 attempts >= MAX_ATTEMPTS가 마지막 시도.
-    run_dispatch_cycle의 max_attempts 인자를 바꾸면 이 값과 어긋날 수
-    있다 — 도메인 행을 조기 failed로 표시해도 다음 시도가 running으로
-    되돌리므로 자기치유된다."""
-    from .dispatcher import _MAX_ATTEMPTS
+    run_dispatch_cycle은 claim한 행에 이 사이클의 실제 상한을
+    job["max_attempts"]로 주입한다 — 핸들러와 dispatcher가 같은 기준을
+    본다. 직접 핸들러를 호출하는 경로(테스트 등)처럼 키가 없으면
+    dispatcher._MAX_ATTEMPTS(기본 3)로 되돌아간다. claim이 attempts를
+    +1하므로 attempts >= max_attempts가 마지막 시도. 도메인 행을 조기
+    failed로 표시해도 다음 시도가 running으로 되돌리므로 자기치유된다."""
+    limit = int(job.get("max_attempts") or 0)
+    if limit <= 0:
+        from .dispatcher import _MAX_ATTEMPTS
 
-    return int(job.get("attempts") or 0) >= _MAX_ATTEMPTS
+        limit = _MAX_ATTEMPTS
+    return int(job.get("attempts") or 0) >= limit
 
 
 def ensure_domain_handlers_registered() -> None:

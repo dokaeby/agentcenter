@@ -1612,6 +1612,356 @@ def test_machine_delete_consumes_pending_enrollments(env) -> None:
         assert store.consume_connector_enrollment(token_hash) is None
 
 
+_CASCADE_TABLES = (
+    "client_installations",
+    "personal_install_consents",
+    "inventory_snapshots",
+    "skill_actions",
+    "skill_sources",
+    "skills",
+    "skill_inspection_decisions",
+    "local_skill_korean_content",
+    "skill_ops",
+    "usage_provider_snapshots",
+)
+
+
+def _machine_row_count(store: Store, table: str, machine_id: str) -> int:
+    if table not in _CASCADE_TABLES:
+        raise AssertionError(f"unexpected cascade table: {table}")
+    row = store._conn.execute(
+        f"SELECT COUNT(*) AS n FROM {table} WHERE machine_id=?",  # noqa: S608 — 고정 테스트 테이블 allowlist
+        (machine_id,),
+    ).fetchone()
+    return int(row["n"] if row else 0)
+
+
+_CONNECTOR_CASCADE_SQL = {
+    "usage_accounts": "SELECT COUNT(*) AS n FROM usage_accounts WHERE connector_id=?",
+    "usage_billing_screens": "SELECT COUNT(*) AS n FROM usage_billing_screens WHERE connector_id=?",
+    "usage_devstats": "SELECT COUNT(*) AS n FROM usage_devstats WHERE connector_id=?",
+    "usage_alert_memory": "SELECT COUNT(*) AS n FROM usage_alert_memory WHERE connector_id=?",
+    "usage_quota_samples": "SELECT COUNT(*) AS n FROM usage_quota_samples WHERE connector_id=?",
+    "usage_provider_snapshots": (
+        "SELECT COUNT(*) AS n FROM usage_provider_snapshots WHERE connector_id=?"
+    ),
+}
+
+
+def _connector_row_count(store: Store, table: str, connector_id: str) -> int:
+    sql = _CONNECTOR_CASCADE_SQL.get(table)
+    if sql is None:
+        raise AssertionError(f"unexpected connector cascade table: {table}")
+    row = store._conn.execute(sql, (connector_id,)).fetchone()
+    return int(row["n"] if row else 0)
+
+
+def _seed_machine_dependent_rows(
+    store: Store,
+    organization_id: str,
+    machine_id: str,
+    connector_id: str,
+    user_id: str,
+    prefix: str,
+) -> dict[str, str]:
+    """머신 삭제 cascade 대상·보존 대상을 한 벌 심는다."""
+    installation = store.create_client_installation(
+        organization_id,
+        machine_id=machine_id,
+        client_name=f"{prefix}-client",
+    )
+    store.create_personal_install_consent(
+        organization_id=organization_id,
+        user_id=user_id,
+        machine_id=machine_id,
+        skill_source_id="claude",
+        planned_folder_name=prefix,
+        asset_version_id=f"{prefix}-asset-version",
+        package_sha256=f"{prefix}-package",
+        scan_report_id=f"{prefix}-scan",
+        risk="low",
+        completeness="complete",
+        license_state="declared",
+        acknowledged_at="2026-01-01T00:00:00+00:00",
+        expires_at="2099-01-01T00:00:00+00:00",
+    )
+    snapshot = store.create_inventory_snapshot(
+        organization_id=organization_id,
+        machine_id=machine_id,
+        client_id=str(installation["id"]),
+        configuration_hash=f"{prefix}-cfg",
+        entries=[],
+    )
+    installed = store.create_installed_assets(
+        str(snapshot["id"]), [{"native_id": f"{prefix}-installed"}]
+    )[0]
+    store.replace_source_skills(
+        organization_id,
+        machine_id=machine_id,
+        connector_id=connector_id,
+        source_id="claude",
+        path=f"/skills/{prefix}",
+        reachable=True,
+        skills_rows=[{"name": f"{prefix}-skill", "enabled": True}],
+        synced_at="2026-01-01T00:00:00+00:00",
+    )
+    store.create_skill_inspection_decision(
+        organization_id,
+        machine_id=machine_id,
+        source_id="claude",
+        name=f"{prefix}-skill",
+        package_sha256=f"{prefix}-package",
+        rule_set_version="rules-v1",
+        decision="keep",
+        decided_by=user_id,
+    )
+    korean, read_op = store.create_local_korean_request(
+        organization_id,
+        machine_id=machine_id,
+        source_id="claude",
+        name=f"{prefix}-skill",
+        package_sha256=f"{prefix}-package",
+        config_version="cfg-v1",
+        requested_by=user_id,
+    )
+    store.create_skill_op(
+        organization_id,
+        machine_id=machine_id,
+        op="set_enabled",
+        payload={"source_id": "claude", "name": f"{prefix}-skill", "enabled": False},
+        created_by=user_id,
+    )
+    store.create_skill_action(
+        organization_id,
+        connector_id=connector_id,
+        machine_id=machine_id,
+        repo_full_name=f"acme/{prefix}",
+        action="install",
+        created_by=user_id,
+    )
+    store.upsert_usage_snapshot(
+        organization_id,
+        connector_id=connector_id,
+        machine_id=machine_id,
+        provider_instance=f"{prefix}-provider",
+        provider_id="claude",
+        state="ok",
+        windows=[],
+    )
+    store.add_quota_samples(
+        organization_id,
+        connector_id,
+        f"{prefix}-provider",
+        [
+            {
+                "window_label": "5h",
+                "sampled_at": "2026-01-01T00:00:00+00:00",
+                "used_percent": 50.0,
+            }
+        ],
+    )
+    store.upsert_usage_account(
+        organization_id, connector_id, f"{prefix}-provider", {"plan": "pro"}
+    )
+    store.upsert_usage_billing_screen(
+        organization_id, connector_id, "claude", {"reading": prefix}
+    )
+    store.upsert_usage_devstats(organization_id, connector_id, {"merged_today": 1}, fx={})
+    store.upsert_usage_alert_memory(organization_id, connector_id, {"sent": []})
+    store.upsert_token_daily(
+        organization_id,
+        connector_id,
+        "2026-01-01",
+        "claude",
+        "model-x",
+        input_tokens=10,
+    )
+    usage_alert = store.insert_usage_alert(
+        organization_id,
+        connector_id=connector_id,
+        kind="quota",
+        provider_instance=f"{prefix}-provider",
+        title=f"{prefix}-alert",
+    )
+    agent = store.create_agent(
+        organization_id,
+        machine_id=machine_id,
+        client_id=str(installation["id"]),
+        client_name=f"{prefix}-client",
+        registration_mode="connector",
+    )
+    session = store.create_agent_session(
+        organization_id,
+        agent_id=str(agent["id"]),
+        external_session_id=f"{prefix}-session",
+    )
+    run = store.create_run(
+        organization_id,
+        session_id=str(session["id"]),
+        external_run_id=f"{prefix}-run",
+        status="completed",
+        last_observed_at="2026-01-01T00:00:00+00:00",
+    )
+    event = store.insert_event(
+        organization_id=organization_id,
+        connector_id=connector_id,
+        event_id=f"{prefix}-event",
+        session_id=f"{prefix}-session",
+        run_id=f"{prefix}-run",
+        resolved_session_id=str(session["id"]),
+        resolved_run_id=str(run["id"]),
+        type="run_state_changed",
+        occurred_at="2026-01-01T00:00:00+00:00",
+        received_at="2026-01-01T00:00:01+00:00",
+    )
+    operation = store.create_change_operation(
+        organization_id=organization_id,
+        action="install",
+        plan_hash=f"{prefix}-plan",
+        created_by=user_id,
+    )
+    target = store.create_operation_targets(
+        str(operation["id"]),
+        [{"machine_id": machine_id, "client_id": str(installation["id"]), "status": "succeeded"}],
+    )[0]
+    return {
+        "installation_id": str(installation["id"]),
+        "snapshot_id": str(snapshot["id"]),
+        "installed_asset_id": str(installed["id"]),
+        "korean_id": str(korean["id"]),
+        "read_op_id": str(read_op["id"]),
+        "agent_id": str(agent["id"]),
+        "session_id": str(session["id"]),
+        "run_id": str(run["id"]),
+        "event_id": str(event["id"]),
+        "usage_alert_id": str(usage_alert["id"]),
+        "operation_id": str(operation["id"]),
+        "target_id": str(target["id"]),
+    }
+
+
+def test_machine_delete_cascades_machine_state_and_preserves_history(env) -> None:
+    """머신 삭제는 머신 스코프 인벤토리/큐를 지우되 관제·운영 감사 이력은 남긴다."""
+    store, app, _ = env
+    org, user = _org_user(store, org_name="OrgCascade", role="operator", sub="ucascade")
+    oid = str(org["id"])
+    victim = _machine(store, oid, name="victim")
+    survivor = _machine(store, oid, name="survivor")
+    victim_conn = _connector(store, oid, str(victim["id"]), credential="victim-cred")
+    survivor_conn = _connector(store, oid, str(survivor["id"]), credential="survivor-cred")
+    victim_rows = _seed_machine_dependent_rows(
+        store, oid, str(victim["id"]), str(victim_conn["id"]), str(user["id"]), "victim"
+    )
+    survivor_rows = _seed_machine_dependent_rows(
+        store, oid, str(survivor["id"]), str(survivor_conn["id"]), str(user["id"]), "survivor"
+    )
+    enrollment_hash = hash_token("victim-enrollment")
+    store.create_connector_enrollment(
+        oid, str(victim["id"]), enrollment_hash, created_by=str(user["id"])
+    )
+    token = _session_token(store, str(user["id"]), oid)
+
+    with TestClient(app) as c:
+        auth = {"Cookie": f"{SESSION_COOKIE}={token}"}
+        r = c.delete(f"/api/v1/machines/{victim['id']}", headers=auth)
+        assert r.status_code == 200, r.text
+        assert r.json()["revoked_connectors"] == 1
+
+        assert store.get_machine(str(victim["id"])) is None
+        assert store.get_machine(str(survivor["id"])) is not None
+        for table in _CASCADE_TABLES:
+            assert _machine_row_count(store, table, str(victim["id"])) == 0, table
+            assert _machine_row_count(store, table, str(survivor["id"])) > 0, table
+        for table in _CONNECTOR_CASCADE_SQL:
+            assert _connector_row_count(store, table, str(victim_conn["id"])) == 0, table
+            assert _connector_row_count(store, table, str(survivor_conn["id"])) > 0, table
+        assert store._conn.execute(
+            "SELECT COUNT(*) AS n FROM installed_assets WHERE snapshot_id=?",
+            (victim_rows["snapshot_id"],),
+        ).fetchone()["n"] == 0
+        assert store._conn.execute(
+            "SELECT COUNT(*) AS n FROM installed_assets WHERE snapshot_id=?",
+            (survivor_rows["snapshot_id"],),
+        ).fetchone()["n"] == 1
+
+        # credential/토큰은 삭제가 아니라 폐기·소비 흔적으로 남긴다.
+        connector = store.get_connector(str(victim_conn["id"]))
+        assert connector is not None and connector["revoked_at"]
+        enrollment = store._conn.execute(
+            "SELECT * FROM connector_enrollments WHERE token_hash=?", (enrollment_hash,)
+        ).fetchone()
+        assert enrollment is not None and enrollment["consumed_at"]
+
+        # 관제·운영 이력은 머신 삭제로 과거를 지우지 않는다.
+        assert store.get_agent(victim_rows["agent_id"]) is not None
+        assert store.get_run(victim_rows["run_id"]) is not None
+        assert store.get_event_by_connector_event(
+            str(victim_conn["id"]), "victim-event"
+        ) is not None
+        assert store._conn.execute(
+            "SELECT COUNT(*) AS n FROM operation_targets WHERE id=?",
+            (victim_rows["target_id"],),
+        ).fetchone()["n"] == 1
+        assert store._conn.execute(
+            "SELECT COUNT(*) AS n FROM usage_token_daily WHERE connector_id=?",
+            (str(victim_conn["id"]),),
+        ).fetchone()["n"] == 1
+        assert store._conn.execute(
+            "SELECT COUNT(*) AS n FROM usage_alerts WHERE id=?",
+            (victim_rows["usage_alert_id"],),
+        ).fetchone()["n"] == 1
+
+        # API도 과거 관제 행을 깨지 않고 내린다 — revoked connector는 unregistered로 계산.
+        agents = c.get("/api/v1/agents", headers=auth)
+        assert agents.status_code == 200, agents.text
+        agent_item = next(i for i in agents.json()["items"] if i["id"] == victim_rows["agent_id"])
+        assert agent_item["machine_id"] == str(victim["id"])
+        assert agent_item["connection_state"] == "unregistered"
+        assert "machine_name" not in agent_item
+
+        events = c.get("/api/v1/events", headers=auth)
+        assert events.status_code == 200, events.text
+        event_item = next(i for i in events.json()["items"] if i["id"] == victim_rows["event_id"])
+        assert event_item["machine_id"] == str(victim["id"])
+
+        runs = c.get("/api/v1/runs", headers=auth)
+        assert runs.status_code == 200, runs.text
+        run_item = next(i for i in runs.json()["items"] if i["id"] == victim_rows["run_id"])
+        assert run_item["machine_id"] == str(victim["id"])
+
+
+def test_machine_delete_is_atomic_when_step_fails(env, monkeypatch) -> None:
+    """cascade 중간 실패는 머신 행 삭제까지 롤백한다."""
+    store, _app, _settings = env
+    org, _user = _org_user(store, org_name="OrgAtomic", role="operator", sub="uatomic")
+    machine = _machine(store, str(org["id"]))
+    connector = _connector(store, str(org["id"]), str(machine["id"]), credential="atomic-cred")
+    store.replace_source_skills(
+        str(org["id"]),
+        machine_id=str(machine["id"]),
+        connector_id=str(connector["id"]),
+        source_id="claude",
+        path="/skills/live",
+        reachable=True,
+        skills_rows=[{"name": "live", "enabled": True}],
+        synced_at="2026-01-01T00:00:00+00:00",
+    )
+
+    def fail_revoke(_c: Any, _machine_id: str, _now: str) -> int:
+        raise RuntimeError("injected cascade failure")
+
+    monkeypatch.setattr(
+        Store, "_revoke_machine_connectors_tx", staticmethod(fail_revoke)
+    )
+    with pytest.raises(RuntimeError, match="injected cascade failure"):
+        store.delete_machine(str(machine["id"]))
+
+    assert store.get_machine(str(machine["id"])) is not None
+    assert store.get_connector(str(connector["id"])) is not None
+    assert store.get_connector(str(connector["id"]))["revoked_at"] is None
+    assert _machine_row_count(store, "skills", str(machine["id"])) == 1
+
+
 def test_events_include_machine_id(env) -> None:
     """events 목록 항목에 machine_id — 관제 사용자 필터의 귀속 매핑."""
     store, app, _ = env

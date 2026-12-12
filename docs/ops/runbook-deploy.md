@@ -53,6 +53,15 @@
 8. **감사 기록** — 배포 시각·schema revision·이미지 digest·검수자·결과를
    audit_logs에 기록(deploy.sh의 audit JSON 라인 + 관리자 수동 기록)
 
+### 수집기 버전 스큐 — 서버-선 배포 원칙 (spec 014)
+
+신 이벤트 타입(예: `task_snapshot`)을 발행하는 수집기는 **서버 배포 이후에만**
+롤아웃한다. 신 수집기+구 서버 조합은 지원하지 않는다 — 그럼에도 발생하면
+구 서버가 payload를 events 이력으로 보존하므로, 서버 업그레이드 시
+`task_snapshot_reproject` 마이그레이션(1회성)이 이력을 occurred_at 순으로
+replay해 투영(run_task_states)을 재구축한다. 반대 방향(구 수집기+신 서버)은
+해당 이벤트가 없을 뿐 무해하다.
+
 ## 3. Health 판별 (16 §7)
 
 | 경로 | 정상 | 장애 신호 | 조치 |

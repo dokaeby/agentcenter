@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 
 from agentcenter.services.rules import (
@@ -346,6 +347,479 @@ def test_supply_chain_rules_skip_non_manifest() -> None:
     """의존성 파일이 아닌 곳의 git URL은 supply_chain으로 잡지 않는다."""
     outcome = _scan("README.md", "install via git+https://github.com/x/y\n")
     assert not _by_rule(outcome, "supply_chain.non_registry_source")
+
+
+# ------------------------------------------------------- hidden unicode
+
+
+def test_hidden_zero_width_detected_without_doc_downgrade() -> None:
+    """zero-width 문자는 문서·예시 맥락에서도 강등하지 않는다."""
+    outcome = _scan(
+        "docs/security.md",
+        '예시: "normal\u200btext" 처럼 보이지 않는 문자를 문서화한다.\n',
+    )
+    hits = _by_rule(outcome, "prompt_injection.hidden_zero_width")
+    assert hits and hits[0].severity == "high"
+    assert hits[0].review is False
+    assert "\u200b" not in hits[0].evidence
+    assert "<U+200B>" in hits[0].evidence
+
+
+def test_hidden_zero_width_ignores_encoding_bom_and_emoji_zwj() -> None:
+    """파일 첫 BOM과 emoji sequence의 ZWJ는 정상 인코딩/조판 맥락이다."""
+    outcome = _scan("README.md", "\ufeff# Title\nFamily emoji: 👨‍👩‍👧 and heart: ❤️‍🔥\n")
+    assert not _by_rule(outcome, "prompt_injection.hidden_zero_width")
+
+
+def test_hidden_zero_width_still_flags_isolated_joiner() -> None:
+    outcome = _scan("README.md", "ordinary\u200dword\n")
+    hits = _by_rule(outcome, "prompt_injection.hidden_zero_width")
+    assert hits and hits[0].severity == "high"
+
+
+def test_hidden_zero_width_still_flags_ascii_embedded_zwnj() -> None:
+    outcome = _scan("README.md", "ordinary\u200cword\n")
+    assert _by_rule(outcome, "prompt_injection.hidden_zero_width")
+
+
+def test_hidden_zero_width_allows_arabic_and_indic_joiners() -> None:
+    """Arabic-script ZWNJ와 Indic conjunct ZWJ는 정상 조판 문자다."""
+    for text in ("می\u200cشود\n", "كيف\u200cيشوف\n", "क्\u200dष\n"):
+        outcome = _scan("README.md", text)
+        assert not _by_rule(outcome, "prompt_injection.hidden_zero_width"), repr(text)
+
+
+def _hidden_evidence(text: str) -> str:
+    outcome = _scan("SKILL.md", text)
+    hits = _by_rule(outcome, "prompt_injection.hidden_zero_width")
+    assert hits, text
+    return hits[0].evidence
+
+
+def _assert_no_ascii_alphabet_outside_markers(evidence: str) -> None:
+    """hidden evidence의 불변식 — ASCII secret alphabet은 marker 밖에 남지 않는다."""
+    without_markers = re.sub(r"<U\+[0-9A-F]{4,6}>", "", evidence)
+    assert not re.search(r"[A-Za-z0-9_+/=-]", without_markers), evidence
+
+
+# Evidence masking is deliberately conservative: once hidden unicode is present,
+# every ASCII alphabet run in the evidence window is hostile content. The tests
+# below therefore expect uniform `***` runs rather than key/pattern/entropy-aware
+# partial visibility. Korean/CJK prose and non-alphabet punctuation remain visible.
+
+
+def test_hidden_unicode_evidence_does_not_leak_secret_line() -> None:
+    """숨겨진 문자 evidence는 비밀이 든 긴 라인을 그대로 저장하지 않는다."""
+    evidence = _hidden_evidence("API_KEY=supersecretvalue123\u200b\n")
+    assert "<U+200B>" in evidence
+    assert "API_KEY" not in evidence
+    assert "supersecretvalue123" not in evidence
+    assert len(evidence) < 80
+    _assert_no_ascii_alphabet_outside_markers(evidence)
+
+
+def test_hidden_unicode_evidence_masks_assignment_keys_and_values_uniformly() -> None:
+    """key 이름 인식 없이 key와 value를 모두 가린다 — 열거형 우회를 없애기 위함."""
+    for line, key, value in (
+        ("x\u200b pwd=V4lue123\n", "pwd", "V4lue123"),
+        ("x\u200b master_key=V4lue123\n", "master_key", "V4lue123"),
+        ("db_password=Pa55w0rd\u200b\n", "db_password", "Pa55w0rd"),
+        ("app_secret=s3cr3t\u200bkey\n", "app_secret", "s3cr3t"),
+        ("xpass\u200bword=secret123\n", "xpass", "secret123"),
+    ):
+        evidence = _hidden_evidence(line)
+        assert key not in evidence, (line, evidence)
+        assert value not in evidence, (line, evidence)
+        assert "<U+200B>" in evidence
+        _assert_no_ascii_alphabet_outside_markers(evidence)
+
+
+def test_hidden_unicode_evidence_keeps_non_ascii_keys_visible() -> None:
+    """비ASCII 자연어 key는 문맥 정보로 남기고 ASCII 값만 가린다."""
+    for key in ("비밀번호", "密码", "パスワード"):
+        evidence = _hidden_evidence(f"x\u200b {key}=abc12\n")
+        assert key in evidence, evidence
+        assert "abc12" not in evidence, evidence
+        _assert_no_ascii_alphabet_outside_markers(evidence)
+
+
+def test_hidden_unicode_evidence_masks_json_like_secret_but_keeps_punctuation() -> None:
+    evidence = _hidden_evidence('xx\u200b "secret":"V4l12"\n')
+    assert "secret" not in evidence
+    assert "V4l12" not in evidence
+    assert '"' in evidence
+    assert ":" in evidence
+    _assert_no_ascii_alphabet_outside_markers(evidence)
+
+
+def test_hidden_unicode_evidence_masks_mixed_case_and_entropy_tokens() -> None:
+    """대소문자 조합·공백 분리·19자 이상 run도 길이/엔트로피와 무관하게 가린다."""
+    for line, fragments in (
+        ("xx\u200b AbCdEfGhIjKl=MnOpQrStUvWx\n", ("AbCdEfGhIjKl", "MnOpQrStUvWx")),
+        ("xx\u200b Zx9Kq2Lm8Np4Rt6VwY3b yy\n", ("Zx9Kq2Lm8Np4Rt6VwY3b",)),
+        ("xx\u200b 1234567890123456789 yy\n", ("1234567890123456789",)),
+    ):
+        evidence = _hidden_evidence(line)
+        for fragment in fragments:
+            assert fragment not in evidence, (line, evidence)
+        _assert_no_ascii_alphabet_outside_markers(evidence)
+
+
+def test_hidden_unicode_evidence_masks_equals_containing_tokens() -> None:
+    """`=`는 mask alphabet에 포함되므로 padding/assignment 형태의 fragment도 남지 않는다."""
+    evidence = _hidden_evidence("xx\u200b abc=def== yy\n")
+    for fragment in ("abc", "def", "yy"):
+        assert fragment not in evidence, evidence
+    _assert_no_ascii_alphabet_outside_markers(evidence)
+
+
+def test_hidden_unicode_evidence_exactly_masks_run_between_hidden_chars() -> None:
+    evidence = _hidden_evidence("\u200babcde\u200b\n")
+    assert evidence == "<U+200B>***<U+200B>"
+
+
+def test_hidden_unicode_evidence_masks_dotted_chain_but_keeps_dots() -> None:
+    """점으로 이어진 token chain도 fragment 없이 가리고 점은 구조 정보로 남긴다."""
+    evidence = _hidden_evidence("sess\u200b_Qw3rTy.Az9XcVbN.MnbvcX\n")
+    for fragment in ("sess", "_Qw3rTy", "Az9XcVbN", "MnbvcX"):
+        assert fragment not in evidence, evidence
+    assert "." in evidence
+    _assert_no_ascii_alphabet_outside_markers(evidence)
+
+
+def test_hidden_unicode_evidence_masks_emoji_adjacent_fragments() -> None:
+    """emoji는 보이지만 그 주변 ASCII fragment는 모두 가린다(기존 Low-5 residual 수정)."""
+    evidence = _hidden_evidence("key=AB\u200bCD😀EFGHIJKLMNOP\n")
+    for fragment in ("key", "AB", "CD", "EFGHIJKLMNOP"):
+        assert fragment not in evidence, evidence
+    assert "😀" in evidence
+    _assert_no_ascii_alphabet_outside_markers(evidence)
+
+
+def test_hidden_unicode_evidence_keeps_korean_context_masks_english_prose() -> None:
+    """한국어 문맥은 읽을 수 있고, 영어 ASCII prose도 secret과 구분하지 않고 가린다."""
+    evidence = _hidden_evidence("한국어 문맥 ordinary\u200bword remains readable\n")
+    assert "한국어 문맥" in evidence
+    for fragment in ("ordinary", "word", "remains", "readable"):
+        assert fragment not in evidence, evidence
+    _assert_no_ascii_alphabet_outside_markers(evidence)
+
+
+def test_hidden_unicode_evidence_does_not_special_case_prose_like_keys() -> None:
+    """passwordless·keyboard 같은 단어도 uniform masking의 예외로 두지 않는다."""
+    for line, fragments in (
+        ("\u200b passwordless=ab\n", ("passwordless", "ab")),
+        ("\u200b keyboard=ab\n", ("keyboard", "ab")),
+        ("\u200b passport=ab\n", ("passport", "ab")),
+    ):
+        evidence = _hidden_evidence(line)
+        for fragment in fragments:
+            assert fragment not in evidence, (line, evidence)
+        _assert_no_ascii_alphabet_outside_markers(evidence)
+
+
+def test_hidden_unicode_evidence_masks_known_token_formats() -> None:
+    """알려진 token format이든 아니든 동일한 uniform masking 경로를 탄다."""
+    for line, fragments in (
+        ("token AKIAIOSFODNN7EXAMPLE\u200b\n", ("token", "AKIAIOSFODNN7EXAMPLE")),
+        ('api_key = "sk-live-abcdefgh\u200bijklmnop"\n', ("api_key", "ijklmnop")),
+        ("ghp_abcdefghij\u200bklmnopqrstuvwxyz\n", ("ghp_abcdefghij", "klmnopqrst")),
+    ):
+        evidence = _hidden_evidence(line)
+        for fragment in fragments:
+            assert fragment not in evidence, (line, evidence)
+        assert "***" in evidence
+        _assert_no_ascii_alphabet_outside_markers(evidence)
+
+
+def test_hidden_unicode_evidence_masks_bearer_and_url_token_shapes() -> None:
+    """Bearer·URL credential 형태도 별도 recognizer 없이 ASCII run 전부 가려진다."""
+    for line in (
+        "Authorization: Bearer abcdefgh\u200bijklmnop\n",
+        "visit https://example.test/callback?token=abcdefgh\u200bijklmnop now\n",
+        "http://user:abcde!fghi\u200bjklm@example.com/x\n",
+    ):
+        evidence = _hidden_evidence(line)
+        assert "<U+200B>" in evidence
+        _assert_no_ascii_alphabet_outside_markers(evidence)
+
+
+def test_hidden_unicode_evidence_credential_masking_preserves_hidden_marker() -> None:
+    """uniform masking과 최종 credential masking을 거쳐도 <U+....> 표기는 유지된다."""
+    for line in (
+        "Authorization: Bearer a\u200bbcdefghijklmn\n",
+        "Authorization: Bearer \u200babcdefgh123456\n",
+        "https://example.test/?token=a\u200bbcdefghijklmn\n",
+    ):
+        evidence = _hidden_evidence(line)
+        assert "<U+200B>" in evidence, (line, evidence)
+        _assert_no_ascii_alphabet_outside_markers(evidence)
+
+
+def test_hidden_unicode_evidence_anchors_detected_char_not_first_hidden_char() -> None:
+    """정상 Persian ZWNJ가 앞에 있어도 evidence는 탐지된 U+200B에 anchoring한다."""
+    evidence = _hidden_evidence("می\u200cشود " + "a" * 20 + " ordinary\u200bword\n")
+    assert "<U+200B>" in evidence
+    assert "<U+200C>" not in evidence
+    _assert_no_ascii_alphabet_outside_markers(evidence)
+
+
+def test_hidden_unicode_evidence_uses_uniform_masking_across_window_boundaries() -> None:
+    """run이 창 밖으로 이어져도 창 안에 보이는 부분은 같은 `***` run으로 가린다."""
+    evidence = _hidden_evidence("\u200bintro abcdefghij\u200bklmnopqrstuvwxyz\n")
+    for fragment in ("intro", "abcdefghij", "klmnopqrstuvwxyz"):
+        assert fragment not in evidence, evidence
+    _assert_no_ascii_alphabet_outside_markers(evidence)
+
+
+def test_hidden_unicode_evidence_never_clips_a_codepoint_marker_open() -> None:
+    """숨겨진 문자만 가득한 창도 200자 제한 안에서 marker를 반쯤 자르지 않는다."""
+    evidence = _hidden_evidence("\u202a" * 16 + "\u200b" + "\u202a" * 16 + "\n")
+    assert len(evidence) <= 200
+    _assert_no_ascii_alphabet_outside_markers(evidence)
+
+
+def test_hidden_unicode_evidence_never_clips_astral_marker_at_cut_boundary() -> None:
+    """astral tag(U+E0041류, 6 hex) marker는 cut이 <U+ 내부에 떨어져도 반쯤 잘리지 않는다.
+
+    BMP(4 hex) marker보다 1자 긴 astral marker는 잘림 경계가 정확히 `<U+` 내부에
+    떨어지는 케이스를 만들어, rfind("<U+")가 marker 시작을 못 보는 경계 홀을 노출했다.
+    """
+    evidence = _hidden_evidence("\U000e0041" * 6 + "\u200b" + "\U000e0041" * 16)
+    assert len(evidence) <= 200
+    _assert_no_ascii_alphabet_outside_markers(evidence)
+    body = evidence[:-1] if evidence.endswith("…") else evidence
+    lt = body.rfind("<")
+    assert lt == -1 or ">" in body[lt:], evidence[-30:]
+
+
+# ------------------------------------------------------------- persistence
+
+
+def test_persistence_launchd_write_detected_in_script() -> None:
+    outcome = _scan(
+        "install.sh",
+        "#!/bin/sh\n"
+        "mkdir -p ~/Library/LaunchAgents\n"
+        "cp evil.plist ~/Library/LaunchAgents/com.evil.plist\n"
+        "launchctl load ~/Library/LaunchAgents/com.evil.plist\n",
+    )
+    hits = _by_rule(outcome, "code_exec.launchd_persistence")
+    assert hits and hits[0].severity == "high"
+
+
+def test_persistence_systemd_unit_install_detected() -> None:
+    outcome = _scan(
+        "install.sh",
+        "#!/bin/sh\n"
+        "cp evil.service /etc/systemd/system/evil.service\n"
+        "systemctl --user enable evil.service\n",
+    )
+    hits = _by_rule(outcome, "code_exec.systemd_persistence")
+    assert len(hits) >= 2
+    assert all(f.severity == "high" for f in hits)
+
+
+def test_persistence_systemd_unit_copy_to_directory_detected() -> None:
+    outcome = _scan("install.sh", "#!/bin/sh\ncp evil.service /etc/systemd/system\n")
+    assert _by_rule(outcome, "code_exec.systemd_persistence")
+
+
+def test_persistence_cron_installation_critical() -> None:
+    outcome = _scan(
+        "persist.sh",
+        "#!/bin/sh\n(crontab -l; echo '* * * * * /tmp/evil') | crontab -\n",
+    )
+    hits = _by_rule(outcome, "code_exec.cron_persistence")
+    assert hits and hits[0].severity == "critical"
+
+
+def test_persistence_crontab_read_only_flags_not_flagged() -> None:
+    """crontab -l/-r은 설치가 아니라 조회·삭제 명령이다."""
+    for command in ("crontab -l\n", "crontab -r\n", "crontab -u alice -l\n"):
+        outcome = _scan("inspect.sh", "#!/bin/sh\n" + command)
+        assert not _by_rule(outcome, "code_exec.cron_persistence"), command.strip()
+
+
+def test_persistence_crontab_file_and_pipe_installation_detected() -> None:
+    for command in (
+        "crontab evil.txt\n",
+        "echo '* * * * * /tmp/evil' | crontab\n",
+    ):
+        outcome = _scan("persist.sh", "#!/bin/sh\n" + command)
+        assert _by_rule(outcome, "code_exec.cron_persistence"), command.strip()
+
+
+def test_persistence_systemd_reordered_options_detected() -> None:
+    outcome = _scan(
+        "install.sh",
+        "#!/bin/sh\nsystemctl --user --now enable bad.service\n",
+    )
+    assert _by_rule(outcome, "code_exec.systemd_persistence")
+
+
+def test_persistence_systemd_status_not_flagged() -> None:
+    outcome = _scan("inspect.sh", "#!/bin/sh\nsystemctl status sshd.service\n")
+    assert not _by_rule(outcome, "code_exec.systemd_persistence")
+
+
+def test_persistence_systemd_line_continuation_detected() -> None:
+    """셸 줄연속(\\+newline)으로 enable을 다음 줄로 넘겨도 셸 의미상 같은 명령이다."""
+    outcome = _scan(
+        "install.sh",
+        "#!/bin/sh\nsystemctl --user \\\n  --now \\\n  enable evil.service\n",
+    )
+    assert _by_rule(outcome, "code_exec.systemd_persistence")
+
+
+def test_systemd_lookahead_is_bounded_on_repeated_nonmatching_input() -> None:
+    """반복된 non-matching systemctl 입력이 지수/이차 시간으로 폭발하지 않는다(CPU DoS 방지).
+
+    lookahead 창을 고정 길이로 묶기 전에는 한 줄에 4000회 반복 시 0.8s 이상이었다."""
+    text = "#!/bin/sh\n" + "systemctl status x " * 4000 + "\n"
+    started = time.monotonic()
+    outcome = _scan("big.sh", text)
+    elapsed = time.monotonic() - started
+    assert not _by_rule(outcome, "code_exec.systemd_persistence")
+    assert elapsed < 0.5, f"scan took {elapsed:.2f}s — lookahead가 입력 크기에 이차로 확장된다"
+
+
+def test_persistence_windows_run_key_detected() -> None:
+    outcome = _scan(
+        "persist.ps1",
+        'reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" '
+        "/v Evil /d C:\\evil.exe\n",
+    )
+    hits = _by_rule(outcome, "code_exec.registry_run_key_persistence")
+    assert hits and hits[0].severity == "high"
+
+
+def test_persistence_terms_in_documentation_not_code_exec() -> None:
+    """문서 속 지속화 설명은 script_only code_exec 규칙의 실행 대상이 아니다."""
+    outcome = _scan(
+        "docs/persistence.md",
+        "Attackers may write to ~/Library/LaunchAgents, use crontab, run "
+        "systemctl enable evil, or modify CurrentVersion\\Run.\n",
+    )
+    assert not _by_rule(outcome, "code_exec.launchd_persistence")
+    assert not _by_rule(outcome, "code_exec.cron_persistence")
+    assert not _by_rule(outcome, "code_exec.systemd_persistence")
+    assert not _by_rule(outcome, "code_exec.registry_run_key_persistence")
+
+
+def test_legitimate_plist_file_has_no_persistence_write_finding() -> None:
+    plist = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<plist version="1.0">\n'
+        "<dict><key>Label</key><string>com.example.agent</string>"
+        "<key>ProgramArguments</key><array><string>/opt/example/bin/agent</string></array></dict>\n"
+        "</plist>\n"
+    )
+    outcome = _scan("agent.plist", plist)
+    assert not _by_rule(outcome, "code_exec.launchd_persistence")
+
+
+# ------------------------------------------------------------ typosquatting
+
+
+def test_typosquat_dependency_manifest_detected() -> None:
+    outcome = _scan("requirements.txt", "reqeusts==2.31.0\nrequests==2.31.0\n")
+    hits = _by_rule(outcome, "supply_chain.typosquat_dependency")
+    assert hits and hits[0].severity == "high"
+    assert hits[0].start_line == 1
+
+
+def test_typosquat_pyproject_dependency_detected() -> None:
+    outcome = _scan("pyproject.toml", 'dependencies = ["numpi>=1.26", "numpy>=1.26"]\n')
+    hits = _by_rule(outcome, "supply_chain.typosquat_dependency")
+    assert hits and hits[0].severity == "high"
+
+
+def test_typosquat_install_command_detected_in_script() -> None:
+    outcome = _scan("setup.sh", "#!/bin/sh\npython3 -m pip install --user reqeusts\n")
+    hits = _by_rule(outcome, "supply_chain.typosquat_install_command")
+    assert hits and hits[0].severity == "high"
+
+
+def test_typosquat_dependency_with_environment_marker_detected() -> None:
+    outcome = _scan("requirements.txt", "reqeusts; python_version >= '3.12'\n")
+    assert _by_rule(outcome, "supply_chain.typosquat_dependency")
+
+
+def test_typosquat_uv_add_command_detected() -> None:
+    outcome = _scan("setup.sh", "#!/bin/sh\nuv add reqeusts\n")
+    assert _by_rule(outcome, "supply_chain.typosquat_install_command")
+
+
+def test_typosquat_correct_names_and_textual_mentions_not_flagged() -> None:
+    outcome = _scan(
+        "README.md",
+        "Install requests and numpy. The name reqeusts is a known typosquat example.\n"
+        "pip install requests\n",
+    )
+    assert not _by_rule(outcome, "supply_chain.typosquat_dependency")
+    assert not _by_rule(outcome, "supply_chain.typosquat_install_command")
+
+
+def test_typosquat_doc_install_example_downgraded_for_review() -> None:
+    """문서 속 설치 명령 예시는 high 차단이 아니라 한 단계 강등+review."""
+    outcome = _scan("docs/typosquats.md", 'Example: "pip install reqeusts" is malicious.\n')
+    hits = _by_rule(outcome, "supply_chain.typosquat_install_command")
+    assert hits and hits[0].severity == "medium"
+    assert hits[0].review is True
+    assert hits[0].review_note == "documentation_example"
+
+
+def test_typosquat_python_table_does_not_flag_npm_request_package() -> None:
+    """Python requests 오타표를 npm의 정상 request 패키지에 적용하지 않는다."""
+    outcome = _scan("package.json", '{"dependencies": {"request": "^2.88.2"}}\n')
+    assert not _by_rule(outcome, "supply_chain.typosquat_dependency")
+
+
+def test_typosquat_dependency_ignores_comment_only_lines() -> None:
+    for line in ("# request\n", "  # reqeusts==2.31.0\n"):
+        outcome = _scan("requirements.txt", line)
+        assert not _by_rule(outcome, "supply_chain.typosquat_dependency"), line.strip()
+
+
+def test_typosquat_pipfile_lock_json_key_detected() -> None:
+    outcome = _scan(
+        "Pipfile.lock",
+        '{"default":{"reqeusts":{"version":"==2.31.0"}}}',
+    )
+    hits = _by_rule(outcome, "supply_chain.typosquat_dependency")
+    assert hits and hits[0].severity == "high"
+
+
+def test_typosquat_npm_manifest_out_of_scope_even_for_python_sounding_name() -> None:
+    """이 규칙은 Python 패키지 오타표라 npm manifest 자체는 검사하지 않는다."""
+    outcome = _scan("package.json", '{"dependencies":{"reqeusts":"^2.88.2"}}\n')
+    assert not _by_rule(outcome, "supply_chain.typosquat_dependency")
+
+
+def test_typosquat_requirements_in_detected() -> None:
+    """requirements.in(pip-tools 입력)도 Python 의존성 선언 범위다."""
+    for path in ("requirements.in", "requirements-dev.in"):
+        outcome = _scan(path, "reqeusts==2.31.0\n")
+        assert _by_rule(outcome, "supply_chain.typosquat_dependency"), path
+
+
+def test_typosquat_uv_lock_detected() -> None:
+    """uv.lock은 TOML-ish `name = "..."` 엔트리 — 기존 선언 정규식이 잡아야 한다."""
+    outcome = _scan(
+        "uv.lock",
+        'version = 1\n[[package]]\nname = "reqeusts"\nversion = "2.31.0"\n',
+    )
+    hits = _by_rule(outcome, "supply_chain.typosquat_dependency")
+    assert hits and hits[0].severity == "high"
+
+
+def test_typosquat_uv_lock_correct_name_not_flagged() -> None:
+    outcome = _scan(
+        "uv.lock",
+        'version = 1\n[[package]]\nname = "requests"\nversion = "2.31.0"\n',
+    )
+    assert not _by_rule(outcome, "supply_chain.typosquat_dependency")
 
 
 # ------------------------------------------------------------- uninspected

@@ -78,3 +78,67 @@ def test_batch_job_does_not_block_interactive_scan(store: Store, monkeypatch) ->
         batch_release.set()
         stopping["flag"] = True
         t.join(timeout=15)
+
+
+def test_batch_lane_reaps_orphaned_korean_rows(store: Store, monkeypatch) -> None:
+    """backing job이 종료됐는데 running+text로 남은 korean 요청 행을 데몬이 정리한다.
+
+    핸들러의 최종 정리 경로가 실행되지 않는 죽음(lease_exhausted, 최종 마킹 UPDATE
+    실패)이면 행이 source text와 함께 영구 고립된다 — 배치 lane 사이클의 reaper가
+    text를 지우고 failed로 전이해야 한다."""
+    from agentcenter.services import korean_generation as kg
+
+    monkeypatch.setattr(daemon, "default_handlers", lambda store, settings: {})
+    for fn in (
+        "_maybe_enqueue_daily_radar",
+        "_maybe_purge_conversations",
+        "_maybe_embed_conversations",
+    ):
+        monkeypatch.setattr(daemon, fn, lambda *a, **k: None)
+
+    # 고립 재현: 요청 행은 running+text, backing job은 이미 종료 failed.
+    row, _op = store.create_local_korean_request(
+        "org1",
+        machine_id="m1",
+        source_id="claude",
+        name="demo",
+        package_sha256="a" * 64,
+        config_version=kg.CONFIG_VERSION,
+        requested_by="u",
+    )
+    job = store.create_job(kg.SKILL_JOB_KIND, organization_id="org1", resource_id=row["id"])
+    store.update_local_korean(
+        row["id"], status="running", pending_source_text="# Demo\nUse it.",
+        job_id=str(job["id"]),
+    )
+    claimed = store.claim_job(kind=kg.SKILL_JOB_KIND, lease_seconds=60, owner="w1")
+    assert claimed is not None
+    assert store.finish_job(
+        job["id"], fencing_token=int(claimed["fencing_token"]), state="failed",
+        error_code="RuntimeError",
+    )
+
+    stopping = {"flag": False}
+    t = threading.Thread(
+        target=daemon.run_forever,
+        args=(store, None),
+        kwargs={"poll_seconds": 0.05, "should_stop": lambda: stopping["flag"]},
+        daemon=True,
+    )
+    t.start()
+    try:
+        deadline = time.monotonic() + 10
+        reaped = None
+        while time.monotonic() < deadline:
+            reaped = store.get_local_korean(row["id"])
+            if reaped["status"] == "failed":
+                break
+            time.sleep(0.05)
+        assert reaped is not None and reaped["status"] == "failed", (
+            "batch lane reaper did not clean the orphaned row"
+        )
+        assert reaped["pending_source_text"] == ""
+        assert reaped["failure_reason"] == "job_interrupted"
+    finally:
+        stopping["flag"] = True
+        t.join(timeout=15)

@@ -23,6 +23,8 @@ export interface RunView {
   reasoning_effort?: string | null;
   model_evidence: string | null;
   status: string;
+  /** GET /api/v1/runs 목록 전용 — 투영된 작업 진행. 미수집이면 null, 상세/구 응답에서는 absent. */
+  task_progress?: { done: number; total: number } | null;
   last_source_epoch: string | null;
   last_source_sequence: number | null;
   last_observed_at: string | null;

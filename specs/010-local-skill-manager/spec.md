@@ -23,8 +23,9 @@ agentcenter에는 현재 ① SkillRadar(GitHub repo 레이더 + install/delete/s
 - 서버는 머신×소스별 최신 인벤토리를 저장하고 stale 행을 정리한다.
 
 ### US2 (P1) 스킬 목록 + 주제 분류 화면
-- `GET /api/v1/skills` — 조직 전체 로컬 스킬 목록(q/source/enabled 필터,
-  소스별 요약, ops_pending).
+- `GET /api/v1/skills` — 조직 전체 로컬 스킬 목록(q/source/enabled/user_id/email 필터,
+  소스별 요약, ops_pending). user_id/email은 현재 조직 active 사용자로 해석해
+  `machines.owner_user_id`가 일치하는 머신의 스킬·소스·op만 반환한다(소유자 없는 머신 제외).
 - web SkillManager 페이지를 "로컬 스킬" 중심으로 재구성: 목록 테이블 +
   주제별 막대 차트 + **3D 그래프**(three.js — 주제 클러스터×소스 색×활성 밝기,
   드래그 회전/휠 줌/클릭 상세).

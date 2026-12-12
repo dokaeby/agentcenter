@@ -18,6 +18,19 @@ describe("Skill API contracts", () => {
     expect(apiPost).toHaveBeenCalledWith("/api/v1/skills/ops", { op: "set_enabled", machine_id: "device-a",
       payload: { source_id: "claude", name: "demo", enabled: false } });
   });
+  it("sends the selected owner and device filters as server query parameters", () => {
+    const url = new URL(skillsApi.list({ machineId: "device/a", userId: "u-bob", q: " audit " }), "http://localhost");
+    expect(url.searchParams.get("machine_id")).toBe("device/a");
+    expect(url.searchParams.get("user_id")).toBe("u-bob");
+    expect(url.searchParams.get("q")).toBe("audit");
+  });
+  it("accepts email as an alternative owner filter and omits blank filters", () => {
+    const byEmail = new URL(skillsApi.list({ email: "bob@example.com" }), "http://localhost");
+    expect(byEmail.searchParams.get("email")).toBe("bob@example.com");
+    expect(byEmail.searchParams.get("user_id")).toBeNull();
+    expect(skillsApi.list()).toBe("/api/v1/skills");
+    expect(skillsApi.list({ userId: "  ", email: "", machineId: "" })).toBe("/api/v1/skills");
+  });
   it("encodes device and opaque history cursor without changing scope", () => {
     const url = new URL(skillsApi.history("device/a", "opaque+value="), "http://localhost");
     expect(url.searchParams.get("machine_id")).toBe("device/a");

@@ -10,7 +10,6 @@ import { useApi } from "../../api/hooks";
 import type { Page } from "../../api/metrics";
 import { useDialogFocus } from "../../components/common";
 import { t } from "../../i18n";
-import { filterByUser } from "../monitor/model";
 import {
   createSkillOp,
   skillsApi,
@@ -107,7 +106,7 @@ export default function SkillManager() {
     return () => window.removeEventListener("hashchange", readIntent);
   }, []);
 
-  const listPath = skillsApi.list({ q, source, enabled: enabledFilter, refreshTick });
+  const listPath = skillsApi.list({ q, source, machineId, userId: userFilter, enabled: enabledFilter, refreshTick });
   const { data, loading, error, status } = useApi<SkillsResponse>(listPath, 10_000);
   const machines = useApi<Page<{ id: string; name: string; owner_user_id?: string | null }>>("/api/v1/machines?limit=200", 10_000);
   const members = useApi<{ items: { user_id: string; display_name: string; email: string; role: string }[] }>("/api/v1/org/members", false);
@@ -136,15 +135,12 @@ export default function SkillManager() {
   const rawItems = data?.items ?? [];
   const opsPending = data?.ops_pending ?? 0;
 
-  // 서버 필터 결과에 동일 규칙을 한 번 더 적용(방어적 이중 필터)하고,
-  // 같은 머신·같은 콘텐츠(심링크 전파 등) 설치는 한 카드로 묶는다.
-  // 사용자 필터는 raw row에 먼저 적용해 그룹이 소유자를 섞지 않게 한다.
+  // 서버가 user_id/email·machine_id 필터를 SQL에서 적용하므로 여기서는
+  // 같은 머신·같은 콘텐츠 설치만 카드로 묶는다. /machines 첫 페이지에 없는
+  // 머신까지 클라이언트 소유자 맵으로 다시 걸러내면 내 스킬이 사라진다.
   const baseItems = useMemo(
-    () => groupSkillInstallations(
-      applyFilters(filterByUser(rawItems, machineOwners, userFilter), { q, source, enabled: enabledFilter })
-        .filter((item) => !machineId || item.machine_id === machineId),
-    ),
-    [rawItems, q, source, enabledFilter, machineId, machineOwners, userFilter],
+    () => groupSkillInstallations(applyFilters(rawItems, { q, source, enabled: enabledFilter })),
+    [rawItems, q, source, enabledFilter],
   );
   // 적용 중인 주제가 현재 필터 결과에 없으면 선택지에서 사라져 해제할 수 없게 된다 —
   // 선택된 주제는 count 0이라도 항상 선택지에 유지한다.
@@ -406,10 +402,10 @@ export default function SkillManager() {
                   />
                 </label>
                 <button type="submit">{t("skills.searchBtn")}</button>
-                <select aria-label={t("radar.machine")} value={machineId} onChange={(e) => setMachineId(e.target.value)}>
+                <select aria-label={t("radar.machine")} value={machineId} onChange={(e) => { setMachineId(e.target.value); setSource(""); }}>
                   <option value="">{t("skills.allDevices")}</option>
-                  {Array.from(new Map(sources.filter((s) => s.machine_id).map((s) => [s.machine_id!, s])).values()).map((s) =>
-                    <option key={s.machine_id} value={s.machine_id}>{s.machine_name || s.machine_id}</option>)}
+                  {(machines.data?.items ?? []).map((m) =>
+                    <option key={m.id} value={m.id}>{m.name || m.id}</option>)}
                 </select>
                 <label className="usage-since">
                   {t("skills.userFilter")}{" "}

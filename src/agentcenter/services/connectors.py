@@ -184,6 +184,36 @@ def _reuse_machine_for_owner(
     )
 
 
+def _machines_matching_fingerprint(
+    store: Store, organization_id: str, fingerprint: str
+) -> list[dict[str, Any]]:
+    """등록 fingerprint와 같은 물리 장치로 확신할 수 있는 조직 내부 머신들.
+
+    1순위는 machines.fingerprint의 직접 바인딩이고, 2순위는 fingerprint가
+    아직 비어 있는 레거시 머신에 바인딩된 connector가 상태 보고로 같은
+    하드웨어 fingerprint를 증명한 경우다. hostname은 여기에 쓰지 않는다 —
+    조직 내 서로 다른 PC가 같은 이름을 가질 수 있어 identity 근거가 되지
+    못한다."""
+    by_id: dict[str, dict[str, Any]] = {}
+    for row in store.list_machines_by_fingerprint(organization_id, fingerprint):
+        by_id[str(row["id"])] = row
+    for row in store.list_legacy_machines_by_reported_fingerprint(organization_id, fingerprint):
+        by_id.setdefault(str(row["id"]), row)
+    return sorted(
+        by_id.values(),
+        key=lambda row: (str(row.get("created_at") or ""), str(row.get("id") or "")),
+    )
+
+
+def _validate_replacement_owner(existing: dict[str, Any], owner_user_id: str) -> None:
+    """다른 사용자 소유 머신은 재등록 fingerprint 일치만으로 삭제하지 않는다."""
+    machine_owner = str(existing.get("owner_user_id") or "")
+    if machine_owner and machine_owner != owner_user_id:
+        raise EnrollMachineError(
+            "machine.fingerprint", "machine owner differs from enrollment owner"
+        )
+
+
 def _create_self_enrolled_machine(
     store: Store,
     organization_id: str,
@@ -191,26 +221,55 @@ def _create_self_enrolled_machine(
     os_name: str,
     fingerprint: str = "",
     owner_user_id: str = "",
+    actor_principal: str = "",
 ) -> dict[str, Any]:
     """미바인딩 enroll의 머신 자동 생성 — org는 토큰의 organization_id만
     사용한다(클라이언트가 보낸 org 주장은 받지 않는다 — 계약 보안 불변식).
     machine.name/os는 표시용 메타데이터로 권한·스코프 근거가 아니다.
 
-    fingerprint가 있고 같은 fingerprint의 머신이 이미 있으면 그 행을
-    재사용한다 — 재설치·재등록 시 머신 이력(이벤트·runs 연결)이 유지된다.
-    기존 머신이 아직 소유자 없음이면 이번 등록 주체를 소유자로 이어받고,
-    이미 다른 소유자가 있으면 덮어쓰지 않고 거부한다.
-    fingerprint는 클라이언트 주장값이다 — enroll 토큰 소지자가 곧 신뢰
-    경계이며, API는 fingerprint를 외부에 반환하지 않는다(수확 경로 차단)."""
+    fingerprint가 있고 같은 장치로 확정되는 머신이 이미 있으면 그 행들을
+    지우고 새 행으로 교체한다 — 재설치 후 이전 credential과 머신 스코프
+    상태가 병행해 살아있는 split-brain을 막는다. 삭제는 store.delete_machine
+    경로를 그대로 사용하므로 머신 스코프 cascade가 그 메서드에 추가되면
+    재등록 교체에도 자동으로 적용된다. 다른 사용자 소유 머신은 지우지 않고
+    거부한다. fingerprint는 클라이언트 주장값이지만 enroll 토큰/설치 키
+    소지가 신뢰 경계이며, API는 fingerprint를 외부에 반환하지 않는다."""
+    replaced_machine_ids: list[str] = []
     if fingerprint:
-        existing = store.get_machine_by_fingerprint(organization_id, fingerprint)
-        if existing is not None:
-            reused = _reuse_machine_for_owner(store, existing, owner_user_id)
-            logger.info("enroll reusing machine %s via fingerprint", existing.get("id"))
-            return reused
+        existing_rows = _machines_matching_fingerprint(store, organization_id, fingerprint)
+        for existing in existing_rows:
+            _validate_replacement_owner(existing, owner_user_id)
+        for existing in existing_rows:
+            machine_id = str(existing["id"])
+            if store.delete_machine(machine_id):
+                replaced_machine_ids.append(machine_id)
+                logger.info("enroll replaced machine %s via fingerprint", machine_id)
     unique_name = _unique_machine_name(store, organization_id, name)
+
+    def audit_replacement(new_machine_id: str, reason: str) -> None:
+        if not replaced_machine_ids:
+            return
+        actor_type = "user" if owner_user_id else "system"
+        actor_id = owner_user_id or "enrollment"
+        if actor_principal.startswith("user:") and actor_principal[5:]:
+            actor_type, actor_id = "user", actor_principal[5:]
+        elif actor_principal == "api_key":
+            actor_type, actor_id = "api_key", "api_key"
+        store.audit(
+            organization_id,
+            actor_type,
+            actor_id,
+            "machine_replaced_on_enroll",
+            {
+                "replaced_machine_ids": replaced_machine_ids,
+                "new_machine_id": new_machine_id,
+                "owner_user_id": owner_user_id,
+            },
+            reason=reason,
+        )
+
     try:
-        return store.create_machine(
+        created = store.create_machine(
             organization_id,
             unique_name,
             os=os_name,
@@ -219,17 +278,21 @@ def _create_self_enrolled_machine(
         )
     except store._integrity_errors:
         # PG 동시 enroll — 조회~삽입 사이에 같은 fingerprint의 행이 생겼다.
-        # UNIQUE 위반을 행 재사용으로 흡수한다(재시도하면 동일 결과).
+        # 승자 행을 다시 지우면 승자 credential이 죽은 machine을 가리키므로
+        # 이 경합에서만 승자 행을 재사용한다(결과적으로 행은 1개).
         if fingerprint:
-            existing = store.get_machine_by_fingerprint(organization_id, fingerprint)
-            if existing is not None:
-                reused = _reuse_machine_for_owner(store, existing, owner_user_id)
+            winner = store.get_machine_by_fingerprint(organization_id, fingerprint)
+            if winner is not None:
+                reused = _reuse_machine_for_owner(store, winner, owner_user_id)
                 logger.info(
                     "enroll reusing machine %s via fingerprint (insert race)",
-                    existing.get("id"),
+                    winner.get("id"),
                 )
+                audit_replacement(str(reused["id"]), "fingerprint_reenroll_insert_race")
                 return reused
         raise
+    audit_replacement(str(created["id"]), "fingerprint_reenroll")
+    return created
 
 
 def enroll_with_token(
@@ -274,6 +337,11 @@ def enroll_with_token(
         else:
             org_id = str(enrollment["organization_id"])
             bound_machine_id = enrollment.get("machine_id")
+        actor_principal = ""
+        if install_key is not None:
+            actor_principal = str(install_key.get("created_by") or "")
+        elif enrollment is not None:
+            actor_principal = str(enrollment.get("created_by") or "")
         owner_user_id = ""
         if install_key is not None:
             creator = str(install_key.get("created_by") or "")
@@ -289,7 +357,13 @@ def enroll_with_token(
             # 토큰 행의 organization_id만 신뢰한다.
             name, os_name, fingerprint = _machine_meta(machine)
             created = _create_self_enrolled_machine(
-                store, org_id, name, os_name, fingerprint, owner_user_id
+                store,
+                org_id,
+                name,
+                os_name,
+                fingerprint,
+                owner_user_id,
+                actor_principal=actor_principal,
             )
             machine_id = str(created["id"])
         credential_plain, _prefix, credential_hash = new_api_key()
@@ -611,15 +685,17 @@ def poll_device_enrollment(
             if status == "approved" and not _device_expired(row):
                 organization_id = str(row.get("organization_id") or "")
                 if organization_id:
+                    approved_by = str(row.get("approved_by") or "")
                     machine = _create_self_enrolled_machine(
                         store,
                         organization_id,
                         str(row.get("machine_name") or ""),
                         str(row.get("machine_os") or ""),
                         str(row.get("fingerprint") or ""),
-                        str(row.get("approved_by") or "").removeprefix("user:")
-                        if str(row.get("approved_by") or "").startswith("user:")
+                        approved_by.removeprefix("user:")
+                        if approved_by.startswith("user:")
                         else "",
+                        actor_principal=approved_by,
                     )
                     machine_id = str(machine["id"])
                     credential_plain: str | None

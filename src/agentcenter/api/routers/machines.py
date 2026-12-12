@@ -505,7 +505,7 @@ def register(app: FastAPI, ctx: Any) -> None:
 
     @app.delete("/api/v1/machines/{machine_id}")
     def delete_machine(request: Request, machine_id: str) -> Any:
-        """머신 삭제 — 커넥터 자격증명 전부 폐기 후 행 제거.
+        """머신 삭제 — 머신 스코프 상태·자격증명을 한 트랜잭션으로 정리한다.
 
         멱등: 이미 없으면 404. 관제·감사 이력의 machine_id 참조는 이력으로
         남긴다 — 행 삭제가 과거 기록을 지우지 않는다."""
@@ -517,9 +517,10 @@ def register(app: FastAPI, ctx: Any) -> None:
         existing = org_resource(store, scope.org_id, "machine", machine_id)
         if existing is None:
             return ctx.err(404, "not_found", "machine not found", request)
-        revoked = store.revoke_machine_connectors(machine_id)
-        store.consume_machine_enrollments(machine_id)
-        store.delete_machine(machine_id)
+        result = store.delete_machine(machine_id)
+        if result is None:
+            return ctx.err(404, "not_found", "machine not found", request)
+        revoked = result["revoked_connectors"]
         ctx._audit(
             request,
             "machine_deleted",
