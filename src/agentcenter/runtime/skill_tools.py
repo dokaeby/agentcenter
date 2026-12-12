@@ -34,6 +34,7 @@ from ..services import (
     skill_inspection,
 )
 from ..services.operations.scan_policy import _capability_verified
+from ..services.tenancy import role_allows
 from .conversation.queries import authorize_user
 
 RADAR_WINDOW_DAYS = 30
@@ -422,6 +423,10 @@ def skill_install_target_own(
         "requires_license_acknowledgment": False,
     }
     blockers: list[dict[str, str]] = []
+    # 동의·설치 API는 operator 이상만 호출할 수 있다 — 화면으로 보내기 전에 알린다.
+    role = str((store.get_membership(org, user_id) or {}).get("role") or "")
+    if not role_allows(role, "operator"):
+        blockers.append(_blocker("operator_required", "개인 설치는 operator 권한이 필요함"))
     if checks["server_feature"] != "enabled":
         blockers.append(_blocker("personal_install_disabled", "서버 개인 설치 기능이 꺼져 있음"))
     if checks["install_capability"] != "verified":

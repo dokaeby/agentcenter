@@ -319,6 +319,31 @@ def test_install_target_is_blocked_and_never_installs(
     assert "설치 실행이 아니다" in out["note"]
 
 
+def test_install_target_requires_operator_role(
+    store: Store, world: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    item = _candidate(skill_path="skills/a", version_id=None, package_sha256="a" * 64)
+    monkeypatch.setattr(
+        radar_skill_cards,
+        "candidate_cards",
+        lambda *a, **k: {
+            "discovery": {"status": "completed", "commit_sha": "f" * 40},
+            "items": [item],
+        },
+    )
+    monkeypatch.setattr(st, "get_settings", lambda: SimpleNamespace(personal_skill_install=True))
+    codes = {}
+    for who, machine in (("a", "m_a"), ("b", "m_b")):  # a=viewer, b=operator
+        out = st.run(
+            store, world["org"], world[who], "builtin:skill_install_target_own",
+            {"repo": "acme/doc-helper", "skill_path": "skills/a", "machine_id": world[machine],
+             "source_id": "codex"},
+        )  # fmt: skip
+        codes[who] = {blocker["code"] for blocker in out["blockers"]}
+    assert "operator_required" in codes["a"]
+    assert "operator_required" not in codes["b"]
+
+
 def test_install_target_unknown_candidate(
     store: Store, world: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:

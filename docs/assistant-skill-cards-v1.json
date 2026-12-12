@@ -100,7 +100,7 @@
       "key": "install_target:<machine_id>:<source_id>:<repo>:<skill_path>",
       "status": "blocked | ready_for_consent_screen", "repo": "", "commit_sha": "40-hex|null", "skill_path": "", "machine_id": "", "machine_name": "string|null (read time, reader-owned machine only)", "source_id": "",
       "asset_version_id": "string|null", "package_sha256": "64-hex|null", "planned_folder_name": "string|null", "license_state": "string|null",
-      "blockers": "[{code}] codes: personal_install_disabled, unsupported_capability, not_imported, source_not_allowed, source_unavailable, target_exists, scan_required, scan_pending, scan_failed, scan_stale, risk_blocked, not_found, not_a_skill, package_unavailable, invalid_skill_name",
+      "blockers": "[{code}] codes: operator_required (reader role below operator when the answer was made), personal_install_disabled, unsupported_capability, not_imported, source_not_allowed, source_unavailable, target_exists, scan_required, scan_pending, scan_failed, scan_stale, risk_blocked, not_found, not_a_skill, package_unavailable, invalid_skill_name",
       "checks": {"server_feature": "enabled|disabled", "install_capability": "verified|not_verified", "collector_install_executor": "not_checked_by_server", "requires_license_acknowledgment": "bool"},
       "classification": "same as candidate_comparison", "navigation": "null | radar_install"
     },
