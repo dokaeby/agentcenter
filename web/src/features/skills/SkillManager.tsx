@@ -141,6 +141,17 @@ export default function SkillManager() {
     () => groupSkillInstallations(applyFilters(rawItems, { q, source, enabled: enabledFilter })),
     [rawItems, q, source, enabledFilter],
   );
+  // 구버전 수집기는 SKILL.md frontmatter license를 보내지 않는다 — 같은 스킬의
+  // 다른 머신 설치가 선언한 license를 이름으로 폴백해 "없음" 오표시를 막는다.
+  // 서버 필터가 이미 소유자 범위를 제한했으므로 확산 없이 표시만 보완한다.
+  const licenseByName = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const it of rawItems) {
+      const license = it.license?.trim();
+      if (license && license !== "unknown" && !map.has(it.name)) map.set(it.name, license);
+    }
+    return map;
+  }, [rawItems]);
   // 적용 중인 주제가 현재 필터 결과에 없으면 선택지에서 사라져 해제할 수 없게 된다 —
   // 선택된 주제는 count 0이라도 항상 선택지에 유지한다.
   const topicChoices = useMemo(() => {
@@ -456,7 +467,7 @@ export default function SkillManager() {
                       const pending = !!operation && !skillOpSettled(operation);
                       const available = sources.some((s) => s.id === it.source_id && s.machine_id === it.machine_id && s.reachable === true);
                       // 스킬이 직접 선언한 license 우선 — "unknown"/공백은 미선언과 같게 카탈로그 매치로 폴백.
-                      const declaredLicense = it.license?.trim();
+                      const declaredLicense = it.license?.trim() || licenseByName.get(it.name);
                       const license = (declaredLicense && declaredLicense !== "unknown" ? declaredLicense : "") || it.asset_matches?.[0]?.license_state;
                       return (
                         <article className="skills-card" key={key}>

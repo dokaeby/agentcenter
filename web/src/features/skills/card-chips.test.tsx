@@ -59,6 +59,26 @@ describe("skill card license pill", () => {
     const html = renderToStaticMarkup(<SkillManager />);
     expect(html).toContain("MIT");
   });
+  it("falls back to a sibling machine's declared license for the same skill", () => {
+    // 구버전 수집기는 license를 안 보낸다 — 같은 스킬의 다른 머신 설치가 선언한
+    // license를 이름으로 폴백해 "라이선스 없음" 오표시를 막는다.
+    vi.mocked(useApi).mockReturnValue({
+      data: {
+        items: [
+          { name: "humanizer", machine_id: "windows", source_id: "agents", enabled: true },
+          { name: "humanizer", machine_id: "mac", source_id: "agents", enabled: true,
+            license: "MIT" },
+        ],
+        sources: [],
+        ops_pending: 0,
+      },
+      loading: false,
+      error: false,
+    });
+    const html = renderToStaticMarkup(<SkillManager />);
+    expect(html.match(/MIT/g)).toHaveLength(2); // 두 머신 카드 모두 MIT
+    expect(html).not.toContain("라이선스 없음");
+  });
   it("falls back to the catalog license when frontmatter license is unknown", () => {
     vi.mocked(useApi).mockReturnValue({
       data: {
