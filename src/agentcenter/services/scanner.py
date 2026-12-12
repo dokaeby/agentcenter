@@ -28,7 +28,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import time
 from dataclasses import dataclass, field
@@ -55,7 +54,6 @@ from .rules import (
     ScannedText,
     UninspectedItem,
     completeness_from_uninspected,
-    permission_findings,
     risk_from_findings,
     run_static_rules,
 )
@@ -71,9 +69,14 @@ report→job 방향 링크, job.resource_id는 스캔 대상 자산 버전이다
 scan_report↔job 양방향 해석은 _find_scan_report가 담당한다."""
 
 # 스캔 finding 상한 — 폭탄 입력이 findings JSON을 부풀리지 못하게 한다.
-_MAX_FINDINGS = 500
+_MAX_FINDINGS = 50
 # 단일 파일 스캔 텍스트 상한 — analysis_max_doc_bytes와 별도의 방어선.
 _MAX_FILE_SCAN_BYTES = 4 * 1024 * 1024
+# 로컬 수집기(ac-skills/inspection.rs MAX_SECONDS)와 동일한 스캔 예산.
+LOCAL_MAX_SECONDS = 20.0
+# 로컬 수집기(connector/skill_inspection.py)와 같은 severity 순위 —
+# 미지 severity는 .get(-1) 폴백으로 맨 뒤로 간다.
+_SEVERITY_RANK = {"critical": 3, "high": 2, "medium": 1, "low": 0}
 
 
 class ScanDataError(Exception):
@@ -95,6 +98,10 @@ class ScanOutcomeData:
     completeness: str
     findings: list[dict[str, Any]] = field(default_factory=list)
     uninspected: list[dict[str, Any]] = field(default_factory=list)
+    # finding_count는 cap 이전 전체 개수 — findings는 상한으로 잘린 목록이다
+    # (로컬 수집기 inspection JSON과 같은 의미).
+    finding_count: int = 0
+    findings_truncated: bool = False
 
 
 def _artifact_filename(version: dict[str, Any], ref: dict[str, Any]) -> str:
@@ -165,22 +172,6 @@ def _decode_file(f: ExtractedFile) -> tuple[str, bool]:
         # utf-8 실패 — 손실 치환으로 규칙 매칭은 시도하되 근거 품질이
         # 낮으므로 호출부가 판단할 수 있게 텍스트는 반환한다.
         return content.decode("utf-8", errors="replace"), True
-
-
-def _meta_text(raw: Any) -> str:
-    """asset_versions의 JSON TEXT 컬럼 → 스캔용 텍스트. 비어 있으면 ''."""
-    if raw is None:
-        return ""
-    if isinstance(raw, str):
-        text = raw.strip()
-    else:
-        try:
-            text = json.dumps(raw, ensure_ascii=False)
-        except (TypeError, ValueError):
-            return ""
-    if not text or text in ("{}", "[]", '""'):
-        return ""
-    return text
 
 
 @dataclass
@@ -428,31 +419,15 @@ def execute_scan(
             ],
         )
 
-    # asset_version 메타 필드 — manifest·permissions·dependencies를
-    # 의사 파일로 스캔 입력에 합성한다(04 §6 입력 항목).
-    meta_inputs: list[ScannedText] = []
-    for key, pseudo in (
-        ("manifest", "asset_version.manifest"),
-        ("permissions", "asset_version.permissions"),
-        ("dependencies", "asset_version.dependencies"),
-    ):
-        text = _meta_text(version.get(key))
-        if text:
-            meta_inputs.append(ScannedText(path=pseudo, text=text))
-    all_inputs = [*loaded.inputs, *meta_inputs]
+    # 로컬 수집기(ac-skills inspection)와 동일한 입력만 스캔한다.
+    # asset_version의 manifest·permissions·dependencies 메타 의사파일과
+    # permission 구조 finding은 로컬에 대응 입력이 없어 같은 스킬의 결과를
+    # 갈라놓는다 — 두 경로가 같은 finding 집합을 내도록 제거한다.
+    all_inputs = loaded.inputs
 
-    max_seconds = float(budget_from_settings(settings).limits.max_seconds)
-
-    # permissions는 JSON이므로 구조적으로 위험 capability를 별도 추출.
-    perm_raw = version.get("permissions")
-    try:
-        perms = json.loads(perm_raw) if isinstance(perm_raw, str) else perm_raw
-    except (ValueError, TypeError):
-        perms = None
-    extra_findings: list[Finding] = []
-    if isinstance(perms, list):
-        extra_findings.extend(permission_findings(perms))
-
+    # 로컬 수집기(ac-skills MAX_SECONDS=20)와 같은 예산 — 같은 입력이 한쪽만
+    # timed_out되는 것을 막는다. 설정값이 더 낮으면 그대로 따른다.
+    max_seconds = min(float(budget_from_settings(settings).limits.max_seconds), LOCAL_MAX_SECONDS)
     started = time.monotonic()
     deadline = started + max_seconds
     timed_out = loaded.timed_out
@@ -471,16 +446,19 @@ def execute_scan(
         if partial.timed_out:
             timed_out = True
             break
-        if len(outcome_findings) >= _MAX_FINDINGS:
-            uninspected.append(
-                UninspectedItem(
-                    reason="analysis_gap",
-                    path="",
-                    detail=f"findings truncated at {_MAX_FINDINGS}",
-                )
-            )
-            break
-    outcome_findings.extend(extra_findings[: max(0, _MAX_FINDINGS - len(outcome_findings))])
+        # finding cap은 스캔 중단 사유가 아니다 — 모든 파일을 스캔해
+        # 전체 finding_count를 보존하고, 저장은 정렬 후 상위 N건으로 자른다
+        # (로컬 수집기 ac-skills와 같은 기준).
+
+    # 로컬 수집기(connector/skill_inspection.py, ac-skills/inspection.rs)와
+    # 같은 정렬 — severity 내림차순, path, start_line, rule_id.
+    outcome_findings.sort(
+        key=lambda f: (-_SEVERITY_RANK.get(f.severity, -1), f.path, f.start_line, f.rule_id)
+    )
+    total_count = len(outcome_findings)
+    truncated = total_count > _MAX_FINDINGS
+    # truncation은 uninspected(analysis_gap)가 아니다 — 모든 파일을 스캔했으므로
+    # 분석 누락이 없고, 로컬 수집기처럼 findings_truncated 플래그로만 표시한다.
 
     if timed_out:
         return ScanOutcomeData(
@@ -494,17 +472,23 @@ def execute_scan(
                     reason="analysis_gap", path="", detail="scan exceeded analysis_max_seconds"
                 ).to_dict(),
             ],
+            finding_count=total_count,
+            findings_truncated=truncated,
         )
 
-    findings = outcome_findings[:_MAX_FINDINGS]
-    risk = risk_from_findings(findings)
+    # risk는 cap 이전 전체 findings 기준 — 잘린 나머지에 더 높은 severity가
+    # 있을 수 있으므로 잘린 목록으로 계산하면 위험을 과소평가한다
+    # (로컬 수집기와 같은 기준).
+    risk = risk_from_findings(outcome_findings)
     completeness = completeness_from_uninspected(uninspected)
     return ScanOutcomeData(
         status="completed",
         risk=risk,
         completeness=completeness,
-        findings=[f.to_dict() for f in findings],
+        findings=[f.to_dict() for f in outcome_findings[:_MAX_FINDINGS]],
         uninspected=[u.to_dict() for u in uninspected],
+        finding_count=total_count,
+        findings_truncated=truncated,
     )
 
 
@@ -656,6 +640,8 @@ def handle_job(store: Store, settings: Any, job: dict[str, Any]) -> None:
         completeness=outcome.completeness,
         findings=outcome.findings,
         uninspected=outcome.uninspected,
+        finding_count=outcome.finding_count,
+        findings_truncated=outcome.findings_truncated,
     )
     logger.info(
         "scan %s finished status=%s risk=%s completeness=%s findings=%d uninspected=%d",

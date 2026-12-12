@@ -161,7 +161,7 @@ decl_rx!(
 decl_rx!(
     OBFUSCATED,
     rx,
-    r"-(?:e|ec|enc|encodedcommand)\b|\bfrombase64string\b|\bbase64\s+(?:-d|--decode|-[dD])\b[^\n|]{0,60}?\||\bcertutil\s+-urlcache\b|\bitsadmin\s+/transfer\b"
+    r"-(?:ec|enc|encodedcommand)\b|\bfrombase64string\b|\bbase64\s+(?:-d|--decode|-[dD])\b[^\n|]{0,60}?\||\bcertutil\s+-urlcache\b|\bitsadmin\s+/transfer\b"
 );
 
 decl_rx!(

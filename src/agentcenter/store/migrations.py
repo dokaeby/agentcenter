@@ -119,6 +119,17 @@ class MigrationStoreMixin:
             # 응답 유실 후 같은 credential로 재폴링해 ids를 복구하는 근거.
             # 신규 DB는 SCHEMA가 전체 컬럼을 만든다.
             self._ensure_columns("device_enrollments", {"connector_id": "TEXT"})
+        if "scan_reports" in tables:
+            # 검사 일치화 — finding_count는 cap 이전 전체 개수, findings는
+            # 상한으로 잘린 목록이다(로컬 수집기 inspection JSON과 같은 의미).
+            # 신규 DB는 SCHEMA가 전체 컬럼을 만든다.
+            self._ensure_columns(
+                "scan_reports",
+                {
+                    "finding_count": "INTEGER NOT NULL DEFAULT 0",
+                    "findings_truncated": "INTEGER NOT NULL DEFAULT 0",
+                },
+            )
 
     def _backfill_rollback_source_targets(self) -> None:
         """기존 복원 target 행의 result JSON에서 source_target_id를 새 컬럼으로
@@ -1051,9 +1062,7 @@ class MigrationStoreMixin:
         except Exception as e:
             logger.warning("users role column check failed: %s", e)
             return False
-        if not self._ensure_columns(
-            "users", {"role": "TEXT NOT NULL DEFAULT 'member'"}
-        ):
+        if not self._ensure_columns("users", {"role": "TEXT NOT NULL DEFAULT 'member'"}):
             return False
         if had_role:
             return True
@@ -1183,9 +1192,12 @@ class MigrationStoreMixin:
         if stats["scanned"]:
             logger.info(
                 "task_snapshot reproject scanned=%d projected=%d skipped=%d",
-                stats["scanned"], stats["projected"], stats["skipped"],
+                stats["scanned"],
+                stats["projected"],
+                stats["skipped"],
             )
         return True
+
     # PG-only like v16: fresh databases also get this through the migration runner.
     # The legacy table is neither altered nor copied by this DDL.
     _CONVERSATION_VECTOR_VERSIONS_DDL: tuple[str, ...] = (
@@ -1244,8 +1256,7 @@ class MigrationStoreMixin:
         name = "conversation_vector_versions"
         with self.tx() as c:
             rows = c.execute(
-                "SELECT version,name,applied_at FROM schema_migrations"
-                " WHERE name=? OR version=33",
+                "SELECT version,name,applied_at FROM schema_migrations WHERE name=? OR version=33",
                 (name,),
             ).fetchall()
             vectors = [r for r in rows if r["name"] == name]
@@ -1300,8 +1311,7 @@ class MigrationStoreMixin:
                 return
             with self.tx() as c:
                 c.execute(
-                    "UPDATE schema_migrations SET version=18"
-                    " WHERE version=17 AND name='user_role'"
+                    "UPDATE schema_migrations SET version=18 WHERE version=17 AND name='user_role'"
                 )
         except Exception as e:
             logger.warning("legacy user_role migration renumber failed: %s", e)

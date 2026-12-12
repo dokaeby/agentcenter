@@ -114,8 +114,12 @@ def _describe_ready(store, settings, org, repo, commit, path, version, scan):
             package_sha256=digest,
         )
     except Exception as error:
-        logger.warning("Radar Korean description skipped repo=%s path=%s reason=%s",
-                       repo, path, type(error).__name__)
+        logger.warning(
+            "Radar Korean description skipped repo=%s path=%s reason=%s",
+            repo,
+            path,
+            type(error).__name__,
+        )
 
 
 def handle_job(store, settings, job):
@@ -195,6 +199,8 @@ def handle_job(store, settings, job):
                 completeness=outcome.completeness,
                 findings=outcome.findings,
                 uninspected=outcome.uninspected,
+                finding_count=outcome.finding_count,
+                findings_truncated=outcome.findings_truncated,
             )
         except Exception as error:
             if report:

@@ -520,6 +520,8 @@ CREATE TABLE IF NOT EXISTS scan_reports (
   findings TEXT NOT NULL DEFAULT '[]',
   uninspected TEXT NOT NULL DEFAULT '[]',
   job_id TEXT NOT NULL DEFAULT '',
+  finding_count INTEGER NOT NULL DEFAULT 0,
+  findings_truncated INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_scan_reports_version
