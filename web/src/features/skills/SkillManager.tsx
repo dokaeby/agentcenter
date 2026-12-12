@@ -1,4 +1,4 @@
-import { SkillCardDescription, type SkillDescLang } from "./components/SkillCardDescription";
+import { SkillCardDescription } from "./components/SkillCardDescription";
 import { licenseShort } from "../radar/model";
 /** Skill Manager — 로컬 스킬 인벤토리 목록/주제 필터/3D 그래프 + 관리 ops.
  *  spec 010 US2+US3 — workmateboard v2/features/skills/index.tsx 이식.
@@ -81,7 +81,6 @@ export default function SkillManager() {
   const controllers = useRef(new Map<string, AbortController>());
   useEffect(() => () => { controllers.current.forEach((ctrl) => ctrl.abort()); }, []);
   const [enabledFilter, setEnabledFilter] = useState<EnabledFilter>("all");
-  const [descLang, setDescLang] = useState<SkillDescLang>("ko");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [deleteRequested, setDeleteRequested] = useState(false);
   const [confirmKey, setConfirmKey] = useState<string | null>(null);
@@ -435,11 +434,6 @@ export default function SkillManager() {
                     </button>
                   ))}
                 </span>
-                <select aria-label={t("skills.descLangAria")} value={descLang} onChange={(e) => setDescLang(e.target.value as SkillDescLang)}>
-                  <option value="ko">한국어</option>
-                  <option value="en">English</option>
-                  <option value="zh">中文</option>
-                </select>
               </form>
 
               <div className="skills-topic-filter">
@@ -493,7 +487,7 @@ export default function SkillManager() {
                             {(it.file_count ?? 0) > 1 && <span className="pill">{t("skills.detail.files", { n: it.file_count ?? 0 })}</span>}
                             {it.machine_name && <span className="pill">{it.machine_name}</span>}
                           </div>
-                          <SkillCardDescription item={it} lang={descLang} />
+                          <SkillCardDescription item={it} />
                           <SkillInspectionTags neutral inspection={it.inspection} integrity={it.integrity} />
                           <footer className="skills-card-foot">
                             <span className="skills-card-actions">

@@ -31,11 +31,9 @@ describe("skill card license pill", () => {
     expect(html.match(/라이선스 검토 통과를 의미하지 않습니다/g)).toHaveLength(1);
     expect(html).not.toContain(">unknown</span>");
   });
-  it("offers a card description language selector with ko/en/zh", () => {
+  it("has no manual card description language selector", () => {
     const html = renderToStaticMarkup(<SkillManager />);
-    expect(html).toContain('aria-label="카드 설명 언어"');
-    expect(html).toContain(">한국어</option>");
-    expect(html).toContain(">English</option>");
-    expect(html).toContain(">中文</option>");
+    expect(html).not.toContain('aria-label="카드 설명 언어"');
+    expect(html).not.toContain(">中文</option>");
   });
 });

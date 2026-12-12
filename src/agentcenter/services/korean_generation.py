@@ -25,6 +25,7 @@ import logging
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field
 
@@ -119,6 +120,28 @@ def korean_transfer_allowed(settings: Any) -> bool:
         getattr(settings, "korean_llm_model", "") or getattr(settings, "llm_model", "") or ""
     )
     return bool(model.strip())
+
+
+def model_host(settings: Any) -> str:
+    """동의 다이얼로그에 표시할 유효 모델 엔드포인트의 host[:port].
+
+    _make_provider/OpenAICompatProvider와 같은 fallback chain
+    (korean_llm_base_url → llm_base_url → https://api.openai.com/v1)을 따른다.
+    userinfo는 절대 포함하지 않는다(URL에 자격증명이 박혀 있어도 유출 방지)."""
+    base = (
+        str(getattr(settings, "korean_llm_base_url", "") or "").strip()
+        or str(getattr(settings, "llm_base_url", "") or "").strip()
+        or "https://api.openai.com/v1"
+    )
+    try:
+        parsed = urlparse(base if "://" in base else f"https://{base}")
+        host = parsed.hostname or ""
+        port = parsed.port
+    except ValueError:
+        return ""
+    if not host:
+        return ""
+    return f"{host}:{port}" if port is not None else host
 
 
 def _make_provider(settings: Any) -> AnalysisProvider:
@@ -371,6 +394,72 @@ def enqueue_local(
     if not (isinstance(consent, dict) and consent.get("external_model") is True):
         raise GenerationError(422, "validation_failed", "consent.external_model must be true",
                               {"field": "consent"})
+    return _enqueue_local_impl(
+        store,
+        settings,
+        organization_id=organization_id,
+        machine_id=machine_id,
+        source_id=source_id,
+        name=name,
+        package_sha256=package_sha256,
+        requested_by=requested_by,
+    )
+
+
+def auto_enqueue_local(
+    store: Store,
+    settings: Any,
+    *,
+    organization_id: str,
+    machine_id: str,
+    source_id: str,
+    name: str,
+    package_sha256: str,
+    requested_by: str,
+) -> tuple[dict[str, Any] | None, bool]:
+    """sync 시 자동 생성 접수 — 서버 스위치가 곧 조직 수준 동의다.
+
+    AGENTCENTER_KOREAN_PRIVATE_SKILLS=allow를 켠 것 자체가 조직의 외부 전송
+    동의로 해석된다(D3의 서버 스위치 의미). 수동 경로(enqueue_local)의 요청별
+    consent 검증은 이 해석과 무관하게 그대로 유지된다 — 이 함수는 consent를
+    받지 않는 대신 스위치가 꺼져 있으면 아무것도 하지 않는다.
+
+    sync은 수집 파이프라인이므로 번역 불가가 sync을 실패시키면 안 된다 —
+    개별 거부(미설정·검사 부재·비밀 findings·일일 상한 등)는 (None, False)로
+    조용히 건너뛴다. 같은 digest의 활성/완료 행은 _enqueue_local_impl이
+    재사용해 중복 접수되지 않는다."""
+    if not private_skills_allowed(settings):
+        return None, False
+    try:
+        return _enqueue_local_impl(
+            store,
+            settings,
+            organization_id=organization_id,
+            machine_id=machine_id,
+            source_id=source_id,
+            name=name,
+            package_sha256=package_sha256,
+            requested_by=requested_by,
+        )
+    except GenerationError as e:
+        logger.debug(
+            "auto korean generation skipped %s/%s/%s: %s",
+            machine_id, source_id, name, e.code,
+        )
+        return None, False
+
+
+def _enqueue_local_impl(
+    store: Store,
+    settings: Any,
+    *,
+    organization_id: str,
+    machine_id: str,
+    source_id: str,
+    name: str,
+    package_sha256: str,
+    requested_by: str,
+) -> tuple[dict[str, Any], bool]:
     if not korean_transfer_allowed(settings):
         raise GenerationError(409, "llm_not_configured", "model transfer is not configured")
     skill = store.get_local_skill(

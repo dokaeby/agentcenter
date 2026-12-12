@@ -381,8 +381,9 @@ def test_local_generation_full_flow_redacts_and_drops_text(make_env, fake):
     digest = "a" * 64
     with TestClient(app) as c:
         _sync_skill(c, cred, digest, _inspection(digest))
+        # sync가 자동 접수 — 수동 POST는 활성 행을 재사용한다(created=False).
         r = c.post(SKILL_GEN, json=_request(mid, digest), headers=_cookie(op))
-        assert r.status_code == 202, r.text
+        assert r.status_code == 200 and r.json()["created"] is False
         req_id = r.json()["request"]["request_id"]
         row = store.get_local_korean(req_id)
         assert row["status"] == "reading"
@@ -420,12 +421,12 @@ def test_local_generation_full_flow_redacts_and_drops_text(make_env, fake):
         _sync_skill(c, cred, "b" * 64, _inspection("b" * 64))
         stale = c.get(SKILL_READ, params={"machine_id": mid, "source_id": "claude",
                                           "name": "demo"}, headers=_cookie(vw)).json()
-        assert stale["content_state"] == "stale"
+        assert stale["content_state"] == "reading"  # 새 digest로 자동 재생성 진행 중
         audits = store._conn.execute(
             "SELECT COUNT(*) AS n FROM audit_logs WHERE action=?",
             ("skill_korean_generation_requested",),
         ).fetchone()
-        assert audits["n"] == 1
+        assert audits["n"] == 2  # digest별 자동 접수 1회씩(재사용은 미기록)
         assert store.list_local_korean_latest(oid, config_version=kg.CONFIG_VERSION)
     assert len(fake.calls) == 1
 
@@ -771,6 +772,183 @@ def test_local_read_result_with_changed_digest_is_refused(make_env, fake):
         assert row["pending_source_text"] == "" and row["job_id"] == ""
         assert "sk-live" not in store.get_skill_op(row["read_op_id"])["result_json"]
     assert fake.calls == []
+
+
+# ---------------------------------------------------------------- auto generation on sync
+
+
+def _korean_rows(store: Store) -> list[dict]:
+    rows = store._conn.execute("SELECT * FROM local_skill_korean_content").fetchall()
+    return [dict(r) for r in rows]
+
+
+def test_sync_auto_enqueues_generation_when_switch_on(make_env, fake):
+    """스위치 on + package_sha256 + 현재 검사가 있으면 sync가 생성을 자동 접수한다."""
+    store, app, _settings = make_env(korean_private_skills="allow")
+    oid, mid, _cid, cred, _op, _vw = _seed(store)
+    connect_seeded(store, oid)
+    digest = "a" * 64
+    with TestClient(app) as c:
+        r = _sync(c, cred, _sync_body(_source("claude", [
+            {**_skill("demo", package_sha256=digest), "inspection": _inspection(digest)}
+        ])))
+        assert r.status_code == 200, r.text
+        rows = _korean_rows(store)
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["status"] == "reading"
+        assert row["machine_id"] == mid and row["source_id"] == "claude"
+        assert row["name"] == "demo" and row["package_sha256"] == digest
+        op_row = store.get_skill_op(row["read_op_id"])
+        assert op_row["op"] == "read_skill_doc"
+    assert fake.calls == []  # sync/enqueue never calls a model
+
+
+def test_sync_auto_enqueue_respects_switch_off(make_env, fake):
+    store, app, _settings = make_env()  # switch off
+    oid, mid, _cid, cred, _op, _vw = _seed(store)
+    connect_seeded(store, oid)
+    digest = "a" * 64
+    with TestClient(app) as c:
+        assert _sync(c, cred, _sync_body(_source("claude", [
+            {**_skill("demo", package_sha256=digest), "inspection": _inspection(digest)}
+        ]))).status_code == 200
+        assert _korean_rows(store) == []
+
+
+def test_sync_auto_enqueue_requires_package_digest(make_env, fake):
+    store, app, _settings = make_env(korean_private_skills="allow")
+    oid, _mid, _cid, cred, _op, _vw = _seed(store)
+    connect_seeded(store, oid)
+    with TestClient(app) as c:
+        # package_sha256 미보고 스킬 — digest 없이는 어떤 생성도 접수하지 않는다.
+        assert _sync(c, cred, _sync_body(_source("claude", [_skill("demo")]))).status_code == 200
+        assert _korean_rows(store) == []
+
+
+def test_sync_auto_enqueue_requires_current_inspection(make_env, fake):
+    """검사 결과가 없으면 조용히 건너뛴다 — sync는 절대 실패하지 않는다."""
+    store, app, _settings = make_env(korean_private_skills="allow")
+    oid, _mid, _cid, cred, _op, _vw = _seed(store)
+    connect_seeded(store, oid)
+    digest = "a" * 64
+    with TestClient(app) as c:
+        assert _sync(c, cred, _sync_body(_source("claude", [
+            _skill("demo", package_sha256=digest)
+        ]))).status_code == 200
+        assert _korean_rows(store) == []
+
+
+def test_sync_auto_enqueue_reuses_active_request_without_duplicating(make_env, fake):
+    """같은 digest로 sync가 반복돼도 진행 중 요청을 재사용 — op/행 중복 없음."""
+    store, app, _settings = make_env(korean_private_skills="allow")
+    oid, _mid, _cid, cred, _op, _vw = _seed(store)
+    connect_seeded(store, oid)
+    digest = "a" * 64
+    body = _sync_body(_source("claude", [
+        {**_skill("demo", package_sha256=digest), "inspection": _inspection(digest)}
+    ]))
+    with TestClient(app) as c:
+        assert _sync(c, cred, body).status_code == 200
+        assert _sync(c, cred, body).status_code == 200
+        assert _sync(c, cred, body).status_code == 200
+        rows = _korean_rows(store)
+        assert len(rows) == 1
+        ops = store._conn.execute(
+            "SELECT COUNT(*) AS n FROM skill_ops WHERE op='read_skill_doc'"
+        ).fetchone()
+        assert ops["n"] == 1
+
+
+def test_sync_auto_enqueue_skips_completed_result_for_same_digest(make_env, fake):
+    """현재 digest에 completed/partial 결과가 있으면 다시 접수하지 않는다."""
+    store, app, _settings = make_env(korean_private_skills="allow")
+    oid, mid, _cid, cred, _op, _vw = _seed(store)
+    connect_seeded(store, oid)
+    digest = "a" * 64
+    row, _op_row = store.create_local_korean_request(
+        oid, machine_id=mid, source_id="claude", name="demo", package_sha256=digest,
+        config_version=kg.CONFIG_VERSION, requested_by="u",
+    )
+    store.update_local_korean(row["id"], status="completed", description_ko="설명")
+    with TestClient(app) as c:
+        assert _sync(c, cred, _sync_body(_source("claude", [
+            {**_skill("demo", package_sha256=digest), "inspection": _inspection(digest)}
+        ]))).status_code == 200
+        rows = _korean_rows(store)
+        assert len(rows) == 1  # the pre-existing completed row only
+        assert rows[0]["id"] == row["id"]
+
+
+def test_sync_auto_enqueue_regenerates_after_package_change(make_env, fake):
+    """패키지가 바뀌면 새 digest로 자동 재접수 — 손상 번역을 신선하게 유지한다."""
+    store, app, _settings = make_env(korean_private_skills="allow")
+    oid, mid, _cid, cred, _op, _vw = _seed(store)
+    connect_seeded(store, oid)
+    d1, d2 = "a" * 64, "b" * 64
+    with TestClient(app) as c:
+        assert _sync(c, cred, _sync_body(_source("claude", [
+            {**_skill("demo", package_sha256=d1), "inspection": _inspection(d1)}
+        ]))).status_code == 200
+        assert len(_korean_rows(store)) == 1
+        assert _sync(c, cred, _sync_body(_source("claude", [
+            {**_skill("demo", package_sha256=d2), "inspection": _inspection(d2)}
+        ]))).status_code == 200
+        rows = _korean_rows(store)
+        assert len(rows) == 2
+        digests = {r["package_sha256"] for r in rows}
+        assert digests == {d1, d2}
+
+
+# ---------------------------------------------------------------- model host
+
+
+def test_model_host_follows_provider_fallback_chain_and_hides_userinfo():
+    s = Settings(
+        llm_base_url="https://global.test/v1",
+        korean_llm_base_url="http://127.0.0.1:8002/v1",
+    )
+    assert kg.model_host(s) == "127.0.0.1:8002"
+    assert kg.model_host(Settings(llm_base_url="https://global.test/v1")) == "global.test"
+    assert kg.model_host(Settings(llm_base_url="", korean_llm_base_url="")) == "api.openai.com"
+    # userinfo(자격증명)는 절대 노출하지 않는다
+    leaker = Settings(korean_llm_base_url="https://user:secret@bridge.test:8443/v1")
+    assert kg.model_host(leaker) == "bridge.test:8443"
+    assert "secret" not in kg.model_host(leaker)
+
+
+def test_korean_content_read_exposes_model_host(make_env, fake):
+    """동의 다이얼로그가 호스트를 표시할 수 있게 GET 응답에 실어 보낸다.
+
+    내부 모델 인프라 토폴로지이므로 생성 권한이 있는 operator에게만 노출한다 —
+    viewer는 null을 받는다."""
+    store, app, _s = make_env(
+        korean_private_skills="allow",
+        korean_llm_base_url="http://bridge.test:9999/v1",
+    )
+    _oid, mid, _cid, cred, op, vw = _seed(store)
+    connect_seeded(store, _oid)
+    digest = "a" * 64
+    params = {"machine_id": mid, "source_id": "claude", "name": "demo"}
+    with TestClient(app) as c:
+        _sync_skill(c, cred, digest, _inspection(digest))
+        view = c.get(SKILL_READ, params=params, headers=_cookie(op)).json()
+        assert view["model_host"] == "bridge.test:9999"
+        viewer_view = c.get(SKILL_READ, params=params, headers=_cookie(vw)).json()
+        assert viewer_view["model_host"] is None
+
+
+def test_korean_content_read_model_host_defaults_to_openai(make_env, fake):
+    store, app, _s = make_env(korean_private_skills="allow", llm_model="fake-model",
+                              llm_base_url="", korean_llm_base_url="")
+    _oid, mid, _cid, cred, _op, vw = _seed(store)
+    connect_seeded(store, _oid)
+    digest = "a" * 64
+    with TestClient(app) as c:
+        _sync_skill(c, cred, digest, _inspection(digest))
+        view = c.get(SKILL_READ, params={"machine_id": mid, "source_id": "claude",
+                                         "name": "demo"}, headers=_cookie(_op)).json()
+        assert view["model_host"] == "api.openai.com"
 
 
 # ---------------------------------------------------------------- collector op
