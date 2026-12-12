@@ -226,6 +226,9 @@ pub fn scan_opencode_db(db: &Path, now_ms: i64) -> Result<Vec<Snapshot>, String>
             tokens_out: localdb::sql_tokens(row[7].clone()),
             event_at: Utc.timestamp_opt(secs, nanos).single(),
             steps: tool_steps(&conn, parts, &id),
+            // 작업 목록 — todo 테이블 직접 조회(research R10). 같은 커넥션의
+            // 읽기 전용 쿼리라 세션당 인덱스 조회 1회 추가뿐이다.
+            tasks: crate::tasks::opencode::scan_session_todos(&conn, &id),
             ..Default::default()
         };
         if snapshot.model.is_empty() {
@@ -250,7 +253,10 @@ mod tests {
             "create table session_v2(id text, parent_id text, title text, directory text, agent text, \
              model text, tokens_input text, tokens_output text, time_updated text);\
              create table session_part(message_id text, session_id text, ordinal int, type text, \
-             call_id text, time_created text, time_updated text, data text);",
+             call_id text, time_created text, time_updated text, data text);\
+             create table todo(session_id text not null, content text not null, status text not null, \
+             priority text not null, position integer not null, time_created integer not null, \
+             time_updated integer not null, primary key(session_id, position));",
         )
         .unwrap();
         let now = 1_700_000_000_000i64;
@@ -299,6 +305,44 @@ mod tests {
     #[test]
     fn missing_db_is_an_error_not_empty() {
         assert!(scan_opencode_db(Path::new("/nope/opencode.db"), 0).is_err());
+    }
+
+    /// T024 연결 검증 — 스캔이 Snapshot.tasks를 채운다(todo row가 있는 세션).
+    #[test]
+    fn scan_populates_tasks_from_todo_table() {
+        let (dir, now) = fixture();
+        let db = dir.path().join("opencode.db");
+        let conn = Connection::open(&db).unwrap();
+        conn.execute(
+            "insert into todo values('ses_1','implement feature','in_progress','high',0,?,?)",
+            [now, now],
+        )
+        .unwrap();
+        conn.execute(
+            "insert into todo values('ses_1','write tests','pending','high',1,?,?)",
+            [now, now],
+        )
+        .unwrap();
+        drop(conn);
+        let snaps = scan_opencode_db(&db, now).unwrap();
+        match &snaps[0].tasks {
+            crate::tasks::ExtractedTasks::Snapshot { phases, .. } => {
+                assert_eq!(phases.len(), 1);
+                assert_eq!(phases[0].tasks.len(), 2);
+                assert_eq!(phases[0].tasks[0].content, "implement feature");
+                assert_eq!(phases[0].tasks[0].status, "in_progress");
+                assert_eq!(phases[0].tasks[1].content, "write tests");
+            }
+            crate::tasks::ExtractedTasks::NoData => panic!("expected task snapshot"),
+        }
+    }
+
+    /// todo row가 없는 세션은 NoData — 미발행 계약(없음을 주장하지 않음).
+    #[test]
+    fn scan_without_todo_rows_leaves_tasks_nodata() {
+        let (dir, now) = fixture();
+        let snaps = scan_opencode_db(&dir.path().join("opencode.db"), now).unwrap();
+        assert_eq!(snaps[0].tasks, crate::tasks::ExtractedTasks::NoData);
     }
 
     #[test]

@@ -19,7 +19,6 @@ from ..llm.budget import BudgetExhausted, budget_from_settings
 from ..redaction import redact_secrets
 from . import korean_content
 from . import korean_generation as kg
-from .readme_analysis import external_transfer_allowed
 
 logger = logging.getLogger(__name__)
 USABLE = frozenset({"korean_present", "original_korean"})
@@ -77,7 +76,7 @@ def describe(
             cache_reused=1,
         )
         return "reused"
-    if not external_transfer_allowed(settings):
+    if not kg.korean_transfer_allowed(settings):
         return "transfer_not_configured"
     cap = int(getattr(settings, "korean_skill_daily_cap", 100))
     if store.count_radar_skill_korean_since(kg._utc_midnight_iso()) >= cap:

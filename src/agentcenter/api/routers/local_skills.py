@@ -23,8 +23,8 @@ contracts/local-skills.md:
 
 조직 경로(세션/api_key, viewer+):
 - GET  /api/v1/skills — {sources, items, ops_pending}. q/source/
-  enabled/machine_id 필터. jobMate skills_list 의미를 조직 스코프로
-  이식 — 소스별 요약 + 스킬 행 + pending op 수.
+  enabled/machine_id/user_id/email 필터(소유 머신만). jobMate skills_list
+  의미를 조직 스코프로 이식 — 소스별 요약 + 스킬 행 + pending op 수.
   항목마다 inspection/duplicate/review 파생 필드(docs/skill-inspection-v1.json r2).
 - GET  /api/v1/skills/review-queue — 검토 필요(위험·중복·검사 불가·규칙 변경)
   이면서 유효한 keep/dismiss 결정이 없는 스킬. 읽기 전용, op를 만들지 않는다.
@@ -70,6 +70,39 @@ def _connector_scope(conn: dict[str, Any]) -> OrgScope:
         connector_id=str(conn.get("id") or ""),
         machine_id=str(conn.get("machine_id") or ""),
     )
+
+
+def _skill_owner_filter(
+    store: Any, org_id: str, request: Request, ctx: Any
+) -> tuple[str, JSONResponse | None]:
+    """GET /skills 소유자 필터 — user_id 우선, email은 현재 조직 active 멤버만.
+
+    빈 값은 미필터, 식별자 불명·조직 외는 404, 이메일 모호는 409."""
+    user_id = (request.query_params.get("user_id") or "").strip()
+    email = (request.query_params.get("email") or "").strip()
+    if len(user_id) > 128:
+        return "", ctx.err(
+            422, "validation_failed", "user_id too long", request,
+            details={"field": "user_id"},
+        )
+    if len(email) > 254:
+        return "", ctx.err(
+            422, "validation_failed", "email too long", request,
+            details={"field": "email"},
+        )
+    if user_id:
+        member = store.get_membership(org_id, user_id)
+        if not store.get_user_by_id(user_id) or not member or member.get("status") != "active":
+            return "", ctx.err(404, "not_found", "owner user not found in organization", request)
+        return user_id, None
+    if email:
+        matches = store.list_org_user_ids_by_email(org_id, email)
+        if not matches:
+            return "", ctx.err(404, "not_found", "owner user not found in organization", request)
+        if len(matches) > 1:
+            return "", ctx.err(409, "conflict", "email is ambiguous in organization", request)
+        return matches[0], None
+    return "", None
 
 
 def _load_json_object(
@@ -635,6 +668,10 @@ def register(app: FastAPI, ctx: Any) -> None:
                 details={"field": "enabled"},
             )
 
+        owner_user_id, denied_owner = _skill_owner_filter(store, org_id, request, ctx)
+        if denied_owner is not None:
+            return denied_owner
+
         # q의 LIKE 와일드카드(%_)는 이스케이프하지 않는다 — 검색어가
         # 넓어지는 것 외 부작용이 없고 jobMate skills_list도 동일 동작.
         rows = store.list_skills(
@@ -643,6 +680,7 @@ def register(app: FastAPI, ctx: Any) -> None:
             machine_id=machine_id or None,
             q=q or None,
             enabled=enabled,
+            owner_user_id=owner_user_id,
             limit=1000,
         )
         items = [_skill_row_json(r) for r in rows]
@@ -655,11 +693,15 @@ def register(app: FastAPI, ctx: Any) -> None:
         # (jobMate skills_list의 orphan source 병합과 동일 의미).
         counts = {
             (str(c.get("machine_id") or ""), str(c.get("source_id") or "")): c
-            for c in store.skill_source_counts(org_id)
+            for c in store.skill_source_counts(
+                org_id, owner_user_id=owner_user_id, machine_id=machine_id or None
+            )
         }
         sources: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
-        for s in store.list_skill_sources(org_id, machine_id=machine_id or None):
+        for s in store.list_skill_sources(
+            org_id, machine_id=machine_id or None, owner_user_id=owner_user_id
+        ):
             key = (str(s.get("machine_id") or ""), str(s.get("source_id") or ""))
             seen.add(key)
             c = counts.get(key, {})
@@ -693,7 +735,9 @@ def register(app: FastAPI, ctx: Any) -> None:
                 }
             )
 
-        ops_pending = store.count_pending_skill_ops(org_id, machine_id=machine_id or "")
+        ops_pending = store.count_pending_skill_ops(
+            org_id, machine_id=machine_id or "", owner_user_id=owner_user_id
+        )
         return {
             "sources": sources,
             "items": items,

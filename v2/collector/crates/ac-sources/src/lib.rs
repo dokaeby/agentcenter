@@ -14,6 +14,7 @@ pub mod longrun;
 pub mod omp;
 pub mod opencode;
 pub mod procscan;
+pub mod tasks;
 
 pub use claude::{
     diff_claude, diff_snapshots, redact_secrets, scan_claude_dir, ClaudeDiff, Snapshot, ToolStep,

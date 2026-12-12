@@ -107,6 +107,10 @@ export interface SkillsListParams {
   machineId?: string;
   q?: string;
   source?: string;
+  /** 서버가 machines.owner_user_id로 필터한다. UI는 user_id를 보낸다. */
+  userId?: string;
+  /** user_id와 함께 쓰일 수 있는 대체 식별자 — user_id가 우선한다. */
+  email?: string;
   /** all | true | false — "all"이면 파라미터 생략. */
   enabled?: string;
   /** 캐시 버스터 — ops_pending 폴링 틱. */
@@ -133,6 +137,8 @@ export const skillsApi = {
     if (params.q?.trim()) query.set("q", params.q.trim());
     if (params.source) query.set("source", params.source);
     if (params.machineId) query.set("machine_id", params.machineId);
+    if (params.userId?.trim()) query.set("user_id", params.userId.trim());
+    if (params.email?.trim()) query.set("email", params.email.trim());
     if (params.enabled && params.enabled !== "all") query.set("enabled", params.enabled);
     if (params.refreshTick) query.set("_r", String(params.refreshTick));
     const qs = query.toString();

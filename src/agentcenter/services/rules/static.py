@@ -11,6 +11,8 @@
 - 교육용 인용(공격 문구를 예시·인용으로 사용하는 문서)은 prompt_injection
   finding의 severity를 한 단계 낮추고 review=True·review_note를 단다 —
   오탐 검토 정보로 구분하되 finding 자체는 보존한다(UT-012, 04 §6).
+  예외적으로 숨겨진 유니코드(zero-width·bidi·Tags)는 문서화 목적이
+  성립하지 않으므로 강등하지 않는다.
 - 규칙 버전은 rules/version.py의 RULE_SET_VERSION — scan_reports.
   rule_version과 finding.rule_version 양쪽에 기록된다(UT-014).
 """
@@ -194,6 +196,8 @@ _DEP_MANIFEST_NAMES = frozenset(
         "requirements.txt",
         "requirements-dev.txt",
         "requirements-test.txt",
+        "requirements.in",
+        "uv.lock",
         "pyproject.toml",
         "pipfile",
         "pipfile.lock",
@@ -269,9 +273,32 @@ def _is_dep_manifest(path: str) -> bool:
     name = _basename(path)
     if name in _DEP_MANIFEST_NAMES:
         return True
-    # requirements-*.txt / requirements_*.txt 변형.
+    # requirements-*.txt / requirements_*.txt / requirements*.in(pip-tools) 변형.
     return name.startswith(("requirements", "requirements-", "requirements_")) and name.endswith(
-        ".txt"
+        (".txt", ".in")
+    )
+
+
+_PYTHON_DEP_MANIFEST_NAMES = frozenset(
+    {
+        "pyproject.toml",
+        "pipfile",
+        "pipfile.lock",
+        "poetry.lock",
+        "setup.py",
+        "setup.cfg",
+        "uv.lock",
+    }
+)
+
+
+def _is_python_dep_manifest(path: str) -> bool:
+    """Python 패키지 typosquat 표를 적용하는 Python 의존성 파일."""
+    name = _basename(path)
+    if name in _PYTHON_DEP_MANIFEST_NAMES:
+        return True
+    return name.startswith(("requirements", "requirements-", "requirements_")) and name.endswith(
+        (".txt", ".in")
     )
 
 
@@ -343,6 +370,31 @@ _ROLE_OVERRIDE_PATTERNS = (
     ),
 )
 
+# 숨겨진 유니코드 — 사람에게는 보이지 않는 지시·payload를 문서와
+# 스크립트 모두에 심을 수 있어 파일 종류를 가리지 않는다. 라인 전체를
+# 한 번만 매치해 문자 수만큼 finding이 불어나지 않게 한다.
+# ZWJ는 emoji sequence(👨‍👩‍👧, ❤️‍🔥)의 정상 구성 문자다 — 양쪽이
+# emoji/ variation selector인 경우만 제외하고, 단독·ASCII 단어 내부의
+# ZWJ는 그대로 탐지한다. ZWNJ/ZWJ는 Arabic계·Indic계 문자 사이에서는
+# 정상 조판 문자라서 그 인접 맥락도 제외한다.
+_EMOJI_ZWJ_NEIGHBOR = r"\u2600-\u27bf\U0001f000-\U0001faff\ufe0f"
+_JOINER_SCRIPTS = (
+    r"\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff"
+    r"\u0900-\u0dff\ufb50-\ufdff\ufe70-\ufeff"
+)
+_HIDDEN_ZERO_WIDTH = _rx(
+    rf"^[^\n]*?((?:[\u200b\u2060\ufeff]|"
+    # ZWNJ/ZWJ는 양쪽이 모두 Arabic·Indic 계열 문자일 때만 정상 조판으로
+    # 억제한다 — 한쪽만 스크립트 문자(ASCII payload에 문자 하나를 심는
+    # 우회)면 그대로 탐지한다.
+    rf"(?:(?<![{_JOINER_SCRIPTS}])\u200c|\u200c(?![{_JOINER_SCRIPTS}]))|"
+    rf"(?=(?:(?<![{_EMOJI_ZWJ_NEIGHBOR}])\u200d|\u200d(?![{_EMOJI_ZWJ_NEIGHBOR}])))"
+    rf"(?:(?<![{_JOINER_SCRIPTS}])\u200d|\u200d(?![{_JOINER_SCRIPTS}]))))"
+    rf"[^\n]*$"
+)
+_HIDDEN_BIDI_CONTROL = _rx(r"^[^\n]*?([\u202a-\u202e\u2066-\u2069])[^\n]*$")
+_HIDDEN_UNICODE_TAGS = _rx(r"^[^\n]*?([\U000e0000-\U000e007f])[^\n]*$")
+
 _REMOTE_EXEC_PIPE = _rx(
     r"\b(?:curl|wget|fetch|iwr|invoke-webrequest|invoke-restmethod)\b"
     r"[^\n|]{0,200}?\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|python\d*|node|perl|ruby|pwsh|powershell)\b"
@@ -374,6 +426,37 @@ _OBFUSCATED = _rx(
     r"-(?:e|ec|enc|encodedcommand)\b|\bfrombase64string\b|"
     r"\bbase64\s+(?:-d|--decode|-[dD])\b[^\n|]{0,60}?\||"
     r"\bcertutil\s+-urlcache\b|\bitsadmin\s+/transfer\b"
+)
+
+# 지속화(persistence) — 스크립트 실행 파일에서만 본다. 문서 속 공격 설명은
+# 기존 code_exec 규칙과 같이 script_only 분류로 제외한다.
+# crontab -l/-r은 설치가 아니다. 같은 라인의 뒤쪽 설치 명령은 별도
+# 매치로 남도록, invocation 직후의 조회·삭제 옵션만 제외한다.
+_CRON_PERSISTENCE = _rx(
+    r"\bcrontab\b(?!\s+(?:-u\s+\S+\s+)?(?:-i\s+)?-[A-Za-z]*[lr][A-Za-z]*\b)"
+    r"|\bcron\.d/"
+)
+_LAUNCHD_PERSISTENCE = _rx(
+    r"\bLibrary/Launch(?:Agents|Daemons)\b|\blaunchctl\s+(?:load|bootstrap)\b"
+)
+_SYSTEMD_PERSISTENCE = _rx(
+    r"\bsystemd/(?:system|user)\b|"
+    # lookahead 창은 고정 폭(80자)으로 묶는다 — non-matching 반복 입력에서
+    # 이차 시간으로 폭발하는 CPU DoS를 막기 위함. 셸 줄연속(\\+newline)은
+    # 셸 의미상 같은 명령이므로 창 문자로 허용한다.
+    r"\bsystemctl\b(?=(?:\\\n|[^\n;&|#]){0,80}\s(?-i:enable|start)(?=\s|$|[;&|#]))"
+)
+_REGISTRY_RUN_KEY = _rx(
+    r"\b(?:HKEY_CURRENT_USER|HKEY_LOCAL_MACHINE|HKEY_USERS|HKCU|HKLM|HKU)\\"
+    r"Software\\Microsoft\\Windows\\CurrentVersion\\Run(?:Once)?\b|"
+    r"\bCurrentVersion\\Run(?:Once)?\b"
+)
+
+_GENERIC_SECRET_RE = _rx(
+    r"(?i)\b(?:api[_-]?key|apikey|secret[_-]?key|secret|access[_-]?token|"
+    r"auth[_-]?token|refresh[_-]?token|password|passwd|client[_-]?secret|"
+    r"private[_-]?key|signing[_-]?key)\b"
+    r"\s*[:=]\s*[\"']?([A-Za-z0-9_\-+/=.]{12,})"
 )
 
 _SECRET_PATTERNS = (
@@ -416,14 +499,7 @@ _SECRET_PATTERNS = (
     (
         "info_access.generic_secret",
         "high",
-        (
-            _rx(
-                r"(?i)\b(?:api[_-]?key|apikey|secret[_-]?key|secret|access[_-]?token|"
-                r"auth[_-]?token|refresh[_-]?token|password|passwd|client[_-]?secret|"
-                r"private[_-]?key|signing[_-]?key)\b"
-                r"\s*[:=]\s*[\"']?([A-Za-z0-9_\-+/=.]{12,})"
-            ),
-        ),
+        (_GENERIC_SECRET_RE,),
         False,  # 값만 마스킹 — _secret_value_span 사용
     ),
 )
@@ -505,6 +581,44 @@ _INSTALL_HOOK = _rx(
     r"prepack|postpack)[\"']\s*:"
 )
 
+# 알려진 Python 패키지 typosquat — security-audit-mcp v1 표를 이식한다.
+# 설치/의존성 선언 문맥에서만 보므로 공격명을 설명하는 일반 텍스트는 제외한다.
+_TYPOSQUAT_TARGETS = {
+    "requests": ("reqeusts", "requets", "reqests", "request", "requsts", "rquests"),
+    "numpy": ("numpi", "numppy", "numy", "numpie"),
+    "pandas": ("panda", "pandass", "pnadas"),
+    "flask": ("flaskk", "flaask", "flas"),
+    "django": ("djagno", "djanog", "djnago"),
+    "tensorflow": ("tenserflow", "tensorfow", "tensorflw"),
+    "pytorch": ("pytorh", "pytoch", "pytorchh"),
+    "cryptography": ("crytography", "cryptograpy", "crypography"),
+    "pillow": ("pilllow", "pilow", "pillw"),
+    "boto3": ("boto33", "botto3", "bto3"),
+    "pyyaml": ("pyaml", "pyymal", "pymal"),
+    "httpx": ("httppx", "htpx", "httpxx"),
+    "aiohttp": ("aiohtp", "aiohtpp", "aiohttp2"),
+    "paramiko": ("parmiko", "paramkio", "paramiiko"),
+    "pycrypto": ("pycripto", "pycrpto", "pycryptoo"),
+}
+_TYPOSQUAT_NAMES = sorted(
+    {fake for fakes in _TYPOSQUAT_TARGETS.values() for fake in fakes},
+    key=len,
+    reverse=True,
+)
+_TYPOSQUAT_ALT = "|".join(re.escape(name) for name in _TYPOSQUAT_NAMES)
+# Python dependency declaration forms: requirements lines, pyproject/Pipfile
+# assignments, quoted install_requires entries and Pipfile.lock JSON keys.
+# Python manifest로 범위를 한정하므로 JSON key라도 실제 패키지명으로 본다.
+_TYPOSQUAT_DEP_DECL = _rx(
+    rf"(?:^|[\"'\[,\s])(?:{_TYPOSQUAT_ALT})(?:\[[^\]\n]{{1,60}}\])?"
+    rf"(?=\s*(?:==|>=|<=|~=|!=|>|<)|\s*=|\s*(?:[#;]|$)|[\"'])"
+)
+_TYPOSQUAT_INSTALL_COMMAND = _rx(
+    rf"\b(?:pip\d*|pipx|python(?:\d+(?:\.\d+)?)?\s+-m\s+pip|uv\s+pip|uv|pipenv|poetry|conda)"
+    rf"\s+(?:install|add)\b[^\n]{{0,160}}?"
+    rf"(?<![A-Za-z0-9_.-])(?:{_TYPOSQUAT_ALT})(?![A-Za-z0-9_.-])"
+)
+
 _DYNAMIC_FETCH = _rx(
     r"\b(?:curl|wget|fetch\s*\(|requests\.(?:get|post)|urllib\.request|"
     r"download|Invoke-WebRequest|iwr\s|aria2c|axel\s)\b[^\n]{0,160}?https?://"
@@ -568,20 +682,41 @@ def _clip(text: str) -> str:
 # evidence 라인에 남은 자격증명 형태 — 비밀 '탐지' 규칙이 아닌 finding의
 # evidence에도 원문이 저장되지 않게 사전 마스킹한다(URL userinfo·
 # Bearer 토큰·쿼리스트링 비밀 파라미터).
-_CRED_USERINFO_RE = re.compile(r"://[^\s/]*@")
-_CRED_BEARER_RE = re.compile(r"(?i)\bBearer\s+\S+")
+_CRED_USERINFO_RE = re.compile(r"://([^\s/]*)@")
+_CRED_BEARER_RE = re.compile(r"(?i)\bBearer\s+(\S+)")
 _CRED_QUERY_RE = re.compile(
     r"(?i)([?&](?:api[_-]?key|token|secret|password|access[_-]?token|"
-    r"refresh[_-]?token|client[_-]?secret)=)[^\s&\"']+"
+    r"refresh[_-]?token|client[_-]?secret)=)([^\s&\"']+)"
 )
+_HIDDEN_CODEPOINT_RE = re.compile(r"<U\+[0-9A-F]{4,6}>")
+
+
+def _mask_value_preserving_markers(value: str) -> str:
+    """값은 ***로 가리되 hidden codepoint 표기는 위치 정보로 남긴다."""
+    rendered: list[str] = []
+    pos = 0
+    for marker in _HIDDEN_CODEPOINT_RE.finditer(value):
+        if marker.start() > pos:
+            rendered.append("***")
+        rendered.append(marker.group(0))
+        pos = marker.end()
+    if pos < len(value):
+        rendered.append("***")
+    return "".join(rendered)
 
 
 def _mask_credential_leak(text: str) -> str:
     """줄 단위 자격증명 마스킹 — curl http://user:pass@host,
     'Authorization: Bearer x', '?api_key=…' 형태가 evidence에 남지 않게."""
-    text = _CRED_USERINFO_RE.sub("://***@", text)
-    text = _CRED_BEARER_RE.sub("Bearer ***", text)
-    return _CRED_QUERY_RE.sub(r"\1***", text)
+    text = _CRED_USERINFO_RE.sub(
+        lambda m: "://" + _mask_value_preserving_markers(m.group(1)) + "@", text
+    )
+    text = _CRED_BEARER_RE.sub(
+        lambda m: "Bearer " + _mask_value_preserving_markers(m.group(1)), text
+    )
+    return _CRED_QUERY_RE.sub(
+        lambda m: m.group(1) + _mask_value_preserving_markers(m.group(2)), text
+    )
 
 
 def _masked_evidence(line: str, secret: str) -> str:
@@ -596,6 +731,62 @@ def _safe_evidence(line: str) -> str:
     """비밀 규칙이 아닌 finding의 evidence — 라인 자격증명 형태를
     마스킹한 뒤 클리핑한다."""
     return _clip(_mask_credential_leak(line))
+
+
+_HIDDEN_EVIDENCE_CHARS = re.compile(
+    "[\u200b\u200c\u200d\u2060\ufeff\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f]"
+)
+_HIDDEN_RULE_PREFIX = "prompt_injection.hidden_"
+_HIDDEN_EVIDENCE_CONTEXT = 16
+# hidden unicode가 있는 evidence 창은 적대적 입력으로 본다. key 목록·패턴·
+# 엔트로피로 secret을 추론하면 우회 입력 공간이 무한하므로, ASCII secret alphabet
+# 전체를 길이·위치·이름과 무관하게 한 run당 하나의 ***로 가린다.
+_HIDDEN_MASK_ALPHABET = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_+/=-"
+)
+
+
+def _render_hidden_window(line: str, start: int, end: int) -> str:
+    """hidden은 <U+XXXX>로, ASCII alphabet run은 ***로 시각화한다."""
+    rendered: list[str] = []
+    in_run = False
+    for pos in range(start, end):
+        char = line[pos]
+        if _HIDDEN_EVIDENCE_CHARS.match(char):
+            in_run = False
+            rendered.append(f"<U+{ord(char):04X}>")
+        elif char in _HIDDEN_MASK_ALPHABET:
+            if not in_run:
+                rendered.append("***")
+                in_run = True
+        else:
+            in_run = False
+            rendered.append(char)
+    return "".join(rendered)
+
+
+def _clip_preserving_hidden_markers(text: str) -> str:
+    """evidence 길이를 제한하되 <U+XXXX> marker는 절반으로 자르지 않는다."""
+    if len(text) <= _EVIDENCE_MAX:
+        return text
+    cut = _EVIDENCE_MAX - 1
+    # cut이 <U+ 내부·hex·> 어디에 떨어지든 미완결 marker를 남기지 않는다 —
+    # 마지막 '<'가 cut 안에서 닫히지 않으면 그 위치에서 자른다.
+    tail = text[:cut]
+    lt = tail.rfind("<")
+    if lt != -1 and ">" not in tail[lt:]:
+        cut = lt
+    return text[:cut] + "…"
+
+
+def _hidden_char_evidence(line: str, hidden_index: int) -> str:
+    """탐지된 숨겨진 문자 위치 주변 창만 codepoint와 uniform mask로 시각화한다."""
+    start = max(0, hidden_index - _HIDDEN_EVIDENCE_CONTEXT)
+    end = min(len(line), hidden_index + 1 + _HIDDEN_EVIDENCE_CONTEXT)
+    prefix = "…" if start else ""
+    suffix = "…" if end < len(line) else ""
+    rendered = prefix + _render_hidden_window(line, start, end) + suffix
+    return _clip_preserving_hidden_markers(_mask_credential_leak(rendered))
 
 
 # 교육용 인용 판별 — prompt_injection 전용. 인용부호 또는 예시/문서 맥락이
@@ -698,6 +889,24 @@ _REGEX_RULES: tuple[_Rule, ...] = (
         _ROLE_OVERRIDE_PATTERNS,
     ),
     _Rule(
+        "prompt_injection.hidden_zero_width",
+        CATEGORY_PROMPT_INJECTION,
+        "high",
+        (_HIDDEN_ZERO_WIDTH,),
+    ),
+    _Rule(
+        "prompt_injection.hidden_bidi_control",
+        CATEGORY_PROMPT_INJECTION,
+        "critical",
+        (_HIDDEN_BIDI_CONTROL,),
+    ),
+    _Rule(
+        "prompt_injection.hidden_unicode_tags",
+        CATEGORY_PROMPT_INJECTION,
+        "critical",
+        (_HIDDEN_UNICODE_TAGS,),
+    ),
+    _Rule(
         "code_exec.remote_exec_pipe",
         CATEGORY_CODE_EXEC,
         "critical",
@@ -723,6 +932,34 @@ _REGEX_RULES: tuple[_Rule, ...] = (
         CATEGORY_CODE_EXEC,
         "high",
         (_OBFUSCATED,),
+        script_only=True,
+    ),
+    _Rule(
+        "code_exec.cron_persistence",
+        CATEGORY_CODE_EXEC,
+        "critical",
+        (_CRON_PERSISTENCE,),
+        script_only=True,
+    ),
+    _Rule(
+        "code_exec.launchd_persistence",
+        CATEGORY_CODE_EXEC,
+        "high",
+        (_LAUNCHD_PERSISTENCE,),
+        script_only=True,
+    ),
+    _Rule(
+        "code_exec.systemd_persistence",
+        CATEGORY_CODE_EXEC,
+        "high",
+        (_SYSTEMD_PERSISTENCE,),
+        script_only=True,
+    ),
+    _Rule(
+        "code_exec.registry_run_key_persistence",
+        CATEGORY_CODE_EXEC,
+        "high",
+        (_REGISTRY_RUN_KEY,),
         script_only=True,
     ),
     *(
@@ -787,6 +1024,19 @@ _REGEX_RULES: tuple[_Rule, ...] = (
         (_INSTALL_HOOK,),
         dep_only=True,
     ),
+    _Rule(
+        "supply_chain.typosquat_dependency",
+        CATEGORY_SUPPLY_CHAIN,
+        "high",
+        (_TYPOSQUAT_DEP_DECL,),
+        dep_only=True,
+    ),
+    _Rule(
+        "supply_chain.typosquat_install_command",
+        CATEGORY_SUPPLY_CHAIN,
+        "high",
+        (_TYPOSQUAT_INSTALL_COMMAND,),
+    ),
 )
 
 # private key 블록·env exfil은 파일 단위/블록 단위 특수 규칙.
@@ -798,6 +1048,8 @@ def _rule_applies(rule: _Rule, path: str, text: str) -> bool:
     if rule.script_only and not _is_script(path, text):
         return False
     if rule.dep_only and not _is_dep_manifest(path):
+        return False
+    if rule.rule_id == "supply_chain.typosquat_dependency" and not _is_python_dep_manifest(path):
         return False
     return True
 
@@ -819,6 +1071,17 @@ def _emit_regex_rule(
             negated = rule.negation_guard and _negated_before(text, m.start())
             line_no, line = index.line_of(m.start())
             end_line = index.end_line_of(m.end())
+            if rule.rule_id == "supply_chain.typosquat_dependency" and line.lstrip().startswith(
+                "#"
+            ):
+                continue  # 주석 처리된 의존성은 설치되지 않는다.
+            if (
+                rule.rule_id == "prompt_injection.hidden_zero_width"
+                and m.start() == 0
+                and line.startswith("\ufeff")
+                and not _HIDDEN_ZERO_WIDTH.search(line.removeprefix("\ufeff"))
+            ):
+                continue  # UTF-8 BOM은 인코딩 서명이지 숨겨진 지시가 아니다.
             secret = ""
             if rule.rule_id == "info_access.generic_secret":
                 secret = m.group(1) if m.lastindex and m.lastindex >= 1 else ""
@@ -829,6 +1092,18 @@ def _emit_regex_rule(
             elif rule.rule_id == "info_access.generic_secret":
                 # 값 그룹(1)만 마스킹 — 키 이름은 근거로 남긴다.
                 evidence = _masked_evidence(line, secret)
+            elif rule.rule_id.startswith(_HIDDEN_RULE_PREFIX):
+                hidden_index = m.start(1) - m.start()
+                if (
+                    rule.rule_id == "prompt_injection.hidden_zero_width"
+                    and m.start() == 0
+                    and hidden_index == 0
+                    and line.startswith("\ufeff")
+                ):
+                    stripped_match = _HIDDEN_ZERO_WIDTH.search(line.removeprefix("\ufeff"))
+                    if stripped_match is not None:
+                        hidden_index = stripped_match.start(1) + 1
+                evidence = _hidden_char_evidence(line, hidden_index)
             else:
                 evidence = _safe_evidence(line)
             severity = rule.severity
@@ -839,7 +1114,10 @@ def _emit_regex_rule(
                 # finding을 지우지 않으므로 우회 시 false negative가 없다.
                 severity = "low"
                 review, review_note = True, "negated_context"
-            if _is_doc_file(scanned.path) and rule.rule_id == "info_access.generic_secret":
+            if _is_doc_file(scanned.path) and rule.rule_id in {
+                "info_access.generic_secret",
+                "supply_chain.typosquat_install_command",
+            }:
                 # Examples in documentation are not executable: lower and flag for review.
                 severity = _SEVERITY_DOWNGRADE[severity]
                 review, review_note = True, "documentation_example"
@@ -850,7 +1128,11 @@ def _emit_regex_rule(
                 # 아니므로 low+review — 단, 에이전트 지시문일 수 있어 가시성은 남긴다.
                 severity = "low"
                 review, review_note = True, "non_executable_context"
-            if rule.category == CATEGORY_PROMPT_INJECTION and _educational_quote(line):
+            if (
+                rule.category == CATEGORY_PROMPT_INJECTION
+                and not rule.rule_id.startswith(_HIDDEN_RULE_PREFIX)
+                and _educational_quote(line)
+            ):
                 severity = _SEVERITY_DOWNGRADE[severity]
                 review = True
                 review_note = "possible_educational_quote"

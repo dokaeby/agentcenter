@@ -24,6 +24,7 @@
 - `sessions`: int≥0 또는 null (null 유지 — 0으로 변환 금지)
 - `last_error`: 문자열 ≤256자 또는 null — 에러 메시지 원문은 수집기가 마스킹 후 전송(토큰·경로 민감정보 금지)
 - `reported_at`은 서버가 수신 시각으로 기록 — 클라이언트가 보낸 시각은 무시
+- `fingerprint`(선택, 문자열 ≤128자)는 동일 물리 장치 재등록 판별용 내부 필드다 — credential로 인증된 connector 행의 내부 `reported_fingerprint`에만 기록하고, 공개 `collector_status` 문서·머신 응답에는 저장/노출하지 않는다
 - rate limit: `_rate_limit_ingest` 동일 정책
 
 응답 `200`: `{"ok": true, "received_at": "<server RFC3339>"}`

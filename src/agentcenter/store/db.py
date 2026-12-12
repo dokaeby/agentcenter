@@ -221,7 +221,11 @@ class Store(
             28, "local_korean_translations", self._migrate_local_korean_translations
         )
         self._run_migration(
-            29, "conversation_vector_versions", self._migrate_conversation_vector_versions
+            29, "connector_reported_fingerprint", self._migrate_connector_reported_fingerprint
+        )
+        self._run_migration(30, "run_task_states", self._migrate_run_task_states)
+        self._run_migration(
+            31, "task_snapshot_reproject", self._migrate_task_snapshot_reproject
         )
 
     @property

@@ -14,6 +14,7 @@
 
 - 바인딩 토큰(machine_id 있음): `machine` 필드 무시, 기존 흐름
 - 미바인딩 토큰(machine_id NULL): `machine.name`(1~128자)·`machine.os`(≤64자) 필수 → 서버가 org_id(토큰 소속)로 머신 행 자동 생성 → connector 발급
+- `machine.fingerprint`(선택, ≤128자)가 있고 같은 조직에 같은 fingerprint의 머신이 있으면 기존 머신 행을 삭제하고 새 행으로 교체한다 — 커넥터·등록 토큰·머신 스코프 상태는 machine 삭제 cascade를 따른다. machines.fingerprint가 비어 있는 레거시 행도 credential-bound 상태 보고의 내부 `reported_fingerprint`가 일치하면 같은 장치로 본다. fingerprint가 없는 hostname만으로는 교체하지 않는다.
 - `machine` 누락 시 422 `validation_failed` (field=machine.name)
 - 머신 이름 충돌 정책: `machines.name` unique 제약 확인 후 — 있으면 `<name>-<random6>` 접미, 없으면 중복 허용(표시명일 뿐 식별자는 id)
 - 응답 `201`: 기존과 동일 `{connector_id, machine_id, organization_id, credential, recovery_epoch}` — machine_id는 신규 생성된 머신

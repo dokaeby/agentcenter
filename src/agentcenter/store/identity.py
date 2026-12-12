@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 from .util import _dt, _iso, _loads_list, _now
 
@@ -47,7 +47,7 @@ class IdentityStoreMixin:
 
     def create_organization(self, name: str, status: str = "active") -> dict[str, Any]:
         oid = _new_id()
-        now = _iso(_now())
+        now = cast(str, _iso(_now()))
         with self.tx() as c:
             c.execute(
                 "INSERT INTO organizations(id,name,status,created_at,updated_at) VALUES(?,?,?,?,?)",
@@ -65,7 +65,7 @@ class IdentityStoreMixin:
         SQLite는 BEGIN IMMEDIATE, PostgreSQL은 사용자 단위 advisory lock으로
         같은 신원의 동시 최초 로그인 중복 생성을 막는다."""
         oid = _new_id()
-        now = _iso(_now())
+        now = cast(str, _iso(_now()))
         with self.tx(immediate=True) as c:
             if self._pg:
                 c.execute("SELECT pg_advisory_xact_lock(hashtext(?))", (user_id,))
@@ -129,7 +129,7 @@ class IdentityStoreMixin:
     ) -> dict[str, Any] | None:
         """OIDC 신원으로 신규 사용자 생성. (issuer,sub) 중복 시 None."""
         uid = _new_id()
-        now = _iso(_now())
+        now = cast(str, _iso(_now()))
         role = "admin" if email.lower() == ADMIN_EMAIL else "member"
         try:
             with self.tx() as c:
@@ -203,6 +203,17 @@ class IdentityStoreMixin:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    def list_org_user_ids_by_email(self, organization_id: str, email: str) -> list[str]:
+        """현재 조직 active 멤버 중 이메일이 일치하는 사용자 id.
+        이메일은 소문자 정규화·trim 후 비교한다 — 최대 2건(모호성 감지용)."""
+        rows = self._conn.execute(
+            "SELECT u.id FROM users u JOIN memberships m ON m.user_id = u.id"
+            " WHERE m.organization_id=? AND m.status='active' AND u.email=?"
+            " ORDER BY u.id LIMIT 2",
+            (organization_id, email.strip().lower()),
+        ).fetchall()
+        return [str(r["id"]) for r in rows]
+
     def list_user_memberships(self, user_id: str) -> list[dict[str, Any]]:
         rows = self._conn.execute(
             "SELECT * FROM memberships WHERE user_id=? AND status='active' ORDER BY created_at ASC",
@@ -219,7 +230,7 @@ class IdentityStoreMixin:
             return existing
         if role not in MEMBER_ROLES:
             role = "viewer"
-        now = _iso(_now())
+        now = cast(str, _iso(_now()))
         try:
             with self.tx() as c:
                 c.execute(
@@ -237,7 +248,7 @@ class IdentityStoreMixin:
 
     def create_project(self, organization_id: str, name: str) -> dict[str, Any]:
         pid = _new_id()
-        now = _iso(_now())
+        now = cast(str, _iso(_now()))
         with self.tx() as c:
             c.execute(
                 "INSERT INTO projects(id,organization_id,name,status,version,"
@@ -287,7 +298,7 @@ class IdentityStoreMixin:
         status: str | None = None,
     ) -> dict[str, Any] | None:
         """프로젝트 갱신 — version CAS. 충돌 시 None."""
-        now = _iso(_now())
+        now = cast(str, _iso(_now()))
         sets = ["version=version+1", "updated_at=?"]
         params: list[Any] = [now]
         if name is not None:
@@ -318,7 +329,7 @@ class IdentityStoreMixin:
         owner_user_id: str = "",
     ) -> dict[str, Any]:
         mid = _new_id()
-        now = _iso(_now())
+        now = cast(str, _iso(_now()))
         import json
 
         with self.tx() as c:
@@ -361,7 +372,7 @@ class IdentityStoreMixin:
         heartbeat는 초당 수건 올 수 있어 CAS 재시도 없이 단일 조건부 UPDATE로
         처리한다 — 자동 동기화의 last-writer-wins는 수동 PATCH와 충돌해도
         다음 하트비트가 수렴시킨다."""
-        now = _iso(_now())
+        now = cast(str, _iso(_now()))
         with self.tx() as c:
             # version은 사용자 편집 CAS 전용이라 올리지 않는다 — 자동 동기화가
             # 진행 중인 수동 PATCH를 409로 깨면 안 된다.
@@ -372,35 +383,86 @@ class IdentityStoreMixin:
             )
         return int(getattr(cur, "rowcount", 0) or 0) > 0
 
-    def delete_machine(self, machine_id: str) -> bool:
-        """머신 행 삭제 — 커넥터 폐기는 호출부 책임. 관제·감사 이력의
-        machine_id 참조는 이력으로 남긴다(행 삭제가 과거를 지우지 않는다)."""
-        with self.tx() as c:
+    @staticmethod
+    def _consume_machine_enrollments_tx(c: Any, machine_id: str, now: str) -> int:
+        cur = c.execute(
+            "UPDATE connector_enrollments SET consumed_at=?"
+            " WHERE machine_id=? AND consumed_at IS NULL",
+            (now, machine_id),
+        )
+        return int(getattr(cur, "rowcount", 0) or 0)
+
+    @staticmethod
+    def _revoke_machine_connectors_tx(c: Any, machine_id: str, now: str) -> int:
+        cur = c.execute(
+            "UPDATE connectors SET revoked_at=?, updated_at=?"
+            " WHERE machine_id=? AND revoked_at IS NULL",
+            (now, now, machine_id),
+        )
+        return int(getattr(cur, "rowcount", 0) or 0)
+
+    def delete_machine(self, machine_id: str) -> dict[str, int] | None:
+        """머신과 머신 스코프 상태를 한 트랜잭션으로 삭제한다.
+
+        커넥터·등록 토큰은 폐기/소비 흔적으로 남기고, 관제·운영 감사 이력은
+        보존한다(행 삭제가 과거를 지우지 않는다). 커넥터 키의 최신 usage
+        캐시는 머신 상태이므로 함께 지우고, token/alert 이력은 남긴다.
+        반환은 폐기/소비 건수, 대상 머신이 없으면 None."""
+        now = cast(str, _iso(_now()))
+        with self.tx(immediate=True) as c:
             cur = c.execute("DELETE FROM machines WHERE id=?", (machine_id,))
-        return int(getattr(cur, "rowcount", 0) or 0) > 0
+            if int(getattr(cur, "rowcount", 0) or 0) == 0:
+                return None
+            connector_ids = [
+                str(r["id"])
+                for r in c.execute(
+                    "SELECT id FROM connectors WHERE machine_id=?", (machine_id,)
+                ).fetchall()
+            ]
+            revoked = self._revoke_machine_connectors_tx(c, machine_id, now)
+            consumed = self._consume_machine_enrollments_tx(c, machine_id, now)
+            for connector_id in connector_ids:
+                for sql in (
+                    "DELETE FROM usage_accounts WHERE connector_id=?",
+                    "DELETE FROM usage_billing_screens WHERE connector_id=?",
+                    "DELETE FROM usage_devstats WHERE connector_id=?",
+                    "DELETE FROM usage_alert_memory WHERE connector_id=?",
+                    "DELETE FROM usage_quota_samples WHERE connector_id=?",
+                    "DELETE FROM usage_provider_snapshots WHERE connector_id=?",
+                ):
+                    c.execute(sql, (connector_id,))
+            c.execute(
+                "DELETE FROM installed_assets WHERE snapshot_id IN"
+                " (SELECT id FROM inventory_snapshots WHERE machine_id=?)",
+                (machine_id,),
+            )
+            for sql in (
+                "DELETE FROM client_installations WHERE machine_id=?",
+                "DELETE FROM personal_install_consents WHERE machine_id=?",
+                "DELETE FROM inventory_snapshots WHERE machine_id=?",
+                "DELETE FROM skill_actions WHERE machine_id=?",
+                "DELETE FROM skill_sources WHERE machine_id=?",
+                "DELETE FROM skills WHERE machine_id=?",
+                "DELETE FROM skill_inspection_decisions WHERE machine_id=?",
+                "DELETE FROM local_skill_korean_content WHERE machine_id=?",
+                "DELETE FROM skill_ops WHERE machine_id=?",
+                "DELETE FROM usage_provider_snapshots WHERE machine_id=?",
+            ):
+                c.execute(sql, (machine_id,))
+        return {"revoked_connectors": revoked, "consumed_enrollments": consumed}
 
     def consume_machine_enrollments(self, machine_id: str) -> int:
         """머신에 바인딩된 미소비 등록 토큰 전부 소비 처리 — 삭제된 머신에
         새 커넥터 자격증명이 발급되는 경로를 끊는다."""
-        now = _iso(_now())
+        now = cast(str, _iso(_now()))
         with self.tx() as c:
-            cur = c.execute(
-                "UPDATE connector_enrollments SET consumed_at=?"
-                " WHERE machine_id=? AND consumed_at IS NULL",
-                (now, machine_id),
-            )
-        return int(getattr(cur, "rowcount", 0) or 0)
+            return self._consume_machine_enrollments_tx(c, machine_id, now)
 
     def revoke_machine_connectors(self, machine_id: str) -> int:
         """머신의 활성 커넥터 전부 폐기 — 폐기된 자격증명 수 반환."""
-        now = _iso(_now())
+        now = cast(str, _iso(_now()))
         with self.tx() as c:
-            cur = c.execute(
-                "UPDATE connectors SET revoked_at=?, updated_at=?"
-                " WHERE machine_id=? AND revoked_at IS NULL",
-                (now, now, machine_id),
-            )
-        return int(getattr(cur, "rowcount", 0) or 0)
+            return self._revoke_machine_connectors_tx(c, machine_id, now)
 
     def list_machines(
         self,
@@ -447,7 +509,7 @@ class IdentityStoreMixin:
     def get_machine_by_fingerprint(
         self, organization_id: str, fingerprint: str
     ) -> dict[str, Any] | None:
-        """조직 내 같은 하드웨어 fingerprint의 머신 — enroll 재등록 시 행 재사용."""
+        """조직 내 같은 하드웨어 fingerprint의 머신 — 동시 enroll 경합의 승자 조회용."""
         r = self._conn.execute(
             "SELECT * FROM machines WHERE organization_id=? AND fingerprint=?",
             (organization_id, fingerprint),
@@ -456,6 +518,57 @@ class IdentityStoreMixin:
             return None
         out = dict(r)
         out["project_scope"] = _loads_list(out.get("project_scope") or "[]")
+        return out
+
+    def list_machines_by_fingerprint(
+        self, organization_id: str, fingerprint: str
+    ) -> list[dict[str, Any]]:
+        """조직 내 같은 fingerprint의 머신들 — 레거시 중복 정리용.
+
+        정상 DB는 부분 UNIQUE로 최대 1행이지만, 운영 DB에 인덱스 생성보다
+        먼저 중복이 생긴 경우를 위해 결정적 순서로 모두 반환한다."""
+        rows = self._conn.execute(
+            "SELECT * FROM machines WHERE organization_id=? AND fingerprint=?"
+            " ORDER BY created_at ASC, id ASC",
+            (organization_id, fingerprint),
+        ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["project_scope"] = _loads_list(d.get("project_scope") or "[]")
+            out.append(d)
+        return out
+
+    def list_legacy_machines_by_reported_fingerprint(
+        self, organization_id: str, fingerprint: str
+    ) -> list[dict[str, Any]]:
+        """머신 행에는 fingerprint가 없지만 credential-bound 상태 보고가
+        그 fingerprint를 증명하는 레거시 머신들.
+
+        machines.fingerprint가 이미 다른 값으로 채워진 행은 제외한다 —
+        최초 등록/백필된 강한 바인딩을 과거 상태 보고가 뒤집지 못하게 한다.
+        철회된 connector의 보고도 포함한다 — 철회는 자격증명 수명주기일 뿐
+        그 credential이 과거 해당 machine에 바인딩됐다는 사실을 지우지 않는다."""
+        rows = self._conn.execute(
+            "SELECT m.*"
+            " FROM machines m"
+            " JOIN connectors c ON c.machine_id=m.id"
+            " AND c.organization_id=m.organization_id"
+            " WHERE m.organization_id=? AND m.fingerprint=''"
+            " AND c.reported_fingerprint=?"
+            " ORDER BY m.created_at ASC, m.id ASC",
+            (organization_id, fingerprint),
+        ).fetchall()
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for r in rows:
+            machine_id = str(r["id"])
+            if machine_id in seen:
+                continue
+            seen.add(machine_id)
+            d = dict(r)
+            d["project_scope"] = _loads_list(d.get("project_scope") or "[]")
+            out.append(d)
         return out
 
     def backfill_machine_fingerprint(
@@ -489,7 +602,7 @@ class IdentityStoreMixin:
         """머신 갱신 — version CAS. 충돌·미존재 시 None(호출부가 구분)."""
         import json
 
-        now = _iso(_now())
+        now = cast(str, _iso(_now()))
         sets = ["version=version+1", "updated_at=?"]
         params: list[Any] = [now]
         for col, val in (
@@ -766,7 +879,7 @@ class IdentityStoreMixin:
         install_key_id: 조직 설치 키로 enroll된 경우 그 키 id — 키 폐기
         시 파생 credential을 추적·선별 회수하는 근거."""
         cid = _new_id()
-        now = _iso(_now())
+        now = cast(str, _iso(_now()))
         with self.tx() as c:
             c.execute(
                 "INSERT INTO connectors(id,organization_id,machine_id,credential_hash,"
@@ -802,7 +915,7 @@ class IdentityStoreMixin:
 
     def revoke_connector(self, connector_id: str) -> bool:
         """커넥터 자격증명 철회 — 대기 명령 차단·감사는 호출부 책임."""
-        now = _iso(_now())
+        now = cast(str, _iso(_now()))
         with self.tx() as c:
             cur = c.execute(
                 "UPDATE connectors SET revoked_at=?, updated_at=?"

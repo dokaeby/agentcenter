@@ -215,9 +215,14 @@ def test_existing_db_migration_relaxes_machine_id(tmp_path: Path) -> None:
         )
         s._conn.commit()
 
-        # connectors 상태 컬럼 보강 확인
+        # connectors 상태/내부 fingerprint 컬럼 보강 확인
         ccols = _columns(s._conn, "connectors")
-        for col in ("agent_version", "collector_status", "collector_status_at"):
+        for col in (
+            "agent_version",
+            "collector_status",
+            "collector_status_at",
+            "reported_fingerprint",
+        ):
             assert col in ccols
 
         # 리빌드 후에도 consume 경로가 동작하는지 — store 메서드로 검증
@@ -232,6 +237,7 @@ def test_existing_db_migration_relaxes_machine_id(tmp_path: Path) -> None:
         assert cols["machine_id"] == 0
         names = {r["name"] for r in s2.schema_migrations()}
         assert "collector_foundation" in names
+        assert "connector_reported_fingerprint" in names
     finally:
         s2.close()
 

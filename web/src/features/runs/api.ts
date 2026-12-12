@@ -46,4 +46,7 @@ export const runsApi = {
   detail(id: string): string {
     return `/api/v1/runs/${encodeURIComponent(id)}`;
   },
+  tasks(id: string): string {
+    return `/api/v1/runs/${encodeURIComponent(id)}/tasks`;
+  },
 };

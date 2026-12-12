@@ -658,6 +658,37 @@ def test_skills_list_filters_and_shape(api_env) -> None:
         assert r_e2.status_code == 422
 
 
+def test_skills_list_hides_machineless_orphans(api_env) -> None:
+    """이전 버전·직접 DB 조작으로 남은 machineless skills 행은 목록에 내리지 않는다."""
+    store, app = api_env
+    oid, mid, _cid, cred, _op, vw_token = _seed(store)
+    with TestClient(app) as c:
+        assert _sync(c, cred, _sync_body(_source("claude", [_skill("live")]))).status_code == 200
+        with store.tx() as cx:
+            cx.execute(
+                "INSERT INTO skills(id,organization_id,machine_id,source_id,name,relpath,enabled)"
+                " VALUES('orphan-row',?,'machine-gone','claude','orphan','orphan',1)",
+                (oid,),
+            )
+            cx.execute(
+                "INSERT INTO skill_sources(id,organization_id,machine_id,source_id,path)"
+                " VALUES('orphan-source',?,'machine-gone','claude','/orphan')",
+                (oid,),
+            )
+            cx.execute(
+                "INSERT INTO skill_ops(id,organization_id,machine_id,connector_id,op,"
+                "payload_json,status,result_json,error,created_by,created_at)"
+                " VALUES('orphan-op',?,'machine-gone','','set_enabled','{}','queued','{}','',"
+                "'','2026-01-01T00:00:00+00:00')",
+                (oid,),
+            )
+        r = c.get(SKILLS_URL, headers=_cookie(vw_token))
+        assert r.status_code == 200, r.text
+        assert [i["name"] for i in r.json()["items"]] == ["live"]
+        assert {s["machine_id"] for s in r.json()["sources"]} == {mid}
+        assert r.json()["ops_pending"] == 0
+
+
 def test_skills_list_auth_boundaries(api_env) -> None:
     store, app = api_env
     _oid, _mid, _cid, cred, _op, vw_token = _seed(store)
@@ -693,6 +724,134 @@ def test_skills_org_isolation(api_env) -> None:
     assert body["items"] == []
     assert body["sources"] == []
     assert body["ops_pending"] == 0
+
+
+def test_skills_list_owner_user_filters(api_env) -> None:
+    """user_id/email 필터는 소유 머신만 남기고, 소유자 없는 머신은 fail-closed."""
+    store, app = api_env
+    oid, _mid, _cid, _cred, _op, vw_token = _seed(store)
+
+    alice = store.upsert_oidc_user(
+        "https://idp.test", "sk-alice", display_name="alice", email="Alice@Example.com"
+    )
+    bob = store.upsert_oidc_user(
+        "https://idp.test", "sk-bob", display_name="bob", email="bob@example.com"
+    )
+    aid, bid = str(alice["id"]), str(bob["id"])
+    store.ensure_membership(oid, aid, role="viewer")
+    store.ensure_membership(oid, bid, role="viewer")
+
+    other = store.create_organization("OtherOrg-SkillFilter")
+    foreign = store.upsert_oidc_user(
+        "https://idp.test", "sk-foreign-filter", display_name="foreign",
+        email="foreign@example.com",
+    )
+    store.ensure_membership(str(other["id"]), str(foreign["id"]), role="viewer")
+
+    def machine(name: str, owner: str = "") -> tuple[str, str]:
+        m = store.create_machine(oid, name, owner_user_id=owner)
+        mid_ = str(m["id"])
+        conn_cred = "conn-" + secrets.token_urlsafe(12)
+        store.create_connector(oid, mid_, hash_token(conn_cred))
+        return mid_, conn_cred
+
+    a_mid, a_cred = machine("alice-mac", aid)
+    b_mid, b_cred = machine("bob-win", bid)
+    g_mid, g_cred = machine("unowned-pc")
+
+    with TestClient(app) as c:
+        assert _sync(c, a_cred, _sync_body(_source("claude", [_skill("alpha")]))).status_code == 200
+        assert _sync(c, b_cred, _sync_body(_source("claude", [_skill("beta")]))).status_code == 200
+        assert _sync(c, g_cred, _sync_body(_source("claude", [_skill("gamma")]))).status_code == 200
+        _create_op(store, oid, a_mid)
+        _create_op(store, oid, b_mid)
+        _create_op(store, oid, g_mid)
+
+        headers = _cookie(vw_token)
+        unfiltered = c.get(SKILLS_URL, headers=headers)
+        assert unfiltered.status_code == 200, unfiltered.text
+        assert {i["name"] for i in unfiltered.json()["items"]} == {"alpha", "beta", "gamma"}
+        assert unfiltered.json()["ops_pending"] == 3
+
+        # email(대소문자·공백 무시) / user_id 모두 bob 머신만.
+        for params in (
+            {"email": "bob@example.com"},
+            {"user_id": bid},
+            {"email": "  BOB@Example.com  "},
+        ):
+            r = c.get(SKILLS_URL, params=params, headers=headers)
+            assert r.status_code == 200, r.text
+            body = r.json()
+            assert [i["name"] for i in body["items"]] == ["beta"]
+            assert {s["machine_id"] for s in body["sources"]} == {b_mid}
+            assert body["ops_pending"] == 1
+
+        # user_id 우선 — 모순되는 email이 있어도 422/404가 아니라 user_id 기준.
+        r = c.get(
+            SKILLS_URL, params={"user_id": aid, "email": "bob@example.com"}, headers=headers
+        )
+        assert r.status_code == 200, r.text
+        assert [i["name"] for i in r.json()["items"]] == ["alpha"]
+        assert "gamma" not in {i["name"] for i in r.json()["items"]}
+
+        # 빈 문자열은 파라미터 없음과 동일.
+        r_empty = c.get(SKILLS_URL, params={"email": "", "user_id": ""}, headers=headers)
+        assert r_empty.status_code == 200, r_empty.text
+        assert len(r_empty.json()["items"]) == 3
+
+        # 식별자 불명·다른 조직 사용자 → 404.
+        for params in (
+            {"email": "nobody@example.com"},
+            {"email": "foreign@example.com"},
+            {"user_id": "u-ghost"},
+        ):
+            r_bad = c.get(SKILLS_URL, params=params, headers=headers)
+            assert r_bad.status_code == 404, r_bad.text
+            assert r_bad.json()["error"]["code"] == "not_found"
+
+        # 길이 상한 초과 → 422.
+        assert c.get(SKILLS_URL, params={"email": "a" * 255}, headers=headers).status_code == 422
+        assert c.get(SKILLS_URL, params={"user_id": "x" * 129}, headers=headers).status_code == 422
+
+
+def test_skills_list_machine_filter_sources_stay_machine_scoped(api_env) -> None:
+    """machine_id 필터 시 sources에 다른 머신의 합성 행이 섞이지 않는다.
+
+    프런트 회귀 가드 — counts가 머신 무관하게 집계되면 machine_name이 빈
+    합성 소스 행이 다른 머신분까지 추가돼 머신 드롭다운이 UUID 라벨로 깨졌다.
+    """
+    store, app = api_env
+    oid, _mid, _cid, cred, _op, vw_token = _seed(store)
+    m2 = store.create_machine(oid, "second-pc")
+    m2id = str(m2["id"])
+    cred2 = "conn-" + secrets.token_urlsafe(12)
+    store.create_connector(oid, m2id, hash_token(cred2))
+    with TestClient(app) as c:
+        assert _sync(c, cred, _sync_body(_source("claude", [_skill("alpha")]))).status_code == 200
+        assert _sync(c, cred2, _sync_body(_source("claude", [_skill("beta")]))).status_code == 200
+        headers = _cookie(vw_token)
+        r = c.get(SKILLS_URL, params={"machine_id": m2id}, headers=headers)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert [i["name"] for i in body["items"]] == ["beta"]
+        assert body["sources"], "머신 필터된 응답에도 그 머신의 소스 행이 있어야 한다"
+        assert {s["machine_id"] for s in body["sources"]} == {m2id}
+        assert all(s["machine_name"] for s in body["sources"])
+
+
+def test_skills_list_ambiguous_email_conflict(api_env) -> None:
+    """같은 조직 active 멤버가 동일 이메일을 공유하면 모호하므로 409."""
+    store, app = api_env
+    oid, _mid, _cid, _cred, _op, vw_token = _seed(store)
+    for sub in ("sk-dup-a", "sk-dup-b"):
+        u = store.upsert_oidc_user(
+            "https://idp.test", sub, display_name=sub, email="Dup@Example.com"
+        )
+        store.ensure_membership(oid, str(u["id"]), role="viewer")
+    with TestClient(app) as c:
+        r = c.get(SKILLS_URL, params={"email": "dup@example.com"}, headers=_cookie(vw_token))
+        assert r.status_code == 409, r.text
+        assert r.json()["error"]["code"] == "conflict"
 
 
 # ---------------------------------------------------------------------------

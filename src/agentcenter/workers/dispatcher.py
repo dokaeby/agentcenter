@@ -167,6 +167,10 @@ def run_dispatch_cycle(
             job_id = str(job["id"])
             fence = int(job.get("fencing_token") or 0)
             attempts = int(job.get("attempts") or 0)
+            # 핸들러의 is_final_attempt 판정이 이 사이클의 실제 상한과 같은
+            # 기준을 쓰도록 claim된 행에 주입한다 — 상한이 갈라지면 마지막
+            # 시도인 줄 모르고 도메인 행을 정리하지 못한다.
+            job["max_attempts"] = max_attempts
             handler = handlers[kind]
 
             try:
