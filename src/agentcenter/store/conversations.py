@@ -8,6 +8,8 @@ conversation_turns는 사용자 요청·안내문(도구 사용 중 중간 진�
 
 from __future__ import annotations
 
+import math
+import re
 from datetime import timedelta
 from typing import Any
 
@@ -115,11 +117,17 @@ class ConversationsMixin:
     def purge_expired_conversation_turns(self, now_iso: str | None = None) -> int:
         """expires_at이 지난 턴과 그 파생 벡터를 같은 트랜잭션에서 삭제한다."""
         cutoff = now_iso or _iso(_now())
-        have_vectors = "conversation_turn_vectors" in self._existing_tables()
+        tables = self._existing_tables()
         with self.tx() as c:
-            if have_vectors:
+            if "conversation_turn_vectors" in tables:
                 c.execute(
                     "DELETE FROM conversation_turn_vectors WHERE turn_id IN"
+                    " (SELECT id FROM conversation_turns WHERE expires_at<?)",
+                    (cutoff,),
+                )
+            if "conversation_turn_vector_versions" in tables:
+                c.execute(
+                    "DELETE FROM conversation_turn_vector_versions WHERE turn_id IN"
                     " (SELECT id FROM conversation_turns WHERE expires_at<?)",
                     (cutoff,),
                 )
@@ -127,14 +135,52 @@ class ConversationsMixin:
         return int(getattr(cur, "rowcount", 0) or 0)
 
     def list_turns_pending_embedding(
-        self, model: str, limit: int = 256, now_iso: str | None = None
+        self,
+        model: str,
+        limit: int = 256,
+        now_iso: str | None = None,
+        *,
+        preprocess_version: str = "legacy",
+        turn_ids: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """임베딩이 없거나 낡은(content_hash 불일치) 완결 턴 — PostgreSQL 전용.
 
         SQLite·벡터 테이블 없음이면 빈 목록. 오래 갱신되지 않은 턴부터 처리한다."""
         if not getattr(self, "_pg", False):
             return []
-        if "conversation_turn_vectors" not in self._existing_tables():
+        if preprocess_version not in {"legacy", "format-v1"}:
+            raise ValueError("unsupported search-text preprocessing version")
+        if turn_ids is not None and (
+            not isinstance(turn_ids, list) or any(not isinstance(x, str) or not x for x in turn_ids)
+        ):
+            raise ValueError("invalid backfill turn ids")
+        if preprocess_version == "legacy" and turn_ids is not None:
+            raise ValueError("bounded backfill requires a new preprocessing version")
+        tables = self._existing_tables()
+        if preprocess_version != "legacy":
+            if "conversation_turn_vector_versions" not in tables:
+                raise RuntimeError("conversation vector versions schema unavailable")
+            rows = self._conn.execute(
+                "SELECT t.id,t.content_hash,t.user_text,t.final_answer_text"
+                " FROM conversation_turns t"
+                " LEFT JOIN conversation_turn_vector_versions v"
+                " ON v.turn_id=t.id AND v.model=? AND v.preprocess_version=?"
+                " WHERE t.status='complete' AND t.expires_at>?"
+                " AND (btrim(t.user_text)<>'' OR btrim(t.final_answer_text)<>'')"
+                " AND (v.turn_id IS NULL OR v.content_hash<>t.content_hash)"
+                " AND (?::text[] IS NULL OR t.id=ANY(?::text[]))"
+                " ORDER BY t.updated_at,t.id LIMIT ?",
+                (
+                    model,
+                    preprocess_version,
+                    now_iso or _iso(_now()),
+                    turn_ids,
+                    turn_ids,
+                    int(limit),
+                ),
+            ).fetchall()
+            return [dict(r) for r in rows]
+        if "conversation_turn_vectors" not in tables:
             return []
         rows = self._conn.execute(
             "SELECT t.id,t.content_hash,t.user_text,t.final_answer_text"
@@ -147,6 +193,130 @@ class ConversationsMixin:
             (model, now_iso or _iso(_now()), int(limit)),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    @staticmethod
+    def _validate_vector_version(preprocess_version: str, input_hash: str | None = None) -> None:
+        if preprocess_version != "format-v1":
+            raise ValueError("only format-v1 uses the versioned vector table")
+        if input_hash is not None and not re.fullmatch(r"[0-9a-f]{64}", input_hash):
+            raise ValueError("invalid embedding input hash")
+
+    def conversation_vector_version_ready(
+        self,
+        model: str,
+        preprocess_version: str,
+        organization_id: str,
+        *,
+        owner_user_id: str | None = None,
+    ) -> bool:
+        """Do not silently search a partly built version or fall back to legacy.
+
+        Readiness is scoped to the same organization/owner as search, and is
+        conservative across that scope (not just the query's date range).
+        """
+        self._validate_vector_version(preprocess_version)
+        params = [
+            organization_id,
+            _iso(_now()),
+            owner_user_id,
+            owner_user_id,
+            model,
+            preprocess_version,
+        ]
+        row = self._conn.execute(
+            "SELECT NOT EXISTS (SELECT 1 FROM conversation_turns t"
+            " JOIN connectors c ON c.id=t.connector_id AND c.organization_id=t.organization_id"
+            " JOIN machines m ON m.id=c.machine_id AND m.organization_id=t.organization_id"
+            " WHERE t.organization_id=? AND t.status='complete' AND t.expires_at>?"
+            " AND (btrim(t.user_text)<>'' OR btrim(t.final_answer_text)<>'')"
+            " AND (?::text IS NULL OR m.owner_user_id=?)"
+            " AND NOT EXISTS (SELECT 1 FROM conversation_turn_vector_versions v"
+            " WHERE v.turn_id=t.id AND v.model=? AND v.preprocess_version=?"
+            " AND v.content_hash=t.content_hash AND v.dimensions=1536)) AS ready",
+            params,
+        ).fetchone()
+        return bool(row["ready"])
+
+    def upsert_conversation_vector_version(
+        self,
+        turn_id: str,
+        model: str,
+        vector: list[float],
+        content_hash: str,
+        *,
+        preprocess_version: str,
+        input_hash: str,
+    ) -> bool:
+        """Write only a new-version row if its source is still current and eligible."""
+        self._validate_vector_version(preprocess_version, input_hash)
+        if len(vector) != 1536 or not all(math.isfinite(x) for x in vector):
+            raise ValueError("invalid conversation embedding")
+        literal = "[" + ",".join(repr(float(x)) for x in vector) + "]"
+        with self.tx() as c:
+            cur = c.execute(
+                "INSERT INTO conversation_turn_vector_versions"
+                " (turn_id,model,preprocess_version,input_hash,content_hash,dimensions,"
+                " embedding,created_at)"
+                " SELECT t.id,?,?,?,?,1536,?::vector,? FROM conversation_turns t"
+                " WHERE t.id=? AND t.content_hash=? AND t.status='complete' AND t.expires_at>?"
+                " ON CONFLICT (turn_id,model,preprocess_version) DO UPDATE SET"
+                " input_hash=EXCLUDED.input_hash,content_hash=EXCLUDED.content_hash,"
+                " dimensions=EXCLUDED.dimensions,embedding=EXCLUDED.embedding,"
+                " created_at=EXCLUDED.created_at",
+                (
+                    model,
+                    preprocess_version,
+                    input_hash,
+                    content_hash,
+                    literal,
+                    _iso(_now()),
+                    turn_id,
+                    content_hash,
+                    _iso(_now()),
+                ),
+            )
+        return int(cur.rowcount) > 0
+
+    def reuse_legacy_conversation_vector(
+        self,
+        turn_id: str,
+        model: str,
+        content_hash: str,
+        *,
+        preprocess_version: str,
+        input_hash: str,
+    ) -> bool:
+        """Copy a same-turn/model/hash vector after the caller proves equal input.
+
+        No global content lookup: an unrelated owner/organization is never a
+        source. The legacy vector and the original text are never modified.
+        """
+        self._validate_vector_version(preprocess_version, input_hash)
+        with self.tx() as c:
+            cur = c.execute(
+                "INSERT INTO conversation_turn_vector_versions"
+                " (turn_id,model,preprocess_version,input_hash,content_hash,dimensions,"
+                " embedding,created_at)"
+                " SELECT v.turn_id,v.model,?,?,v.content_hash,v.dimensions,v.embedding,?"
+                " FROM conversation_turn_vectors v JOIN conversation_turns t ON t.id=v.turn_id"
+                " WHERE v.turn_id=? AND v.model=? AND v.content_hash=?"
+                " AND v.content_hash=t.content_hash AND v.dimensions=1536"
+                " AND t.status='complete' AND t.expires_at>?"
+                " ON CONFLICT (turn_id,model,preprocess_version) DO UPDATE SET"
+                " input_hash=EXCLUDED.input_hash,content_hash=EXCLUDED.content_hash,"
+                " dimensions=EXCLUDED.dimensions,embedding=EXCLUDED.embedding,"
+                " created_at=EXCLUDED.created_at",
+                (
+                    preprocess_version,
+                    input_hash,
+                    _iso(_now()),
+                    turn_id,
+                    model,
+                    content_hash,
+                    _iso(_now()),
+                ),
+            )
+        return int(cur.rowcount) > 0
 
     def upsert_conversation_vector(
         self,

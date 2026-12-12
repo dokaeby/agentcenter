@@ -40,6 +40,76 @@ from .conversation_agents import DEFAULT_MODEL as DEFAULT_CONVERSATION_MODEL
 def register(app: FastAPI, ctx: Any) -> None:
     # ---- Runs ----
 
+    @app.get("/api/v1/runtime/runs")
+    def list_runtime_runs(request: Request) -> Any:
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        status = _q(request, "status") or ""
+        session_id = _q(request, "session_id") or ""
+        limit, err = _parse_limit(request, ctx, max_limit=_LIMIT_MAX)
+        if err is not None:
+            return err
+        # store.list_runs는 관제 전체 run을 list로 돌려준다 — 런타임 run만 추려 limit까지 자른다.
+        rows = store.list_runs(
+            scope.org_id,
+            status=status,
+            session_id=session_id,
+            limit=min(limit * 4, 500),
+        )
+        items = [
+            r
+            for r in rows
+            if str(r.get("origin") or "") == "runtime"
+            or str(r.get("client_name") or "").startswith("runtime:")
+        ]
+        # operator 외에는 본인이 만든 실행만 보인다(다른 런타임 조회 경로와 동일).
+        if scope.role != "operator":
+            me = principal_id(scope)
+            items = [r for r in items if str(r.get("created_by") or "") == me]
+        return {"items": items[:limit], "next_cursor": None}
+
+    @app.get("/api/v1/runtime/sessions/{session_id}/events")
+    def list_runtime_session_events(request: Request, session_id: str) -> Any:
+        """런타임 세션에 속한 실행들의 이벤트(노드·도구 단계) — 화면의 실행 경로 표시용.
+
+        runs.session_id는 관제 세션 id라 런타임 세션 id와 다르다. 세션의 메시지에 적힌
+        run_id로 실행을 찾는다. 소유 검사는 다른 세션 조회와 같다(operator 외에는 본인 것)."""
+        store = request.app.state.store
+        scope, denied = require_org(request, ctx, store, min_role="viewer")
+        if denied is not None:
+            return denied
+        assert scope is not None
+        limit, err = _parse_limit(request, ctx, max_limit=_LIMIT_MAX)
+        if err is not None:
+            return err
+        try:
+            svc = _runtime_service()
+            session = svc.get_session(store, scope.org_id, session_id)
+            if session is None or (
+                scope.role != "operator"
+                and str(session.get("created_by") or "") != principal_id(scope)
+            ):
+                return ctx.err(404, "not_found", "session not found", request)
+            messages = svc.list_session_messages(store, scope.org_id, session_id, limit=1000)
+        except Exception as e:
+            return _svc_error(request, ctx, e, None)
+        run_ids: list[str] = []
+        for m in messages:
+            rid = str(m.get("run_id") or "")
+            if rid and rid not in run_ids:
+                run_ids.append(rid)
+        items: list[dict[str, Any]] = []
+        for rid in run_ids:
+            page = store.list_events(scope.org_id, run_id=rid, limit=limit)
+            raw = page if isinstance(page, list) else page.get("items", [])
+            items.extend(_event_view(e) for e in raw)
+            if len(items) >= limit:
+                break
+        return {"items": items[:limit], "next_cursor": None}
+
     @app.post("/api/v1/runtime/runs", status_code=202)
     async def create_run(request: Request) -> Any:
         store = request.app.state.store

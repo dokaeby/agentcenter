@@ -71,6 +71,11 @@ class Settings(BaseSettings):
     # 원문 재정렬: 최대 20후보·최종 3건. 시간 초과 시 원문 확인이 필요한 기존 후보로 복귀.
     conversation_rerank_timeout_seconds: float = 5.0
     conversation_rerank_model: str = ""  # 비우면 llm_judge_model → llm_model
+    # Build first, switch search later. Defaults never trigger a new-version backfill.
+    conversation_embedding_preprocess_version: Literal["legacy", "format-v1"] = "legacy"
+    conversation_search_preprocess_version: Literal["legacy", "format-v1"] = "legacy"
+    # Explicit opt-in after confirming the legacy model/input provenance.
+    conversation_reuse_legacy_vectors: bool = False
     # 실행 진행 안내 SSE(SV06-S1-a) — DB 조회 주기와 연결 유지 한도(초)
     runtime_stream_poll_seconds: float = 0.4  # AGENTCENTER_RUNTIME_STREAM_POLL_SECONDS
     runtime_stream_max_seconds: float = 900.0  # AGENTCENTER_RUNTIME_STREAM_MAX_SECONDS

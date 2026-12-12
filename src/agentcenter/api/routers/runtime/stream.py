@@ -4,9 +4,11 @@
 내보내고, 실행이 끝나면 저장된 최종 답변을 `done`에 한 번에 담는다. 답변 조각(delta)은
 S1-b 범위다. 권한은 `/runs/{id}/events`와 같다 — 실행 생성자 또는 operator만, 그 외는 404.
 
-프레임: `progress {code,label,step}` · `done {run_id,status,answer,error_code}` ·
+프레임: `progress {code,label,step}` · `done {run_id,status,answer,error_code,citations}` ·
 `error {code}`(스트림 시간 초과). `id:`는 events.receive_cursor라 Last-Event-ID로 이어받는다.
-`done.answer`가 화면의 권위 있는 값이다. 감사 로그에는 run_id만 남기고 답변 내용은 담지 않는다.
+`done.answer`가 화면의 권위 있는 값이다. `citations`는 답의 근거 줄을 대화 제목·도구·시각·
+발화자·인용으로 설명한 목록(`runtime/conversation/citations.py`, 근거 없으면 빈 목록).
+감사 로그에는 run_id만 남기고 답변 내용은 담지 않는다.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 
 from ....runtime import storeio
+from ....runtime.conversation.citations import describe_citations
 from ....runtime.progress import LABEL_QUEUED, progress_for_event
 from ....services import sse as sse_svc
 from ...deps import principal_id, require_org
@@ -139,9 +142,13 @@ def register(app: FastAPI, ctx: Any) -> None:
                             last_emit = loop.time()
                     if not rows and (status in _TERMINAL or status in _PAUSED):
                         answer = ""
+                        citations: list[dict[str, Any]] = []
                         if status == "completed":
                             answer = await asyncio.to_thread(
                                 _final_answer, store, org, run_id, current
+                            )
+                            citations = await asyncio.to_thread(
+                                describe_citations, store, org, answer
                             )
                         yield _frame(
                             "done",
@@ -150,6 +157,7 @@ def register(app: FastAPI, ctx: Any) -> None:
                                 "status": status,
                                 "answer": answer,
                                 "error_code": error_code if status == "failed" else "",
+                                "citations": citations,
                             },
                             cursor or None,
                         )

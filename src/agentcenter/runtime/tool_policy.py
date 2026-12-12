@@ -30,6 +30,9 @@ TOOL_MIN_ROLE: dict[str, str] = {
     "monitor_sessions_admin": OPERATOR,
     "monitor_runs_admin": OPERATOR,
     "monitor_usage_admin": OPERATOR,
+    # 2026-12-11 세션 상세 — 범위는 목록 도구와 같다(대화 원문은 내보내지 않음).
+    "monitor_session_detail_own": VIEWER,
+    "monitor_session_detail_admin": OPERATOR,
     # 2026-12-11 조직 구성원(사용자 아이디) 조회 — 관리자만. 관리자 도구의 owner 인자에 넘긴다.
     "org_members_admin": OPERATOR,
 }
@@ -42,6 +45,7 @@ USER_BOUND_TOOLS = frozenset(
         "monitor_sessions_own",
         "monitor_runs_own",
         "monitor_usage_own",
+        "monitor_session_detail_own",
     }
 )
 

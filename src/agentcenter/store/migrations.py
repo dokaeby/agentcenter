@@ -1182,7 +1182,6 @@ class MigrationStoreMixin:
                 stats["scanned"], stats["projected"], stats["skipped"],
             )
         return True
-
     # develop 병합 후 확정된 번호 — 병합 전(17 runtime_creator·18 machine_owner·19 hash)이나
     # 번호가 뒤섞인 장부를 이 표로 맞춘다. 스킵 판단은 name 기준이라 실행에는 영향이 없고
     # version PK 충돌로 새 기록이 실패하지 않게 하는 정리다.

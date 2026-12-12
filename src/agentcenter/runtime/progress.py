@@ -14,6 +14,7 @@ _TOOL_LABELS: tuple[tuple[str, str], ...] = (
     ("conversation_search", "대화를 검색하는 중"),
     ("conversation_read", "대화 원문을 확인하는 중"),
     ("monitor_sessions", "세션 기록을 조회하는 중"),
+    ("monitor_session_detail", "세션 상세를 조회하는 중"),
     ("monitor_runs", "실행 기록을 조회하는 중"),
     ("monitor_usage", "사용량을 조회하는 중"),
     ("org_members", "조직 구성원을 조회하는 중"),

@@ -20,7 +20,12 @@ from typing import Any
 import httpx
 
 from ...llm.client import extract_json
-from ...llm.embed import embed_texts, embedding_settings
+from ...llm.embed import (
+    conversation_text_version,
+    embed_texts,
+    embedding_settings,
+    normalize_search_text,
+)
 from ...store.util import _iso, _now
 from .. import storeio
 from .queries import authorize_user
@@ -114,9 +119,10 @@ def _rerank(settings: Any, query: str, rows: list[Any]) -> tuple[list[Any], dict
         slots = _RERANK_SLOTS
         if slots.acquire(blocking=False):
             try:
-                timeout = max(0.1, min(10.0, float(
-                    getattr(settings, "conversation_rerank_timeout_seconds", 5.0)
-                )))
+                timeout = max(
+                    0.1,
+                    min(10.0, float(getattr(settings, "conversation_rerank_timeout_seconds", 5.0))),
+                )
                 future = _RERANK_POOL.submit(_rerank_request, settings, query, rows, timeout)
                 future.add_done_callback(lambda _: slots.release())
             except Exception:
@@ -145,9 +151,15 @@ def _rerank(settings: Any, query: str, rows: list[Any]) -> tuple[list[Any], dict
             index, field, quote = item["id"], item["field"], item["quote"]
             relevance = float(item["relevance"])
             if (
-                type(index) is not int or index < 0 or index >= len(rows) or index in seen
-                or field not in {"user", "answer"} or not isinstance(quote, str)
-                or not quote.strip() or not math.isfinite(relevance) or not 0 <= relevance <= 1
+                type(index) is not int
+                or index < 0
+                or index >= len(rows)
+                or index in seen
+                or field not in {"user", "answer"}
+                or not isinstance(quote, str)
+                or not quote.strip()
+                or not math.isfinite(relevance)
+                or not 0 <= relevance <= 1
             ):
                 continue
             source_field = "user_text" if field == "user" else "final_answer_text"
@@ -237,6 +249,25 @@ def search_conversations(
     if cfg is None:
         return _error("embedding_unavailable")
     base_url, api_key, model = cfg
+    try:
+        version = conversation_text_version(settings, search=True)
+    except ValueError:
+        return _error("invalid_preprocess_version")
+    if version != "legacy":
+        try:
+            ready = store.conversation_vector_version_ready(
+                model,
+                version,
+                organization_id,
+                owner_user_id=(owner or None) if admin else user_id,
+            )
+        except Exception:
+            return _error("vector_search_unavailable")
+        if not ready:
+            return _error("vector_version_not_ready")
+        query = normalize_search_text(query)
+        if not query or len(query) > MAX_QUERY_CHARS:
+            return _error("invalid_argument")
     vectors = embed_texts(base_url=base_url, api_key=api_key, model=model, texts=[query])
     if not vectors or len(vectors[0]) != 1536:
         return _error("embedding_unavailable")
@@ -250,6 +281,11 @@ def search_conversations(
         "t.expires_at>?",
     ]
     params: list[Any] = [literal, organization_id, model, _iso(_now())]
+    vector_table = "conversation_turn_vectors"
+    if version != "legacy":
+        vector_table = "conversation_turn_vector_versions"
+        where.append("v.preprocess_version=?")
+        params.append(version)
     if not admin:
         where.append("m.owner_user_id=?")
         params.append(user_id)
@@ -274,7 +310,7 @@ def search_conversations(
         " m.owner_user_id,u.display_name,u.email,s.title AS session_title,"
         " s.started_at AS session_started_at,s.ended_at AS session_ended_at,"
         " s.project_id,p.name AS project_name,sm.summary_text,sm.topics_json"
-        " FROM conversation_turn_vectors v"
+        " FROM " + vector_table + " v"
         " JOIN conversation_turns t ON t.id=v.turn_id"
         " LEFT JOIN agent_sessions s ON s.id=t.agent_session_id"
         " AND s.organization_id=t.organization_id"
@@ -306,6 +342,13 @@ def search_conversations(
             # 소유자·조직 필터가 붙은 HNSW는 반복 스캔 없이는 결과가 모자랄 수 있다.
             c.execute("SET LOCAL hnsw.iterative_scan = relaxed_order")
             rows = c.execute(sql, params).fetchall()
+            # A source may change while the query embedding API is in flight.
+            # Recheck before exposing a potentially incomplete new-version set.
+            if version != "legacy" and not store.conversation_vector_version_ready(
+                model, version, organization_id,
+                owner_user_id=(owner or None) if admin else user_id,
+            ):
+                return _error("vector_version_not_ready")
     except Exception:
         return _error("vector_search_unavailable")
 
@@ -319,10 +362,15 @@ def search_conversations(
     below = len(rows) - len(kept)  # 최대 20개 조회 결과에서 제외한 개수다.
     candidate_count = len(kept)
     candidate_pool = [
-        {"turn_id": r["id"], "session_id": r["agent_session_id"], "turn_no": r["turn_no"],
-         "score": round(float(r["score"]), 4), "occurred_at": r["occurred_at"],
-         "snippet_user": str(r["user_text"] or "")[:60],
-         "snippet_answer": str(r["final_answer_text"] or "")[:120]}
+        {
+            "turn_id": r["id"],
+            "session_id": r["agent_session_id"],
+            "turn_no": r["turn_no"],
+            "score": round(float(r["score"]), 4),
+            "occurred_at": r["occurred_at"],
+            "snippet_user": str(r["user_text"] or "")[:60],
+            "snippet_answer": str(r["final_answer_text"] or "")[:120],
+        }
         for r in kept
     ]
     rerank = None
@@ -356,7 +404,8 @@ def search_conversations(
         }
         if "rerank_score" in r:
             item.update(
-                rerank_score=r["rerank_score"], evidence_quote=r["evidence_quote"],
+                rerank_score=r["rerank_score"],
+                evidence_quote=r["evidence_quote"],
                 evidence_field=r["evidence_field"],
             )
         if admin:
@@ -369,7 +418,11 @@ def search_conversations(
             )
         results.append(item)
     _audit(store, organization_id, actor, scope, results)
-    out: dict[str, Any] = {"results": results, "has_more": has_more}
+    out: dict[str, Any] = {
+        "results": results,
+        "has_more": has_more,
+        "preprocess_version": version,
+    }
     if candidate_pool:
         out["candidate_pool"] = candidate_pool
     if rerank is not None:

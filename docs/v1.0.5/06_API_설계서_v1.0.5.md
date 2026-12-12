@@ -492,3 +492,12 @@ alerts·catalog), 스토어 `services/usage_hud/store_mixins.py`. 수집기가
 | GET | `/usage/hud/events-export` | → EventsExport JSON 문서를 `Content-Disposition: attachment`로 다운로드 |
 | GET | `/usage/hud/prefs` | viewer+ → `{row_order, hidden, collapsed_groups, provider_overrides, alert_settings, show_unavailable, show_devstats, chart_cost, claude_reset_credits}` (org+user 스코프, 없으면 기본값). api_key principal은 user_id='' 공유 행 |
 | PUT | `/usage/hud/prefs` | operator+ — 본문 ≤256KB, 제공된 필드만 부분 갱신(검증 실패 422). 감사 `usage_prefs_updated` |
+
+
+### 대화 검색 도구의 전처리 버전 계약 (2026-12-11, 3단계 구현)
+
+- REST 경로와 원문 수집 계약은 그대로다. `builtin:conversation_search_own/admin`의 결과에 `preprocess_version`(legacy/format-v1)을 추가해 실제 검색 버전을 식별한다. 질문 인자의 임의 `preprocess_version`으로 운영 설정을 바꿀 수 없다.
+- `AGENTCENTER_CONVERSATION_SEARCH_PREPROCESS_VERSION`은 검색 버전, `AGENTCENTER_CONVERSATION_EMBEDDING_PREPROCESS_VERSION`은 생성 버전이다. 기본은 둘 다legacy. format-v1 검색은 질문에 같은 전처리를 적용하고 새 테이블의 같은 모델/버전/원문해시만 조회한다. 인용과 snippet은 전처리문이 아니라 원문이다.
+- 새 버전이 권한 범위에서 덜 준비되면 도구 오류 `vector_version_not_ready`, 테이블/조회 불가면 `vector_search_unavailable`, 비정상 버전 설정이면 `invalid_preprocess_version`이다. 이는 도구 결과의 error 코드이며 별도 HTTP 상태를 추가한 것이 아니다. 준비 전에는 임베딩 API를 부르지 않고 기존 버전으로 자동 폴백하지 않는다. 질문 임베딩 대기 중 원문 변경도 결과 반환 전에 재확인한다.
+- 준비 검사는 조회와 같은 조직/소유자 범위 전체를 보수적으로 확인한다(질문의 날짜 범위보다 넓음). 범위에 새 완결 턴이 들어오면 다시 준비 중이 될 수 있다. 본인/관리자 권한 검사는 기존대로 유지한다.
+- 코드·격리 SQL 시험까지 완료했고 운영 설정 전환·재임베딩·실제 Agent 답변 비교는 아직이다. [21번 검증](21_demo_verified_test.md), [22번 후속](22_demo_TODO_list.md).

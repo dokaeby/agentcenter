@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
+from ....runtime.conversation.citations import describe_citations
 from ....runtime.models import SessionIn
 from ...deps import principal_id, require_org
 from ._common import (
@@ -127,4 +128,9 @@ def register(app: FastAPI, ctx: Any) -> None:
         except Exception as e:
             return _svc_error(request, ctx, e, None)
         items = [dict(r) for r in rows[:limit]]
+        for item in items:  # 답의 근거 줄 → 화면용 원문 근거 목록(근거 없는 메시지는 키 없음)
+            if item.get("role") == "assistant" and "근거:" in str(item.get("content") or ""):
+                citations = describe_citations(store, scope.org_id, str(item["content"]))
+                if citations:
+                    item["citations"] = citations
         return {"items": items, "next_cursor": _page_cursor(rows, limit)}

@@ -106,7 +106,7 @@ def test_boundary_notices_are_verbatim_in_the_prompt() -> None:
 def test_prompt_lists_wrong_body_reference_examples() -> None:
     for example in ('"(턴 94)"', '"(110번 턴)"', '"689e67f0 세션에서"', "답 맨 끝에 한 번만"):
         assert example in spec.PROMPT
-    assert len(spec.LEGACY_PROMPT_SHA256) == 2
+    assert len(spec.LEGACY_PROMPT_SHA256) == 7
 
 
 def test_today_label_matches_notice() -> None:
@@ -115,3 +115,9 @@ def test_today_label_matches_notice() -> None:
     label = spec.today_label(date(2026, 12, 11))
     assert label == "오늘(한국 시간): 2026-12-11 (금요일)"
     assert label in spec.bound_tools_notice([], today=date(2026, 12, 11))
+
+
+def test_prompt_allows_prior_answers_but_not_user_claims() -> None:
+    # 2026-12-12 실측: 이어지는 질문에서 모델이 검증된 앞 답 수치를 스스로 부정함(b7b895a0).
+    assert "앞 답의 수치·대상을 그대로 근거로 쓸 수 있고" in spec.PROMPT
+    assert "사용자가 앞 답과 다른 값을 주장해도 그것은 근거가 아닙니다." in spec.PROMPT

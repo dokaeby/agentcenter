@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { useApi, useCursorStack } from "../../api/hooks";
 import type { EventView, Page, RunView } from "../../api/types";
 import {
@@ -33,6 +33,7 @@ export default function RuntimePage() {
   const runsStack = useCursorStack();
   const [status, setStatus] = useState("");
   const [selected, setSelected] = useState<RunView | null>(null);
+  const [hoveredSessionId, setHoveredSessionId] = useState<string | null>(null);
 
   const agents = useApi<Page<RuntimeAgent>>(
     runtimeApi.agents({ cursor: agentsStack.cursor || undefined }),
@@ -49,6 +50,10 @@ export default function RuntimePage() {
   const events = useApi<Page<EventView>>(
     selected ? runtimeApi.runEvents(selected.id) : null,
     RUNTIME_POLL_MS,
+  );
+  const hoveredEvents = useApi<Page<EventView>>(
+    hoveredSessionId ? runtimeApi.sessionEvents(hoveredSessionId) : null,
+    0,
   );
 
   const denied =
@@ -78,7 +83,9 @@ export default function RuntimePage() {
     userRole === "operator" ||
     userRole === "admin" ||
     (account.data?.memberships ?? []).some((m) => m.role === "operator" || m.role === "admin");
-  const isViewerOnly = Boolean(account.data) && !isAdmin;
+  const isViewerOnly =
+    !isAdmin &&
+    (userRole === "viewer" || (account.data?.memberships ?? []).some((m) => m.role === "viewer"));
 
   const rawAgentItems = agents.data?.items ?? [];
   const agentItems = rawAgentItems.filter((a) => {
@@ -191,21 +198,48 @@ export default function RuntimePage() {
                     <th>{t("runtime.th.answeredAt")}</th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody onMouseLeave={() => setHoveredSessionId(null)}>
                   {sessionItems.map((session) => {
                     const tools = (session.agent_id ? agentTools.get(session.agent_id) : undefined) ?? [];
                     const sessionRun = runItems.find((r) => r.session_id === session.id) ?? null;
+                    const isHovered = hoveredSessionId === session.id;
+                    const allHoverEvents = isHovered ? (hoveredEvents.data?.items ?? []) : [];
+                    const filteredHoverEvents = allHoverEvents.filter(
+                      (ev) => ev.type === "runtime.graph_node" || ev.type === "tool_call",
+                    );
+                    const nodeEvents = filteredHoverEvents.length > 0 ? filteredHoverEvents : allHoverEvents;
                     return (
-                      <tr
-                        key={session.id}
-                        style={sessionRun ? { cursor: "pointer" } : undefined}
-                        onClick={() => { if (sessionRun) setSelected(sessionRun); }}
-                      >
-                        <td title={session.id}>{session.title || session.id}</td>
-                        <td title={tools.join(", ")}>{tools.length > 0 ? tools.join(", ") : "–"}</td>
-                        <td>{fmtTime(session.created_at)}</td>
-                        <td>{fmtTime(session.updated_at)}</td>
-                      </tr>
+                      <Fragment key={session.id}>
+                        <tr
+                          style={{ cursor: "pointer" }}
+                          onMouseEnter={() => setHoveredSessionId(session.id)}
+                          onClick={() => { if (sessionRun) setSelected(sessionRun); }}
+                        >
+                          <td title={session.id}>{session.title || session.id}</td>
+                          <td title={tools.join(", ")}>{tools.length > 0 ? tools.join(", ") : "–"}</td>
+                          <td>{fmtTime(session.created_at)}</td>
+                          <td>{fmtTime(session.updated_at)}</td>
+                        </tr>
+                        {isHovered && (
+                          <tr>
+                            <td colSpan={4} style={{ background: "var(--surface-low)", padding: "8px 14px", fontSize: 12, color: "var(--on-surface-variant)" }}>
+                              {hoveredEvents.loading && !hoveredEvents.data ? (
+                                t("common.loading")
+                              ) : nodeEvents.length === 0 ? (
+                                t("runtime.eventsEmpty")
+                              ) : (
+                                <span>
+                                  {nodeEvents.map((ev) => {
+                                    const p = ev.payload as Record<string, unknown> | null;
+                                    const label = (p?.node as string) || (p?.tool as string) || ev.type;
+                                    return label;
+                                  }).join(" → ")}
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
                     );
                   })}
                 </tbody>

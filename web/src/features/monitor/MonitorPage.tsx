@@ -110,10 +110,12 @@ export default function MonitorPage() {
   return (
     <>
       <div className="page-head">
-        <h1>{t("monitor.titlePre")}<em>{t("monitor.titleEm")}</em></h1>
-        <p>
-          {t("monitor.descPre")}<a href="#usage">{t("monitor.descLink")}</a>{t("monitor.descPost")}
-        </p>
+        <div className="page-head-main">
+          <h1>{t("monitor.titlePre")}<em>{t("monitor.titleEm")}</em></h1>
+          <p>
+            {t("monitor.descPre")}<a href="#usage">{t("monitor.descLink")}</a>{t("monitor.descPost")}
+          </p>
+        </div>
       </div>
 
       <div className="usage-controls">
@@ -129,34 +131,36 @@ export default function MonitorPage() {
             </button>
           ))}
         </div>
-        <label className="usage-since">
-          {t("monitor.userFilter")}{" "}
-          <select
-            value={userFilter}
-            onChange={(event) => setUserFilter(event.target.value)}
-            aria-label={t("monitor.userFilterAria")}
-            style={{ minWidth: 240 }}
-          >
-            <option value="">{t("monitor.userAll")}</option>
-            {filterableMembers.map((m) => (
-              <option key={m.user_id} value={m.user_id}>
-                {m.email || m.display_name || m.user_id}
-              </option>
-            ))}
-          </select>
-        </label>
-        <small className="usage-since">
-          {t("monitor.summaryNote", { period: periodLabel })}
-        </small>
-        {runs.data?.meta && (
+        <div style={{ marginLeft: "auto", display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
+          <label className="usage-since">
+            {t("monitor.userFilter")}{" "}
+            <select
+              value={userFilter}
+              onChange={(event) => setUserFilter(event.target.value)}
+              aria-label={t("monitor.userFilterAria")}
+              style={{ minWidth: 240 }}
+            >
+              <option value="">{t("monitor.userAll")}</option>
+              {filterableMembers.map((m) => (
+                <option key={m.user_id} value={m.user_id}>
+                  {m.email || m.display_name || m.user_id}
+                </option>
+              ))}
+            </select>
+          </label>
           <small className="usage-since">
-            {t("runs.collectMeta", {
-              shown: runs.data.meta.shown,
-              total: runs.data.meta.total,
-              last: fmtTime(runs.data.meta.last_observed_at),
-            })}
+            {t("monitor.summaryNote", { period: periodLabel })}
           </small>
-        )}
+          {runs.data?.meta && (
+            <small className="usage-since">
+              {t("runs.collectMeta", {
+                shown: runs.data.meta.shown,
+                total: runs.data.meta.total,
+                last: fmtTime(runs.data.meta.last_observed_at),
+              })}
+            </small>
+          )}
+        </div>
       </div>
 
       <section className="panel">
@@ -231,7 +235,14 @@ export default function MonitorPage() {
               <header className="panel-head">
                 <h2>{t("monitor.statusDist")} <small>{t("monitor.statusDistSub", { period: periodLabel, n: totalRuns })}</small></h2>
               </header>
-              <div className="panel-body" style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center" }}>
+              <div className="panel-body">
+                {totalRuns > 0 && (
+                  <div className="usage-pace" style={{ marginBottom: 14 }}>
+                    <div><span>{t("monitor.stat.terminal")}</span><strong>{terminalCount}</strong></div>
+                    <div><span>{t("monitor.stat.failed")}</span><strong>{failedCount}</strong></div>
+                    <div><span>{t("monitor.stat.failRate")}</span><strong>{failureRate != null ? `${(failureRate * 100).toFixed(1)}%` : "–"}</strong></div>
+                  </div>
+                )}
                 {totalRuns === 0 ? (
                   <p className="empty">{t("monitor.emptyRuns")}</p>
                 ) : (
