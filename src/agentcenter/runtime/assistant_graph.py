@@ -33,7 +33,7 @@ from pydantic import BaseModel, Field
 from ..llm.client import ModelConfig, OpenAICompatClient
 from ..radar.guards import sanitize_untrusted, wrap_untrusted
 from . import assistant_spec as spec
-from . import injection, member_guard, memory, storeio
+from . import injection, member_guard, memory, skill_cards, storeio
 from .assistant_spec import ASSISTANT_NAME
 from .context import model_config
 from .engine import (
@@ -48,7 +48,7 @@ from .tools import ToolRegistry, tool_needs_approval
 logger = logging.getLogger("agentcenter.runtime.assistant_graph")
 
 # 프롬프트·도구 묶음·도구 설명은 사양 파일이 정한다(2026-12-11 확정 설계, 20번 문서).
-OWN_TOOLS = list(spec.MONITOR_TOOLS_OWN)  # 저장 도구 목록(viewer도 시작 가능)
+OWN_TOOLS = [*spec.MONITOR_TOOLS_OWN, *spec.SKILL_TOOLS_OWN]  # 저장 도구 목록(viewer도 시작 가능)
 ADMIN_TOOLS = list(spec.MONITOR_TOOLS_ADMIN)  # operator만 실행 시점에 추가
 MAX_CORRECTIONS = 3  # 2026-12-11 사용자 결정으로 2→3
 # 단계 상한에 닿으면 실패 대신 도구 없이 한 번 더 답하게 한다(2026-12-11 Q7 단계 초과 실패).
@@ -244,6 +244,8 @@ class _Ctx:
     verify_fn: Any = None
     # 이 세션에서 검증을 통과한 앞 질문·답(검증기 근거용).
     prior_answers: list[str] = field(default_factory=list)
+    # 2026-12-13 답변별 Skill 카드 — 권한 검사를 통과한 스킬 도구 결과만 모은다.
+    cards: skill_cards.CardCollector = field(default_factory=skill_cards.CardCollector)
 
     def emit(self, event_type: str, payload: dict[str, Any]) -> None:
         storeio.emit_run_event(
@@ -577,6 +579,8 @@ def build_graph(ctx: _Ctx) -> Any:
                         tool=call["name"],
                     ),
                 )
+            if not reused and spec.is_skill_tool(call["name"]):
+                ctx.cards.add_result(call["name"], content, ok)
             if not reused:  # 같은 근거를 검증 문맥에 두 번 넣지 않는다
                 ctx.evidence.append(
                     f"[{call['name']}] "
@@ -709,6 +713,17 @@ def build_graph(ctx: _Ctx) -> Any:
         answer = str(state.get("answer") or NOT_FOUND_ANSWER)
         assert ctx.registry is not None
         answer = _strip_body_refs(ctx.registry.ground_conversation_answer(answer))
+        if ctx.cards.used:
+            # 검증을 통과한 답에만 카드를 붙인다.
+            # 근거 없음·검증 불가 답에는 초안 카드를 남기지 않는다.
+            verified = answer not in {NOT_FOUND_ANSWER, VERIFY_UNAVAILABLE_ANSWER}
+            ctx.emit(
+                skill_cards.EVENT_TYPE,
+                ctx.cards.envelope(
+                    ctx.run_id, attach=verified,
+                    withheld_reason="" if verified else "answer_not_verified",
+                ),
+            )  # fmt: skip
         ctx.emit(
             "runtime.state_transition",
             {"from": "running", "to": "completed", "reason": "final_answer"},
