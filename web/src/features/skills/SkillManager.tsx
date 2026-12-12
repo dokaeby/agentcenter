@@ -476,8 +476,13 @@ export default function SkillManager() {
                             </div>
                           </header>
                           <div className="skills-card-chips">
-                            {license && license !== "unknown" && (
+                            {license && license !== "unknown" ? (
                               <span className="pill" title={t("radarUi.licenseScope")}>{licenseShort(license)}</span>
+                            ) : license === "unknown" ? (
+                              // 카탈로그가 판정하지 못한 것과 미선언은 다르다 — unknown은 미확인으로 표기.
+                              <span className="pill stale" title={t("radarUi.licenseScope")}>{t("skills.license.unknown")}</span>
+                            ) : (
+                              <span className="pill stale" title={t("radarUi.licenseScope")}>{t("skills.license.none")}</span>
                             )}
                             <span className="pill start" title={groupExtraCount(it) > 0 ? groupSourceIds(it).join(", ") : undefined}>{it.source_id}{groupExtraCount(it) > 0 ? ` +${groupExtraCount(it)}` : ""}</span>
                             <span className="pill">{topicLabel(skillTopic(it))}</span>

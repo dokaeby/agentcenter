@@ -69,7 +69,7 @@ def test_macos_script_uses_device_code_enrollment() -> None:
     assert "recover_interrupted_install" in body
     assert "CREDENTIAL_BACKUP" in body
     assert 'mv "$NEWBIN" "$BIN"' in body
-    mac_sha = "024290278e36df1b07cee0631978000883bfa0d71a144bda12f0a3b4469de0d4"
+    mac_sha = "3707f38ffa71d668f9d292be6a939c349fad51446068a0625698746d10dabfbe"
     assert f"EXPECTED_SHA256='{mac_sha}'" in body
     assert "sha256sum" in body and "shasum -a 256" in body
 
@@ -90,7 +90,7 @@ def test_windows_and_linux_scripts_use_device_code_enrollment() -> None:
     assert 'set "CREDBAK=%CRED%.installer-backup"' in win_body
     assert "goto restore_enrollment" in win_body
     assert 'copy /Y "%CRED%" "%CREDBAK%"' in win_body
-    assert "0eb26619413eeb8d2cb7f64d5c76579e4ec6cf396ed8447baa7d8587dbb12889" in win_body
+    assert "1016414dc2ea17fdde39f154b06a899e89fcf48467b4de0c5b9f6bba0dd05b1a" in win_body
     assert 'set "CFGDIR=%APPDATA%\\agentcenter"' in win_body
     assert "collector.toml" in win_body
     assert "BASE_PS" in win_body
@@ -211,10 +211,10 @@ def test_posix_script_writes_and_updates_base_url_config(tmp_path) -> None:
         "cp \"$FAKE_COLLECTOR\" \"$out\"\n"
     )
     (stubbin / "shasum").write_text(
-        "#!/bin/sh\necho 024290278e36df1b07cee0631978000883bfa0d71a144bda12f0a3b4469de0d4\n"
+        "#!/bin/sh\necho 3707f38ffa71d668f9d292be6a939c349fad51446068a0625698746d10dabfbe\n"
     )
     (stubbin / "sha256sum").write_text(
-        "#!/bin/sh\necho 024290278e36df1b07cee0631978000883bfa0d71a144bda12f0a3b4469de0d4\n"
+        "#!/bin/sh\necho 3707f38ffa71d668f9d292be6a939c349fad51446068a0625698746d10dabfbe\n"
     )
     (stubbin / "xattr").write_text("#!/bin/sh\nexit 0\n")
     for name in ("curl", "shasum", "sha256sum", "xattr"):
@@ -347,10 +347,10 @@ def test_posix_config_write_failure_restores_credential(tmp_path) -> None:
         "cp \"$FAKE_COLLECTOR\" \"$out\"\n"
     )
     (stubbin / "shasum").write_text(
-        "#!/bin/sh\necho 024290278e36df1b07cee0631978000883bfa0d71a144bda12f0a3b4469de0d4\n"
+        "#!/bin/sh\necho 3707f38ffa71d668f9d292be6a939c349fad51446068a0625698746d10dabfbe\n"
     )
     (stubbin / "sha256sum").write_text(
-        "#!/bin/sh\necho 024290278e36df1b07cee0631978000883bfa0d71a144bda12f0a3b4469de0d4\n"
+        "#!/bin/sh\necho 3707f38ffa71d668f9d292be6a939c349fad51446068a0625698746d10dabfbe\n"
     )
     (stubbin / "awk").write_text(
         "#!/bin/sh\n"

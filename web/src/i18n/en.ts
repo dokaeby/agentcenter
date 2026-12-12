@@ -93,6 +93,8 @@ export const en: Record<string, string> = {
   "skills.korean.original_fallback": "Original text shown instead of translation",
   "skills.korean.partial": "Partial Korean content · review required",
   "skills.korean.available_needs_review": "Korean content available · review required",
+  "skills.license.unknown": "License unknown",
+  "skills.license.none": "No license declared",
   "skills.check.security": "Security: inspection unavailable",
   "skills.duplicateBasis": "Based on the summary cache hash, not package identity.",
   "skills.installApprovalRequired": "Installation approval integration pending · unavailable",

@@ -6,6 +6,7 @@ members = [
   "crates/ac-state",
   "crates/ac-net",
   "crates/ac-sources",
+  "crates/ac-rules",
   "crates/ac-skills",
   "crates/ac-platform",
   "crates/ac-daemon",
@@ -13,7 +14,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 rust-version = "1.80"
 license = "MIT"

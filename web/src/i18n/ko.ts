@@ -92,6 +92,8 @@ export const ko: Record<string, string> = {
   "skills.korean.original_fallback": "번역 대신 원문 표시",
   "skills.korean.partial": "한국어 콘텐츠 일부 제공 · 검토 필요",
   "skills.korean.available_needs_review": "한국어 콘텐츠 제공 · 검토 필요",
+  "skills.license.unknown": "라이선스 미확인",
+  "skills.license.none": "라이선스 없음",
   "skills.check.security": "보안: 검사 결과 미제공",
   "skills.duplicateBasis": "요약 캐시 해시 기준입니다. 패키지 완전 중복을 뜻하지 않습니다.",
   "skills.installApprovalRequired": "설치 승인 경로 연결 대기 · 설치할 수 없습니다",

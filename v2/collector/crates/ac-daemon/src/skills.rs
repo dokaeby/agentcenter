@@ -59,7 +59,8 @@ impl super::Daemon {
             .into_iter()
             .map(|(id, root)| scan_source(id, &root))
             .collect();
-        let payload = serde_json::json!({ "sources": sources });
+        let mut payload = serde_json::json!({ "sources": sources });
+        fit_sync_budget(&mut payload);
         self.client.skill_sync(&payload).await?;
         tracing::info!(
             sources = payload["sources"].as_array().map(|a| a.len()).unwrap_or(0),

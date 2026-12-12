@@ -78,9 +78,12 @@ describe("skill card license pill", () => {
     expect(html).toContain("AGPL-3");
     expect(html).not.toContain(">unknown</span>");
   });
-  it("renders no license pill for unknown or missing license state", () => {
+  it("renders an explicit none pill when no license is declared", () => {
+    // license 미선언 스킬도 pill이 항상 보여야 한다 — 없음 상태를 숨기지 않는다.
     const html = renderToStaticMarkup(<SkillManager />);
-    expect(html.match(/라이선스 검토 통과를 의미하지 않습니다/g)).toHaveLength(1);
+    expect(html.match(/라이선스 검토 통과를 의미하지 않습니다/g)).toHaveLength(3); // licensed 1 + 미선언 2
+    expect(html.match(/라이선스 없음/g)).toHaveLength(1); // no-match만 — 선언 자체가 없는 스킬
+    expect(html.match(/라이선스 미확인/g)).toHaveLength(1); // unlicensed — 카탈로그 판정 불가(unknown)
     expect(html).not.toContain(">unknown</span>");
   });
   it("has no manual card description language selector", () => {

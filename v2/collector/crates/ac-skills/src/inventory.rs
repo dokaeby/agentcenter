@@ -37,6 +37,9 @@ pub struct SkillItem {
     /// skill-package-content-v1 exact identity. None = 계산 불가(서버는 매칭하지 않음).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub package_sha256: Option<String>,
+    /// 정적 inspection 메타데이터(skill-inspection-v1) — kill switch가 켜져 있으면 생략.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inspection: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -375,6 +378,17 @@ pub fn scan_skill_dir(dir: &Path, enabled: bool, relpath: &str) -> SkillItem {
         parse_error = Some("SKILL.md could not be read".into());
     }
     let (file_count, size_bytes) = dir_stats(dir);
+    // 정적 inspection은 digest가 있어야 의미가 있다 — 없으면 unavailable/digest_unavailable.
+    // kill switch가 off면 inspection 필드 자체를 생략한다.
+    let digest = package_digest(dir);
+    let inspection = if crate::inspection::inspection_enabled() {
+        Some(crate::inspection::inspect_skill_dir(
+            dir,
+            digest.as_deref().unwrap_or(""),
+        ))
+    } else {
+        None
+    };
     let mtime = fs::metadata(dir)
         .and_then(|m| m.modified())
         .ok()
@@ -392,7 +406,8 @@ pub fn scan_skill_dir(dir: &Path, enabled: bool, relpath: &str) -> SkillItem {
         mtime,
         has_skill_md,
         parse_error,
-        package_sha256: package_digest(dir),
+        package_sha256: digest,
+        inspection,
     }
 }
 
