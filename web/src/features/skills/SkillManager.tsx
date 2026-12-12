@@ -467,16 +467,16 @@ export default function SkillManager() {
                       const pending = !!operation && !skillOpSettled(operation);
                       const available = sources.some((s) => s.id === it.source_id && s.machine_id === it.machine_id && s.reachable === true);
                       // 우선순위: 수집기 선언 → 같은 스킬 설치 → 카탈로그 매치 → GitHub 수집값.
-                      // GitHub值是 표시 전용이며 위 값들을 덮어쓰지 않는다.
+                      // GitHub 값은 표시 전용이며 위 값들을 덮어쓰지 않는다.
                       const declaredLicense = it.license?.trim() || licenseByName.get(it.name);
                       const catalogLicense = it.asset_matches?.[0]?.license_state;
                       const githubLicense = it.github_license?.trim();
                       const declared = (declaredLicense && declaredLicense !== "unknown" ? declaredLicense : "");
-                      // catalog/license_state의 "unknown"은 미확인 신호 — 그대로 전달해 미확인 pill을 유지한다.
-                      const fromGithub = !declared && (!catalogLicense || catalogLicense === "unknown") && !!githubLicense;
-                      const license = declared
-                        || catalogLicense
-                        || (githubLicense && githubLicense !== "unknown" ? githubLicense : "");
+                      // catalog/license_state의 "unknown"은 판정 불가 — GitHub 값이 없으면 미확인 pill을 유지한다.
+                      const catalog = (catalogLicense && catalogLicense !== "unknown" ? catalogLicense : "");
+                      const github = (githubLicense && githubLicense !== "unknown" ? githubLicense : "");
+                      const fromGithub = !declared && !catalog && !!github;
+                      const license = declared || catalog || github || (catalogLicense === "unknown" ? "unknown" : "");
                       return (
                         <article className="skills-card" key={key}>
                           <header className="skills-card-head">

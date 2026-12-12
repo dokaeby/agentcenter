@@ -113,7 +113,7 @@ describe("skill card license pill", () => {
     });
     const html = renderToStaticMarkup(<SkillManager />);
     expect(html).toContain("Apache-2");
-    expect(html).not.toContain("GitHub · ");
+    expect(html).not.toContain("pill-source");
   });
   it("falls back to the catalog license when frontmatter license is unknown", () => {
     vi.mocked(useApi).mockReturnValue({
@@ -165,4 +165,20 @@ it("radar 수집 정보를 표시용 pill로 보여준다", () => {
   expect(html).toContain("주제: design, frontend");
   expect(html).toContain("ECC design direction");
   expect(html).toContain("MIT");
+});
+
+
+it("falls back to GitHub license even when catalog says unknown", () => {
+  vi.mocked(useApi).mockReturnValue({
+    data: {
+      items: [{ name: "ECC", source_id: "agents", machine_id: "one", enabled: true,
+        asset_matches: [{ asset_id: "a", version_id: "v", license_state: "unknown" }],
+        github_license: "MIT", github_repo: "affaan-m/ECC" }],
+      sources: [], ops_pending: 0,
+    }, loading: false, error: false,
+  } as never);
+  const html = renderToStaticMarkup(<SkillManager />);
+  expect(html).toContain("MIT");
+  expect(html).toContain("pill-source");
+  expect(html).not.toContain("라이선스 미확인");
 });
