@@ -199,9 +199,7 @@ class CatalogAnalysisStoreMixin:
         r = self._conn.execute("SELECT * FROM scan_reports WHERE id=?", (scan_id,)).fetchone()
         return dict(r) if r else None
 
-    def get_scan_report_by_job(
-        self, organization_id: str, job_id: str
-    ) -> dict[str, Any] | None:
+    def get_scan_report_by_job(self, organization_id: str, job_id: str) -> dict[str, Any] | None:
         """job_id로 스캔 보고서 직접 조회 — job.resource_id가 자산 버전 id인
         구버전 잡과 scan_id인 신버전 잡 모두 커버한다(스캐너 폴백용)."""
         r = self._conn.execute(
