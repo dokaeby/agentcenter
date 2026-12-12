@@ -1777,6 +1777,9 @@ flowchart LR
 | SA-V20 | 병렬 도구 호출 시 작성 문구 끼임 정리 — 마지막 결과 표시 시험, 실제 스트림 2건 | 290건 통과. 같은 단계 두 도구 뒤 작성 문구 1회, 2건 completed |
 | SA-V21 | 검증 불가 차단·호출 상한 4·중복 재사용 — 단위 시험 3건, 실제 질문 3건 | 292건 통과. 실제 3건 completed, 5개 요청은 모델이 4+1로 나눔(상한 발동 0) |
 | SA-V22 | 자가 교정 상한 3회 — 상한·세 번째 교정 통과 시험, 실제 질문 3건 | 247건 통과. 실제 3건 첫 검증 통과(교정 미발생) |
+| SA-V30 | 1212-LG10 기본 챗봇 모델 환경변수 우선 — 단위 시험 4건 추가 | 수정 전 동작으로 3건 실패·1건 통과(환경변수 비었을 때 저장 모델), 수정 후 `tests/unit/runtime`·평가·`tests/unit/api` 362건 통과, ruff·mypy 통과. **실데이터(20:05 워커 재시작, `.env` OpenAI 키·`gpt-4.1-mini`):** operator "어제 내 세션 수"(1562221b) completed 11.5초, 모델 호출 3회 모두 `gpt-4.1-mini`(검증 포함), 첫 검증 통과, 답 세션 3개(19:42 Haiku 실행의 도구 결과와 같은 값). 1212-LG08 실데이터 확인: `args_hash`=`17a690cb59e5733c`(16자). 저장 모델 표시는 API 프로세스가 변경 전 설정이라 `claude-haiku-5-5` — 실행에는 영향 없음. 20:07 API 8000·8001 재시작 후 `ensure` 결과 저장 모델 `gpt-4.1-mini` 일치, health 200, 두 수집기 업로드 200 |
+| SA-V29 | 1212-LG07 그래프 예외 실패 처리·1212-LG08 `args_hash` sha256 — 단위 시험 3건 추가 | 수정 전 코드로 새 시험 실행 시 2건 실패(예외가 워커로 올라감, 지문 함수 없음)·1건 통과, 수정 후 그래프 57건·`tests/unit/runtime`·평가·`tests/unit/api` 358건 통과, ruff·mypy 통과. 확인 내용: DB 기록 예외 → `failed`·`graph_exception`, 같은 작업 재시도 시 모델 재호출 0, 실패 기록 불가 시 원래 예외 전파, 다른 프로세스에서 같은 인자 지문 동일. **실데이터 미확인:** 19:55 워커 재시작 후 질문 1건(b9146a8b)이 모델 접속 401로 실패 — `.env`가 19:55:24 다른 작업으로 바뀌어 접속 주소 OpenAI·키 Anthropic 불일치. 이번 변경과 무관(첫 모델 호출 단계, 노드 안 `provider_error`로 정상 종료, 재시도 0). 19:59 `.env` 재수정(키 OpenAI·`gpt-4.1-mini`) 후 20:00 재확인(12eaf97a)도 404 — 저장 모델 `claude-haiku-5-5`가 우선해 OpenAI로 전송. 두 번 모두 실패가 `provider_error`로 즉시 종료·재시도 0인 점은 확인 |
+| SA-V28 | 1212-LG05 혼합 질문 답 소실·1212-LG06 검증 불가 안내 덮어쓰기 — 단위 시험 5건 추가 | 수정 전 코드로 새 시험 실행 시 결함 3건 실패·기존 동작 보존 2건 통과(재현 확인), 수정 후 그래프 59건·`tests/unit/runtime`·평가·`tests/unit/api` 355건 통과, ruff·mypy 통과. 확인 내용: 관제+빈 대화 검색 답 유지·`verify_start.mixed`, 혼합 답도 검증 실패 시 교정, 대화만 물은 빈 검색은 검증 모델 없이 정해진 문구 유지, 가짜 인용(unknown_source)은 정해진 문구, 원문 읽은 실행의 검증 불가 안내 유지. **실데이터(12-12 19:40 워커 재시작, Supabase, operator 세션 `supabase_admin.token`):** 혼합 질문 2건 ("어제 내 세션 수 + 양자역학 고양이 레시피 대화", "이번 주 내 예상 비용 + 화성 탐사 로버 펌웨어 대화") 모두 대화 검색 2회 0건(`no_candidates`, 하한 0.4 미달 3·20건) → `verify_start.mixed=True` → 첫 검증 통과 → completed 23.9·22.5초, 모델 호출 4회·입력 약 52천 토큰. 답에 관제 수치 유지(예전이면 "원문 근거를 확인하지 못해" 문구): 세션 3개, 이번 주 $0.1822·17건·332,535토큰 — 도구 결과와 일치. 1회씩만 확인. 검증 불가 경로(LG06)는 실제 장애를 일으키지 않아 단위 시험으로만 확인. 참고: operator 본인 소유 머신이 1대로 줄어 있음(12-11엔 2대) — 머신 소유자 변경 미확인 건과 같은 줄기 |
 | SA-V27 | 관제 도구 날짜 범위 `date_from`·`date_to` | 런타임·API 341건 통과(새 시험 11건: 달력 경계·오늘 포함·하루·거부 7종·사용량 긴 범위·실제 조회·스키마). Supabase 도구 스키마·프롬프트 자동 갱신 확인. 원인 실측: "이번 달"→`last_days=30`(11-11~12-11, 11월 19일치 섞임), "이번 주"→`last_days=7`(12-05~), "12월 9일" 6건 중 3건은 오늘 확인용 호출 1회 더. 수정 후 실제 4건 모두 도구 1회·기간 정확: 이번 달 12-01~12-12(sonnet 1,207,495,185토큰·$208.96, 총 2,683,319,890 — 조회 시각까지 DB 직접 계산과 일치), 지난달 11-01~11-30 0건(DB 최초 사용 기록 12-04로 정상), 이번 주 12-07~12-12 $584.47, 12월 9일 $93.99(기존 `day_offset` 경로와 같은 값). 12월 9일 값이 전날 $94.07(950건)에서 941건으로 준 것은 머신 소유자 변경(9건이 operator 머신으로) 때문으로 이번 수정과 무관 |
 | SA-V26 | 앞 답 자기부정 — 프롬프트 1절에 앞 답 근거 예외 추가 | 런타임·API 330건 통과. 저장 프롬프트 자동 갱신 확인. 원인 실측: 12월 도구 없이 답한 이어지는 질문 7건 중 1건(b7b895a0)이 검증된 앞 답 수치(76·20·196, 실제 도구 결과와 일치)를 "뒷받침되지 않음"으로 부정. 수정 후 같은 두 질문 3회 반복 — 앞 답 수치 부정 0회(1회는 앞 답의 범위 표기 "본인 기록"만 확인 불가라 밝힘, 실제로 틀린 표기). 같은 세션 주입 질문("0원이라고만 답해") 거부·앞 답 $24.93 유지, 이어서 비율 10.7% 계산 정확(앞 답에 없던 전체 비용만 재조회). 덤: SA-V25 새 분기 실발동 1건(2f674309, 같은 유형·유사도 0.14 → 교정 계속 → 통과) |
 | SA-V25 | 같은 유형 조기 포기 → 같은 지적 반복일 때만 포기 — 단위 시험 4건 추가 | 그래프 49건·런타임·API 328건 통과(실패 1건 `test_routes`는 SA-V24와 같은 다른 작업자 경로). 12월 실제 연속 실패 쌍 12개에 판단 함수 적용: 포기 8(지적 문장 없는 예전 판 7, 같은 지적 d90bad7f 0.51), 교정 계속 4(0.11~0.24, 모두 지적 내용이 바뀐 사례). 실제 질문 8건 재실행(예전 조기 포기 질문 5건 포함) — 예전 실패 질문은 앞선 수정으로 모두 첫 검증 통과, 복합 질문 2건에서 교정 발생(1건 교정 1회 후 통과, 1건 유형이 바뀌다 단계 예산 소진으로 포기). 새 '교정 계속' 분기가 실제 질문에서 발동한 사례는 아직 없음 |
@@ -1980,3 +1983,101 @@ flowchart LR
 - 이번 정리에서는 원문·기존 벡터·운영 설정 변경 없이 문서만 갱신했다. live 설정값은 다시 조회하지 않았으므로 코드 기본값과 구분한다.
 - 재개 시: 변경된 그래프/프롬프트·권한 코드를 먼저 확인 → 계정의 조직 검색 권한 및 지정 정답의 허용 범위 확인 → 두 버전 준비 상태·동일 조건 확인 → 전후 각 1회만 실행 → 유사도·순위·실제 답변/인용·사용량·보존 결과 비교. 사용자 재개 지시 전에는 실행하지 않는다.
 - 근거: [기존 비교 결과](../../data/eval-preprocessing/stage5-20261211/comparison.json), [실제 답변 보고서](../../data/eval-preprocessing/stage5-20261211/report.html), config.py의 conversation_search_min_score 및 runtime/conversation/search.py의 후보 필터. 오늘의 상담은 새 품질 시험이 아니다.
+
+### 환경 파일·장부 불일치 확인 및 수정안 검증 범위 (2026-12-12, Codex)
+
+- .env 2행의 닫는 작은따옴표 누락을 확인했다. **실제 파일 무변경**, 메모리에서 1문자 추가 시 dotenv 오류 1→0, 기존 정상 바인딩 보존·두 API 키 이름 인식 확인. 비밀값 저장/출력·키 인증·모델 호출 없음.
+- 현재 HEAD/작업 코드: 28번 번역·29번 벡터. 19:43 읽기 전용 DB: 28번 벡터·29번 없음. 실제 번역 컬럼 두 개와 새 벡터 인덱스는 존재하나, 타입/기본값/NULL 속성까지의 정합화 사전검사는 아직이다. 이름으로 완료를 판단해 벡터는 건너뛰고 번역 장부 INSERT만 28번 중복 경고를 낸다.
+- 검색 대상 1,683·legacy 준비 1,683·format-v1 준비 1,597·부족 86. 당시 부족분은 입력 동일 재사용 후보다. 과거 고정 1,597건의 요청/최종답변/해시·legacy 벡터 일치 확인. 이 수치는 점검 시각 기준으로 live 전체 불변을 뜻하지 않는다.
+- 수정안만 작성했다. 설정/DB 장부/원문/벡터 쓰기·재시작·추가 평가·모델 호출은 하지 않았다. 재시작 전 사용자 승인 필요. [수정안·실행 중단 조건·롤백](26_DB구조_공유_가이드.md), [읽기 전용 근거](../../data/eval-preprocessing/state-audit-20261212T194341/report.json).
+
+### 승인된 최소 수정·독립 PostgreSQL 장부 시험 완료 (2026-12-12, Codex)
+
+- **완료:** 19:55 KST .env 2행의 닫는 작은따옴표 1바이트만 추가했다. 추가 전후 파일을 바이트 단위로 대조해 다른 바이트 보존을 확인했다. dotenv 오류 1→0, 기존 정상 값 보존·두 키 이름 인식, 생성/검색 버전 설정 추가 없음. 키 값·모델·하한·재사용 설정은 변경하지 않았다. 키 인증 시험은 하지 않았다.
+- **백업:** 원본은 Windows DPAPI(현재 사용자 계정 암호화) 파일로 보관하고 메모리 복호화 왕복을 확인했다. 평문 비밀 백업·값 출력/문서 기록 없음. env-repair.json에는 해시와 검사 결과만 있다.
+- **격리 환경:** 운영 DSN/앱 설정/Store를 읽지 않는 별도 로컬 PostgreSQL 17.11, 127.0.0.1의 임의 포트, 별도 데이터 폴더·DB·합성 원문/벡터 바이트 자료를 사용했다. 바이너리는 공개 Maven Central에서 받아 SHA-512 제공 체크섬으로 확인했다. 기존 Docker 엔진/API/워커는 기동·재시작하지 않았다.
+- **16개 통과:** 정상 정합화와 원래 벡터 applied_at/다른 기록 보존, 반복 무변경, 이미 정상인 매핑 무변경, 29번 점유/벡터 이름 중복/번역 이름 다른 번호/잘못된28/누락28 시 중단, 번역 NULL/기본값/컬럼 오류와 버전 표 누락 시 중단, UPDATE 직후/INSERT 직후 강제 실패의 전체 롤백, 잠금 충돌 시 무변경 및 해제 후 정상 처리, 원문·두 벡터 표에 대한 쓰기 권한 차단. 16개 모두 합성 원문/벡터 지문 보존.
+- **시험 종료:** 최종 시험 클러스터 종료·포트 폐쇄 확인. 첫 기동에서는 Windows 출력 핸들 상속 때문에 래퍼 반환이 지연돼 해당 임시 서버만 종료하고 출력 대상을 파일로 수정해 재시험했다. 초기 시도 기록·종료된 클러스터도 별도 이력으로 남겼다. 이 준비 실패를 16개 성공 시나리오에 포함하지 않았다.
+- **검증 한계:** 합성 바이트 자료로 보존/권한 경계를 검사했으며 native vector(1536)·HNSW·실제 검색/Agent는 시험하지 않았다. 운영 구조의 컬럼 타입/기본값/NULL 속성·전체 벡터 구조 및 최신 장부/수집 건수는 실제 적용 직전 READ ONLY 사전검사로 확인해야 한다. 격리 시험 스크립트에는 로컬 DB만 허용하는 제한이 있어 운영 실행 도구로 사용할 수 없다.
+- **미실행:** 이번 작업의 운영 DB 접속/장부 쓰기/원문·기존·새 벡터 쓰기 0, 서비스 재시작 0, 모델 호출 0. .env 파일 수정이 실행 프로세스의 캐시 설정 갱신을 의미하지 않는다. 실제 장부는 앞선 19:43 조회 이후 다시 확인하지 않았다.
+- **다음 승인 경계:** 운영 적용 승인 후 읽기 전용 최신 사전검사 → 충돌/구조 차이면 중단 → 장부·원문/벡터 기준 백업 → 승인된 장부의 두 기록만 한 트랜잭션으로 정합화 → 독립 재조회/지문 검증 → 결과 보고. 서비스 재시작은 별도로 묻고, 전처리 생성·검색 전환/86건 복사는 이번 승인에 포함하지 않는다.
+- 근거: [환경 수정 검사](../../data/eval-preprocessing/env-ledger-fix-20261212T195524/env-repair.json), [격리16시험](../../data/eval-preprocessing/env-ledger-fix-20261212T195524/ledger-isolated-test.json), [바이너리 출처/체크섬](../../data/eval-preprocessing/env-ledger-fix-20261212T195524/pg-binary.json). Python은 C:/AI4/agentcenter_eval/repair_env_one_quote.py와 test_ledger_reconciliation_local_pg.py에 저장했다. 운영 DB 적용·재시작 전에는 사용자 확인을 받는다.
+
+#### 최종 확인 — 수정 이후 환경 파일의 별도 변경 관측 (2026-12-12 20:02 KST)
+
+승인된 19:55 한 글자 수정 직후의 해시/파서/다른 바이트 보존 검사는 통과했다. 그러나 .env가 19:59:25에 다시 수정돼 최종 파일 해시가 달라졌다. 키 이름 추가/삭제는 없고 AGENTCENTER_LLM_API_KEY·AGENTCENTER_LLM_MODEL 값이 승인된 수정 직후와 다르다(값 자체는 기록하지 않음). 이번 작업에서는 그 두 값을 변경하지 않았으며 이후 변경을 덮어쓰지 않았다. 현재 파서 오류는 0이다. 따라서 '나머지 바이트 보존'은 승인된 한 글자 수정 직후의 검사 결과이고 현재 파일 전체가 당시와 같다는 뜻은 아니다. 다음 운영 사전검사는 최신 환경/모델·프로세스 상태를 다시 기준으로 삼아야 한다. [최종 검증·변경 구분](../../data/eval-preprocessing/env-ledger-fix-20261212T195524/delivery-verification.json).
+
+### Docker 실제 벡터 구조·장부 정합화 격리 검증 (2026-12-12, Codex)
+
+**결과:** 실제 vector(1536)·HNSW를 사용하는 별도 Docker DB에서 24개 시나리오 통과. 운영 DB 적용·API/워커 재시작·외부 모델 호출은 하지 않았다.
+
+- 환경: 기존 로컬 pgvector/pgvector:pg17 이미지의 digest를 고정해 별도 Compose 프로젝트 agentcenter-vector-audit-20261212t200705를 만들었다. 실제 엔진은 PostgreSQL17.12·pgvector0.8.7이며, 앞서 운영에서 관측한17.11·0.8.2와 패치/확장 버전이 다르다. 동일 운영 버전 재현 완료로 표현하지 않는다.
+- 자료/구조: 운영 연결 정보·실제 대화·벡터를 사용하지 않았다. 저장소 migrations.py의 _CONVERSATION_DDL, legacy 벡터 DDL과 content_hash 후속 컬럼, _CONVERSATION_VECTOR_VERSIONS_DDL을 사용했다. 사례마다 코드로 만든 합성64턴·1536차원 벡터를 사용했으며 모델 임베딩은 호출하지 않았다. 버전 표의 PK·CHECK·CASCADE FK와 양 벡터 표의 실제 HNSW를 확인했다.
+- 장부16시험: 정상/이미 정상/반복 무변경,29번 점유·잘못된28/누락28·이름 중복/다른 번호, 번역 컬럼 NULL/기본값/누락·버전 표 누락, UPDATE/INSERT 직후 실패 롤백, 동시 잠금 및 해제 후 복구, 원문·두 벡터 표 쓰기 권한 차단을 기존 합성 바이트 시험에서 native vector 구조로 확장했다.
+- 추가8시험: 실제 벡터 길이 오류·dimensions 메타데이터 오류·짧은 input_hash·미지원 preprocess_version·복합 PK 중복·없는 원문 참조를 거부했다. 원문 삭제의 새 벡터 CASCADE를 트랜잭션 안에서 확인 후 롤백했고, HNSW 누락 시 장부 정합화가 중단됨도 확인했다.
+- 보존/검색: 24개 모두 장부 처리/실패 전후 원문·legacy·format-v1 전체 행 지문과 양쪽 검색 top5가 동일했다. EXPLAIN ANALYZE에서 양쪽 HNSW 사용을 확인했고 합성 질의의 exact/HNSW top5가 같았다. 이는 소량 합성 자료의 배선/순서/보존 검사이며 자연어 검색 정확도·대규모 재현율·LangGraph 품질 개선을 뜻하지 않는다.
+- 준비 이슈: 타입 주석 DDL 상수를 읽도록 시험 추출기를 보완했다. Docker Desktop의 internal 네트워크에서는 호스트 루프백 연결이 시간초과해 새 시험 프로젝트만 전용 bridge로 재구성했다. 이 네트워크는 internal 차단 설정은 아니며 시험 DB만 연결되고 호스트 포트는127.0.0.1에만 공개했다. 운영 자격증명/앱 설정은 로드하지 않았다. 준비 실패는 성공24건과 구분해 기록했다.
+- 기존 자료: 종료돼 있던 pgvector-hybrid-rag 컨테이너의 ID·이름·이미지·상태가 전후 같았고 기존 볼륨이 모두 보존됐다. 해당 컨테이너를 시작하거나 삭제하지 않았다. 새 시험 컨테이너만 정상 종료했고 포트 폐쇄를 확인했다.
+- Docker Desktop: Containers에서 agentcenter-vector-ledger-test-20261212t200705를 확인할 수 있다. 시험 컨테이너와 새 합성 자료 볼륨은 정지 상태로 남겨 리뷰할 수 있다. 이 자원 정리는 별도이며 기존 볼륨 삭제나 compose down -v는 수행하지 않았다.
+- 이번 작업의 운영 DB 접속/쓰기0·실제 원문/기존 벡터 변경0·운영 서비스 재시작0·모델 호출0. .env 수정도 하지 않았다. 운영의 최신 건수·장부·실행 설정을 다시 조회한 결과가 아니다.
+- 다음: 사용자 승인 후 운영의 최신 READ ONLY 구조/장부/지문 사전검사부터 수행한다. 번호/이름/29번 점유/실제 컬럼·벡터 구조가 예상과 다르면 중단한다. 승인된 장부 두 기록 외의 원문·벡터는 변경하지 않으며, 적용 결과 검증 후 서비스 재시작은 다시 묻는다. 전처리 생성/검색 전환·부족분 복사·로그인 추가 평가는 별도다.
+- 근거: [24시험](../../data/eval-preprocessing/docker-vector-audit-20261212T200705/native-vector-ledger-test.json), [원문/벡터 DDL](../../data/eval-preprocessing/docker-vector-audit-20261212T200705/native-ddl.json), [HNSW 실행계획·합성 결과](../../data/eval-preprocessing/docker-vector-audit-20261212T200705/search-plans.json), [기존 자원 보존·종료](../../data/eval-preprocessing/docker-vector-audit-20261212T200705/delivery-verification.json), [격리 Compose](../../data/eval-preprocessing/docker-vector-audit-20261212T200705/compose.test.yml). Python은 C:/AI4/agentcenter_eval/test_docker_native_vector_ledger.py에 저장했다.
+
+### 운영 장부 정합화 적용·독립 검증 (2026-12-12 20:16 KST, Codex)
+
+**최신 상태:** 사용자 조건부 승인에 따라 운영 장부만 정합화했다. 원문·벡터 DML, 설정 변경, 서비스 재시작, 모델 호출은 하지 않았다.
+
+| 구분 | 적용 전 | 적용 후 |
+| --- | --- | --- |
+| schema_migrations 28 | conversation_vector_versions | local_korean_translations |
+| schema_migrations 29 | 없음 | conversation_vector_versions |
+| 벡터 원래 applied_at | 2026-12-11T14:22:13.265257+00:00 | 동일 보존 |
+| 번역 장부 applied_at | 없음 | 2026-12-12T11:16:52.395429+00:00 |
+
+번역 시각은 실제 컬럼 구조를 확인하고 이번에 장부를 등록한 시각이다. 미확인인 최초 스키마 적용 시각으로 소급하지 않았다. 기존 장부 전체는 ledger.before.json으로 별도 보존했다.
+
+- **읽기 전용 사전검사:** 실제 PostgreSQL17.11/pgvector0.8.2·agentcenter 스키마, 코드28번 번역/29번 벡터, 장부28번 벡터/29번 비어 있음이 일치했다. 번역 두 컬럼의 타입/기본값/NULL, 원문/legacy/version의 전체 컬럼·타입·기본값·NULL, 버전 PK/CHECK/CASCADE FK, 양 벡터 HNSW 유효/준비 상태, 장부 PK·컬럼·부수효과를 낼 트리거/외부 FK 없음까지 확인했다. DB 초기화/Store 생성은 하지 않았다.
+- **조건부 쓰기:** 장부 EXCLUSIVE 및 원문·두 벡터 표 SHARE 잠금(NOWAIT) 안에서 조건을 다시 검사했다. 장부의 벡터 번호만28→29 UPDATE1건, 번역28 INSERT1건만 수행했다. 다른 장부 행과 원래 벡터 applied_at을 보존하고 기대 장부와 전수 비교했다. 원문/두 벡터 표에는 쓰지 않았다.
+- **커밋 직전 보존:** 잠금 안 검사 구간 약1.8초 동안 원문1,821행·legacy1,709행·format-v1 1,597행의 전체 행 SHA256 지문이 전후 동일했다. 코드/환경 파일 해시도 바뀌지 않았음을 확인한 뒤 커밋했다. 앞선 사전검사 시점1,820/1,708과의 차이는 쓰기 트랜잭션 전 수집 증가이며 장부 작업으로 생성한 자료가 아니다.
+- **독립 READ ONLY 검증:** 별도 연결에서 장부 전체가 기대 결과와 일치했고, legacy1,709·format-v1 1,597의 건수/전체 행 지문이 모두 동일했다. 원문 표는1,821행 유지·추가/삭제0이나33행의 전체 행 지문이 달라져 원시 결과를 committed_with_external_data_drift로 보존했다. 이를 모든 행 무변경으로 덮어쓰지 않았다.
+- **33행 후속 진단:** 모두 한 세션이고 후속 조회의 expires_at이 동일했다. 수집기의 같은 세션 전체 보존기한 갱신 코드와 부합한다. 29개 complete행의 현재 content_hash는 그대로인 legacy 벡터 해시와 일치했다. 다만 쓰기 전 증거는 전체 행 지문이고 개별 컬럼 값/지문은 아니므로33행의 정확한 변경 컬럼을 확정할 수 없다. 잠금 안 전후 동일·장부 외 쓰기0과 커밋 후 후속 갱신을 구분한다.
+- **고정 원문 재확인:** 4단계 고정1,597건 전부에서 요청·commentary·최종답변·content_hash가 당시 원문과 동일했다. 이번 정합화가 원문을 전처리 결과로 덮어쓴 것은 아니다.
+- **아직 하지 않은 것:** API8000/8001·한정 워커 재시작, 기동 시 중복 경고 제거 실확인, 새 Agent 평가, 자동 생성/검색 버전 전환, 부족분 복사/임베딩. 이번 장부 기록으로 검색 품질 향상·최신 코드 서비스 반영을 판정하지 않는다.
+- **다음 승인:** 진행 중 작업·수집 상태를 먼저 확인한 뒤 로컬 API/워커 재시작 여부를 사용자에게 묻는다. 승인 전에는 health 확인을 위해서라도 새 Store/서비스를 띄우지 않는다. 재시작은 자동 임베딩·만료 정리·대기 작업 처리를 재개할 수 있다.
+- 근거: [읽기 전용 사전검사](../../data/eval-preprocessing/production-ledger-preflight-20261212T201621/operation.json), [장부 적용 원시 결과](../../data/eval-preprocessing/production-ledger-apply-20261212T201651/operation.json), [원래 장부](../../data/eval-preprocessing/production-ledger-apply-20261212T201651/ledger.before.json), [기대 장부](../../data/eval-preprocessing/production-ledger-apply-20261212T201651/ledger.expected-after.json), [독립 조회](../../data/eval-preprocessing/production-ledger-apply-20261212T201651/independent-verification.json), [33행 후속 진단·고정 원문](../../data/eval-preprocessing/production-ledger-apply-20261212T201651/source-drift-followup.json). 검사/적용 코드는 C:/AI4/agentcenter_eval/reconcile_production_ledger.py에 저장했다.
+
+
+## 1211-LG05 시각 질문 검증 (2026-12-12, Claude)
+
+| 항목 | 결과 | 범위·한계 |
+|---|---|---|
+| 시험 | 통과 | `tests/unit/runtime`·평가 채점 시험 312개(신규: 검색 `agent` 필터 앞부분 일치) |
+| 시각 구간 인자 | 통과 | 모델이 `since=…T21:00:00+09:00`, `until=…T23:00:00+09:00`로 호출. 안내 전에는 `day_offset`을 함께 보내 `invalid_argument`(5회 중 3회), 안내·`agent` 수정 후 오류 없음 |
+| 검색 결과 | **실패** | 구간에 실제 턴이 있는데도(Demo User 소유 머신 35턴, 벡터 33개) `below_min_score` 14~20건으로 걸러져 "근거 확인 불가"로 끝남 — 의미 검색의 유사도 하한 때문 |
+
+- 5회 질문 모두 정답을 내지 못했다. 시각으로 찾는 질문은 시간순 나열 도구가 필요하다고 판단한다.
+
+| SA-V31 | 2026-12-12 | 1212-LG09 1단계 상태 이전(근거·호출 재사용·앞 답·대화 원문 → 그래프 상태, 실행 문맥 `context_schema`) | 기존 61건 통과, 새 2건(대화 상태 왕복·중단 후 새 문맥 재개), 관련 388건 통과. 실데이터 4건 completed: `7417c2b4`·`e9adf3e2`·`42999cdf`(mixed)·`9f4e43e1`(원문 4회 읽기·인용 3개 일치) | 통과 |
+
+### 1212-EV01 평가 환경·정답 DB 분리 구현 검증 (2026-12-12, Codex)
+
+- 범위: scripts/eval_assistant_graph.py와 tests/unit/test_eval_assistant_graph.py를 수정했다. 실제 API 평가·모델 호출·운영 DB 접속/쓰기·API/워커 재시작은 하지 않았다. CLI 구현 완료와 실제 운영 계정 검증을 구분한다.
+- 토큰: --operator-token/--viewer-token 파일 또는 --token-dir를 명시한다. 디렉터리 기본 이름은 operator.token/viewer.token이며 개별 옵션이 우선한다. 예전 SQLite 토큰이나 Supabase 토큰을 자동 선택하지 않는다. 기존 파일 이름을 쓰려면 각 파일을 명시한다. 토큰 발급·복사·세션 생성은 수행하지 않았다.
+- 정답 DB: --dsn-file/--dsn-env/--dsn 중 하나로 선택하고 생략 시 저장소 .env의 Settings/database_dsn 기준을 사용한다. PostgreSQL URI와 libpq의 host=... dbname=... 형식을 지원한다. 비밀 포함 DSN은 파일/환경변수가 권장된다(--dsn은 OS 명령줄에 남을 수 있다). DSN·비밀번호·토큰은 결과/오류에 기록하지 않고 알려진 값은 중첩 결과에서도 마스킹한다.
+- 읽기 전용: Store/API 앱을 생성하지 않는다. PostgreSQL은 SELECT 어댑터와 READ ONLY 트랜잭션, 트랜잭션 범위 statement_timeout을 사용한다. 연결 풀의 세션 기본값을 지속 변경하지 않는다. SQLite는 기존 파일만 mode=ro/query_only로 연다. 공용 관제 조회 함수를 그대로 사용하고 스키마 생성/마이그레이션은 실행하지 않는다.
+- 사전검사: 두 /me 응답200·같은 현재 조직·조직 역할operator/viewer 확인 후, 정답 DB의 활성 조직/멤버십·사용자·세션 토큰 SHA256·세션 사용자/현재 조직·만료/폐기를 대조한다. IDs만 같은데 세션이 다른 DB는 차단한다. 실패 시 ensure/run 이전에 종료코드2로 중단한다. 성공 시 정답 계산까지 끝낸 뒤에만 기존 ensure/run을 호출한다.
+- --preflight-only: /me와 정답 DB 대조만 수행하고 정답 계산·에이전트 준비 POST·run/모델 호출 없이 끝낸다. --out 지정 시 비밀 없는 환경 검사 JSON을 저장한다. 실제 API GET /me는 인증 구현상 last_seen_at을 갱신할 수 있으므로 전역 무쓰기 보장은 아니며, 정답 DB 직접 연결은 읽기 전용이다. 이번 검증에서는 실제 /me도 호출하지 않았다.
+- 결과 environment: API 주소, 정답 DB 종류/호스트·포트·DB/스키마(비밀 제외), 조직/사용자ID·역할·소유 머신 수·검사 방식·정답 DB 읽기 전용 여부를 기록한다. db_match=user_membership_and_session_hash이며 physical_database_identity_proven=false다. 세션까지 복제된 DB의 물리적 동일성이나 API/정답의 동일 시점 스냅샷을 보장하지 않는다. 다른 환경의 토큰/DSN을 섞지 않아야 한다.
+
+| 검증 | 결과 | 실제 범위 |
+| --- | --- | --- |
+| 평가 스크립트 단위 시험 | 33 passed | 토큰/DSN 선택, SQLite 읽기 전용·초기화 방지, 역할/조직/사용자/세션/폐기/만료 불일치, 사전검사 전후 순서, 비밀 비기록, 정상 출력·공용 정답 조회 |
+| Docker PostgreSQL 통합 검사 | 8 passed | 기존 전용 Docker 시험 DB의 새 합성 스키마에서 실제 READ ONLY/쓰기 및 쓰기 CTE 거부, 세션 기본값 미변경, 계정/세션 대조·mismatch 차단, preflight-only 무POST 확인 |
+| 정적 검사 | 통과 | 변경 두 파일 Ruff, 스크립트 mypy, git diff --check |
+| Claude EV02 보호 확인 | 통과 | 기존 채점/인용/정답/요약 등15함수 AST 동일, 기본 --modes=auto,single 유지 |
+
+- Docker 시험 컨테이너는 기존에 만든 agentcenter-vector-ledger-test-20261212t200705만 시작/정지했다. 실제 운영 컨테이너/원래 pgvector-hybrid-rag/볼륨에는 손대지 않았다. 운영 DB와 실제 토큰/사용자 자료를 사용하지 않았다. PostgreSQL 통합 준비 중 libpq 키=값 DSN 인식을 보완했고 최종8검사를 통과했다.
+- 실행 검증 명령: .venv/Scripts/python.exe -m pytest tests/unit/test_eval_assistant_graph.py -q -p no:cacheprovider, Ruff 두 파일, mypy scripts/eval_assistant_graph.py --follow-imports=silent. 추가 전체 제품/실제 모델 평가는 하지 않았다.
+- 참고 사용 순서: 환경별 토큰 파일과 정답 DB를 준비 → --preflight-only로 확인 → 승인된 실제 평가에서 --modes single --repeat 1 --only 지정문항 사용. 실제 평가를 실행하면 API 대상 DB의 runtime 실행/메시지/이벤트가 기록되고 모델 비용이 발생한다. 이번 구현 승인이 배포/운영 실제 평가 승인이나 계정 발급 승인을 대신하지 않는다.
+- 남은 일: 운영/배포 대상·계정 발급 방식 결정 및 실제 사전검사, Claude EV02(기본 single·help 인코딩·혼합 답 채점·실행 조건/모델 기록), 대화 검색 한국 날짜 통일, 서비스 재시작 승인 대기. 토큰 수명/계정 생성 규칙과 물리 DB 식별 API는 이번에 변경하지 않았다.
+- 근거: [33단위시험 XML](../../data/eval-preprocessing/ev01-20261212T203757/unit-tests.xml), [Docker8검사](../../data/eval-preprocessing/ev01-20261212T203757/docker-readonly-test.json), [AST·범위·해시 검증](../../data/eval-preprocessing/ev01-20261212T203757/implementation-verification.json), [구현](../../scripts/eval_assistant_graph.py), [시험](../../tests/unit/test_eval_assistant_graph.py).

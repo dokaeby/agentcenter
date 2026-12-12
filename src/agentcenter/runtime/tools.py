@@ -180,6 +180,29 @@ class ToolRegistry:
             if name:
                 self._tools[name] = row
 
+    def export_conversation_state(self) -> dict[str, Any]:
+        """대화 검색·읽은 원문 상태를 그래프 상태로 내보낸다(JSON으로 저장 가능한 값만).
+
+        단일 챗봇 그래프는 이 값을 상태(`conversation`)에 두고 노드마다 되돌려 넣는다 — 체크포인터로
+        재개해도 원문 근거 검사가 이미 읽은 원문을 알게 하려는 것(2026-12-12 1212-LG09)."""
+        return {
+            "search": self._conversation_search,
+            "sessions": sorted(self._conversation_sessions),
+            "sources": list(self._conversation_sources),
+            "candidates": dict(self._conversation_candidates),
+        }
+
+    def load_conversation_state(self, data: dict[str, Any] | None) -> None:
+        """export_conversation_state 값을 되돌려 넣는다. 비었으면 초기 상태로 둔다.
+
+        상태 값은 바꾸지 않도록 목록·사전은 복사해 쓴다(읽기 도구가 이어서 추가하므로)."""
+        data = data or {}
+        search = data.get("search")
+        self._conversation_search = search if isinstance(search, dict) else None
+        self._conversation_sessions = {str(s) for s in data.get("sessions") or []}
+        self._conversation_sources = list(data.get("sources") or [])
+        self._conversation_candidates = dict(data.get("candidates") or {})
+
     def grounding_diagnostics(self) -> dict[str, Any]:
         """Counts and reason codes only: never log a private draft or source text."""
         return dict(getattr(self, "_last_grounding", {}))
