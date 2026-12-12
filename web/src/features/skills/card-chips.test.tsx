@@ -79,6 +79,42 @@ describe("skill card license pill", () => {
     expect(html.match(/MIT/g)).toHaveLength(2); // 두 머신 카드 모두 MIT
     expect(html).not.toContain("라이선스 없음");
   });
+  it("shows the GitHub-collected license with its source when nothing else is declared", () => {
+    vi.mocked(useApi).mockReturnValue({
+      data: {
+        items: [
+          { name: "ECC", source_id: "agents", machine_id: "one", enabled: true,
+            github_license: "MIT", github_repo: "affaan-m/ECC" },
+        ],
+        sources: [],
+        ops_pending: 0,
+      },
+      loading: false,
+      error: false,
+    });
+    const html = renderToStaticMarkup(<SkillManager />);
+    expect(html).toContain("MIT");
+    expect(html).toContain("GitHub</span>MIT");
+    expect(html).not.toContain("라이선스 없음");
+    expect(html).toContain("GitHub 저장소 affaan-m/ECC에 선언된 라이선스입니다");
+  });
+  it("keeps the declared license over the GitHub value", () => {
+    vi.mocked(useApi).mockReturnValue({
+      data: {
+        items: [
+          { name: "ECC", source_id: "agents", machine_id: "one", enabled: true,
+            license: "Apache-2.0", github_license: "MIT", github_repo: "affaan-m/ECC" },
+        ],
+        sources: [],
+        ops_pending: 0,
+      },
+      loading: false,
+      error: false,
+    });
+    const html = renderToStaticMarkup(<SkillManager />);
+    expect(html).toContain("Apache-2");
+    expect(html).not.toContain("GitHub · ");
+  });
   it("falls back to the catalog license when frontmatter license is unknown", () => {
     vi.mocked(useApi).mockReturnValue({
       data: {
@@ -111,4 +147,22 @@ describe("skill card license pill", () => {
     expect(html).not.toContain('aria-label="카드 설명 언어"');
     expect(html).not.toContain(">中文</option>");
   });
+});
+
+
+it("radar 수집 정보를 표시용 pill로 보여준다", () => {
+  vi.mocked(useApi).mockReturnValue({
+    data: {
+      items: [{ name: "ECC", source_id: "agents", machine_id: "one", enabled: true,
+        radar_stars: 42, radar_topics: ["design", "frontend"],
+        radar_description: "ECC design direction",
+        github_license: "MIT", github_repo: "affaan-m/ECC" }],
+      sources: [], ops_pending: 0,
+    }, loading: false, error: false,
+  } as never);
+  const html = renderToStaticMarkup(<SkillManager />);
+  expect(html).toContain("★ 42");
+  expect(html).toContain("주제: design, frontend");
+  expect(html).toContain("ECC design direction");
+  expect(html).toContain("MIT");
 });

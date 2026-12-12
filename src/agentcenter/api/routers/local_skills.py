@@ -46,6 +46,7 @@ from fastapi.responses import JSONResponse
 
 from ...services import korean_generation, personal_install
 from ...services import local_skills as svc
+from ...services import skill_github_license
 from ...services import skill_inspection as inspection_svc
 from ...services.conflict_rules import manifest_of
 from ...services.rules import RULE_SET_VERSION
@@ -740,6 +741,7 @@ def register(app: FastAPI, ctx: Any) -> None:
         )
         items = [_skill_row_json(r) for r in rows]
         _attach_asset_matches(store, org_id, items)
+        skill_github_license.attach_github_licenses(store, items)
         inspection_svc.attach_inspection(store, org_id, items)
         korean_generation.attach_korean(store, org_id, items)
 

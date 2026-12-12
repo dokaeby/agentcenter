@@ -74,6 +74,10 @@
 }
 .skills-local-grid .skills-card-chips { align-items: center; gap: 6px; }
 .skills-local-grid .skills-card-chips .pill { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
+.skills-local-grid .skills-card-chips .pill-source {
+  font-size: 10px; font-weight: 700; letter-spacing: .02em;
+  color: var(--primary, var(--accent)); margin-right: 4px;
+}
 .skills-local-grid [class="pill"] {
   color: var(--on-surface-variant); background: var(--surface-container); border-color: var(--outline-variant);
 }

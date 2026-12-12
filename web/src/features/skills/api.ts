@@ -70,6 +70,14 @@ export interface SkillItem {
   machine_name?: string;
   package_sha256?: string;
   license?: string;
+  /** GitHub에서 수집된 라이선스 — 표시 전용. 수집기 선언(license)을 덮어쓰지 않는다. */
+  github_license?: string | null;
+  github_repo?: string | null;
+  /** radar 주기 검색에서 수집된 GitHub 정보 — 표시 전용. */
+  radar_description?: string | null;
+  radar_summary?: string | null;
+  radar_topics?: string[];
+  radar_stars?: number;
   package_identity?: string;
   asset_match_basis?: string;
   asset_matches?: { asset_id: string; version_id: string; name?: string; source_ref?: string; license_state?: string | null }[];
