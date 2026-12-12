@@ -547,6 +547,10 @@ class MigrationStoreMixin:
 )""",
     )
 
+    def _migrate_skill_license(self) -> bool:
+        """스킬 frontmatter license — 추가 컬럼만. 기존 행은 다음 sync까지 ''."""
+        return self._ensure_columns("skills", {"license": "TEXT NOT NULL DEFAULT ''"})
+
     def _migrate_skill_package_identity(self) -> bool:
         """Local Skill package identity (skill-package-content-v1) for exact Asset matching.
 

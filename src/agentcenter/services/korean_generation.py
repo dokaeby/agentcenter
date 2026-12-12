@@ -25,6 +25,7 @@ import logging
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field
 
@@ -37,6 +38,7 @@ from ..workers.jobs import is_final_attempt, register_handler
 from . import korean_content
 from .korean_contract import Violation, decode
 from .readme_analysis import _as_dict, _untrusted
+from .rules import ScannedText, run_static_rules
 from .skill_inspection import inspection_view
 
 logger = logging.getLogger("agentcenter.services.korean_generation")
@@ -119,6 +121,28 @@ def korean_transfer_allowed(settings: Any) -> bool:
         getattr(settings, "korean_llm_model", "") or getattr(settings, "llm_model", "") or ""
     )
     return bool(model.strip())
+
+
+def model_host(settings: Any) -> str:
+    """동의 다이얼로그에 표시할 유효 모델 엔드포인트의 host[:port].
+
+    _make_provider/OpenAICompatProvider와 같은 fallback chain
+    (korean_llm_base_url → llm_base_url → https://api.openai.com/v1)을 따른다.
+    userinfo는 절대 포함하지 않는다(URL에 자격증명이 박혀 있어도 유출 방지)."""
+    base = (
+        str(getattr(settings, "korean_llm_base_url", "") or "").strip()
+        or str(getattr(settings, "llm_base_url", "") or "").strip()
+        or "https://api.openai.com/v1"
+    )
+    try:
+        parsed = urlparse(base if "://" in base else f"https://{base}")
+        host = parsed.hostname or ""
+        port = parsed.port
+    except ValueError:
+        return ""
+    if not host:
+        return ""
+    return f"{host}:{port}" if port is not None else host
 
 
 def _make_provider(settings: Any) -> AnalysisProvider:
@@ -333,15 +357,15 @@ def private_skills_allowed(settings: Any) -> bool:
 
 
 def _check_inspection(row: dict[str, Any]) -> None:
-    """D4: no send without a current inspection; refuse high/critical info_access findings."""
+    """D4 조기 차단: 현재 inspection의 high/critical info_access findings는 읽기 자체를 거부.
+
+    inspection이 아직 없거나 stale이면 통과시킨다 — 외부로 나가는 텍스트(SKILL.md)는
+    읽은 직후 서버 측 정적 검사(on_skill_doc_result)를 통과해야 하므로 inspection
+    부재가 우회 경로는 아니다. 수집기가 inspection을 제공하지 못하는 환경(구형 또는
+    미포팅 수집기)에서도 외부 전송 게이트는 동일하게 강제된다."""
     view = inspection_view(row.get("inspection_json"), row.get("inspected_at"))
     if view["uninspected_reason"] is not None:
-        raise GenerationError(
-            409,
-            "inspection_required",
-            "a current static inspection is required before sending SKILL.md",
-            {"uninspected_reason": view["uninspected_reason"]},
-        )
+        return
     findings = view["findings"] or []
     if any(
         f.get("category") == "info_access" and f.get("severity") in SECRET_BLOCK_SEVERITIES
@@ -371,6 +395,72 @@ def enqueue_local(
     if not (isinstance(consent, dict) and consent.get("external_model") is True):
         raise GenerationError(422, "validation_failed", "consent.external_model must be true",
                               {"field": "consent"})
+    return _enqueue_local_impl(
+        store,
+        settings,
+        organization_id=organization_id,
+        machine_id=machine_id,
+        source_id=source_id,
+        name=name,
+        package_sha256=package_sha256,
+        requested_by=requested_by,
+    )
+
+
+def auto_enqueue_local(
+    store: Store,
+    settings: Any,
+    *,
+    organization_id: str,
+    machine_id: str,
+    source_id: str,
+    name: str,
+    package_sha256: str,
+    requested_by: str,
+) -> tuple[dict[str, Any] | None, bool]:
+    """sync 시 자동 생성 접수 — 서버 스위치가 곧 조직 수준 동의다.
+
+    AGENTCENTER_KOREAN_PRIVATE_SKILLS=allow를 켠 것 자체가 조직의 외부 전송
+    동의로 해석된다(D3의 서버 스위치 의미). 수동 경로(enqueue_local)의 요청별
+    consent 검증은 이 해석과 무관하게 그대로 유지된다 — 이 함수는 consent를
+    받지 않는 대신 스위치가 꺼져 있으면 아무것도 하지 않는다.
+
+    sync은 수집 파이프라인이므로 번역 불가가 sync을 실패시키면 안 된다 —
+    개별 거부(미설정·검사 부재·비밀 findings·일일 상한 등)는 (None, False)로
+    조용히 건너뛴다. 같은 digest의 활성/완료 행은 _enqueue_local_impl이
+    재사용해 중복 접수되지 않는다."""
+    if not private_skills_allowed(settings):
+        return None, False
+    try:
+        return _enqueue_local_impl(
+            store,
+            settings,
+            organization_id=organization_id,
+            machine_id=machine_id,
+            source_id=source_id,
+            name=name,
+            package_sha256=package_sha256,
+            requested_by=requested_by,
+        )
+    except GenerationError as e:
+        logger.debug(
+            "auto korean generation skipped %s/%s/%s: %s",
+            machine_id, source_id, name, e.code,
+        )
+        return None, False
+
+
+def _enqueue_local_impl(
+    store: Store,
+    settings: Any,
+    *,
+    organization_id: str,
+    machine_id: str,
+    source_id: str,
+    name: str,
+    package_sha256: str,
+    requested_by: str,
+) -> tuple[dict[str, Any], bool]:
     if not korean_transfer_allowed(settings):
         raise GenerationError(409, "llm_not_configured", "model transfer is not configured")
     skill = store.get_local_skill(
@@ -448,6 +538,22 @@ def on_skill_doc_result(store: Store, op_row: dict[str, Any]) -> None:
         return
     if len(text.encode("utf-8")) > SOURCE_MAX_BYTES or not text.strip():
         store.update_local_korean(req["id"], status="failed", failure_reason="source_unusable")
+        return
+    # D4 서버 측 게이트: 외부 모델로 나가는 텍스트 자체에 정적 규칙을 적용한다.
+    # 수집기 inspection 유무·경로와 무관하게 실제 전송물이 검사를 통과해야 한다.
+    try:
+        outcome = run_static_rules([ScannedText(path="SKILL.md", text=text)])
+    except Exception:
+        # 스캐너는 신뢰 불가 입력에서 예외를 던질 수 있다(중첩 JSON 재귀 등) —
+        # 예외를 전파하면 op는 done인데 요청은 reading에 영구 정지한다. 거부 쪽으로 실패.
+        logger.exception("skill inspection crashed: %s", req["id"])
+        store.update_local_korean(req["id"], status="failed", failure_reason="inspection_error")
+        return
+    if any(
+        f.category == "info_access" and f.severity in SECRET_BLOCK_SEVERITIES
+        for f in outcome.findings
+    ):
+        store.update_local_korean(req["id"], status="failed", failure_reason="secret_findings")
         return
     redacted = redact_secrets(text)
     count = max(0, redacted.count(REDACTED) - text.count(REDACTED))

@@ -113,8 +113,8 @@ class SkillInventoryStoreMixin:
                     "id,organization_id,machine_id,source_id,name,relpath,"
                     "enabled,description,version,allowed_tools_json,"
                     "frontmatter_json,file_count,size_bytes,mtime,has_skill_md,"
-                    "parse_error,package_sha256,inspection_json,inspected_at,synced_at)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                    "parse_error,package_sha256,license,inspection_json,inspected_at,synced_at)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
                     " ON CONFLICT(organization_id,machine_id,source_id,name)"
                     " DO UPDATE SET"
                     " relpath=excluded.relpath,"
@@ -129,6 +129,7 @@ class SkillInventoryStoreMixin:
                     " has_skill_md=excluded.has_skill_md,"
                     " parse_error=excluded.parse_error,"
                     " package_sha256=excluded.package_sha256,"
+                    " license=excluded.license,"
                     " inspected_at=CASE WHEN skills.inspection_json=excluded.inspection_json"
                     " THEN skills.inspected_at ELSE excluded.inspected_at END,"
                     " inspection_json=excluded.inspection_json,"
@@ -151,6 +152,7 @@ class SkillInventoryStoreMixin:
                         1 if row.get("has_skill_md") else 0,
                         str(row.get("parse_error") or ""),
                         str(row.get("package_sha256") or ""),
+                        str(row.get("license") or ""),
                         inspection_json,
                         now if inspection_json else None,
                         now,

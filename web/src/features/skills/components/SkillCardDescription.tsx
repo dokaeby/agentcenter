@@ -1,19 +1,20 @@
-import { t } from "../../../i18n";
+import { getLang, t } from "../../../i18n";
 import type { SkillItem } from "../api";
 
 export type SkillDescLang = "ko" | "en" | "zh";
 
 /** The server selects the basis. Never infer translation from names or source language. */
-export function SkillCardDescription({ item, lang = "ko" }: {item: SkillItem; lang?: SkillDescLang}) {
-  if (lang === "en") {
+export function SkillCardDescription({ item, lang }: {item: SkillItem; lang?: SkillDescLang}) {
+  const effective = lang ?? getLang();
+  if (effective === "en") {
     const text = item.translations?.en?.text?.trim() || item.description;
     return <div>{text && <p className="skills-card-desc">{text}</p>}</div>;
   }
-  if (lang === "zh") {
+  if (effective === "zh") {
     const zh = item.translations?.zh?.text?.trim();
     return <div>
       {zh ? <p className="skills-card-desc">{zh}</p> : <>
-        {item.description && <p className="skills-card-desc">{t("koreanGen.original")}: {item.description}</p>}
+        {item.description && <p className="skills-card-desc">{item.description}</p>}
         <p className="panel-sub">{t("skills.cardZh.not_generated")}</p>
       </>}
     </div>;
@@ -28,7 +29,7 @@ export function SkillCardDescription({ item, lang = "ko" }: {item: SkillItem; la
     {provided ? <><p className="skills-card-desc">{description}</p>
       {korean?.basis !== "original_korean" && <p className="panel-sub">{t("skills.koreanReview")}</p>}
     </> : <>
-      {item.description && <p className="skills-card-desc">{t("koreanGen.original")}: {item.description}</p>}
+      {item.description && <p className="skills-card-desc">{item.description}</p>}
       <p className="panel-sub">{t(`skills.cardKorean.${reasons.includes(korean?.reason ?? "") ? korean?.reason : "not_generated"}`)}</p>
     </>}
   </div>;

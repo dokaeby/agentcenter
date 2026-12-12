@@ -1,4 +1,4 @@
-import { SkillCardDescription, type SkillDescLang } from "./components/SkillCardDescription";
+import { SkillCardDescription } from "./components/SkillCardDescription";
 import { licenseShort } from "../radar/model";
 /** Skill Manager — 로컬 스킬 인벤토리 목록/주제 필터/3D 그래프 + 관리 ops.
  *  spec 010 US2+US3 — workmateboard v2/features/skills/index.tsx 이식.
@@ -81,7 +81,6 @@ export default function SkillManager() {
   const controllers = useRef(new Map<string, AbortController>());
   useEffect(() => () => { controllers.current.forEach((ctrl) => ctrl.abort()); }, []);
   const [enabledFilter, setEnabledFilter] = useState<EnabledFilter>("all");
-  const [descLang, setDescLang] = useState<SkillDescLang>("ko");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [deleteRequested, setDeleteRequested] = useState(false);
   const [confirmKey, setConfirmKey] = useState<string | null>(null);
@@ -142,6 +141,17 @@ export default function SkillManager() {
     () => groupSkillInstallations(applyFilters(rawItems, { q, source, enabled: enabledFilter })),
     [rawItems, q, source, enabledFilter],
   );
+  // 구버전 수집기는 SKILL.md frontmatter license를 보내지 않는다 — 같은 스킬의
+  // 다른 머신 설치가 선언한 license를 이름으로 폴백해 "없음" 오표시를 막는다.
+  // 서버 필터가 이미 소유자 범위를 제한했으므로 확산 없이 표시만 보완한다.
+  const licenseByName = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const it of rawItems) {
+      const license = it.license?.trim();
+      if (license && license !== "unknown" && !map.has(it.name)) map.set(it.name, license);
+    }
+    return map;
+  }, [rawItems]);
   // 적용 중인 주제가 현재 필터 결과에 없으면 선택지에서 사라져 해제할 수 없게 된다 —
   // 선택된 주제는 count 0이라도 항상 선택지에 유지한다.
   const topicChoices = useMemo(() => {
@@ -435,11 +445,6 @@ export default function SkillManager() {
                     </button>
                   ))}
                 </span>
-                <select aria-label={t("skills.descLangAria")} value={descLang} onChange={(e) => setDescLang(e.target.value as SkillDescLang)}>
-                  <option value="ko">한국어</option>
-                  <option value="en">English</option>
-                  <option value="zh">中文</option>
-                </select>
               </form>
 
               <div className="skills-topic-filter">
@@ -461,7 +466,17 @@ export default function SkillManager() {
                       const operation = operations[key];
                       const pending = !!operation && !skillOpSettled(operation);
                       const available = sources.some((s) => s.id === it.source_id && s.machine_id === it.machine_id && s.reachable === true);
-                      const license = it.asset_matches?.[0]?.license_state;
+                      // 우선순위: 수집기 선언 → 같은 스킬 설치 → 카탈로그 매치 → GitHub 수집값.
+                      // GitHub 값은 표시 전용이며 위 값들을 덮어쓰지 않는다.
+                      const declaredLicense = it.license?.trim() || licenseByName.get(it.name);
+                      const catalogLicense = it.asset_matches?.[0]?.license_state;
+                      const githubLicense = it.github_license?.trim();
+                      const declared = (declaredLicense && declaredLicense !== "unknown" ? declaredLicense : "");
+                      // catalog/license_state의 "unknown"은 판정 불가 — GitHub 값이 없으면 미확인 pill을 유지한다.
+                      const catalog = (catalogLicense && catalogLicense !== "unknown" ? catalogLicense : "");
+                      const github = (githubLicense && githubLicense !== "unknown" ? githubLicense : "");
+                      const fromGithub = !declared && !catalog && !!github;
+                      const license = declared || catalog || github || (catalogLicense === "unknown" ? "unknown" : "");
                       return (
                         <article className="skills-card" key={key}>
                           <header className="skills-card-head">
@@ -480,8 +495,21 @@ export default function SkillManager() {
                             </div>
                           </header>
                           <div className="skills-card-chips">
-                            {license && license !== "unknown" && (
-                              <span className="pill" title={t("radarUi.licenseScope")}>{licenseShort(license)}</span>
+                            {license && license !== "unknown" ? (
+                              <span
+                                className="pill"
+                                title={fromGithub
+                                  ? t("skills.license.githubScope", { repo: it.github_repo || "" })
+                                  : t("radarUi.licenseScope")}
+                              >
+                                {fromGithub && <span className="pill-source">{t("skills.license.github")}</span>}
+                                {licenseShort(license)}
+                              </span>
+                            ) : license === "unknown" ? (
+                              // 카탈로그가 판정하지 못한 것과 미선언은 다르다 — unknown은 미확인으로 표기.
+                              <span className="pill stale" title={t("radarUi.licenseScope")}>{t("skills.license.unknown")}</span>
+                            ) : (
+                              <span className="pill stale" title={t("radarUi.licenseScope")}>{t("skills.license.none")}</span>
                             )}
                             <span className="pill start" title={groupExtraCount(it) > 0 ? groupSourceIds(it).join(", ") : undefined}>{it.source_id}{groupExtraCount(it) > 0 ? ` +${groupExtraCount(it)}` : ""}</span>
                             <span className="pill">{topicLabel(skillTopic(it))}</span>
@@ -492,8 +520,19 @@ export default function SkillManager() {
                             {it.has_skill_md === false && <span className="pill stale">{t("skills.col.noSkillMd")}</span>}
                             {(it.file_count ?? 0) > 1 && <span className="pill">{t("skills.detail.files", { n: it.file_count ?? 0 })}</span>}
                             {it.machine_name && <span className="pill">{it.machine_name}</span>}
+                            {it.radar_stars !== undefined && (
+                              <span className="pill" title={t("skills.radar.desc", { text: it.radar_description || it.radar_summary || "" })}>
+                                {t("skills.radar.stars", { n: it.radar_stars })}
+                              </span>
+                            )}
+                            {!!it.radar_topics?.length && (
+                              <span className="pill" title={t("skills.radar.desc", { text: it.radar_description || "" })}>
+                                {t("skills.radar.topics", { topics: it.radar_topics.slice(0, 3).join(", ") })}
+                              </span>
+                            )}
+
                           </div>
-                          <SkillCardDescription item={it} lang={descLang} />
+                          <SkillCardDescription item={it} />
                           <SkillInspectionTags neutral inspection={it.inspection} integrity={it.integrity} />
                           <footer className="skills-card-foot">
                             <span className="skills-card-actions">

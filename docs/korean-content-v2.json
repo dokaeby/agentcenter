@@ -77,7 +77,7 @@
       ],
       "never": "names, other machines/sources/organizations, unknown package hash (no asset lookup), stale or failed results",
       "refresh": "the card reflects a new result on the next GET /api/v1/skills after the generation job finishes; there is no push",
-      "not_covered": "English originals without an exact Asset match or a generated result stay basis none; Korean is produced only by an explicit per-request consented generation (D3, confirmed as D6 on 2026-12-11). No automatic private generation."
+      "not_covered": "English originals without an exact Asset match or a generated result stay basis none. SUPERSEDED 2026-12-12 by user directive: automatic private generation IS performed — skills sync auto-enqueues generation for rows with package_sha256+inspection when the server switch AGENTCENTER_KOREAN_PRIVATE_SKILLS=allow is set (server switch = organization-level consent). The explicit per-request consent path (D3/D6) remains for manual retries; both paths share the same daily cap."
     }
   },
   "budget": {

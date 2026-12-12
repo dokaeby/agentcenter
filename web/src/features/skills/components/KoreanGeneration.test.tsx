@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
-import { generationNeeded, generationPending, KoreanGeneration } from "./KoreanGeneration";
+import { generationNeeded, generationPending, KoreanGeneration, ConsentHostLine } from "./KoreanGeneration";
 import { KoreanContent } from "./KoreanContent";
 import { apiPost } from "../../../api/client";
 vi.mock("../../../api/hooks", () => ({ useApi: () => ({error:false, data:{current_org_id:"org", organizations:[{id:"org", role:"viewer"}]}}) }));
@@ -24,4 +24,16 @@ it("hides generation from viewers and sends no POST on render", () => {
   const html = renderToStaticMarkup(<KoreanGeneration repo="org/repo" content={{content_state:"missing"}} onRefresh={() => {}} />);
   expect(html).not.toContain("한국어 설명·사용법 생성");
   expect(apiPost).not.toHaveBeenCalled();
+});
+
+it("shows the destination host in the consent dialog and the unavailable note only when missing", () => {
+  const withHost = renderToStaticMarkup(<ConsentHostLine host="api.openai.com" />);
+  expect(withHost).toContain("api.openai.com");
+  expect(withHost).toContain("전송 모델 호스트");
+  expect(withHost).not.toContain("제공되지 않아");
+  for (const missing of [null, undefined, ""]) {
+    const html = renderToStaticMarkup(<ConsentHostLine host={missing} />);
+    expect(html).toContain("제공되지 않아");
+    expect(html).not.toContain("전송 모델 호스트");
+  }
 });

@@ -403,3 +403,35 @@ class RadarStoreMixin:
             (full_name,),
         ).fetchone()
         return dict(row) if row else None
+
+    def radar_licenses_by_repo_basename(self) -> dict[str, dict[str, Any]]:
+        """저장소명 마지막 컴포넌트(소문자) → 최신 radar 메타데이터.
+
+        GitHub에서 이미 수집해 radar_items에 저장된 공개 메타데이터만 읽는다.
+        네트워크 호출 없음. 최신 스냅샷에서 rank顺으로 결정적으로 선택한다."""
+        rows = self._conn.execute(
+            "SELECT i.repo_full_name AS repo, i.license AS license,"
+            " i.description AS description, i.topics_json AS topics_json,"
+            " i.stars AS stars, i.summary_ko AS summary_ko, i.summary_en AS summary_en,"
+            " s.collected_date AS collected_date, i.rank AS rank"
+            " FROM radar_items i JOIN radar_snapshots s ON i.snapshot_id = s.id"
+            " WHERE s.collected_date = (SELECT MAX(collected_date) FROM radar_snapshots)"
+            " ORDER BY i.rank ASC, i.repo_full_name ASC"
+        ).fetchall()
+        out: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            d = dict(row)
+            repo = str(d.get("repo") or "")
+            basename = repo.rsplit("/", 1)[-1].lower()
+            if not basename or basename in out:
+                continue
+            out[basename] = {
+                "repo": repo,
+                "license": str(d.get("license") or ""),
+                "description": str(d.get("description") or ""),
+                "topics_json": str(d.get("topics_json") or "[]"),
+                "stars": d.get("stars") if isinstance(d.get("stars"), int) else 0,
+                "summary_ko": str(d.get("summary_ko") or ""),
+                "summary_en": str(d.get("summary_en") or ""),
+            }
+        return out

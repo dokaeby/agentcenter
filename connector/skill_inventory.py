@@ -342,6 +342,8 @@ def scan_skill_dir(skill_dir: Path, *, enabled: bool, relpath: str) -> dict[str,
         "enabled": enabled,
         "description": _fm_str(fm, "description", "summary", "desc"),
         "version": _fm_str(fm, "version"),
+        # SPDX 식별자 등 단일 라인 값 — 64자 상한, 없으면 빈 문자열.
+        "license": _fm_str(fm, "license")[:64],
         "allowed_tools": _fm_list(fm, "allowed-tools", "allowed_tools", "tools"),
         "frontmatter": fm,
         "file_count": file_count,

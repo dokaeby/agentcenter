@@ -950,6 +950,7 @@ CREATE TABLE IF NOT EXISTS skills (
   enabled INTEGER NOT NULL DEFAULT 1,
   description TEXT NOT NULL DEFAULT '',
   version TEXT NOT NULL DEFAULT '',
+  license TEXT NOT NULL DEFAULT '',
   allowed_tools_json TEXT NOT NULL DEFAULT '[]',
   frontmatter_json TEXT NOT NULL DEFAULT '{}',
   file_count INTEGER NOT NULL DEFAULT 0,

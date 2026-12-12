@@ -34,6 +34,8 @@ contracts/local-skills.md:
 
 from __future__ import annotations
 
+import logging
+
 import json
 import re
 from datetime import UTC, datetime
@@ -44,6 +46,7 @@ from fastapi.responses import JSONResponse
 
 from ...services import korean_generation, personal_install
 from ...services import local_skills as svc
+from ...services import skill_github_license
 from ...services import skill_inspection as inspection_svc
 from ...services.conflict_rules import manifest_of
 from ...services.rules import RULE_SET_VERSION
@@ -55,6 +58,9 @@ from .observability_ingest import _rate_limit_ingest
 
 # contracts/local-skills.md — sync 본문 상한(전역 미들웨어 상한과 동일
 # 값이지만 계약상 엔드포인트 전용 상한으로 명시한다).
+logger = logging.getLogger(__name__)
+
+
 _SYNC_BODY_MAX_BYTES = 1024 * 1024
 # result 본문 상한 — read_file 결과의 content가 들어가므로 sync와
 # 동일한 1MB를 허용한다. 커넥터는 결과 JSON이 이 한도를 넘지 않도록
@@ -437,6 +443,11 @@ def register(app: FastAPI, ctx: Any) -> None:
         synced_at = datetime.now(UTC).isoformat()
         total = 0
         sources_done = 0
+        settings = getattr(request.app.state, "settings", None)
+        # 한국어 자동 생성 — 서버 스위치(AGENTCENTER_KOREAN_PRIVATE_SKILLS=allow)가
+        # 조직 수준 동의다. 스위치 off면 아무것도 하지 않고, 개별 스킬의 거부
+        # (검사 부재·일일 상한 등)는 sync을 실패시키지 않고 건너뛴다.
+        auto_korean = korean_generation.private_skills_allowed(settings)
         for src in normalized["sources"]:
             store.replace_source_skills(
                 org_id,
@@ -450,6 +461,51 @@ def register(app: FastAPI, ctx: Any) -> None:
             )
             sources_done += 1
             total += len(src["skills"])
+            if not auto_korean:
+                continue
+            for skill_row in src["skills"]:
+                digest = str(skill_row.get("package_sha256") or "")
+                skill_name = str(skill_row.get("name") or "")
+                if not digest or not skill_name:
+                    continue
+                try:
+                    row, created = korean_generation.auto_enqueue_local(
+                        store,
+                        settings,
+                        organization_id=org_id,
+                        machine_id=machine_id,
+                        source_id=src["source_id"],
+                        name=skill_name,
+                        package_sha256=digest,
+                        requested_by="auto:skills-sync",
+                    )
+                except Exception:  # noqa: BLE001 - 번역 접수 실패가 sync를 죽이면 안 된다
+                    logger.exception(
+                        "auto korean enqueue failed unexpectedly: machine=%s source=%s skill=%s",
+                        machine_id, src["source_id"], skill_name,
+                    )
+                    continue
+                if created and row is not None:
+                    # 외부 전송으로 이어지는 접수는 빈도와 무관하게 감사 대상 —
+                    # sync 자체의 무감사 원칙(고빈도 폴링)과 별개 이벤트다.
+                    ctx._audit(
+                        request,
+                        "skill_korean_generation_requested",
+                        organization_id=org_id,
+                        actor_type="connector",
+                        actor_id=connector_id,
+                        details={
+                            "request_id": row.get("id"),
+                            "machine_id": machine_id,
+                            "source_id": src["source_id"],
+                            "name": skill_name,
+                            "package_sha256": digest,
+                            "read_op_id": row.get("read_op_id"),
+                            "trigger": "auto_sync",
+                            "consent_basis": "server_switch",
+                            "model_host": korean_generation.model_host(settings),
+                        },
+                    )
         return {"ok": True, "sources": sources_done, "skills": total}
 
     @app.get("/api/v1/connectors/self/skill-ops/pending")
@@ -685,6 +741,7 @@ def register(app: FastAPI, ctx: Any) -> None:
         )
         items = [_skill_row_json(r) for r in rows]
         _attach_asset_matches(store, org_id, items)
+        skill_github_license.attach_github_licenses(store, items)
         inspection_svc.attach_inspection(store, org_id, items)
         korean_generation.attach_korean(store, org_id, items)
 
@@ -1089,14 +1146,20 @@ def register(app: FastAPI, ctx: Any) -> None:
         )
         if skill is None:
             return ctx.err(404, "not_found", "skill not found", request)
+        settings = getattr(request.app.state, "settings", None)
         return {
             **korean_generation.local_content(store, scope.org_id, skill),
             "machine_id": machine_id,
             "source_id": source_id,
             "name": name,
-            "private_generation_enabled": korean_generation.private_skills_allowed(
-                getattr(request.app.state, "settings", None)
-            ),
+            "private_generation_enabled": korean_generation.private_skills_allowed(settings),
+            # 동의 다이얼로그가 전송 대상 모델 호스트를 표시할 수 있도록
+            # 유효 엔드포인트의 host[:port]를 실어 보낸다(userinfo 제외).
+            # 내부 모델 인프라 토폴로지이므로 생성 권한이 있는 operator 이상에게만
+            # 노출한다 — viewer는 null을 받는다.
+            "model_host": (
+                korean_generation.model_host(settings) or None
+            ) if scope.role == "operator" else None,
         }
 
     # ---- 조직 경로: op 생성·조회 (operator+ — 파일 내용·FS 변경 관련) ----

@@ -209,7 +209,8 @@ def test_generation_flow_exposes_translations_in_skills_list(make_env, monkeypat
         assert _sync(c, cred, _sync_body(_source("claude", [row]))).status_code == 200
         r = c.post("/api/v1/skills/korean-content/generate", json=_request(mid, digest),
                    headers=_cookie(op))
-        assert r.status_code == 202, r.text
+        # sync가 자동 접수 — 수동 POST는 활성 행 재사용.
+        assert r.status_code == 200 and r.json()["created"] is False
         req_id = r.json()["request"]["request_id"]
         req = store.get_local_korean(req_id)
         _collector_report(c, cred, req["read_op_id"], SKILL_MD, digest, digest)
@@ -247,8 +248,8 @@ def test_translations_become_stale_when_package_changes(make_env, monkeypatch):
         req = store.get_local_korean(req_id)
         kg.handle_skill_job(store, settings, store.get_job(req["job_id"]))
 
+        # 검사 결과 없이 digest만 변경 — 자동 재생성은 건너뛰고 stale 판정만 검증한다.
         row2 = _skill("demo", package_sha256=D2, description="테이블을 정리하는 스킬입니다.")
-        row2["inspection"] = _inspection(D2)
         assert _sync(c, cred, _sync_body(_source("claude", [row2]))).status_code == 200
         item = next(i for i in c.get("/api/v1/skills", headers=_cookie(vw)).json()["items"]
                     if i["name"] == "demo")

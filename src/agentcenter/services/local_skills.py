@@ -32,6 +32,7 @@ SYNC_MAX_SKILLS_PER_SOURCE = 2000
 _NAME_MAX = 128
 _DESCRIPTION_MAX = 2000
 _VERSION_MAX = 64
+_LICENSE_MAX = 64
 _PARSE_ERROR_MAX = 2000
 _SOURCE_ID_MAX = 100
 _PATH_MAX = 512
@@ -217,6 +218,8 @@ def normalize_skill_row(raw: Any) -> dict[str, Any] | None:
         "description": _clean_str(raw.get("description"), max_len=_DESCRIPTION_MAX),
         "version": _clean_str(raw.get("version"), max_len=_VERSION_MAX),
         "allowed_tools": _clean_allowed_tools(raw.get("allowed_tools")),
+        # frontmatter license — 스킬이 선언한 라이센스(카탈로그 매치보다 우선 표시).
+        "license": _clean_str(raw.get("license"), max_len=_LICENSE_MAX),
         "frontmatter": _clean_frontmatter(raw.get("frontmatter")),
         "file_count": _clean_int(raw.get("file_count")),
         "size_bytes": _clean_int(raw.get("size_bytes")),

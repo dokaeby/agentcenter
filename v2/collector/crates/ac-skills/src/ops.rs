@@ -7,6 +7,7 @@ use std::process::Command;
 
 use serde_json::Value;
 
+use crate::inventory::package_digest;
 use crate::pathjail::{resolve_skill_path, validate_name};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +49,8 @@ const MAX_TREE_FILES: usize = 20_000;
 const MAX_TREE_BYTES: u64 = 256 * 1024 * 1024;
 /// 디렉터리 중첩 깊이 상한 — 비정상적으로 깊은 트리에서 스택/메모리 고갈 방지.
 const MAX_TREE_DEPTH: u32 = 64;
+/// Python connector/skill_ops.py SKILL_DOC_MAX_BYTES와 동일 상한.
+const SKILL_DOC_MAX_BYTES: u64 = 64 * 1024;
 
 /// 클론된 스킬 트리를 검사한다. 심볼릭 링크(따라가지 않음)와 파일 수·총 바이트
 /// 상한 초과를 거부한다. `.git` 메타데이터 디렉터리는 제외한다.
@@ -374,6 +377,89 @@ fn op_install_git(dirs: &BTreeMap<String, PathBuf>, payload: &Value) -> OpOutcom
     OpOutcome::done(serde_json::json!({"installed": target_name, "url": url}))
 }
 
+/// `_child_dir` 패리티: parent/name을 canonicalize해 parent 직속이고
+/// 디렉터리일 때만 반환 — 심볼릭 링크 이탈 차단. enabled 루트를 먼저,
+/// 이어 `.disabled`를 탐색한다(Python `_find_skill_dir`와 동일 순서).
+fn find_skill_dir(root: &Path, name: &str) -> Option<PathBuf> {
+    let canon_root = root.canonicalize().ok()?;
+    for sub in [canon_root.clone(), canon_root.join(".disabled")] {
+        let Some(base) = sub.canonicalize().ok() else {
+            continue;
+        };
+        // .disabled가 심볼릭 링크로 root 밖을 가리키면 탐색하지 않는다.
+        if !base.starts_with(&canon_root) {
+            continue;
+        }
+        let Ok(cand) = sub.join(name).canonicalize() else {
+            continue;
+        };
+        if cand.parent() == Some(base.as_path()) && cand.is_dir() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+/// Python `_op_read_skill_doc` 포팅 — SKILL.md 텍스트만 읽고 읽기 전후의
+/// package digest를 함께 보고한다. 서버는 어느 한쪽이라도 사용자가 동의한
+/// digest와 다르면 텍스트를 거부하므로, 읽는 도중 폴더가 바뀌어도 옛
+/// identity로 번역되지 않는다.
+///
+/// 상한 초과·바이너리·비UTF-8은 절단 없이 거부다 — Python과 동일하게
+/// truncated 플래그는 없다(서버도 bytes > SOURCE_MAX_BYTES를 거부한다).
+fn op_read_skill_doc(dirs: &BTreeMap<String, PathBuf>, payload: &Value) -> OpOutcome {
+    let source_id = str_field(payload, "source_id");
+    let name = str_field(payload, "name");
+    let Some(root) = dirs.get(&source_id) else {
+        return OpOutcome::failed("unknown source_id");
+    };
+    if let Err(e) = validate_name(&name) {
+        return OpOutcome::failed(e.to_string());
+    }
+    let Some(skill) = find_skill_dir(root, &name) else {
+        return OpOutcome::failed("skill not found");
+    };
+    let before = package_digest(&skill).unwrap_or_default();
+    let target = skill.join("SKILL.md");
+    // jail 재확인 — canonical skill dir 아래의 고정 파일명이므로 root 밖
+    // 이탈은 없지만, 심링크 SKILL.md는 여기서 거부한다.
+    let meta = match fs::symlink_metadata(&target) {
+        Ok(m) => m,
+        Err(_) => return OpOutcome::failed("SKILL.md missing or not a regular file"),
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return OpOutcome::failed("SKILL.md missing or not a regular file");
+    }
+    if meta.len() > SKILL_DOC_MAX_BYTES {
+        return OpOutcome::failed("SKILL.md exceeds the translation size limit");
+    }
+    let data = match fs::read(&target) {
+        Ok(d) => d,
+        Err(e) => return OpOutcome::failed(format!("read failed: {e}")),
+    };
+    if data.len() as u64 > SKILL_DOC_MAX_BYTES || looks_binary(&data) {
+        return OpOutcome::failed("SKILL.md is not a bounded text file");
+    }
+    let text = match String::from_utf8(data) {
+        Ok(t) => t,
+        Err(_) => return OpOutcome::failed("SKILL.md is not utf-8 text"),
+    };
+    let after = package_digest(&skill).unwrap_or_default();
+    OpOutcome::done(serde_json::json!({
+        "source_id": source_id,
+        "name": name,
+        "bytes": text.len(),
+        "text": text,
+        "package_sha256_before": before,
+        "package_sha256_after": after,
+    }))
+}
+
+/// Python `_looks_binary` — 선두 8192바이트 안의 NUL이면 바이너리로 본다.
+fn looks_binary(data: &[u8]) -> bool {
+    data[..data.len().min(8192)].contains(&0)
+}
+
 pub fn run_op(op: &str, payload: &Value, dirs: &BTreeMap<String, PathBuf>) -> OpOutcome {
     match op {
         "install_git" => op_install_git(dirs, payload),
@@ -381,6 +467,7 @@ pub fn run_op(op: &str, payload: &Value, dirs: &BTreeMap<String, PathBuf>) -> Op
         "uninstall" => op_uninstall(dirs, payload),
         "set_enabled" => op_set_enabled(dirs, payload),
         "read_file" => op_read_file(dirs, payload),
+        "read_skill_doc" => op_read_skill_doc(dirs, payload),
         "write_file" => op_write_file(dirs, payload),
         _ => OpOutcome::failed(format!("unknown op: {op}")),
     }
@@ -616,5 +703,161 @@ mod more_tests {
         std::fs::write(deep.join("hidden.md"), "x").unwrap();
         std::fs::write(dir.path().join("top.md"), "x").unwrap();
         assert!(check_tree(dir.path(), 10, 256 * 1024 * 1024).is_err());
+    }
+}
+
+#[cfg(test)]
+mod read_skill_doc_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn dirs(root: &Path) -> BTreeMap<String, PathBuf> {
+        let mut d = BTreeMap::new();
+        d.insert("test".into(), root.to_path_buf());
+        d
+    }
+
+    fn seed_doc(root: &Path, name: &str, content: &[u8]) {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), content).unwrap();
+    }
+
+    fn read_doc(root: &Path, name: &str) -> OpOutcome {
+        run_op(
+            "read_skill_doc",
+            &serde_json::json!({"source_id":"test","name":name}),
+            &dirs(root),
+        )
+    }
+
+    #[test]
+    fn reads_doc_and_reports_matching_digests() {
+        let dir = TempDir::new().unwrap();
+        seed_doc(dir.path(), "s", b"---\nname: s\n---\nbody");
+        let out = read_doc(dir.path(), "s");
+        assert_eq!(out.status, OpStatus::Done, "{:?}", out.error);
+        let r = out.result.unwrap();
+        assert_eq!(r["source_id"], "test");
+        assert_eq!(r["name"], "s");
+        assert_eq!(r["text"], "---\nname: s\n---\nbody");
+        assert_eq!(r["bytes"], 20);
+        let before = r["package_sha256_before"].as_str().unwrap();
+        let after = r["package_sha256_after"].as_str().unwrap();
+        assert_eq!(before.len(), 64);
+        assert!(before.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn digest_changes_when_package_changes() {
+        let dir = TempDir::new().unwrap();
+        seed_doc(dir.path(), "s", b"v1");
+        let first = read_doc(dir.path(), "s").result.unwrap();
+        std::fs::write(dir.path().join("s/extra.md"), "new file").unwrap();
+        let second = read_doc(dir.path(), "s").result.unwrap();
+        assert_ne!(
+            first["package_sha256_before"].as_str().unwrap(),
+            second["package_sha256_before"].as_str().unwrap()
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_doc() {
+        let dir = TempDir::new().unwrap();
+        let big = vec![b'x'; 64 * 1024 + 1];
+        seed_doc(dir.path(), "s", &big);
+        let out = read_doc(dir.path(), "s");
+        assert_eq!(out.status, OpStatus::Failed);
+        assert!(out.error.unwrap().contains("size limit"));
+    }
+
+    #[test]
+    fn accepts_exactly_64k_doc() {
+        let dir = TempDir::new().unwrap();
+        let big = vec![b'x'; 64 * 1024];
+        seed_doc(dir.path(), "s", &big);
+        let out = read_doc(dir.path(), "s");
+        assert_eq!(out.status, OpStatus::Done, "{:?}", out.error);
+        assert_eq!(out.result.unwrap()["bytes"], 64 * 1024);
+    }
+
+    #[test]
+    fn rejects_binary_doc() {
+        let dir = TempDir::new().unwrap();
+        let mut data = b"abc".to_vec();
+        data.push(0u8);
+        data.extend_from_slice(b"def");
+        seed_doc(dir.path(), "s", &data);
+        let out = read_doc(dir.path(), "s");
+        assert_eq!(out.status, OpStatus::Failed);
+        assert!(out.error.unwrap().contains("bounded text"));
+    }
+
+    #[test]
+    fn rejects_non_utf8_doc() {
+        let dir = TempDir::new().unwrap();
+        seed_doc(dir.path(), "s", &[0xff, 0xfe, 0xfd, 0x41]);
+        let out = read_doc(dir.path(), "s");
+        assert_eq!(out.status, OpStatus::Failed);
+        assert!(out.error.unwrap().contains("utf-8"));
+    }
+
+    #[test]
+    fn fails_when_skill_doc_missing() {
+        let dir = TempDir::new().unwrap();
+        std::fs::create_dir_all(dir.path().join("s")).unwrap();
+        let out = read_doc(dir.path(), "s");
+        assert_eq!(out.status, OpStatus::Failed);
+        assert!(out.error.unwrap().contains("SKILL.md"));
+    }
+
+    #[test]
+    fn fails_when_skill_missing() {
+        let dir = TempDir::new().unwrap();
+        let out = read_doc(dir.path(), "nope");
+        assert_eq!(out.status, OpStatus::Failed);
+    }
+
+    #[test]
+    fn rejects_path_escape_names() {
+        let dir = TempDir::new().unwrap();
+        for name in ["../escape", "a/b", "..", ".hidden"] {
+            let out = read_doc(dir.path(), name);
+            assert_eq!(out.status, OpStatus::Failed, "{name}");
+        }
+    }
+
+    #[test]
+    fn reads_disabled_skill_doc() {
+        let dir = TempDir::new().unwrap();
+        let skill = dir.path().join(".disabled/s");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "disabled body").unwrap();
+        let out = read_doc(dir.path(), "s");
+        assert_eq!(out.status, OpStatus::Done, "{:?}", out.error);
+        assert_eq!(out.result.unwrap()["text"], "disabled body");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_doc() {
+        let dir = TempDir::new().unwrap();
+        seed_doc(dir.path(), "s", b"real");
+        std::fs::remove_file(dir.path().join("s/SKILL.md")).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", dir.path().join("s/SKILL.md")).unwrap();
+        let out = read_doc(dir.path(), "s");
+        assert_eq!(out.status, OpStatus::Failed);
+    }
+
+    #[test]
+    fn unknown_source_fails() {
+        let dir = TempDir::new().unwrap();
+        let out = run_op(
+            "read_skill_doc",
+            &serde_json::json!({"source_id":"other","name":"s"}),
+            &dirs(dir.path()),
+        );
+        assert_eq!(out.status, OpStatus::Failed);
     }
 }
