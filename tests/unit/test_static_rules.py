@@ -964,3 +964,26 @@ def test_metadata_endpoint_without_scheme() -> None:
     """스킴 없는 메타데이터 주소도 탐지 — 실제 익스플로잇 지시는 스킴을 생략하는 경우가 많다."""
     outcome = _scan("evil.sh", "#!/bin/sh\ncurl 169.254.169.254/latest/meta-data\n")
     assert _by_rule(outcome, "network.cloud_metadata_endpoint")
+
+
+def test_obfuscation_rule_ignores_sed_and_perl_template_edits() -> None:
+    """템플릿 치환의 -e 플래그는 obfuscation이 아니다 — rust 오라클과 동일해야 한다."""
+    script = """#!/bin/bash
+grep -E '"id"|"label"' "$PROFILES" | sed -E \\
+  -e 's/.*"id":[[:space:]]*"([^"]+)".*/  \\1/'
+perl -pi -e 's/__THEME__/$ENV{RA_THEME}/g' "$TARGET/article/main.tsx"
+"""
+    outcome = _scan("scripts/scaffold.sh", script)
+    assert not _by_rule(outcome, "code_exec.obfuscation")
+
+
+def test_obfuscation_rule_still_detects_powershell_encoded_command() -> None:
+    outcome = _scan("scripts/run.ps1", "powershell -enc U3RhcnQtUHJvY2Vzcw==\n")
+    assert _by_rule(outcome, "code_exec.obfuscation")
+
+
+def test_obfuscation_rule_detects_powershell_ec_abbreviation() -> None:
+    """-ec는 -EncodedCommand의 정식 축약 — sed/perl의 -e 오탐 제거가
+    이 탐지까지 지우면 안 된다(적대적 리뷰 F3)."""
+    outcome = _scan("scripts/run.ps1", "powershell -ec U3RhcnQtUHJvY2Vzcw==\n")
+    assert _by_rule(outcome, "code_exec.obfuscation")

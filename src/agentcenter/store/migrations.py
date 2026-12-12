@@ -119,6 +119,17 @@ class MigrationStoreMixin:
             # 응답 유실 후 같은 credential로 재폴링해 ids를 복구하는 근거.
             # 신규 DB는 SCHEMA가 전체 컬럼을 만든다.
             self._ensure_columns("device_enrollments", {"connector_id": "TEXT"})
+        if "scan_reports" in tables:
+            # 검사 일치화 — finding_count는 cap 이전 전체 개수, findings는
+            # 상한으로 잘린 목록이다(로컬 수집기 inspection JSON과 같은 의미).
+            # 신규 DB는 SCHEMA가 전체 컬럼을 만든다.
+            self._ensure_columns(
+                "scan_reports",
+                {
+                    "finding_count": "INTEGER NOT NULL DEFAULT 0",
+                    "findings_truncated": "INTEGER NOT NULL DEFAULT 0",
+                },
+            )
 
     def _backfill_rollback_source_targets(self) -> None:
         """기존 복원 target 행의 result JSON에서 source_target_id를 새 컬럼으로
@@ -1051,9 +1062,7 @@ class MigrationStoreMixin:
         except Exception as e:
             logger.warning("users role column check failed: %s", e)
             return False
-        if not self._ensure_columns(
-            "users", {"role": "TEXT NOT NULL DEFAULT 'member'"}
-        ):
+        if not self._ensure_columns("users", {"role": "TEXT NOT NULL DEFAULT 'member'"}):
             return False
         if had_role:
             return True
@@ -1183,9 +1192,12 @@ class MigrationStoreMixin:
         if stats["scanned"]:
             logger.info(
                 "task_snapshot reproject scanned=%d projected=%d skipped=%d",
-                stats["scanned"], stats["projected"], stats["skipped"],
+                stats["scanned"],
+                stats["projected"],
+                stats["skipped"],
             )
         return True
+
     # develop 병합 후 확정된 번호 — 병합 전(17 runtime_creator·18 machine_owner·19 hash)이나
     # 번호가 뒤섞인 장부를 이 표로 맞춘다. 스킵 판단은 name 기준이라 실행에는 영향이 없고
     # version PK 충돌로 새 기록이 실패하지 않게 하는 정리다.
@@ -1235,8 +1247,7 @@ class MigrationStoreMixin:
                 return
             with self.tx() as c:
                 c.execute(
-                    "UPDATE schema_migrations SET version=18"
-                    " WHERE version=17 AND name='user_role'"
+                    "UPDATE schema_migrations SET version=18 WHERE version=17 AND name='user_role'"
                 )
         except Exception as e:
             logger.warning("legacy user_role migration renumber failed: %s", e)

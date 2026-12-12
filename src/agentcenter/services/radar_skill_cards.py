@@ -114,12 +114,17 @@ def candidate_cards(store, organization_id, repo, machine_id="", state=None):
                     report, content_hash=version["content_hash"], rule_version=RULE_SET_VERSION
                 )
                 findings = json.loads(report.get("findings") or "[]")
+                # finding_count는 cap 이전 전체 개수(컬럼) — 구버전 행(0)은
+                # 잘린 목록 길이로 폴백한다. findings는 여기서 안 쓰지만
+                # 구 행 폴백 계산에 필요하다.
+                total = int(report.get("finding_count") or 0) or len(findings)
                 item["scan"] = {
                     "id": report["id"],
                     "status": report["status"],
                     "risk": report["risk"],
                     "completeness": report["completeness"],
-                    "finding_count": len(findings),
+                    "finding_count": total,
+                    "findings_truncated": bool(report.get("findings_truncated") or 0),
                     "current": fresh,
                     "created_at": report["created_at"],
                 }
