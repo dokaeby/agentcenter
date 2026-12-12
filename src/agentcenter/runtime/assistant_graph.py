@@ -232,6 +232,8 @@ class AssistantState(TypedDict, total=False):
     call_cache: dict[str, str]  # (도구, 인자) → 성공한 결과. 같은 호출은 다시 실행하지 않는다
     prior_answers: list[str]  # 이 세션에서 검증을 통과한 앞 질문·답(시작 때 1회 계산)
     conversation: dict[str, Any]  # 대화 검색 후보·읽은 원문(ToolRegistry.export_conversation_state)
+    search_retried: bool  # 하한 미달 빈 검색 뒤 재검색을 이미 요구했는가(1212-LG15, 실행당 1회)
+    retry_search: bool  # 이번 agent 결과가 재검색 요구인가 — after_agent가 agent로 되돌린다
 
 
 @dataclass
@@ -291,6 +293,8 @@ class AssistantContext:
         tout = int(
             _attr(step_usage, "tokens_out", 0) or _attr(step_usage, "completion_tokens", 0) or 0
         )
+        raw_cached = _attr(step_usage, "tokens_cached", None)
+        cached = None if raw_cached is None else int(raw_cached)
         self.usage["tokens_in"] += tin
         self.usage["tokens_out"] += tout
         event_seq = self.seq
@@ -302,6 +306,8 @@ class AssistantContext:
                 "model": model,
                 "tokens_in": tin,
                 "tokens_out": tout,
+                # 입력 중 공급자 캐시 적중분(1212-LG13). 공급자가 안 주면 넣지 않는다.
+                **({"tokens_cached": cached} if cached is not None else {}),
                 "latency_ms": round(ms, 2),
             },
         )
@@ -312,6 +318,8 @@ class AssistantContext:
             event_seq=event_seq,
             tokens_in=tin,
             tokens_out=tout,
+            tokens_cached=cached,
+            model=model or None,
         )
 
 
@@ -439,6 +447,33 @@ def _default_verify(
         usage, step=0, stage="verify", model=cfg.model, ms=(time.monotonic() - t0) * 1000
     )
     return out if isinstance(out, Verdict) else Verdict.model_validate(out)
+
+
+_SEARCH_RETRY_NOTE = (
+    "대화 검색 후보가 모두 유사도 하한에 못 미쳐 결과가 비었습니다. "
+    "답하기 전에 conversation_search_*를 한 번만 다시 호출하세요. "
+    "검색어는 앞과 다르게, 키워드가 아니라 짧은 문장으로 쓰고 "
+    "기술명·고유명사는 한글과 원문 표기를 함께 씁니다"
+    '(예: "랭그래프 LangGraph 구현", "벡터 DB 관련 작업"). '
+    "기간 인자는 그대로 둡니다. 다시 비면 찾지 못했다고 답합니다."
+)
+
+
+def _search_below_floor(registry: ToolRegistry) -> bool:
+    """마지막 대화 검색이 '후보는 있었지만 전부 하한 미달'로 비었는가.
+
+    후보 자체가 0건(기간에 대화 없음)·검색 오류는 검색어를 바꿔도 소용없으므로 제외한다."""
+    search = registry.export_conversation_state().get("search")
+    if not isinstance(search, dict) or search.get("error"):
+        return False
+    if search.get("results") or search.get("candidate_pool") or search.get("candidates"):
+        return False
+    return int(search.get("below_min_score") or 0) > 0
+
+
+def _search_floor_info(registry: ToolRegistry) -> dict[str, Any]:
+    search = registry.export_conversation_state().get("search") or {}
+    return {"below_min_score": search.get("below_min_score"), "min_score": search.get("min_score")}
 
 
 def _node_event(ctx: AssistantContext, name: str, **extra: Any) -> None:
@@ -581,12 +616,29 @@ def compiled_graph(checkpointer: Any = None) -> Any:
             msg = _assistant_tool_message(content, calls)
             messages.append(msg)
             ctx.persist(msg)
-            return {"messages": messages, "steps": steps, "pending": calls, "answer": ""}
-        return {"messages": messages, "steps": steps, "pending": [], "answer": content}
+            return {
+                "messages": messages, "steps": steps, "pending": calls, "answer": "",
+                "retry_search": False,
+            }  # fmt: skip
+        if not state.get("search_retried") and _search_below_floor(registry):
+            # 프롬프트의 "비면 한 번 다시 검색" 규칙을 모델이 따르지 않았다(12-12 실행 3a9a0ee0·
+            # b8ba6fd6, 후보 20건 전부 하한 미달). 답을 받기 전에 한 번만 재검색을 요구한다.
+            _node_event(ctx, "search_retry", **_search_floor_info(registry))
+            nudge = {"role": "user", "content": _SEARCH_RETRY_NOTE}
+            return {
+                "messages": [*messages, nudge], "steps": steps, "pending": [], "answer": "",
+                "search_retried": True, "retry_search": True,
+            }  # fmt: skip
+        return {
+            "messages": messages, "steps": steps, "pending": [], "answer": content,
+            "retry_search": False,
+        }  # fmt: skip
 
     def after_agent(state: AssistantState) -> str:
         if state.get("status") in {"failed", "cancelled", "completed"}:
             return "stop"
+        if state.get("retry_search"):
+            return "agent"
         return "tools" if state.get("pending") else "verify"
 
     def tools(state: AssistantState, runtime: Runtime[AssistantContext]) -> AssistantState:
@@ -827,7 +879,7 @@ def compiled_graph(checkpointer: Any = None) -> Any:
     graph.add_edge("bind_viewer", "agent")
     graph.add_edge("bind_operator", "agent")
     graph.add_conditional_edges(
-        "agent", after_agent, {"tools": "tools", "verify": "verify", "stop": END}
+        "agent", after_agent, {"tools": "tools", "verify": "verify", "agent": "agent", "stop": END}
     )
     graph.add_edge("tools", "agent")
     graph.add_conditional_edges("verify", after_verify, {"finish": "finish", "agent": "agent"})

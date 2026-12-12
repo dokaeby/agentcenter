@@ -1233,9 +1233,40 @@ class MigrationStoreMixin:
         "conversation_vector_versions": 33,
     }
 
+    def _renumber_conversation_vector_versions_migration(self) -> None:
+        """Move the legacy vector ledger atomically; stop startup on ambiguity.
+
+        Unlike optional historical bookkeeping, a failed move would leave v29
+        occupied when the connector migration runs. Never continue in that case.
+        The caller holds the Store migration lock; no vector rows are touched.
+        """
+        self._ensure_migrations_table()
+        name = "conversation_vector_versions"
+        with self.tx() as c:
+            rows = c.execute(
+                "SELECT version,name,applied_at FROM schema_migrations"
+                " WHERE name=? OR version=33",
+                (name,),
+            ).fetchall()
+            vectors = [r for r in rows if r["name"] == name]
+            if len(vectors) > 1:
+                raise RuntimeError("duplicate conversation vector migration ledger")
+            if any(int(r["version"]) == 33 and r["name"] != name for r in rows):
+                raise RuntimeError("migration version 33 is occupied")
+            if not vectors or int(vectors[0]["version"]) == 33:
+                return
+            if int(vectors[0]["version"]) not in (28, 29):
+                raise RuntimeError("unexpected conversation vector migration version")
+            c.execute(
+                "UPDATE schema_migrations SET version=33 WHERE name=? AND version=?",
+                (name, int(vectors[0]["version"])),
+            )
+
     def _renumber_pre_merge_runtime_migrations(self) -> None:
         """장부에서 위 이름의 행 번호가 다르면 삭제 후 올바른 번호로 다시 넣는다(적용 시각 유지).
         대상 이름이 아닌 행은 건드리지 않는다. 해당 행이 없으면 아무 일도 하지 않는다."""
+        # Fail before later schema steps if the vector ledger cannot be moved.
+        self._renumber_conversation_vector_versions_migration()
         try:
             self._ensure_migrations_table()
             names = list(self._MIGRATION_NUMBERS)

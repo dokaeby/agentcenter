@@ -2057,6 +2057,12 @@ flowchart LR
 
 - 5회 질문 모두 정답을 내지 못했다. 시각으로 찾는 질문은 시간순 나열 도구가 필요하다고 판단한다.
 
+| SA-V37 | 2026-12-12 | 1212-LG14·LG15 재시작 후 실서비스 | viewer 실제 질문 2건: `09056a9b` 랭그래프 — 새 검색어로 후보 확보, 교정 1회 뒤 원문 인용 일치·검증 통과(해결). `87617af9` 벡터 DB — 후보 20건 하한 통과했으나 재정렬 후 결과 0·인용 누락으로 포기. 두 실행 모두 모델·캐시 토큰 기록 정상 | 부분 통과 |
+| SA-V36 | 2026-12-12 | 1212-LG15 검색어 규칙·하한 미달 재검색 강제 | 최소 시험 1건·그래프 시험 65건 통과. 실제 `gpt-4.1-mini` 도구 호출 2회(viewer 질문 원문): 첫 검색어 "랭그래프 LangGraph 구현"·"벡터 DB 관련 작업" — 같은 범위 실측 최고 점수 0.491·0.483(하한 0.4 통과). 워커 경유 실행은 재시작 전 | 부분 통과 |
+| SA-V35 | 2026-12-12 | 1212-LG14 모든 에이전트 환경변수 모델 우선 | 최소 시험(사용자 지시): 모델 우선순위, 예전 관제 에이전트(저장 `claude-haiku-5-5`) 실행이 설정 모델로 호출·요청 모델 기록, 기본 에이전트 저장 모델 동기화, 기존 e2e 1건 기대값 수정 — 4건 통과. 실서비스 반영은 재시작 전 | 부분 통과 |
+| SA-V34 | 2026-12-12 | 1212-LG13 1단계 캐시 토큰 기록(클라이언트 → 이벤트·usage_records `cached_tokens`·`response_model`) | 새 시험 2건, 관련 406건 통과. 실제 OpenAI `complete_with_tools` 2회: `tokens_in` 8,392·`tokens_cached` 8,320. 재시작 후 실제 viewer 실행 2건(`3a9a0ee0`·`b8ba6fd6`) 이벤트·`usage_records`에 캐시 토큰·모델 기록 확인 | 통과 |
+| SA-V33 | 2026-12-12 | 1212-LG12 실제 실행 기록 유형별 집계, 1212-LG13 프롬프트 캐시 실측 | 운영 events 읽기 전용(psycopg 직접, 읽기 전용 트랜잭션) 집계: 그래프 실행 231건 결과 분류 합계 일치, 검증 실패 71회·원문 검사 109회·도구 결과 601회 분류. 캐시 측정: OpenAI `gpt-4.1-mini`에 실제 operator 구성(도구 13개) 요청 — 같은 앞부분 입력 8,395토큰 중 8,320 캐시, 교정 피드백을 덧붙여도 8,320 캐시. 측정 호출 5회(실패 1회는 출력 한도) | 확인 |
+| SA-V32 | 2026-12-12 | 1212-LG11 DB 전용 조회 도구(모니터·대화 원문) 쿼리 시간 제한 10초 | 새 시험 4건(SQLite 실제 중단·처리기 해제, 끔/가짜 Store 무동작, PG 경로 `SET LOCAL`·중단 시 롤백, 도구 오류 결과로 복귀), 관련 393건 통과. Supabase 직접 확인: 0.5초 제한에 `pg_sleep(3)`이 0.53초에 중단, 블록 밖 `statement_timeout` 원래 값(2min) 유지, 같은 연결로 다음 조회 정상. 실데이터 4건 completed(`5f532e77`·`bcf64a99`·`26dffba9`·`a824194e`), 도구 결과 모두 ok | 통과 |
 | SA-V31 | 2026-12-12 | 1212-LG09 1단계 상태 이전(근거·호출 재사용·앞 답·대화 원문 → 그래프 상태, 실행 문맥 `context_schema`) | 기존 61건 통과, 새 2건(대화 상태 왕복·중단 후 새 문맥 재개), 관련 388건 통과. 실데이터 4건 completed: `7417c2b4`·`e9adf3e2`·`42999cdf`(mixed)·`9f4e43e1`(원문 4회 읽기·인용 3개 일치) | 통과 |
 
 ### 1212-EV01 평가 환경·정답 DB 분리 구현 검증 (2026-12-12, Codex)
@@ -2081,3 +2087,62 @@ flowchart LR
 - 참고 사용 순서: 환경별 토큰 파일과 정답 DB를 준비 → --preflight-only로 확인 → 승인된 실제 평가에서 --modes single --repeat 1 --only 지정문항 사용. 실제 평가를 실행하면 API 대상 DB의 runtime 실행/메시지/이벤트가 기록되고 모델 비용이 발생한다. 이번 구현 승인이 배포/운영 실제 평가 승인이나 계정 발급 승인을 대신하지 않는다.
 - 남은 일: 운영/배포 대상·계정 발급 방식 결정 및 실제 사전검사, Claude EV02(기본 single·help 인코딩·혼합 답 채점·실행 조건/모델 기록), 대화 검색 한국 날짜 통일, 서비스 재시작 승인 대기. 토큰 수명/계정 생성 규칙과 물리 DB 식별 API는 이번에 변경하지 않았다.
 - 근거: [33단위시험 XML](../../data/eval-preprocessing/ev01-20261212T203757/unit-tests.xml), [Docker8검사](../../data/eval-preprocessing/ev01-20261212T203757/docker-readonly-test.json), [AST·범위·해시 검증](../../data/eval-preprocessing/ev01-20261212T203757/implementation-verification.json), [구현](../../scripts/eval_assistant_graph.py), [시험](../../tests/unit/test_eval_assistant_graph.py).
+
+### 승인된 재시작 점검 중 병합 충돌 감지 — 프로세스 종료 전 중단 (2026-12-12 20:52 KST, Codex)
+
+**현재 상태: 재시작 미완료·기존 서비스 유지.** 사용자 승인 후 진행 중 작업과 데이터 보존 조건을 검사했으나, 준비 도중 들어온 병합으로 안전 조건이 바뀌어 프로세스를 하나도 내리지 않고 중단했다. 기동 실패나 서비스 중단이 발생한 것은 아니다.
+
+- 최초20:47 READ ONLY 검사: runtime queued/running0·runtime_run 대기/실행 job0·승인 대기0·기타 대기/실행 job0, 만료 삭제 대상0·legacy 임베딩 대기0. 생성/검색legacy·재사용false·하한0.4·모델gpt-4.1-mini였다. 원문1,836·legacy1,724·format-v1 1,597 지문을 기록했다.
+- 재시작 직전 파일 해시 검사에서 config.py/db.py/migrations.py 변경을 감지했다. Git의20:50:10 병합 커밋 ee6360d(Merge origin/develop into khj)이 들어왔으며, 이 작업에서 git pull/merge/checkout을 실행한 것은 아니다. 초기 점검 시 HEAD를 따로 저장하지 않아6f836f8은 이전에 관측한 기준이지 최초 점검 시점의 확정 HEAD로 쓰지 않는다.
+
+| 구분 | 운영 DB 실제 장부(20:52 READ ONLY) | 최신 병합 코드 ee6360d |
+| --- | --- | --- |
+| 28 | local_korean_translations | local_korean_translations |
+| 29 | conversation_vector_versions | connector_reported_fingerprint |
+| 30~32 | 미적용 | run_task_states / task_snapshot_reproject / skill_license |
+| 전처리 벡터 표 생성/등록 | 기존 표·1,597행 보존 | _CONVERSATION_VECTOR_VERSIONS_DDL·생성 함수·등록이 제거됨 |
+
+- 검색 전처리/저장 메서드와 현재 DB 표 자체가 삭제된 것은 아니다. 누락은 새 DB/초기화에서 새 벡터 표를 준비하는 DDL·마이그레이션 경로다. 현재 파일로 재시작하면29번 장부 충돌 경고가 다시 발생할 수 있고, 신규29~32 스키마 변경·작업 투영도 실행될 수 있다. 재시작 승인만으로 이 새 병합 충돌을 무시해 적용하지 않았다.
+-20:52 재검사도 runtime/job/만료/임베딩 대기0이었지만 코드-장부29번 충돌·벡터 등록 누락 때문에 safe_to_restart=false였다. API8000/8001은 기존 프로세스 그대로 health200, 기존 워커도 같은 PID로 유지됐다. 새 기동 로그는 생성하지 않았다.
+- 이번 작업의 프로세스 종료0·기동0·DB 직접 쓰기0·설정 파일 쓰기0·추가 모델 평가0. runtime.llm_call 이벤트 수도1,154로 동일했다. Docker 자원도 변경하지 않았다.
+- 수집은 계속돼 원문1,836→1,838·legacy1,724→1,726으로 각2건 늘었다. 기존 legacy와format-v1 행은 삭제/지문 변화0이다. 원문은 삭제0, updated_at/expires_at을 제외한 행 지문1행 변화·전체 행 지문83행 변화를 별도로 기록했다. 이는 수집이 진행 중인 관측이며 개별 본문 변경 컬럼을 확정한 결과가 아니다. 이번 제어기는 원문/벡터를 쓰지 않았다.
+- 다음 수정안(미구현): 병합의29~32 기능은 보존하고, 전처리 벡터 DDL/등록을 충돌 없는 새 번호(현재 후보33, 구현 직전 재확인)로 복구한다. Docker에서 신규 DB·기존 벡터29 장부·이미 정상인 DB·번호 점유·중간 실패/재실행을 검증한다. 운영의29→새 번호 정합화가 필요하면 원래 applied_at/장부·원문/벡터를 보존하고 별도 승인 후 적용한다. 이번에는 코드 복구/장부 변경을 하지 않았다.
+- 검토한 대응: 최신 병합을 무작정 재시작하거나 작업 트리를 예전 커밋으로 돌리는 방법은 충돌 재발/다른 작업 변경 때문에 채택하지 않았다. 기존 서비스를 유지하며 병합 충돌 보완·Docker 검증을 먼저 제안한다. 운영 적용·재시작은 그 결과를 보고 다시 승인받는다.
+- 근거: [최초 검사](../../data/eval-preprocessing/demo-restart-20261212T204731/checks.before.json), [제어기 중단 기록](../../data/eval-preprocessing/demo-restart-20261212T204731/restart.json), [병합 후 코드/DB 검사](../../data/eval-preprocessing/demo-restart-20261212T204731/checks.merge-recheck.json), [기존 프로세스·health](../../data/eval-preprocessing/demo-restart-20261212T204731/current-services.json), [보존/중단 요약](../../data/eval-preprocessing/demo-restart-20261212T204731/delivery-verification.json). 점검/제어기는 C:/AI4/agentcenter_eval/snapshot_demo_restart.py·restart_demo_services.ps1이며 이 시도에서는 종료 명령 전에 멈췄다.
+
+### 벡터 마이그레이션 33번 복구 검증 (2026-12-12 21:25 KST, Claude)
+
+- 시뮬레이션(SQLite 임시 DB): 장부에 `29=conversation_vector_versions`(2026-12-11T14:22:13)를 넣고 Store를 다시 열면 → 28 local_korean_translations, 29 connector_reported_fingerprint, 30 run_task_states, 31 task_snapshot_reproject, 32 skill_license, **33 conversation_vector_versions(적용 시각 유지)**. 번호 충돌·기록 실패 경고 없음.
+- 회귀 테스트 추가: `tests/unit/test_conversation_embedding.py::test_vector_versions_ledger_number_is_moved_to_33`. 관련 파일 101개 통과.
+- 전체 `tests`: 2919 통과·4 실패. 실패 4건은 모두 이번 변경과 무관 — 백업 암호화 2건(Windows tar의 `C:` 경로 오인), `test_skill_translations::test_translations_become_stale_when_package_changes`(develop만 체크아웃해도 동일하게 실패), 레이더 카드 1건(파일 단독 2회 20개 통과, 간헐).
+- 한계: SQLite에서는 PG 전용 벡터 DDL이 실행되지 않는다(기록만). **PostgreSQL/Docker 실행 검증과 운영 장부 적용은 아직 하지 않았다.**
+
+### 33번 벡터 장부 복구·Docker 회귀 완료 (2026-12-12 21:58 KST, Codex)
+
+- 기준: e108a9d(Claude의 33번 생성·등록 복구) + 이번 migrations.py의 벡터 장부 전용 중단 보완. 이전에 "코드 미구현/Docker 미실시"였던 기록은 당시 이력이다. 소스 해시가 Docker 시험 전후 동일한 것을 확인했다.
+- 문제/수정: 기존 범용 재번호 함수는 오류를 경고로 삼켰다. 벡터 전용 검사는 이 함수의 예외 포착 바깥에서 수행한다. 알려진28/29→33은 단일 트랜잭션 UPDATE로 applied_at을 유지한다. 이름 중복·다른33번 점유·예상 밖 번호·UPDATE 실패는 예외를 전달해 이후29~33 적용을 중단한다. Store의 기존 기동 잠금 안에서 동작한다. 선행 CREATE IF NOT EXISTS나1~16 단계까지 전혀 실행하지 않는다는 보장은 아니다.
+- 단위시험109통과: 대화 임베딩/말뭉치 벡터/역할 장부/작업 재투영/작업 수집 관련5파일. 새 회귀4건은 점유·중복·이상 번호·트랜잭션 실패다. Ruff 통과. 최초 실행은 기본 Temp 경로 접근 제한으로52통과 후 fixture오류였고, 저장소 내부 basetemp로 바꾼 최종 관련시험109개는 모두 통과했다.
+- Docker10시나리오: 새 DB 실벡터1536/HNSW·검사 제약, 기존29→33, 과거28→33, 정상33 재실행, 33점유 중단, 벡터 이름 중복 중단, 예상 밖 번호 중단, DB 트리거로 UPDATE 강제 실패/롤백, 같은 DB 두 Store 동시 기동, 벡터 DDL 실패 시 실제 실행기의 미기록.
+- 사례별 합성 원문2·legacy2·format-v1 2행 사용. 정상/재기동 사례는 전체 행 SHA256과 top2 동일, 기존 벡터 적용 시각 유지, 새29=connector_reported_fingerprint 및 총33장부 확인. 충돌/강제 실패는 장부·세 표 지문·top2 전후 동일. DDL 실패 사례는 합성 버전 표를 의도적으로 잘못 만들고 실행기에서33이 기록되지 않음을 확인했다. 관측된 UndefinedColumn 경고는 이 의도적 실패에 해당한다.
+- 한계: 기존 장부 사례는 전체 합성 스키마를 만든 뒤 장부를 옛 형태로 되돌린 것이다. 모든 과거 운영 스키마/과거 task_snapshot 자료 재투영을 재현한 검사는 아니다. 합성 top2 보존은 검색 동작 회귀 검사이며 실문항 정확도 개선의 증거가 아니다. Docker PG17.12/pgvector0.8.7과 이전 관측 운영17.11/0.8.2는 버전 차이가 있다.
+- 자원/범위: 이전에 만든 시험 컨테이너만 시작 후 정상 정지(exited), 시험 볼륨/증거 유지. 원래 pgvector-hybrid-rag 컨테이너 전체 inspect 전후 동일. 운영 DB 접속/쓰기·API/워커 재시작·설정 변경·유료/무료 모델 호출0. 현재 운영 장부/health를 이번 단계에서 새로 조회한 것은 아니다.
+- [Docker10시나리오·소스해시](../../data/eval-preprocessing/vector33-docker-20261212T215612/result.json), [단위109 JUnit](../../data/eval-preprocessing/vector33-docker-20261212T215612/related-unit-tests.xml), [운영 다음 순서](26_DB구조_공유_가이드.md). 시험 스크립트는 C:/AI4/agentcenter_eval/test_vector33_docker_regression.py다.
+
+### 최신 정정 — 운영은 다른 작업에서 이미 적용, 재시작 승인 대기 (2026-12-12 22:00 KST, Codex)
+
+최종 대조에서 다른 작업(LG11)의 확인 스크립트가 Store 초기화를 호출해 운영 변경을 이미 적용한 기록을 발견했다. psycopg 직접 연결·REPEATABLE READ READ ONLY로 독립 확인했으며, 이번 확인에서는 Store 생성/DB 쓰기/설정 변경/서비스 재시작/모델 호출을 하지 않았다.21:58 기록의 "다음29→33·29~32 적용" 계획은 폐기하고 중복 적용하지 않는다.
+
+- 실제 장부:28번 번역 유지,29=connector_reported_fingerprint(21:49:57),30=run_task_states(21:49:57),31=task_snapshot_reproject(21:50:00),32=skill_license(21:50:00),33=conversation_vector_versions(원래2026-12-11T14:22:13.265257+00:00 유지). 코드의33개 등록과 정확히 일치하며 신규 컬럼·작업 현황 표·양 벡터 HNSW 유효/준비 상태도 확인했다. 시간은 KST, 적용 시각 원본은 결과 JSON에 있다.
+- 운영17.11/pgvector0.8.2, runtime 실행/대기 및 runtime job0. 생성/검색은 여전히legacy, 재사용false, 하한0.4다. 원래 전처리 전환/추가 평가를 이번에 실행한 것은 아니다.
+-20:52 지문과 현재 비교: 원문1,838→1,843(삭제0/추가5, 기존 전체 행109·운영시각 제외2행 변화), legacy1,726→1,730(삭제0/추가4/기존1행 지문 변화), format-v1 1,597→1,597(삭제/추가/기존 지문 변화 모두0). 원문 전체 지문에는 만료/갱신 시각이 포함된다. 수집과 다른 작업이 계속된 시간대의 관측이고, 이번 읽기 확인이 이를 쓴 것은 아니다. legacy1행/원문2행의 변경 컬럼과 원인은 미확정이며 "운영의 모든 기존 벡터 불변"으로 보고하지 않는다.
+- 사고 기록은 다른 작업에서 승인 대기 중 Store 생성으로 적용됐다는 사실을 보존한다. 운영을 되돌리거나 재적용하지 않았다.31 장부 적용 확인만으로 과거 작업 현황 재구축의 내용 정확도를 증명한 것은 아니다(현재 현황0행).
+- **다음은 사용자 승인 후 API8000·8001/한정 워커만 재시작**이다. 먼저 재시작 점검 스크립트의 옛29벡터 기대값을 최신33등록과 대조하도록 맞추고, 최신 소스/설정 해시·작업/만료/임베딩 대기·지문을 다시 확인한다. 변경/진행 작업이 있으면 중단하고, 기동 로그·health·지문을 보고한다. 추가 스키마 적용/설정 전환/재임베딩/모델 평가는 포함하지 않는다.
+- [직접 READ ONLY 확인·장부·지문 비교](../../data/eval-preprocessing/vector33-docker-20261212T215612/production-readonly-recheck.json), [최신 다음 단계](22_demo_TODO_list.md).
+
+### 사용자 수동 재시작 확인 완료·전처리 전환 잔여 작업 (2026-12-12 22:27 KST, Codex)
+
+사용자가 종료·재기동했고 에이전트는 조회만 했다. API8000 실제PID19588(부모31620), API8001 실제PID20084(부모2112), 한정 워커 실제PID7324(부모23036)가22:13:14~17 KST에 새로 기동했다. Python 실행기 부모/자식 쌍이라6개 프로세스가3개 서비스에 해당한다.22:25 재확인에서 두 health가200이고 새 로그6개에서 ERROR/CRITICAL/Traceback/장부 기록 실패/중복 키/worker cycle 실패0이었다. 두 API는 Application startup complete, 워커는22:13:20 정상 starting 로그가 있다. API마다 공용 machine API key 미설정(local dev mode) 경고1개가 있고 이번에 설정을 변경하지 않았다.
+
+- [재확인 근거](../../data/eval-preprocessing/manual-restart-check-20261212T222525/verification.json). 수집기의 heartbeat/events도200을 관측했지만 이번 검증의 완료 범위는 프로세스·기동 로그·health다. 재시작 전후 운영 DB 지문/정답 정확도를 이번에 추가 검증한 것은 아니다. DB 접속/쓰기·설정 변경·모델 호출·에이전트에 의한 재시작0이다.
+- 현재 새 Settings 해석값은 생성legacy/검색legacy·재사용false·하한0.4·text-embedding-3-small이다. [해석값/관측 한계](../../data/eval-preprocessing/manual-restart-check-20261212T222525/settings-file-interpretation.json). 이는 현재 환경/파일의 해석이며 프로세스 내부 설정을 직접 읽은 결과는 아니다. 기동 성공과 전처리 전환 완료를 구분한다.
+- 결론: 앞의 "재시작 승인 대기/기동 미검증"은 사용자 수동 재시작과 기동 확인으로 해소했다. 장부 재적용·재시작을 다시 선행할 필요는 없고, 현재 필요한 것은 적재 대상/예산 사전 산출부터다. [단계별 전환 계획](22_demo_TODO_list.md).

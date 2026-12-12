@@ -160,7 +160,8 @@ PROMPT = """\
 호출 규칙
 - 한 응답에서 도구는 최대 4개까지 호출합니다.
 - 같은 도구를 같은 인자로 두 번 호출하지 않습니다.
-- 대화 검색 결과가 비면 주제어를 바꿔(동의어·영문/한글) 한 번만 다시 검색합니다. 그래도 없으면 찾지 못했다고 답합니다.
+- 대화 검색의 검색어(query)는 키워드 하나가 아니라 짧은 문장으로 쓰고(예: "벡터 DB 관련 작업"), 고유명사·기술명은 한글 표기와 원문 표기를 함께 씁니다(예: "랭그래프 LangGraph 구현"). 저장된 대화가 대부분 문장이고 기술명은 원문 표기로 적혀 있어 키워드·한글 음차만으로는 유사도가 하한(0.4)에 못 미칩니다.
+- 대화 검색 결과가 비면 주제어를 바꿔(동의어·영문/한글·더 구체적인 문장) 한 번만 다시 검색합니다. 그래도 없으면 찾지 못했다고 답합니다.
 - 도구 결과만으로 답할 수 있게 되면 더 호출하지 않고 바로 답합니다. 응답 단계 수에는 상한이 있으므로 필요한 조회를 앞에서 병렬로 묶습니다.
 
 # 5. 답변 형식
@@ -221,6 +222,8 @@ LEGACY_PROMPT_SHA256 = frozenset(
         "d3c1f6fb3e960db53a74da1210fc0edc3ce5c7b9d9337a5a845aec910dc2a434",
         # 2026-12-12 판 — day_offset 미사용·오류 시 재호출 안내 강화 전
         "c630d3f1456148b1a1a08b258a75c641a4e84dc66919ccfc80937fd4eae5d2e6",
+        # 2026-12-12 판 — 대화 검색어 작성 규칙(짧은 문장·원문 표기 병기) 추가 전(1212-LG15)
+        "9e2e3085c6ebda0b79f53dfc4f6d4a57914a1af52013fe61097b6716ee122baf",
     }
 )
 
@@ -259,12 +262,20 @@ def bound_tools_notice(names: Iterable[str], *, today: date | None = None) -> st
 
 # ---- 도구 설명(모델에 넘길 때만 바꿔 끼움, Supabase 행은 그대로) ----
 
+# 1212-LG15 실측(12-12): "랭그래프 구현" 0.317 → "랭그래프 LangGraph 구현" 0.491, "벡터 DB" 0.395 →
+# "벡터 DB 관련 작업" 0.483. 도구 설명은 실행 때 끼워 넣으므로 저장 프롬프트와 무관하게 바로 적용된다.
+_QUERY_RULE = (
+    "검색어(query)는 키워드 하나가 아니라 짧은 문장으로 쓰고"
+    '(예: "벡터 DB 관련 작업"), 고유명사·기술명은 한글 표기와 원문 표기를 함께 씁니다'
+    '(예: "랭그래프 LangGraph 구현"). 저장된 대화가 대부분 문장이고 기술명은 원문 표기로 '
+    "적혀 있어 키워드·한글 음차만으로는 유사도가 하한(0.4)에 못 미칩니다."
+)
 _PERIOD_NOTE = " 기간이 없으면 최근 {days}을 조회하며, 결과의 period.label이 실제 조회 기간입니다."
 TOOL_DESCRIPTIONS: dict[str, str] = {
     "conversation_search_own": (
         "본인 소유 머신에서 수집된 AI 에이전트 대화를 의미로 검색합니다. 대화 '내용'(무슨 얘기·어떤 "
         "결정)을 물을 때 먼저 씁니다. 결과의 session_id·turn_id를 conversation_read_own에 넘겨 원문을 "
-        "읽은 뒤 답하세요. 세션 수·실행 상태·비용은 monitor_* 도구를 쓰세요."
+        "읽은 뒤 답하세요. 세션 수·실행 상태·비용은 monitor_* 도구를 쓰세요. " + _QUERY_RULE
     ),
     "conversation_read_own": (
         "conversation_search_own 결과의 session_id와 turn_ids(최대 5)로 본인 대화의 원문 턴을 "
@@ -274,7 +285,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "조직 전체 사용자의 AI 에이전트 대화를 의미로 검색합니다(operator 전용). 질문이 조직·전체·팀 "
         "범위이거나 다른 사용자를 물을 때 씁니다. 사용법은 conversation_search_own과 같습니다. 특정 "
         "사람의 대화면 org_members_admin으로 user_id를 찾아 owner에 넣으세요(이름·이메일은 받지 "
-        "않음). 원문은 conversation_read_admin으로 읽으세요."
+        "않음). 원문은 conversation_read_admin으로 읽으세요. " + _QUERY_RULE
     ),
     "conversation_read_admin": (
         "conversation_search_admin 결과의 session_id와 turn_ids(최대 5)로 조직 대화의 원문 턴을 "

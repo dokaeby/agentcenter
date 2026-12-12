@@ -522,8 +522,23 @@ def ensure_builtin_agents(store: Any, organization_id: str, model: str) -> dict[
     LangGraph 경로에 도달하지 못한다 — 자동 준비(runs의 첫 `auto` 요청)도 이 함수를 부른다."""
     from ..assistant_graph import ensure_assistant_agent  # 지연 import — 모듈 순환 회피
 
-    return {
+    ids = {
         **ensure_conversation_agents(store, organization_id, model),
         **ensure_monitoring_agents(store, organization_id, model),
         "agent_assistant": ensure_assistant_agent(store, organization_id, model),
     }
+    _sync_builtin_models(store, ids, model)
+    return ids
+
+
+def _sync_builtin_models(store: Any, ids: dict[str, str], model: str) -> None:
+    """기본 제공 에이전트의 저장 모델을 지금 설정 모델로 맞춘다(1212-LG14).
+
+    실행은 어차피 환경변수 모델을 쓴다(`context.effective_model`). 저장 값이 예전 모델로
+    남으면 화면·라우팅 후보·관제 조회에 실제와 다른 모델이 보이므로 함께 맞춘다."""
+    for key, agent_id in ids.items():
+        if not key.startswith("agent_") or not agent_id:
+            continue
+        agent = store.get_agent_definition(agent_id)
+        if agent is not None and str(agent.get("model") or "") != model:
+            store.update_agent_definition(agent_id, fields={"model": model})

@@ -1266,3 +1266,68 @@ def storeio_create_run(store, d) -> str:
         actor=d["viewer"],
     )  # fmt: skip
     return str(out["run_id"])
+
+
+# ---- 1212-LG13 캐시 토큰·모델 기록 ----
+
+
+def test_track_usage_records_cached_tokens_and_model(store) -> None:
+    d = _seed(store)
+    run_id = storeio_create_run(store, d)
+    ctx = ag.AssistantContext(
+        store=store, settings=SimpleNamespace(), provider=None, org=d["oid"], run_id=run_id,
+        session_id="", agent_def={}, actor=d["viewer"], budget=8,
+        seq=ag.storeio.next_event_seq(store, d["oid"], run_id),
+    )  # fmt: skip
+    ctx.track_usage(
+        {"tokens_in": 8395, "tokens_out": 7, "tokens_cached": 8320},
+        step=1, stage="agent", model="gpt-4.1-mini", ms=10.0,
+    )  # fmt: skip
+    ctx.track_usage(
+        {"tokens_in": 100, "tokens_out": 3}, step=0, stage="verify", model="judge-x", ms=5.0
+    )
+    rows = store._conn.execute(
+        "SELECT input_tokens, output_tokens, cached_tokens, response_model FROM usage_records"
+        " WHERE run_id=? ORDER BY event_id",
+        (run_id,),
+    ).fetchall()
+    got = sorted((dict(r)["input_tokens"], dict(r)["cached_tokens"], dict(r)["response_model"])
+                 for r in rows)  # fmt: skip
+    assert (8395, 8320, "gpt-4.1-mini") in got
+    assert (100, None, "judge-x") in got  # 공급자가 안 주면 0이 아니라 비움
+    calls = [
+        e for e in store.list_events(d["oid"], run_id=run_id) if e["type"] == "runtime.llm_call"
+    ]
+    payloads = [ag.storeio.loads_json(e["payload"], {}) for e in calls]
+    assert any(p.get("tokens_cached") == 8320 for p in payloads)
+    assert all("tokens_cached" not in p for p in payloads if p.get("stage") == "verify")
+
+
+# ---- 1212-LG15 하한 미달 빈 검색 뒤 재검색 1회 강제 ----
+
+
+def test_below_floor_empty_search_forces_one_retry(store, monkeypatch) -> None:
+    from agentcenter.runtime.conversation import search
+
+    queries: list[str] = []
+
+    def fake_search(*a, **kw):
+        queries.append(str(a[4].get("query") if len(a) > 4 else kw))
+        return {"results": [], "has_more": False, "below_min_score": 20, "min_score": 0.4}
+
+    monkeypatch.setattr(search, "search_conversations", fake_search)
+    d = _seed(store)
+    retry = {
+        "content": "",
+        "tool_calls": [
+            {"name": "conversation_search_own", "arguments": {"query": "랭그래프 LangGraph 구현"}}
+        ],
+    }
+    provider, run, events, msgs = _run(
+        store, d, monkeypatch, who="viewer", task="어제 랭그래프 작업한 세션",
+        responses=[_SEARCH_CALL, "못 찾았습니다.", retry, "찾지 못했습니다."],
+    )  # fmt: skip
+    assert run["status"] == "completed"
+    assert queries == ["로그인", "랭그래프 LangGraph 구현"]  # 두 번째는 바뀐 검색어
+    assert [n["node"] for n in _nodes(events)].count("search_retry") == 1  # 실행당 1회
+    assert len(provider.calls) == 4

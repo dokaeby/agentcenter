@@ -81,6 +81,9 @@ class Settings(BaseSettings):
     runtime_stream_max_seconds: float = 900.0  # AGENTCENTER_RUNTIME_STREAM_MAX_SECONDS
     runtime_router_timeout_seconds: float = 8.0  # AGENTCENTER_RUNTIME_ROUTER_TIMEOUT_SECONDS
     runtime_router_model: str = ""  # AGENTCENTER_RUNTIME_ROUTER_MODEL (비면 LLM 모델→에이전트 모델)
+    # 대화 도우미의 DB 전용 조회 도구(모니터·대화 원문) 한 번의 쿼리 시간 제한. 0이면 끈다.
+    # AGENTCENTER_RUNTIME_TOOL_QUERY_TIMEOUT_SECONDS
+    runtime_tool_query_timeout_seconds: float = 10.0
     github_token: str = ""  # AGENTCENTER_GITHUB_TOKEN — GitHub API 인증 (로그 출력 금지)
     radar_platforms: str = "claude,chatgpt,gemini"  # 쉼표 구분 수집 플랫폼
     radar_per_query: int = 10  # GitHub search 쿼리당 결과 수

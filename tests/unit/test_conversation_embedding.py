@@ -406,3 +406,51 @@ def test_vector_versions_ledger_number_is_moved_to_33(tmp_path):
     assert rows["conversation_vector_versions"]["version"] == 33
     assert rows["conversation_vector_versions"]["applied_at"] == "2026-12-11T14:22:13+00:00"
     assert rows["connector_reported_fingerprint"]["version"] == 29
+
+
+@pytest.mark.parametrize("problem", ["occupied", "duplicate", "unexpected"])
+def test_vector_ledger_conflict_stops_startup_without_changing_ledger(tmp_path, problem):
+    import sqlite3
+
+    db = tmp_path / "conflict.db"
+    Store(db).close()
+    with sqlite3.connect(db) as raw:
+        raw.execute("DELETE FROM schema_migrations WHERE version IN (29,33)")
+        version = 99 if problem == "unexpected" else 29
+        raw.execute(
+            "INSERT INTO schema_migrations VALUES(?, 'conversation_vector_versions', 'old')",
+            (version,),
+        )
+        if problem != "unexpected":
+            name = "occupied" if problem == "occupied" else "conversation_vector_versions"
+            raw.execute("INSERT INTO schema_migrations VALUES(33, ?, 'other')", (name,))
+        before = raw.execute("SELECT * FROM schema_migrations ORDER BY version").fetchall()
+    with pytest.raises(RuntimeError, match="occupied|duplicate|unexpected"):
+        Store(db)
+    with sqlite3.connect(db) as raw:
+        assert raw.execute("SELECT * FROM schema_migrations ORDER BY version").fetchall() == before
+
+
+def test_vector_ledger_move_rolls_back_on_transaction_failure(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    store = Store(tmp_path / "rollback.db")
+    try:
+        with store.tx() as c:
+            c.execute("DELETE FROM schema_migrations WHERE version=29")
+            c.execute("UPDATE schema_migrations SET version=29 WHERE version=33")
+        before = store.schema_migrations()
+        original_tx = store.tx
+
+        @contextmanager
+        def failed_tx():
+            with original_tx() as c:
+                yield c
+                raise RuntimeError("injected transaction failure")
+
+        monkeypatch.setattr(store, "tx", failed_tx)
+        with pytest.raises(RuntimeError, match="injected"):
+            store._renumber_pre_merge_runtime_migrations()
+        assert store.schema_migrations() == before
+    finally:
+        store.close()
