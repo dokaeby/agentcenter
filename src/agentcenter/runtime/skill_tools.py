@@ -36,6 +36,7 @@ from ..services import (
 from ..services.operations.scan_policy import _capability_verified
 from ..services.tenancy import role_allows
 from .conversation.queries import authorize_user
+from .skill_cards import INSTALL_STATE_TEXT, install_display
 
 RADAR_WINDOW_DAYS = 30
 MAX_ITEMS = 20
@@ -476,6 +477,12 @@ def _install_result(
 # ---- 4단계: 본인 설치 요청의 읽기 전용 상태 ----
 
 
+def _explained(install: dict[str, Any]) -> dict[str, Any]:
+    """원래 상태에 표시 상태와 그 뜻을 붙인다(모델이 작업 상태를 설치 완료로 읽지 않게)."""
+    display = install_display(install)
+    return {**install, "display": display, "meaning": INSTALL_STATE_TEXT[display]}
+
+
 def skill_install_status_own(
     store: Any, org: str, actor: str, args: dict[str, Any]
 ) -> dict[str, Any]:
@@ -486,7 +493,7 @@ def skill_install_status_own(
         items = []
         for row in rows:
             entry = personal_install.consent_json(row)
-            entry["install"] = personal_install.install_status(store, row)
+            entry["install"] = _explained(personal_install.install_status(store, row))
             items.append(entry)
         return {"scope": "own_consents", "shown": len(items), "items": items}
     row = store.get_personal_install_consent(consent_id)
@@ -495,7 +502,7 @@ def skill_install_status_own(
         return {"found": False, "reason": "not_found_for_requester"}
     out = personal_install.consent_json(row)
     out["found"] = True
-    out["install"] = personal_install.install_status(store, row)
+    out["install"] = _explained(personal_install.install_status(store, row))
     out["read_only"] = True
     return out
 

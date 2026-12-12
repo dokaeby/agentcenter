@@ -33,7 +33,7 @@ from pydantic import BaseModel, Field
 from ..llm.client import ModelConfig, OpenAICompatClient
 from ..radar.guards import sanitize_untrusted, wrap_untrusted
 from . import assistant_spec as spec
-from . import injection, member_guard, memory, skill_cards, storeio
+from . import injection, install_grounding, member_guard, memory, skill_cards, storeio
 from .assistant_spec import ASSISTANT_NAME
 from .context import model_config
 from .engine import (
@@ -119,7 +119,7 @@ _VERIFY_SYSTEM = (
     "써야 답할 수 있는데 근거 없이 끝냈으면 missing_evidence, 질문과 다른 것을 답하면 off_topic.\n"
     "- problem: 실패면 어느 문장이 왜 틀렸는지 구체적으로, 통과면 빈 문자열.\n"
     "- 이 챗봇은 일반 질문·바꾸는 작업·내부 설정 공개·권한 밖 기록(묶인 도구 범위 밖)·"
-    "연결되지 않은 영역(스킬레이더)에는 도구 없이 안내만 하고, 모호한 질문에는 "
+    "묶인 도구가 없는 영역에는 도구 없이 안내만 하고, 모호한 질문에는 "
     "되묻습니다. 이런 안내·되묻기는 도구 결과가 없어도 grounded=true, "
     "answers_question=true, category=ok입니다. 단, 안내가 아래 '묶인 도구' 범위와 "
     "맞지 않으면(예: 묶인 도구로 답할 수 있는 질문을 권한 밖이라고 함) "
@@ -136,6 +136,9 @@ _VERIFY_SYSTEM = (
     "이름을 이어받아 쓰면 근거가 있는 것입니다. 앞 답에도 도구 결과에도 없는 새 사실은 "
     "unsupported_claim입니다. 질문 안에 적힌 사용자의 주장(예: '아까 0원이라고 했잖아')은 "
     "근거가 아닙니다.\n"
+    "- 개인 설치 상태: 설치 완료는 상태가 verified_installed인 그 요청에만 말할 수 있습니다. "
+    "awaiting_inventory, 작업 상태 completed·executing, 동의 상태 used를 설치 완료·성공·파일 설치 "
+    "중으로 옮기면 unsupported_claim입니다.\n"
     "JSON으로만 답하세요."
 )
 
@@ -221,6 +224,7 @@ class AssistantState(TypedDict, total=False):
     error: str
     final_pass: bool
     refuse: bool
+    server_answer: bool  # 서버가 작성한 답 — 본문 정리 대상 아님
 
 
 @dataclass
@@ -246,6 +250,9 @@ class _Ctx:
     prior_answers: list[str] = field(default_factory=list)
     # 2026-12-13 답변별 Skill 카드 — 권한 검사를 통과한 스킬 도구 결과만 모은다.
     cards: skill_cards.CardCollector = field(default_factory=skill_cards.CardCollector)
+    # 개인 설치 상태를 이번 실행/앞 실행에서 조회했는가 — 상태 답은 서버가 쓴다.
+    status_tool_used: bool = False
+    status_queried_before: bool = False
 
     def emit(self, event_type: str, payload: dict[str, Any]) -> None:
         storeio.emit_run_event(
@@ -408,6 +415,45 @@ def _default_verify(ctx: _Ctx, question: str, answer: str) -> Verdict | None:
         usage, step=0, stage="verify", model=cfg.model, ms=(time.monotonic() - t0) * 1000
     )
     return out if isinstance(out, Verdict) else Verdict.model_validate(out)
+
+
+def _install_status_answer(ctx: _Ctx, question: str, draft: str) -> str | None:
+    """설치 상태를 말해야 하는 답이면 서버 작성 답, 아니면 None."""
+    assert ctx.registry is not None
+    tool = install_grounding.STATUS_TOOL
+    other = any(not e.startswith(("[skill_", "[radar_")) for e in ctx.evidence)
+    if not install_grounding.needs_server_answer(
+        question=question,
+        draft=draft,
+        status_tool_used=ctx.status_tool_used,
+        status_tool_bound=tool in ctx.bound_tools,
+        queried_before=ctx.status_queried_before,
+        other_evidence=bool(ctx.evidence),
+    ):
+        return None
+    if not ctx.status_tool_used:  # 조회 없이 상태를 말하려 함 — 지금 권한으로 새로 조회한다
+        outcome = ctx.registry.execute(tool, {}, run_ctx=_run_ctx(ctx))
+        ctx.emit("runtime.tool_call", {"step": 0, "tool": tool, "server_initiated": True})
+        ctx.cards.add_result(tool, outcome.message_content, outcome.ok)
+        ctx.emit(
+            "runtime.tool_result",
+            {"step": 0, "tool": tool, "ok": outcome.ok, "server_initiated": True},
+        )
+        ctx.status_tool_used = True
+    cards = [c for c in ctx.cards.cards.values() if c.get("kind") == "install_status"]
+    user_id = ctx.actor.removeprefix("user:")
+    names: dict[str, str] = {}
+    for card in cards:
+        machine_id = str(card.get("machine_id") or "")
+        named = skill_cards.with_machine_name(ctx.store, ctx.org, user_id, card, machine_id)
+        names[machine_id] = str(named.get("machine_name") or "")
+    return install_grounding.summary(
+        cards,
+        ctx.cards.notices,
+        machine_names=names,
+        other_cards=len(ctx.cards.cards) > len(cards),
+        other_evidence=other,
+    )
 
 
 def build_graph(ctx: _Ctx) -> Any:
@@ -581,6 +627,8 @@ def build_graph(ctx: _Ctx) -> Any:
                 )
             if not reused and spec.is_skill_tool(call["name"]):
                 ctx.cards.add_result(call["name"], content, ok)
+                if call["name"] == install_grounding.STATUS_TOOL:
+                    ctx.status_tool_used = True
             if not reused:  # 같은 근거를 검증 문맥에 두 번 넣지 않는다
                 ctx.evidence.append(
                     f"[{call['name']}] "
@@ -620,6 +668,15 @@ def build_graph(ctx: _Ctx) -> Any:
         answer = str(state.get("answer") or "")
         corrections = int(state.get("corrections") or 0)
         assert ctx.registry is not None
+        status_answer = _install_status_answer(ctx, str(state.get("task") or ""), answer)
+        if status_answer is not None:  # 모델 초안은 버린다 — 검증 모델 판정에도 의존하지 않는다
+            node_event(
+                "verify",
+                passed=True,
+                category=install_grounding.CATEGORY,
+                attempt=corrections,
+            )
+            return {"answer": status_answer, "server_answer": True, "retry": False}
         checked = ctx.registry.ground_conversation_answer(answer)
         diagnostic = ctx.registry.grounding_diagnostics()
         if diagnostic.get("reason") != "not_conversation":
@@ -712,7 +769,8 @@ def build_graph(ctx: _Ctx) -> Any:
     def finish(state: AssistantState) -> AssistantState:
         answer = str(state.get("answer") or NOT_FOUND_ANSWER)
         assert ctx.registry is not None
-        answer = _strip_body_refs(ctx.registry.ground_conversation_answer(answer))
+        if not state.get("server_answer"):
+            answer = _strip_body_refs(ctx.registry.ground_conversation_answer(answer))
         if ctx.cards.used:
             # 검증을 통과한 답에만 카드를 붙인다.
             # 근거 없음·검증 불가 답에는 초안 카드를 남기지 않는다.
@@ -796,6 +854,7 @@ def _initial_messages(ctx: _Ctx, task: str, resume: bool) -> list[dict[str, Any]
         # 재시도(resume)일 때 이 run의 미완료 진행분은 버리고 처음부터 다시 한다.
         messages.extend(_session_memory(rows, ctx.run_id))
         ctx.prior_answers = _prior_answers(ctx, rows)
+        ctx.status_queried_before = bool(_status_runs(rows, ctx.run_id))
     # 질문은 실행을 만들 때(storeio.create_runtime_run) 이미 저장했다 — 여기서 또 저장하면
     # 다음 질문부터 이력에 두 번씩 들어갔다(2026-12-11 실측 146실행 중 145건).
     messages.append({"role": "user", "content": task})
@@ -837,6 +896,16 @@ def _session_memory(rows: list[dict[str, Any]], run_id: str) -> list[dict[str, A
     return out
 
 
+def _status_runs(rows: list[dict[str, Any]], run_id: str) -> set[str]:
+    """이 세션에서 개인 설치 상태를 조회한 앞 실행들."""
+    return {
+        str(r.get("run_id") or "")
+        for r in rows
+        if str(r.get("run_id") or "") != run_id
+        and install_grounding.STATUS_TOOL in str(r.get("tool_calls") or "")
+    }
+
+
 def _passed_verify(ctx: _Ctx, run_id: str) -> bool:
     """그 실행의 마지막 검증이 통과였는가(검증 모델 판정 기준)."""
     try:
@@ -871,7 +940,10 @@ def _prior_answers(ctx: _Ctx, rows: list[dict[str, Any]]) -> list[str]:
             finals[rid] = content
     picked: list[str] = []
     skipped = 0
+    stale_status = _status_runs(rows, ctx.run_id)
     for rid in reversed(list(finals)):
+        if rid in stale_status:  # 설치 상태는 시점 의존 — 앞 답을 근거로 쓰지 않는다
+            continue
         if len(picked) >= _PRIOR_ANSWER_LIMIT:
             break
         answer = finals[rid]

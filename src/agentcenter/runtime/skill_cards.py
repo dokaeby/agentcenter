@@ -37,6 +37,18 @@ _DISPLAY_FROM_INSTALL = {
     "verified_installed": "verified_installed",
     "inventory_mismatch": "inventory_mismatch",
 }
+# 표시 상태의 뜻 — 도구 결과(생성 근거), 서버 작성 답, 검증 지침이 함께 쓰는 한 곳의 정의.
+INSTALL_STATE_TEXT = {
+    "not_started": "설치를 시작하지 않았습니다.",
+    "processing": ("설치 요청 처리 중입니다. "
+                   "파일 설치가 실제로 진행 중인지는 서버가 확인하지 못합니다."),
+    "awaiting_inventory": ("설치 확인 중(인벤토리 반영 대기)입니다. "
+                   "설치 완료로 확인되지 않았습니다."),
+    "verified_installed": "서버 인벤토리에서 설치를 확인했습니다.",
+    "inventory_mismatch": "설치 결과가 인벤토리와 일치하지 않아 검토가 필요합니다.",
+    "failed": "설치 요청이 실패했거나 중단됐습니다.",
+    "unknown": "설치 상태를 확인할 수 없습니다. 다시 조회해 주세요.",
+}
 # 도구가 "정상 결과가 아님"을 알리는 status 값 — 빈 정상 결과와 구분해 notices로 전한다.
 _NOTICE_STATUSES = frozenset({
     "collector_required", "machine_not_found", "candidates_not_requested",
