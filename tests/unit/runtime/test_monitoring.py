@@ -660,3 +660,107 @@ def test_period_schema_offers_date_range_on_all_monitor_tools() -> None:
     for name in ("monitor_sessions_own", "monitor_runs_admin", "monitor_usage_own"):
         props = _TOOL_DEFS[name][1]["properties"]
         assert {"date_from", "date_to"} <= set(props), name
+
+
+# ---- 1212-LG11 DB 전용 조회 도구의 쿼리 시간 제한 ----
+
+_SLOW_SQL = (
+    "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 50000000) "
+    "SELECT count(*) FROM n"
+)
+
+
+def test_query_time_limit_cancels_slow_sqlite_query_and_clears_handler(store) -> None:
+    from agentcenter.runtime.tools import ToolQueryTimeout, query_time_limit
+
+    with pytest.raises(ToolQueryTimeout, match="db_query_timeout"):
+        with query_time_limit(store, 0.05):
+            store._conn.execute(_SLOW_SQL).fetchone()
+    # 진행 처리기가 풀려 있어야 다음 조회가 정상이다.
+    assert store._conn.execute("SELECT 1").fetchone()[0] == 1
+    with query_time_limit(store, 5):
+        assert store._conn.execute("SELECT 2").fetchone()[0] == 2
+
+
+def test_query_time_limit_skips_when_disabled_or_fake_store() -> None:
+    from agentcenter.runtime.tools import query_time_limit
+
+    class Fake:
+        _pg = None
+
+    with query_time_limit(Fake(), 1):
+        pass
+    with query_time_limit(object(), 1):
+        pass
+
+
+def test_query_time_limit_pg_sets_local_timeout_inside_transaction() -> None:
+    from contextlib import contextmanager
+
+    import psycopg
+
+    from agentcenter.runtime.tools import ToolQueryTimeout, query_time_limit
+
+    calls: list[str] = []
+
+    class Conn:
+        def execute(self, sql: str, params: tuple = ()):
+            calls.append(sql)
+            if sql == "slow":
+                raise psycopg.errors.QueryCanceled("canceling statement due to statement timeout")
+
+    class PgStore:
+        _pg = True
+        _conn = Conn()
+
+        @contextmanager
+        def tx(self):
+            calls.append("BEGIN")
+            try:
+                yield self._conn
+            except BaseException:
+                calls.append("ROLLBACK")
+                raise
+            calls.append("COMMIT")
+
+    s = PgStore()
+    with query_time_limit(s, 2.5):
+        s._conn.execute("fast")
+    assert calls == ["BEGIN", "SET LOCAL statement_timeout = 2500", "fast", "COMMIT"]
+    calls.clear()
+    with pytest.raises(ToolQueryTimeout, match="2.5s"):
+        with query_time_limit(s, 2.5):
+            s._conn.execute("slow")
+    assert calls[-1] == "ROLLBACK"
+
+
+def test_monitor_tool_returns_timeout_error_without_killing_run(store, monkeypatch) -> None:
+    from agentcenter.runtime import tools as tools_mod
+
+    d = _seed(store)
+    ensure_builtin_agents(store, d["oid"], "m")
+    defs = {a["name"]: dict(a) for a in store.list_agent_definitions(d["oid"])}
+    own = ToolRegistry(store, organization_id=d["oid"], agent_def=defs[MONITOR_AGENT_NAME])
+
+    def slow(store_, *a, **k):
+        store_._conn.execute(_SLOW_SQL).fetchone()
+
+    monkeypatch.setattr(mq, "list_runs", slow)
+    monkeypatch.setattr(tools_mod, "_tool_query_timeout", lambda: 0.05)
+    out = own.execute("monitor_runs_own", {"last_days": 1}, run_ctx={"actor": d["viewer"]})
+    assert not out.ok
+    assert "db_query_timeout" in out.error
+    # 같은 레지스트리로 다음 조회는 정상(시간 제한 기본값 복원 후).
+    monkeypatch.undo()
+    ok = own.execute("monitor_runs_own", {"last_days": 1}, run_ctx={"actor": d["viewer"]})
+    assert ok.ok, ok.error
+
+
+def test_ensure_syncs_saved_model_of_builtin_agents_to_setting(store) -> None:
+    """1212-LG14 — 예전 저장 모델이 남은 기본 에이전트를 지금 설정 모델로 맞춘다."""
+    d = _seed(store)
+    ids = ensure_builtin_agents(store, d["oid"], "claude-haiku-5-5")
+    again = ensure_builtin_agents(store, d["oid"], "gpt-4.1-mini")
+    assert ids == again
+    models = {str(a["name"]): str(a["model"]) for a in store.list_agent_definitions(d["oid"])}
+    assert set(models.values()) == {"gpt-4.1-mini"}, models

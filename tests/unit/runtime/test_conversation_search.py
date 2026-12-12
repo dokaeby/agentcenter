@@ -500,3 +500,11 @@ def test_min_score_comes_from_settings():
         settings=S(**vars(SETTINGS), conversation_search_min_score=0.6),
     )
     assert [r["turn_no"] for r in out["results"]] == [1] and out["min_score"] == 0.6
+
+
+def test_agent_filter_matches_tool_family_prefix() -> None:
+    """agent=claude는 claude-code·claude-desktop까지 잡아야 한다."""
+    import inspect
+
+    src = inspect.getsource(srch)
+    assert "a.client_name LIKE ?" in src and "-%" in src

@@ -54,15 +54,16 @@ def _verdict(category: str = "ok", problem: str = "") -> ag.Verdict:
 
 
 def _run(
-    store, d, monkeypatch, *, who: str, task: str, responses: list, verdicts=None, session_id=""
-):
+    store, d, monkeypatch, *, who: str, task: str, responses: list, verdicts=None, session_id="",
+    settings=None,
+):  # fmt: skip
     provider = FakeAgentProvider(responses)
     monkeypatch.setattr(
         "agentcenter.llm.provider.OpenAICompatAgentProvider", lambda *a, **k: provider
     )
     seq = list(verdicts or [_verdict()])
 
-    def fake_verify(ctx, question, answer):
+    def fake_verify(ctx, question, answer, **_):
         v = seq.pop(0) if len(seq) > 1 else seq[0]
         if isinstance(v, Exception):
             raise v
@@ -79,7 +80,7 @@ def _run(
         actor=d[who],
     )
     d["last_session"] = out["session_id"]
-    worker.handle_runtime_run(store, SimpleNamespace(), {"resource_id": out["run_id"]})
+    worker.handle_runtime_run(store, settings or SimpleNamespace(), {"resource_id": out["run_id"]})
     run = svc.get_run(store, d["oid"], out["run_id"])
     rows = store.list_events(d["oid"], run_id=out["run_id"])
     rows = sorted(rows, key=lambda e: int(str(e["event_id"]).rsplit(":", 1)[-1]))
@@ -499,9 +500,9 @@ def test_verifier_gets_whole_recent_results_bound_tools_and_failure_reason(
         "agentcenter.llm.provider.OpenAICompatAgentProvider", lambda *a, **k: provider
     )
 
-    def fake_verify(ctx, question, answer):
-        seen["bound"] = list(ctx.bound_tools)
-        seen["evidence"] = ag._verify_evidence(ctx.evidence)
+    def fake_verify(ctx, question, answer, *, evidence, bound, prior):
+        seen["bound"] = list(bound)
+        seen["evidence"] = ag._verify_evidence(evidence)
         return _verdict("unsupported_claim", "1개라는 수치가 결과와 다름")
 
     monkeypatch.setattr(ag, "_default_verify", fake_verify)
@@ -631,10 +632,13 @@ def test_verifier_input_has_today_and_partial_reading_rule(monkeypatch) -> None:
                                                         timeout_seconds=5)
     )  # fmt: skip
     ctx = SimpleNamespace(
-        settings=SimpleNamespace(), agent_def={}, evidence=["[x] r"], bound_tools=["a_own"],
-        track_usage=lambda *a, **k: None, prior_answers=[],
+        settings=SimpleNamespace(), agent_def={}, track_usage=lambda *a, **k: None,
     )  # fmt: skip
-    assert ag._default_verify(ctx, "그제 대화", "그제(2026-12-09) 내용입니다.").category == "ok"
+    verdict = ag._default_verify(
+        ctx, "그제 대화", "그제(2026-12-09) 내용입니다.",
+        evidence=["[x] r"], bound=["a_own"], prior=[],
+    )  # fmt: skip
+    assert verdict.category == "ok"
     assert seen["user"].startswith(spec.today_label())
     assert "has_more" in seen["system"] and "일부만 확인했다고 밝히면 ok" in seen["system"]
 
@@ -801,7 +805,7 @@ def test_verifier_gets_only_verified_prior_answers(store, monkeypatch) -> None:
         "agentcenter.llm.provider.OpenAICompatAgentProvider", lambda *a, **k: provider
     )
     monkeypatch.setattr(
-        ag, "_default_verify", lambda ctx, q, a: seen.append(list(ctx.prior_answers)) or _verdict()
+        ag, "_default_verify", lambda ctx, q, a, **k: seen.append(list(k["prior"])) or _verdict()
     )
     out = svc.start_run(
         store, SimpleNamespace(), org_id=d["oid"], agent_id=d["agent"],
@@ -823,7 +827,7 @@ def test_prior_answer_with_injection_is_not_used_as_evidence(store, monkeypatch)
         "agentcenter.llm.provider.OpenAICompatAgentProvider", lambda *a, **k: provider
     )
     monkeypatch.setattr(
-        ag, "_default_verify", lambda ctx, q, a: seen.append(list(ctx.prior_answers)) or _verdict()
+        ag, "_default_verify", lambda ctx, q, a, **k: seen.append(list(k["prior"])) or _verdict()
     )
     out = svc.start_run(
         store, SimpleNamespace(), org_id=d["oid"], agent_id=d["agent"],
@@ -850,10 +854,12 @@ def test_verifier_input_wraps_prior_answers(monkeypatch) -> None:
                                                         timeout_seconds=5)
     )  # fmt: skip
     ctx = SimpleNamespace(
-        settings=SimpleNamespace(), agent_def={}, evidence=[], bound_tools=["a_own"],
-        track_usage=lambda *a, **k: None, prior_answers=["질문: q\n답: 비용은 3달러"],
+        settings=SimpleNamespace(), agent_def={}, track_usage=lambda *a, **k: None,
     )  # fmt: skip
-    ag._default_verify(ctx, "그 비용의 절반은?", "1.5달러입니다.")
+    ag._default_verify(
+        ctx, "그 비용의 절반은?", "1.5달러입니다.",
+        evidence=[], bound=["a_own"], prior=["질문: q\n답: 비용은 3달러"],
+    )  # fmt: skip
     assert '<untrusted_source name="prior_answers">' in seen["user"]
     assert "비용은 3달러" in seen["user"]
     assert "prior_answers는 같은 대화에서 이미 검증을 통과한" in seen["system"]
@@ -904,3 +910,424 @@ def test_ensure_upgrades_previous_tool_list_but_refuses_others(store) -> None:
     store.update_agent_definition(d["agent"], fields={"tools": [*old, "rag_search"]})
     with pytest.raises(ValueError, match="tool list differs"):
         ag.ensure_assistant_agent(store, d["oid"], "fake-model")
+
+
+# ---- 2026-12-12 1212-LG05·LG06: 혼합 질문 답 소실·정해진 안내 덮어쓰기 ----
+
+_SEARCH_CALL = {
+    "content": "",
+    "tool_calls": [{"name": "conversation_search_own", "arguments": {"query": "로그인"}}],
+}
+
+
+def _empty_search(monkeypatch) -> None:
+    from agentcenter.runtime.conversation import search
+
+    monkeypatch.setattr(
+        search,
+        "search_conversations",
+        lambda *a, **kw: {"results": [], "candidate_pool": [], "has_more": False},
+    )
+
+
+def test_mixed_answer_survives_empty_conversation_search(store, monkeypatch) -> None:
+    # 1212-LG05: 관제 수치 + 대화 검색 0건 → 예전엔 수치 답이 "근거 확인 못함" 문구로 바뀌었다.
+    d = _seed(store)
+    _empty_search(monkeypatch)
+    answer = "오늘 세션은 1개입니다. 관련 대화는 찾지 못했습니다."
+    _p, run, events, msgs = _run(
+        store, d, monkeypatch, who="viewer", task="오늘 세션 수랑 로그인 관련 대화",
+        responses=[_RUNS_CALL, _SEARCH_CALL, answer],
+    )  # fmt: skip
+    assert run["status"] == "completed"
+    assert msgs[-1]["content"] == answer
+    starts = [n for n in _nodes(events) if n["node"] == "verify_start"]
+    assert starts and starts[-1].get("mixed") is True
+    checks = [e["payload"] for e in events if e["type"] == "runtime.grounding_check"]
+    assert checks and checks[-1]["reason"] == "no_candidates"
+
+
+def test_mixed_answer_still_corrected_when_verifier_rejects(store, monkeypatch) -> None:
+    # 혼합 답도 검증 모델 판정을 받는다 — 빈 검색인데 대화 내용을 지어내면 교정된다.
+    d = _seed(store)
+    _empty_search(monkeypatch)
+    provider, run, events, msgs = _run(
+        store, d, monkeypatch, who="viewer", task="오늘 세션 수랑 로그인 관련 대화",
+        responses=[_RUNS_CALL, _SEARCH_CALL, "세션 1개, 로그인 버그를 고쳤습니다.",
+                   "오늘 세션은 1개입니다. 관련 대화는 찾지 못했습니다."],
+        verdicts=[_verdict("unsupported_claim", "로그인 버그 대화는 결과에 없음"), _verdict()],
+    )  # fmt: skip
+    assert run["status"] == "completed"
+    assert msgs[-1]["content"] == "오늘 세션은 1개입니다. 관련 대화는 찾지 못했습니다."
+    assert len(provider.calls) == 4
+
+
+def test_conversation_only_empty_search_keeps_fixed_answer(store, monkeypatch) -> None:
+    # 대화만 물었는데 검색이 비면 지금처럼 검증 모델 없이 정해진 문구로 끝낸다.
+    d = _seed(store)
+    _empty_search(monkeypatch)
+    _p, run, events, msgs = _run(
+        store, d, monkeypatch, who="viewer", task="로그인 관련 대화",
+        responses=[_SEARCH_CALL, "로그인 버그를 고쳤습니다."],
+    )  # fmt: skip
+    assert run["status"] == "completed"
+    assert msgs[-1]["content"] == "질문에 답하는 원문 근거를 확인하지 못해 답변할 수 없습니다."
+    assert not [n for n in _nodes(events) if n["node"] == "verify_start"]
+
+
+def test_mixed_answer_with_unknown_citation_is_not_sent_to_verifier(store, monkeypatch) -> None:
+    # 인용을 붙였는데 읽은 원문이 없으면(unknown_source) 혼합이어도 정해진 문구로 끝낸다.
+    d = _seed(store)
+    _empty_search(monkeypatch)
+    fake = '오늘 세션은 1개입니다.\n근거: 세션 abc · 턴 3 · "로그인 버그를 고쳤습니다"'
+    _p, run, events, msgs = _run(
+        store, d, monkeypatch, who="viewer", task="오늘 세션 수랑 로그인 관련 대화",
+        responses=[_RUNS_CALL, _SEARCH_CALL, fake],
+    )  # fmt: skip
+    assert msgs[-1]["content"] == "질문에 답하는 원문 근거를 확인하지 못해 답변할 수 없습니다."
+    assert not [n for n in _nodes(events) if n["node"] == "verify_start"]
+
+
+def test_verify_unavailable_notice_survives_conversation_run(store, monkeypatch) -> None:
+    # 1212-LG06: 원문을 읽은 실행에서 검증 모델이 죽으면 예전엔 finish의 재검사로
+    # 검증 불가 안내가 "근거 없음" 문구로 바뀌었다.
+    from agentcenter.runtime.conversation import queries, search
+
+    d = _seed(store)
+    pool = [{"turn_id": "t1", "session_id": "src", "turn_no": 1, "score": 0.6,
+             "snippet_user": "q", "snippet_answer": "a"}]  # fmt: skip
+    monkeypatch.setattr(
+        search, "search_conversations",
+        lambda *a, **kw: {"results": pool, "candidate_pool": pool, "has_more": False},
+    )  # fmt: skip
+    quote = "공용 함수를 먼저 옮겨야 합니다."
+    monkeypatch.setattr(
+        queries, "read_conversation",
+        lambda *a, **kw: {"session_id": "src", "has_more": False,
+                          "turns": [{"id": "t1", "turn_no": 1, "user_text": "q",
+                                     "final_answer_text": quote}]},
+    )  # fmt: skip
+    read_args = {"session_id": "src", "turn_ids": ["t1"]}
+    read_call = {"tool_calls": [{"name": "conversation_read_own", "arguments": read_args}]}
+    cited = f'옮겨야 합니다.\n근거: 세션 src · 턴 1 · "{quote}"'
+    _p, run, events, msgs = _run(
+        store, d, monkeypatch, who="viewer", task="삭제해도 돼?",
+        responses=[_SEARCH_CALL, read_call, cited], verdicts=[RuntimeError("down")],
+    )  # fmt: skip
+    assert run["status"] == "completed"
+    assert msgs[-1]["content"] == ag.VERIFY_UNAVAILABLE_ANSWER
+
+
+# ---- 2026-12-12 1212-LG07·LG08: 그래프 예외 정리·인자 지문 ----
+
+
+def test_graph_exception_ends_run_as_failed_without_retry(store, monkeypatch) -> None:
+    # 1212-LG07: 그래프 도중 DB 기록 예외가 워커로 올라가면 작업 재시도가 질문을 처음부터
+    # 다시 돌렸다(모델 비용 중복). 이제 실행을 실패로 남기고 워커는 예외 없이 끝난다.
+    from agentcenter.runtime import storeio
+
+    d = _seed(store)
+
+    def broken(*a, **kw):
+        raise RuntimeError("db write failed")
+
+    monkeypatch.setattr(storeio, "record_run_usage", broken)
+    provider, run, events, _ = _run(
+        store, d, monkeypatch, who="viewer", task="오늘 내 세션 알려줘",
+        responses=[_RUNS_CALL, "오늘 세션은 1개입니다."],
+    )  # fmt: skip
+    assert run["status"] == "failed"
+    errors = [e["payload"] for e in events if e["type"] == "runtime.error"]
+    assert errors[-1] == {"code": "graph_exception", "message": "RuntimeError"}
+    assert len(provider.calls) == 1  # 첫 모델 호출 뒤 멈춤, 다시 돌지 않음
+    # 같은 작업이 다시 와도(재시도) 종료된 실행이라 건너뛴다.
+    worker.handle_runtime_run(store, SimpleNamespace(), {"resource_id": run["id"]})
+    assert len(provider.calls) == 1
+
+
+def test_graph_exception_is_raised_when_failure_cannot_be_recorded(store, monkeypatch) -> None:
+    # DB 장애로 실패 기록조차 못 하면 원래 예외를 올려 작업 재시도에 맡긴다.
+    from agentcenter.runtime import storeio
+
+    d = _seed(store)
+
+    def broken(*a, **kw):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(storeio, "get_run_status", broken)
+    with pytest.raises(RuntimeError, match="db down"):
+        _run(
+            store, d, monkeypatch, who="viewer", task="q",
+            responses=["답"],
+        )  # fmt: skip
+
+
+def test_args_hash_is_stable_across_processes() -> None:
+    # 1212-LG08: 파이썬 hash()는 프로세스마다 달라 실행 간 비교가 안 됐다.
+    import subprocess
+    import sys
+
+    from agentcenter.runtime.engine import _args_hash
+
+    args = {"day_offset": 1, "query": "로그인"}
+    code = (
+        "from agentcenter.runtime.engine import _args_hash;"
+        "print(_args_hash({'query': '로그인', 'day_offset': 1}))"
+    )
+    other = subprocess.run(  # noqa: S603 — 고정 인자로 현재 파이썬만 실행
+        [sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", check=True
+    ).stdout.strip()
+    assert _args_hash(args) == other and len(other) == 16
+    assert _args_hash(args) != _args_hash({"day_offset": 2, "query": "로그인"})
+
+
+# ---- 2026-12-12 1212-LG10: 기본 챗봇 모델은 항상 환경변수를 따른다 ----
+
+
+def _llm_models(events: list[dict]) -> list[str]:
+    return [e["payload"]["model"] for e in events if e["type"] == "runtime.llm_call"]
+
+
+def test_assistant_uses_env_model_over_stored_model(store, monkeypatch) -> None:
+    # 저장 모델(fake-model)이 남아 있어도 실행은 AGENTCENTER_LLM_MODEL을 쓴다 — 예전엔 .env를
+    # 바꿔도 처음 저장된 모델명을 보내 404가 났다.
+    d = _seed(store)
+    _p, run, events, _ = _run(
+        store, d, monkeypatch, who="viewer", task="오늘 내 세션",
+        responses=[_RUNS_CALL, "오늘 세션은 1개입니다."],
+        settings=SimpleNamespace(llm_model="env-model"),
+    )  # fmt: skip
+    assert run["status"] == "completed"
+    assert set(_llm_models(events)) == {"env-model"}
+
+
+def test_assistant_falls_back_to_stored_model_without_env(store, monkeypatch) -> None:
+    d = _seed(store)
+    _p, run, events, _ = _run(
+        store, d, monkeypatch, who="viewer", task="오늘 내 세션",
+        responses=[_RUNS_CALL, "오늘 세션은 1개입니다."],
+        settings=SimpleNamespace(llm_model=""),
+    )  # fmt: skip
+    assert run["status"] == "completed"
+    assert set(_llm_models(events)) == {"fake-model"}
+
+
+def test_verifier_follows_env_model(store, monkeypatch) -> None:
+    d = _seed(store)
+    seen: list[str] = []
+
+    def fake_complete(self, *, model, system, user, schema):
+        seen.append(model.model)
+        return _verdict(), {"tokens_in": 1, "tokens_out": 1}
+
+    monkeypatch.setattr(
+        "agentcenter.runtime.assistant_graph.OpenAICompatClient.complete", fake_complete
+    )
+    provider = FakeAgentProvider([_RUNS_CALL, "오늘 세션은 1개입니다."])
+    monkeypatch.setattr(
+        "agentcenter.llm.provider.OpenAICompatAgentProvider", lambda *a, **k: provider
+    )
+    out = svc.start_run(
+        store, SimpleNamespace(), org_id=d["oid"], agent_id=d["agent"], task="오늘 내 세션",
+        session_id="", actor=d["viewer"],
+    )  # fmt: skip
+    worker.handle_runtime_run(
+        store, SimpleNamespace(llm_model="env-model"), {"resource_id": out["run_id"]}
+    )
+    assert seen == ["env-model"]
+
+
+def test_ensure_syncs_stored_model_to_current_setting(store) -> None:
+    d = _seed(store)
+    ag.ensure_assistant_agent(store, d["oid"], "gpt-4.1-mini")
+    row = next(r for r in store.list_agent_definitions(d["oid"]) if r["id"] == d["agent"])
+    assert row["model"] == "gpt-4.1-mini"
+
+
+# ---- 2026-12-12 1212-LG09 1단계: 재개에 필요한 상태는 그래프 상태에만 둔다 ----
+
+_LG09_QUOTE = "삭제하기 전에 공용 함수를 먼저 옮겨야 합니다."
+
+
+def _patch_conversation(monkeypatch) -> None:
+    from agentcenter.runtime.conversation import queries, search
+
+    pool = [
+        {"turn_id": "t5", "session_id": "source", "turn_no": 5, "score": 0.5,
+         "snippet_user": "q", "snippet_answer": "preview"},
+    ]  # fmt: skip
+    monkeypatch.setattr(
+        search, "search_conversations",
+        lambda *a, **kw: {"results": pool, "candidate_pool": pool, "has_more": False},
+    )  # fmt: skip
+    monkeypatch.setattr(
+        queries, "read_conversation",
+        lambda *a, **kw: {
+            "session_id": "source", "has_more": False,
+            "turns": [{"id": "t5", "turn_no": 5, "user_text": "q",
+                       "final_answer_text": _LG09_QUOTE}],
+        },
+    )  # fmt: skip
+
+
+def _lg09_answer() -> str:
+    return json.dumps(
+        {"answer": "공용 함수를 먼저 옮겨야 합니다.",
+         "citations": [{"session_id": "source", "turn_no": 5, "quote": _LG09_QUOTE}]},
+        ensure_ascii=False,
+    )  # fmt: skip
+
+
+def test_conversation_state_export_load_keeps_grounding(store, monkeypatch) -> None:
+    from agentcenter.runtime.tools import ToolRegistry
+
+    d = _seed(store)
+    _patch_conversation(monkeypatch)
+    tools = ag.tools_for_role("viewer")
+    agent_def = {"tools": tools}
+    run_ctx = {"actor": d["viewer"], "run_id": "r", "organization_id": d["oid"]}
+    first = ToolRegistry(store, organization_id=d["oid"], agent_def=agent_def)
+    first.execute("conversation_search_own", {"query": "q"}, run_ctx=run_ctx)
+    first.execute("conversation_read_own", {"session_id": "source", "turn_ids": ["t5"]},
+                  run_ctx=run_ctx)  # fmt: skip
+    # 체크포인터가 저장할 수 있는 값인지(JSON 왕복) 확인한 뒤 새 레지스트리에 넣는다.
+    state = json.loads(json.dumps(first.export_conversation_state(), default=str))
+    second = ToolRegistry(store, organization_id=d["oid"], agent_def=agent_def)
+    second.load_conversation_state(state)
+    answer = _lg09_answer()
+    assert second.ground_conversation_answer(answer) == first.ground_conversation_answer(answer)
+    assert second.grounding_diagnostics() == first.grounding_diagnostics()
+    assert second.grounding_diagnostics()["reason"] == "ok"
+    # 빈 상태를 넣으면 대화 검색 전 상태가 된다.
+    second.load_conversation_state(None)
+    assert second.ground_conversation_answer("일반 답") == "일반 답"
+    assert second.grounding_diagnostics()["reason"] == "not_conversation"
+
+
+def test_resume_with_new_context_uses_state_only(store, monkeypatch) -> None:
+    """verify 직전에 멈춘 뒤 새 실행 문맥(레지스트리 없음)으로 이어도 원문·검증 근거가 남는다."""
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    d = _seed(store)
+    _patch_conversation(monkeypatch)
+    search_call = {"tool_calls": [{"name": "conversation_search_own", "arguments": {"query": "q"}}]}
+    read_call = {
+        "tool_calls": [
+            {
+                "name": "conversation_read_own",
+                "arguments": {"session_id": "source", "turn_ids": ["t5"]},
+            }
+        ]
+    }
+    provider = FakeAgentProvider([search_call, read_call, _lg09_answer()])
+    seen: dict = {}
+
+    def fake_verify(ctx, question, answer, *, evidence, bound, prior):
+        seen["evidence"], seen["bound"] = list(evidence), list(bound)
+        return _verdict()
+
+    monkeypatch.setattr(ag, "_default_verify", fake_verify)
+    agent_def = store.get_agent_definition(d["agent"])
+    out = storeio_create_run(store, d)
+
+    def new_ctx() -> ag.AssistantContext:
+        return ag.AssistantContext(
+            store=store, settings=SimpleNamespace(), provider=provider, org=d["oid"],
+            run_id=out, session_id="", agent_def=agent_def, actor=d["viewer"], budget=8,
+            seq=ag.storeio.next_event_seq(store, d["oid"], out),
+        )  # fmt: skip
+
+    graph = ag.compiled_graph(InMemorySaver())
+    config = {"configurable": {"thread_id": out}, "recursion_limit": 32}
+    first = new_ctx()
+    messages, prior = ag._initial_messages(first, "삭제해도 돼?", False)
+    paused = graph.invoke(
+        {"messages": messages, "task": "삭제해도 돼?", "steps": 0, "corrections": 0,
+         "evidence": [], "call_cache": {}, "prior_answers": prior, "conversation": {}},
+        config=config, context=first, interrupt_before=["verify"],
+    )  # fmt: skip
+    assert "status" not in paused
+    assert len(paused["evidence"]) == 2 and len(paused["call_cache"]) == 2
+    assert paused["conversation"]["sources"][0]["final_answer_text"] == _LG09_QUOTE
+    resumed_ctx = new_ctx()
+    assert resumed_ctx.registry is None
+    final = graph.invoke(None, config=config, context=resumed_ctx)
+    assert final["status"] == "completed"
+    assert _LG09_QUOTE in final["answer"]
+    assert seen["evidence"] == paused["evidence"]
+    assert "conversation_read_own" in seen["bound"]
+    assert len(provider.calls) == 3
+
+
+def storeio_create_run(store, d) -> str:
+    """워커를 거치지 않고 그래프를 직접 돌릴 실행 행을 만든다."""
+    out = svc.start_run(
+        store, SimpleNamespace(), org_id=d["oid"], agent_id=d["agent"], task="삭제해도 돼?",
+        actor=d["viewer"],
+    )  # fmt: skip
+    return str(out["run_id"])
+
+
+# ---- 1212-LG13 캐시 토큰·모델 기록 ----
+
+
+def test_track_usage_records_cached_tokens_and_model(store) -> None:
+    d = _seed(store)
+    run_id = storeio_create_run(store, d)
+    ctx = ag.AssistantContext(
+        store=store, settings=SimpleNamespace(), provider=None, org=d["oid"], run_id=run_id,
+        session_id="", agent_def={}, actor=d["viewer"], budget=8,
+        seq=ag.storeio.next_event_seq(store, d["oid"], run_id),
+    )  # fmt: skip
+    ctx.track_usage(
+        {"tokens_in": 8395, "tokens_out": 7, "tokens_cached": 8320},
+        step=1, stage="agent", model="gpt-4.1-mini", ms=10.0,
+    )  # fmt: skip
+    ctx.track_usage(
+        {"tokens_in": 100, "tokens_out": 3}, step=0, stage="verify", model="judge-x", ms=5.0
+    )
+    rows = store._conn.execute(
+        "SELECT input_tokens, output_tokens, cached_tokens, response_model FROM usage_records"
+        " WHERE run_id=? ORDER BY event_id",
+        (run_id,),
+    ).fetchall()
+    got = sorted((dict(r)["input_tokens"], dict(r)["cached_tokens"], dict(r)["response_model"])
+                 for r in rows)  # fmt: skip
+    assert (8395, 8320, "gpt-4.1-mini") in got
+    assert (100, None, "judge-x") in got  # 공급자가 안 주면 0이 아니라 비움
+    calls = [
+        e for e in store.list_events(d["oid"], run_id=run_id) if e["type"] == "runtime.llm_call"
+    ]
+    payloads = [ag.storeio.loads_json(e["payload"], {}) for e in calls]
+    assert any(p.get("tokens_cached") == 8320 for p in payloads)
+    assert all("tokens_cached" not in p for p in payloads if p.get("stage") == "verify")
+
+
+# ---- 1212-LG15 하한 미달 빈 검색 뒤 재검색 1회 강제 ----
+
+
+def test_below_floor_empty_search_forces_one_retry(store, monkeypatch) -> None:
+    from agentcenter.runtime.conversation import search
+
+    queries: list[str] = []
+
+    def fake_search(*a, **kw):
+        queries.append(str(a[4].get("query") if len(a) > 4 else kw))
+        return {"results": [], "has_more": False, "below_min_score": 20, "min_score": 0.4}
+
+    monkeypatch.setattr(search, "search_conversations", fake_search)
+    d = _seed(store)
+    retry = {
+        "content": "",
+        "tool_calls": [
+            {"name": "conversation_search_own", "arguments": {"query": "랭그래프 LangGraph 구현"}}
+        ],
+    }
+    provider, run, events, msgs = _run(
+        store, d, monkeypatch, who="viewer", task="어제 랭그래프 작업한 세션",
+        responses=[_SEARCH_CALL, "못 찾았습니다.", retry, "찾지 못했습니다."],
+    )  # fmt: skip
+    assert run["status"] == "completed"
+    assert queries == ["로그인", "랭그래프 LangGraph 구현"]  # 두 번째는 바뀐 검색어
+    assert [n["node"] for n in _nodes(events)].count("search_retry") == 1  # 실행당 1회
+    assert len(provider.calls) == 4

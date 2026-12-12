@@ -17,9 +17,13 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sqlite3
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
+import psycopg
 from pydantic import BaseModel, Field
 
 from . import storeio
@@ -130,6 +134,58 @@ def validate_arguments(input_schema: dict[str, Any], arguments: Any) -> list[str
     return errors
 
 
+class ToolQueryTimeout(TimeoutError):
+    """DB 전용 조회 도구의 쿼리가 시간 제한을 넘어 DB가 중단시켰다."""
+
+
+@contextmanager
+def query_time_limit(store: Any, seconds: float) -> Iterator[None]:
+    """블록 안 쿼리 한 문장마다 `seconds` 시간 제한을 건다(1212-LG11).
+
+    PG는 연결 하나를 모든 스레드가 잠금으로 나눠 쓴다(`_PGConn`). 그래서
+    느린 조회 하나가 다른 요청의 DB 접근까지 막는다. 시간 제한은 트랜잭션
+    범위 `SET LOCAL`로 건다. 연결 전체 설정을 바꾸면 다른 스레드 문장에도
+    걸린다. 자동 커밋 문장이면 `_PGConn.execute`가 중단 오류를 연결 오류로
+    보고 제한 없는 새 연결로 한 번 더 실행하는데, 트랜잭션 안에서는 그
+    재시도를 하지 않는다. SQLite는 진행 처리기로 기한이 지나면 중단한다.
+    0 이하이거나 실제 Store가 아니면(시험용 가짜) 아무것도 하지 않는다.
+    """
+    pg = getattr(store, "_pg", None)
+    if seconds <= 0 or not isinstance(pg, bool) or not hasattr(store, "tx"):
+        yield
+        return
+    message = (
+        f"db_query_timeout: query exceeded {seconds:g}s and was cancelled; "
+        "narrow the filters (period, target) and retry"
+    )
+    if pg:
+        try:
+            with store.tx() as conn:
+                conn.execute(f"SET LOCAL statement_timeout = {max(1, int(seconds * 1000))}")
+                yield
+        except psycopg.errors.QueryCanceled as e:
+            raise ToolQueryTimeout(message) from e
+        return
+    conn = store._conn
+    deadline = time.monotonic() + seconds
+    conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
+    try:
+        yield
+    except sqlite3.OperationalError as e:
+        if "interrupted" in str(e) and time.monotonic() > deadline:
+            raise ToolQueryTimeout(message) from e
+        raise
+    finally:
+        conn.set_progress_handler(None, 0)
+
+
+def _tool_query_timeout() -> float:
+    """코드에 박지 않고 설정(AGENTCENTER_RUNTIME_TOOL_QUERY_TIMEOUT_SECONDS)을 따른다."""
+    from ..config import get_settings
+
+    return float(get_settings().runtime_tool_query_timeout_seconds)
+
+
 # SV09-M1 관제 조회 도구 executor → (monitoring.queries 함수 이름, 범위).
 _MONITOR_EXECUTORS = {
     f"builtin:monitor_{kind}_{scope}": (fn, scope)
@@ -179,6 +235,29 @@ class ToolRegistry:
             name = str(row.get("name") or "")
             if name:
                 self._tools[name] = row
+
+    def export_conversation_state(self) -> dict[str, Any]:
+        """대화 검색·읽은 원문 상태를 그래프 상태로 내보낸다(JSON으로 저장 가능한 값만).
+
+        단일 챗봇 그래프는 이 값을 상태(`conversation`)에 두고 노드마다 되돌려 넣는다 — 체크포인터로
+        재개해도 원문 근거 검사가 이미 읽은 원문을 알게 하려는 것(2026-12-12 1212-LG09)."""
+        return {
+            "search": self._conversation_search,
+            "sessions": sorted(self._conversation_sessions),
+            "sources": list(self._conversation_sources),
+            "candidates": dict(self._conversation_candidates),
+        }
+
+    def load_conversation_state(self, data: dict[str, Any] | None) -> None:
+        """export_conversation_state 값을 되돌려 넣는다. 비었으면 초기 상태로 둔다.
+
+        상태 값은 바꾸지 않도록 목록·사전은 복사해 쓴다(읽기 도구가 이어서 추가하므로)."""
+        data = data or {}
+        search = data.get("search")
+        self._conversation_search = search if isinstance(search, dict) else None
+        self._conversation_sessions = {str(s) for s in data.get("sessions") or []}
+        self._conversation_sources = list(data.get("sources") or [])
+        self._conversation_candidates = dict(data.get("candidates") or {})
 
     def grounding_diagnostics(self) -> dict[str, Any]:
         """Counts and reason codes only: never log a private draft or source text."""
@@ -464,14 +543,15 @@ class ToolRegistry:
                     turn_ids = candidates
                 elif any(t not in candidates for t in turn_ids):
                     raise ValueError("read the searched candidate turn_ids only")
-            result = read_conversation(
-                self._store,
-                self._org,
-                str(run_ctx.get("actor") or ""),
-                session_id,
-                admin=executor.endswith("_admin"),
-                turn_ids=turn_ids,
-            )
+            with query_time_limit(self._store, _tool_query_timeout()):
+                result = read_conversation(
+                    self._store,
+                    self._org,
+                    str(run_ctx.get("actor") or ""),
+                    session_id,
+                    admin=executor.endswith("_admin"),
+                    turn_ids=turn_ids,
+                )
             self._conversation_sources.extend(
                 {**turn, "session_id": result["session_id"]} for turn in result.get("turns", [])
             )
@@ -498,7 +578,10 @@ class ToolRegistry:
 
             name, scope = _MONITOR_EXECUTORS[executor]
             fn = getattr(monitoring, name)
-            return fn(self._store, self._org, str(run_ctx.get("actor") or ""), args, scope=scope)
+            with query_time_limit(self._store, _tool_query_timeout()):
+                return fn(
+                    self._store, self._org, str(run_ctx.get("actor") or ""), args, scope=scope
+                )
         if executor.startswith("builtin:"):
             raise ValueError(f"unknown builtin executor: {executor}")
         if executor == "http" or executor.startswith("mcp:"):

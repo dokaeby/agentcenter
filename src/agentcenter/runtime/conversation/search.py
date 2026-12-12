@@ -299,8 +299,11 @@ def search_conversations(
         where.append("t.occurred_at<?")
         params.append(until)
     if agent:
-        where.append("a.client_name=?")
-        params.append(agent)
+        # 수집 도구 이름 앞부분으로 거른다(claude → claude-code·claude-desktop). 정확히 같은
+        # 이름만 허용하면 데스크탑·CLI 이름이 붙은 실제 값과 맞지 않아 결과가 항상 비었다.
+        safe_agent = "".join(ch for ch in agent.lower() if ch.isalnum() or ch in "-_")[:40]
+        where.append("(a.client_name=? OR a.client_name LIKE ?)")
+        params.extend([agent, f"{safe_agent}-%"])
     params += [literal, CANDIDATE_LIMIT]
 
     # where는 고정 조각이고 값은 전부 바인딩한다.
