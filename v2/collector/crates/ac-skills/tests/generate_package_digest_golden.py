@@ -73,8 +73,6 @@ CASES = [
     },
     {
         "name": "hardlink_is_unavailable",
-        # Rust stable has no Windows number-of-links metadata API; see inventory.rs.
-        "requires_unix_nlink": True,
         "ops": [
             SKILL,
             {"op": "hardlink", "path": "copy.md", "target": "SKILL.md"},

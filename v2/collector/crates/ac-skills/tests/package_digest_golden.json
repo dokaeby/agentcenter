@@ -113,7 +113,6 @@
     },
     {
       "name": "hardlink_is_unavailable",
-      "requires_unix_nlink": true,
       "ops": [
         {
           "op": "file",

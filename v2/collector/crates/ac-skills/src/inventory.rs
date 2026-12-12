@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -199,7 +200,15 @@ fn mtime_ns(meta: &fs::Metadata) -> i128 {
 fn file_sha256(path: &Path, before: &fs::Metadata) -> Option<[u8; 32]> {
     // Python 구현처럼 읽는 도중 size/mtime이 바뀌면 identity를 신뢰하지 않는다.
     // 캐시는 출력에 영향이 없는 성능 최적화라서 여기서는 생략한다.
-    let bytes = fs::read(path).ok()?;
+    // 검사 당시 크기 + 1바이트까지만 읽는다. 다른 프로세스가 파일을 크게 늘려도
+    // 사후 변경 검사에서 거부되기 전까지 메모리가 무한히 늘지 않는다.
+    let read_cap = before.len().saturating_add(1);
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(read_cap)
+        .read_to_end(&mut bytes)
+        .ok()?;
     let after = fs::metadata(path).ok()?;
     if after.len() != before.len() || mtime_ns(&after) != mtime_ns(before) {
         return None;
@@ -622,9 +631,7 @@ mod tests {
         let mut skipped = Vec::new();
         for case in cases {
             let name = case["name"].as_str().unwrap();
-            if (case["requires_case_sensitive"].as_bool().unwrap_or(false) && !case_sensitive)
-                || (case["requires_unix_nlink"].as_bool().unwrap_or(false) && !cfg!(unix))
-            {
+            if case["requires_case_sensitive"].as_bool().unwrap_or(false) && !case_sensitive {
                 skipped.push(name.to_string());
                 continue;
             }
