@@ -145,6 +145,8 @@ def _run_asset_scan(
         completeness=outcome.completeness,
         findings=outcome.findings,
         uninspected=outcome.uninspected,
+        finding_count=outcome.finding_count,
+        findings_truncated=outcome.findings_truncated,
         job_id=job_id,
     )
     return report

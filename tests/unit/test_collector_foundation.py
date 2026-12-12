@@ -337,3 +337,10 @@ def test_collector_config_version_atomic_increment(store: Store) -> None:
     assert row["version"] == 2
     row = store.upsert_collector_config("org1", "{}", version=1)
     assert row["version"] == 3
+
+
+def test_fresh_schema_scan_reports_count_columns(store: Store) -> None:
+    """검사 일치화 — scan_reports에 전체 count·truncated 컬럼이 있다."""
+    cols = _columns(store._conn, "scan_reports")
+    assert "finding_count" in cols
+    assert "findings_truncated" in cols

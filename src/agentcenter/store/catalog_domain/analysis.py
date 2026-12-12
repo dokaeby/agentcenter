@@ -161,6 +161,8 @@ class CatalogAnalysisStoreMixin:
         findings: Any = None,
         uninspected: Any = None,
         job_id: str = "",
+        finding_count: int = 0,
+        findings_truncated: bool = False,
     ) -> dict[str, Any]:
         """스캔 결과 행 — content_hash·rule_version은 검사 대상 결합 키로
         갱신하지 않는다(해시/규칙 변경 시 새 행 = 재검사, UT-014)."""
@@ -170,7 +172,8 @@ class CatalogAnalysisStoreMixin:
             c.execute(
                 "INSERT INTO scan_reports(id,organization_id,asset_version_id,"
                 "content_hash,rule_version,status,risk,completeness,findings,"
-                "uninspected,job_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                "uninspected,job_id,finding_count,findings_truncated,created_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     sid,
                     organization_id,
@@ -183,6 +186,8 @@ class CatalogAnalysisStoreMixin:
                     _json_list(findings),
                     _json_list(uninspected),
                     job_id,
+                    int(finding_count),
+                    1 if findings_truncated else 0,
                     now,
                 ),
             )
@@ -239,6 +244,8 @@ class CatalogAnalysisStoreMixin:
         completeness: str | None = None,
         findings: Any = None,
         uninspected: Any = None,
+        finding_count: int | None = None,
+        findings_truncated: bool | None = None,
     ) -> dict[str, Any] | None:
         """스캔 상태/결과 갱신 — content_hash·rule_version·asset_version_id는
         불변 입력이므로 갱신 대상에서 제외한다."""
@@ -259,6 +266,12 @@ class CatalogAnalysisStoreMixin:
         if uninspected is not None:
             sets.append("uninspected=?")
             params.append(_json_list(uninspected))
+        if finding_count is not None:
+            sets.append("finding_count=?")
+            params.append(int(finding_count))
+        if findings_truncated is not None:
+            sets.append("findings_truncated=?")
+            params.append(1 if findings_truncated else 0)
         if not sets:
             return self.get_scan_report(scan_id)
         with self.tx() as c:

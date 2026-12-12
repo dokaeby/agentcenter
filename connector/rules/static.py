@@ -423,7 +423,7 @@ _DESTRUCTIVE = _rx(
 )
 
 _OBFUSCATED = _rx(
-    r"-(?:e|ec|enc|encodedcommand)\b|\bfrombase64string\b|"
+    r"-(?:ec|enc|encodedcommand)\b|\bfrombase64string\b|"
     r"\bbase64\s+(?:-d|--decode|-[dD])\b[^\n|]{0,60}?\||"
     r"\bcertutil\s+-urlcache\b|\bitsadmin\s+/transfer\b"
 )

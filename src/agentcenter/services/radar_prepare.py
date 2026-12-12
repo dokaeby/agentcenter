@@ -195,6 +195,8 @@ def handle_job(store, settings, job):
                 completeness=outcome.completeness,
                 findings=outcome.findings,
                 uninspected=outcome.uninspected,
+                finding_count=outcome.finding_count,
+                findings_truncated=outcome.findings_truncated,
             )
         except Exception as error:
             if report:

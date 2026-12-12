@@ -56,6 +56,7 @@ def _scan_json(row: dict[str, Any]) -> dict[str, Any]:
     status = str(row.get("status") or "")
     risk = str(row.get("risk") or "")
     completeness = str(row.get("completeness") or "")
+    findings_list = _json_list_field(row.get("findings"))
     return {
         "id": row.get("id"),
         "asset_version_id": row.get("asset_version_id") or "",
@@ -64,9 +65,12 @@ def _scan_json(row: dict[str, Any]) -> dict[str, Any]:
         "status": status if status in _SCAN_STATUSES else "failed",
         "risk": risk if risk in _RISKS else "unknown",
         "completeness": completeness if completeness in _COMPLETENESS else "unknown",
-        "findings": _json_list_field(row.get("findings")),
+        "findings": findings_list,
         "uninspected": _json_list_field(row.get("uninspected")),
         "job_id": row.get("job_id") or "",
+        # 구버전 행(0)은 잘린 목록 길이로 폴백 — 레이더 카드와 같은 규칙.
+        "finding_count": int(row.get("finding_count") or 0) or len(findings_list),
+        "findings_truncated": bool(row.get("findings_truncated") or 0),
         "created_at": row.get("created_at"),
     }
 

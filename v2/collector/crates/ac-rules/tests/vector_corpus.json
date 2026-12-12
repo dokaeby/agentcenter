@@ -886,5 +886,39 @@
     "text": "# Project\n\nThis is a normal document with no risky content.\n",
     "findings": [],
     "uninspected": []
+  },
+  {
+    "path": "scripts/scaffold.sh",
+    "text": "#!/bin/bash\ngrep -E '\"id\"' \"$P\" | sed -E \\\n  -e 's/.*\"id\":[[:space:]]*\"([^\"]+)\".*/  \\1/'\nperl -pi -e 's/__THEME__/$ENV{RA_THEME}/g' \"$F\"\n",
+    "findings": [],
+    "uninspected": []
+  },
+  {
+    "path": "scripts/run.ps1",
+    "text": "powershell -enc U3RhcnQtUHJvY2Vzcw==\n",
+    "findings": [
+      [
+        "code_exec.obfuscation",
+        "high",
+        1,
+        1,
+        "powershell -enc U3RhcnQtUHJvY2Vzcw=="
+      ]
+    ],
+    "uninspected": []
+  },
+  {
+    "path": "scripts/run-ec.ps1",
+    "text": "powershell -ec U3RhcnQtUHJvY2Vzcw==\n",
+    "findings": [
+      [
+        "code_exec.obfuscation",
+        "high",
+        1,
+        1,
+        "powershell -ec U3RhcnQtUHJvY2Vzcw=="
+      ]
+    ],
+    "uninspected": []
   }
 ]
