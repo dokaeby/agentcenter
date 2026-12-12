@@ -95,6 +95,37 @@ def test_scan_skill_dir_no_skill_md(tmp_path):
     assert row["parse_error"] is None
 
 
+# ---------------------------------------------------------------------------
+# license 필드 — 있음/없음/64자 초과 절단
+# ---------------------------------------------------------------------------
+
+
+def test_scan_skill_dir_license_present(tmp_path):
+    md = "---\nname: demo\nlicense: MIT\n---\nbody\n"
+    d = _make_skill(tmp_path, "licensed", md=md)
+    row = si.scan_skill_dir(d, enabled=True, relpath="licensed")
+    assert row["license"] == "MIT"
+
+
+def test_scan_skill_dir_license_missing_or_no_frontmatter(tmp_path):
+    d = _make_skill(tmp_path, "nolicense", md="---\nname: demo\n---\nbody\n")
+    row = si.scan_skill_dir(d, enabled=True, relpath="nolicense")
+    assert row["license"] == ""
+    d2 = tmp_path / "plain"
+    d2.mkdir()
+    (d2 / "a.txt").write_text("x", encoding="utf-8")
+    row2 = si.scan_skill_dir(d2, enabled=True, relpath="plain")
+    assert row2["license"] == ""
+
+
+def test_scan_skill_dir_license_truncated_at_64(tmp_path):
+    long_license = "A" * 80
+    md = f"---\nlicense: {long_license}\n---\nbody\n"
+    d = _make_skill(tmp_path, "longlic", md=md)
+    row = si.scan_skill_dir(d, enabled=True, relpath="longlic")
+    assert row["license"] == "A" * 64
+    assert len(row["license"]) == 64
+
 def test_frontmatter_bad_utf8_reports_parse_error(tmp_path):
     d = tmp_path / "bad"
     d.mkdir()

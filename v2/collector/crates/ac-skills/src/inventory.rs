@@ -21,6 +21,10 @@ pub struct SkillItem {
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// SPDX 식별자 등 단일 라인 값 — 64자(유니코드 코드포인트) 상한.
+    /// SKILL.md frontmatter에 없으면 None(직렬화 시 필드 생략).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
     #[serde(default)]
     pub allowed_tools: Vec<String>,
     pub file_count: u64,
@@ -53,13 +57,14 @@ fn rfc3339(time: SystemTime) -> Option<String> {
         .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
 
-fn frontmatter(text: &str) -> (Option<String>, Option<String>, Vec<String>) {
+fn frontmatter(text: &str) -> (Option<String>, Option<String>, Option<String>, Vec<String>) {
     let mut name = None;
     let mut description = None;
+    let mut license = None;
     let mut tools = Vec::new();
     let mut lines = text.lines();
     if lines.next().map(str::trim) != Some("---") {
-        return (name, description, tools);
+        return (name, description, license, tools);
     }
     for line in lines {
         let line = line.trim();
@@ -70,6 +75,8 @@ fn frontmatter(text: &str) -> (Option<String>, Option<String>, Vec<String>) {
             name = Some(v.trim().trim_matches('"').to_string());
         } else if let Some(v) = line.strip_prefix("description:") {
             description = Some(v.trim().trim_matches('"').to_string());
+        } else if let Some(v) = line.strip_prefix("license:") {
+            license = Some(v.trim().trim_matches('"').to_string());
         } else if let Some(v) = line.strip_prefix("allowed-tools:") {
             tools = v
                 .trim()
@@ -81,7 +88,7 @@ fn frontmatter(text: &str) -> (Option<String>, Option<String>, Vec<String>) {
                 .collect();
         }
     }
-    (name, description, tools)
+    (name, description, license, tools)
 }
 
 /// 디렉터리 중첩 깊이 상한 — 비정상적으로 깊은 트리의 스택 고갈 방지.
@@ -353,13 +360,16 @@ pub fn scan_skill_dir(dir: &Path, enabled: bool, relpath: &str) -> SkillItem {
         .unwrap_or(relpath)
         .to_string();
     let skill_md = dir.join("SKILL.md");
-    let (mut description, version, mut allowed_tools) = (None, None, Vec::new());
+    let (mut description, version, mut license, mut allowed_tools) = (None, None, None, Vec::new());
     let mut parse_error = None;
     let mut has_skill_md = false;
     if let Ok(text) = fs::read_to_string(&skill_md) {
         has_skill_md = true;
-        let (fm_name, fm_desc, tools) = frontmatter(&text);
+        let (fm_name, fm_desc, fm_license, tools) = frontmatter(&text);
         description = fm_desc.or(fm_name);
+        license = fm_license
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.chars().take(64).collect());
         allowed_tools = tools;
     } else if skill_md.exists() {
         parse_error = Some("SKILL.md could not be read".into());
@@ -375,6 +385,7 @@ pub fn scan_skill_dir(dir: &Path, enabled: bool, relpath: &str) -> SkillItem {
         enabled,
         description,
         version,
+        license,
         allowed_tools,
         file_count,
         size_bytes,
@@ -468,6 +479,7 @@ mod tests {
         let ok = source.skills.iter().find(|s| s.name == "ok").unwrap();
         assert!(ok.enabled && ok.has_skill_md);
         assert_eq!(ok.description.as_deref(), Some("does things"));
+        assert_eq!(ok.license, None);
         assert_eq!(ok.allowed_tools, vec!["Read", "Bash"]);
         assert_eq!(ok.package_sha256.as_deref().map(str::len), Some(64));
         assert!(serde_json::to_value(ok).unwrap()["package_sha256"].is_string());
@@ -481,6 +493,53 @@ mod tests {
         let empty = source.skills.iter().find(|s| s.name == "empty").unwrap();
         assert!(!empty.has_skill_md);
         assert!(empty.package_sha256.is_none());
+    }
+
+    #[test]
+    fn license_present_missing_and_truncated() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("mit")).unwrap();
+        fs::write(
+            root.join("mit/SKILL.md"),
+            "---\nname: mit-skill\nlicense: MIT\n---\nbody\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("long")).unwrap();
+        let long_license = "A".repeat(80);
+        fs::write(
+            root.join("long/SKILL.md"),
+            format!("---\nlicense: {long_license}\n---\nbody\n"),
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("empty-lic")).unwrap();
+        fs::write(
+            root.join("empty-lic/SKILL.md"),
+            "---\nlicense:\n---\nbody\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("plain")).unwrap();
+
+        let source = scan_source("agents", root);
+        let mit = source.skills.iter().find(|s| s.name == "mit").unwrap();
+        assert_eq!(mit.license.as_deref(), Some("MIT"));
+        assert!(serde_json::to_value(mit).unwrap()["license"].is_string());
+        let long = source.skills.iter().find(|s| s.name == "long").unwrap();
+        assert_eq!(long.license.as_deref(), Some("A".repeat(64).as_str()));
+        assert_eq!(long.license.as_ref().unwrap().chars().count(), 64);
+        let empty = source
+            .skills
+            .iter()
+            .find(|s| s.name == "empty-lic")
+            .unwrap();
+        assert_eq!(empty.license, None);
+        let plain = source.skills.iter().find(|s| s.name == "plain").unwrap();
+        assert_eq!(plain.license, None);
+        // None은 직렬화에서 필드 생략.
+        assert!(serde_json::to_value(plain)
+            .unwrap()
+            .get("license")
+            .is_none());
     }
 
     #[test]

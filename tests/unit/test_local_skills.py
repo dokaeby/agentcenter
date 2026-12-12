@@ -162,6 +162,30 @@ def test_sync_whitelist_drops_skill_md_and_unknown_fields(api_env) -> None:
         assert not any("x" * 500 in str(v) for v in row.values())
 
 
+def test_sync_license_is_stored_and_clamped(api_env) -> None:
+    """frontmatter license는 저장·갱신되고, 64자 초과는 절단된다 — 없으면 ''."""
+    store, app = api_env
+    oid, _mid, _cid, cred, _op, _vw = _seed(store)
+    with TestClient(app) as c:
+        r = _sync(c, cred, _sync_body(_source("claude", [
+            _skill("licensed", license="MIT"),
+            _skill("long-license", license="L" * 100),
+            _skill("unlicensed"),
+        ])))
+        assert r.status_code == 200, r.text
+        rows = {row["name"]: row for row in store.list_skills(oid)}
+        assert rows["licensed"]["license"] == "MIT"
+        assert rows["long-license"]["license"] == "L" * 64
+        assert rows["unlicensed"]["license"] == ""
+        # 재 sync 시 license 변경이 반영된다(upsert).
+        r = _sync(c, cred, _sync_body(_source("claude", [
+            _skill("licensed", license="Apache-2.0"),
+        ])))
+        assert r.status_code == 200, r.text
+        rows = {row["name"]: row for row in store.list_skills(oid)}
+        assert rows["licensed"]["license"] == "Apache-2.0"
+
+
 def test_sync_disabled_relpath_forces_enabled_false(api_env) -> None:
     """relpath가 `.disabled/` 아래면 커넥터의 enabled 보고와 무관하게
     enabled=0으로 저장한다 — 비활성 스킬은 파일시스템 위치가 유일한 진실이다.

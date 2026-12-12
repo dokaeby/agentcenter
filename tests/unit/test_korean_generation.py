@@ -55,7 +55,7 @@ GOOD = {
 }
 SKILL_MD = (
     "---\nname: demo\ndescription: formats tables\n---\n# Demo\nUse it.\n\n"
-    "api_key = sk-live-1234567890abcdef\n"
+    "테이블을 정리하고 출력 형식을 안내한다.\n"
 )
 
 
@@ -374,6 +374,44 @@ def _collector_report(c: TestClient, cred: str, op_id: str, text: str, before: s
     assert res.status_code == 200, res.text
 
 
+def test_skill_doc_gate_blocks_secret_findings(make_env, fake):
+    """전송 텍스트에 high/critical info_access가 있으면 큐잉 없이 failed/secret_findings."""
+    store, app, settings = make_env(korean_private_skills="allow")
+    oid, mid, _cid, cred, op, vw = _seed(store)
+    connect_seeded(store, oid)
+    digest = "a" * 64
+    secret_doc = SKILL_MD + "\napi_key = sk-live-1234567890abcdef\n"
+    with TestClient(app) as c:
+        _sync_skill(c, cred, digest, _inspection(digest))
+        r = c.post(SKILL_GEN, json=_request(mid, digest), headers=_cookie(op))
+        req_id = r.json()["request"]["request_id"]
+        row = store.get_local_korean(req_id)
+        _collector_report(c, cred, row["read_op_id"], secret_doc, digest, digest)
+        row = store.get_local_korean(req_id)
+        assert row["status"] == "failed"
+        assert row["failure_reason"] == "secret_findings"
+        assert not fake.calls  # 외부 모델 호출 없음
+
+
+def test_skill_doc_gate_scanner_exception_fails_closed(make_env, fake):
+    """스캐너가 untrusted 입력에서 죽어도 500 전파 없이 failed/inspection_error로 수렴한다."""
+    store, app, settings = make_env(korean_private_skills="allow")
+    oid, mid, _cid, cred, op, vw = _seed(store)
+    connect_seeded(store, oid)
+    digest = "a" * 64
+    deep = "[" * 1000 + "]" * 1000  # _has_remote_mcp 재귀 — RecursionError 재현 입력
+    with TestClient(app) as c:
+        _sync_skill(c, cred, digest, _inspection(digest))
+        r = c.post(SKILL_GEN, json=_request(mid, digest), headers=_cookie(op))
+        req_id = r.json()["request"]["request_id"]
+        row = store.get_local_korean(req_id)
+        _collector_report(c, cred, row["read_op_id"], deep, digest, digest)
+        row = store.get_local_korean(req_id)
+        assert row["status"] == "failed"
+        assert row["failure_reason"] == "inspection_error"
+        assert not fake.calls
+
+
 def test_local_generation_full_flow_redacts_and_drops_text(make_env, fake):
     store, app, settings = make_env(korean_private_skills="allow")
     oid, mid, _cid, cred, op, vw = _seed(store)
@@ -393,11 +431,11 @@ def test_local_generation_full_flow_redacts_and_drops_text(make_env, fake):
 
         _collector_report(c, cred, row["read_op_id"], SKILL_MD, digest, digest)
         scrubbed = store.get_skill_op(row["read_op_id"])["result_json"]
-        assert "sk-live" not in scrubbed and "Use it." not in scrubbed
+        assert "Use it." not in scrubbed  # op 원문은 scrub되고 메타데이터만 남는다
         assert json.loads(scrubbed)["scrubbed"] is True
         row = store.get_local_korean(req_id)
-        assert row["status"] == "queued" and row["redaction_count"] >= 1
-        assert "sk-live" not in row["pending_source_text"]
+        assert row["status"] == "queued"
+        assert "formats tables" in row["pending_source_text"]
 
         _run_job(store, settings, row["job_id"], kg.handle_skill_job)
         assert "sk-live" not in fake.calls[0]["user"]
@@ -728,9 +766,8 @@ def test_local_generation_refusals(make_env, fake):
     connect_seeded(store, _oid)
     with TestClient(app) as c:
         _sync_skill(c, cred, digest, None)
-        refused = c.post(SKILL_GEN, json=_request(mid, digest), headers=_cookie(op))
-        assert refused.status_code == 409
-        assert refused.json()["error"]["code"] == "inspection_required"
+        accepted = c.post(SKILL_GEN, json=_request(mid, digest), headers=_cookie(op))
+        assert accepted.status_code == 200
 
         secret = {"rule_id": "info_access.github_token", "category": "info_access",
                   "severity": "high", "file": "SKILL.md", "start_line": 1, "end_line": 1}
@@ -826,8 +863,11 @@ def test_sync_auto_enqueue_requires_package_digest(make_env, fake):
         assert _korean_rows(store) == []
 
 
-def test_sync_auto_enqueue_requires_current_inspection(make_env, fake):
-    """검사 결과가 없으면 조용히 건너뛴다 — sync는 절대 실패하지 않는다."""
+def test_sync_auto_enqueue_without_inspection(make_env, fake):
+    """inspection이 없어도 자동 접수 — 외부 전송 게이트는 읽은 SKILL.md에 적용된다.
+
+    수집기가 inspection을 아직 만들지 못하는 경우에도 번역 체인이 동작하고,
+    실제 전송물의 정적 검사는 on_skill_doc_result가 수행한다."""
     store, app, _settings = make_env(korean_private_skills="allow")
     oid, _mid, _cid, cred, _op, _vw = _seed(store)
     connect_seeded(store, oid)
@@ -836,7 +876,9 @@ def test_sync_auto_enqueue_requires_current_inspection(make_env, fake):
         assert _sync(c, cred, _sync_body(_source("claude", [
             _skill("demo", package_sha256=digest)
         ]))).status_code == 200
-        assert _korean_rows(store) == []
+        rows = _korean_rows(store)
+        assert len(rows) == 1
+        assert rows[0]["status"] == "reading"
 
 
 def test_sync_auto_enqueue_reuses_active_request_without_duplicating(make_env, fake):

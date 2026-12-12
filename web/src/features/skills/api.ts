@@ -69,6 +69,7 @@ export interface SkillItem {
   parse_error?: string | null;
   machine_name?: string;
   package_sha256?: string;
+  license?: string;
   package_identity?: string;
   asset_match_basis?: string;
   asset_matches?: { asset_id: string; version_id: string; name?: string; source_ref?: string; license_state?: string | null }[];

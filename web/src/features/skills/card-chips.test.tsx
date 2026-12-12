@@ -26,6 +26,58 @@ describe("skill card license pill", () => {
     expect(html.indexOf("BSD-3")).toBeLessThan(html.indexOf('pill start'));
     expect(html).toContain("라이선스 검토 통과를 의미하지 않습니다");
   });
+  it("prefers the collector-reported frontmatter license over the catalog match", () => {
+    vi.mocked(useApi).mockReturnValue({
+      data: {
+        items: [
+          { name: "self-licensed", source_id: "agents", machine_id: "one", enabled: true,
+            license: "Apache-2.0",
+            asset_matches: [{ asset_id: "a", version_id: "v", license_state: "BSD-3-Clause" }] },
+        ],
+        sources: [],
+        ops_pending: 0,
+      },
+      loading: false,
+      error: false,
+    });
+    const html = renderToStaticMarkup(<SkillManager />);
+    expect(html).toContain("Apache-2.0");
+    expect(html).not.toContain("BSD-3");
+  });
+  it("renders the frontmatter license for local skills without any catalog match", () => {
+    vi.mocked(useApi).mockReturnValue({
+      data: {
+        items: [
+          { name: "local-only", source_id: "agents", machine_id: "one", enabled: true, license: "MIT" },
+        ],
+        sources: [],
+        ops_pending: 0,
+      },
+      loading: false,
+      error: false,
+    });
+    const html = renderToStaticMarkup(<SkillManager />);
+    expect(html).toContain("MIT");
+  });
+  it("falls back to the catalog license when frontmatter license is unknown", () => {
+    vi.mocked(useApi).mockReturnValue({
+      data: {
+        items: [
+          { name: "unknown-declared", source_id: "agents", machine_id: "one", enabled: true,
+            license: "unknown",
+            asset_matches: [{ asset_id: "a", version_id: "v", license_state: "AGPL-3.0" }] },
+        ],
+        sources: [],
+        ops_pending: 0,
+      },
+      loading: false,
+      error: false,
+    });
+    const html = renderToStaticMarkup(<SkillManager />);
+    // AGPL-3.0은 licenseShort가 "AGPL-3"으로 단축한다 — 배지가 카탈로그 값으로 그려지면 성공.
+    expect(html).toContain("AGPL-3");
+    expect(html).not.toContain(">unknown</span>");
+  });
   it("renders no license pill for unknown or missing license state", () => {
     const html = renderToStaticMarkup(<SkillManager />);
     expect(html.match(/라이선스 검토 통과를 의미하지 않습니다/g)).toHaveLength(1);

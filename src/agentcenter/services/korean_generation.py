@@ -38,6 +38,7 @@ from ..workers.jobs import is_final_attempt, register_handler
 from . import korean_content
 from .korean_contract import Violation, decode
 from .readme_analysis import _as_dict, _untrusted
+from .rules import ScannedText, run_static_rules
 from .skill_inspection import inspection_view
 
 logger = logging.getLogger("agentcenter.services.korean_generation")
@@ -356,15 +357,15 @@ def private_skills_allowed(settings: Any) -> bool:
 
 
 def _check_inspection(row: dict[str, Any]) -> None:
-    """D4: no send without a current inspection; refuse high/critical info_access findings."""
+    """D4 조기 차단: 현재 inspection의 high/critical info_access findings는 읽기 자체를 거부.
+
+    inspection이 아직 없거나 stale이면 통과시킨다 — 외부로 나가는 텍스트(SKILL.md)는
+    읽은 직후 서버 측 정적 검사(on_skill_doc_result)를 통과해야 하므로 inspection
+    부재가 우회 경로는 아니다. 수집기가 inspection을 제공하지 못하는 환경(구형 또는
+    미포팅 수집기)에서도 외부 전송 게이트는 동일하게 강제된다."""
     view = inspection_view(row.get("inspection_json"), row.get("inspected_at"))
     if view["uninspected_reason"] is not None:
-        raise GenerationError(
-            409,
-            "inspection_required",
-            "a current static inspection is required before sending SKILL.md",
-            {"uninspected_reason": view["uninspected_reason"]},
-        )
+        return
     findings = view["findings"] or []
     if any(
         f.get("category") == "info_access" and f.get("severity") in SECRET_BLOCK_SEVERITIES
@@ -537,6 +538,22 @@ def on_skill_doc_result(store: Store, op_row: dict[str, Any]) -> None:
         return
     if len(text.encode("utf-8")) > SOURCE_MAX_BYTES or not text.strip():
         store.update_local_korean(req["id"], status="failed", failure_reason="source_unusable")
+        return
+    # D4 서버 측 게이트: 외부 모델로 나가는 텍스트 자체에 정적 규칙을 적용한다.
+    # 수집기 inspection 유무·경로와 무관하게 실제 전송물이 검사를 통과해야 한다.
+    try:
+        outcome = run_static_rules([ScannedText(path="SKILL.md", text=text)])
+    except Exception:
+        # 스캐너는 신뢰 불가 입력에서 예외를 던질 수 있다(중첩 JSON 재귀 등) —
+        # 예외를 전파하면 op는 done인데 요청은 reading에 영구 정지한다. 거부 쪽으로 실패.
+        logger.exception("skill inspection crashed: %s", req["id"])
+        store.update_local_korean(req["id"], status="failed", failure_reason="inspection_error")
+        return
+    if any(
+        f.category == "info_access" and f.severity in SECRET_BLOCK_SEVERITIES
+        for f in outcome.findings
+    ):
+        store.update_local_korean(req["id"], status="failed", failure_reason="secret_findings")
         return
     redacted = redact_secrets(text)
     count = max(0, redacted.count(REDACTED) - text.count(REDACTED))

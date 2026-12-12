@@ -227,6 +227,7 @@ class Store(
         self._run_migration(
             31, "task_snapshot_reproject", self._migrate_task_snapshot_reproject
         )
+        self._run_migration(32, "skill_license", self._migrate_skill_license)
 
     @property
     def _conn(self) -> Any:

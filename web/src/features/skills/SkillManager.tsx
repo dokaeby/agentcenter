@@ -455,7 +455,9 @@ export default function SkillManager() {
                       const operation = operations[key];
                       const pending = !!operation && !skillOpSettled(operation);
                       const available = sources.some((s) => s.id === it.source_id && s.machine_id === it.machine_id && s.reachable === true);
-                      const license = it.asset_matches?.[0]?.license_state;
+                      // 스킬이 직접 선언한 license 우선 — "unknown"/공백은 미선언과 같게 카탈로그 매치로 폴백.
+                      const declaredLicense = it.license?.trim();
+                      const license = (declaredLicense && declaredLicense !== "unknown" ? declaredLicense : "") || it.asset_matches?.[0]?.license_state;
                       return (
                         <article className="skills-card" key={key}>
                           <header className="skills-card-head">
