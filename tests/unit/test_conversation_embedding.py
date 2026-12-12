@@ -377,3 +377,32 @@ def test_daemon_backoff_doubles_and_resets(monkeypatch):
     clock["t"] = 1040.0
     daemon._maybe_embed_conversations(None, None, state)
     assert state["conv_embed_fails"] == 0
+
+
+def test_vector_versions_ledger_number_is_moved_to_33(tmp_path):
+    """운영 장부에 29번으로 기록된 conversation_vector_versions 행은 시작 시 33번으로
+    옮겨져야 한다(적용 시각 유지). 29번은 connector_reported_fingerprint가 쓴다."""
+    import sqlite3
+
+    db = tmp_path / "m.db"
+    Store(db).close()
+    raw = sqlite3.connect(db)
+    raw.execute(
+        "DELETE FROM schema_migrations WHERE version IN (29,33)"
+        " OR name IN ('connector_reported_fingerprint','conversation_vector_versions')"
+    )
+    raw.execute(
+        "INSERT INTO schema_migrations(version,name,applied_at)"
+        " VALUES(29,'conversation_vector_versions','2026-12-11T14:22:13+00:00')"
+    )
+    raw.commit()
+    raw.close()
+
+    store = Store(db)
+    try:
+        rows = {m["name"]: m for m in store.schema_migrations()}
+    finally:
+        store.close()
+    assert rows["conversation_vector_versions"]["version"] == 33
+    assert rows["conversation_vector_versions"]["applied_at"] == "2026-12-11T14:22:13+00:00"
+    assert rows["connector_reported_fingerprint"]["version"] == 29
