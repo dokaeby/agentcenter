@@ -61,4 +61,26 @@ describe("RunsPage task progress chip", () => {
     expect(html.match(/task-progress/g)).toHaveLength(1);
     expect(html).not.toContain("완료 0/0");
   });
+
+  it("shows the chip at done=0 with positive total (initial in-progress state)", () => {
+    mockRunsList([
+      runView({ id: "run-start", external_run_id: "starting", task_progress: { done: 0, total: 5 } }),
+    ]);
+
+    const html = renderToStaticMarkup(<RunsPage embedded />);
+
+    expect(html).toContain("완료 0/5");
+  });
+
+  it("hides the chip when progress is 0/0 (cleared list)", () => {
+    // 비워진 목록의 0/0 칩은 빈 체크리스트와 같은 노이즈 — 미표시가 정직.
+    mockRunsList([
+      runView({ id: "run-zero", external_run_id: "zero-progress", task_progress: { done: 0, total: 0 } }),
+    ]);
+
+    const html = renderToStaticMarkup(<RunsPage embedded />);
+
+    expect(html).not.toContain("task-progress");
+    expect(html).not.toContain("완료 0/0");
+  });
 });

@@ -42,7 +42,7 @@ export default function TaskList({ data }: { data: unknown }) {
         <p className="empty">{t("runs.tasksNotAvailable")}</p>
       ) : model.collectionState === "unsupported" ? (
         <p className="empty">{t("runs.tasksUnsupported")}</p>
-      ) : model.phases.length === 0 ? (
+      ) : model.phases.every((phase) => phase.tasks.length === 0) ? (
         <p className="empty">{t("runs.tasksCleared")}</p>
       ) : (
         <>

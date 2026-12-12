@@ -355,7 +355,7 @@ export default function RunsPage({ embedded = false }: { embedded?: boolean }) {
                       </span>
                     </td>
                     <td>
-                      {item.task_progress != null && (
+                      {item.task_progress != null && item.task_progress.total > 0 && (
                         <span className="pill task-progress">
                           {t("runs.taskProgress", {
                             done: item.task_progress.done,

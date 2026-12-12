@@ -57,6 +57,40 @@ describe("TaskList", () => {
     expect(html).not.toContain("수집된 작업 목록이 없습니다.");
   });
 
+  it("renders all-empty phases as cleared, not as a 0/0 checklist", () => {
+    // omp가 목록을 통째로 비우면 phases에 빈 phase만 남는다 — 이것을
+    // 0/0 체크리스트로 렌더하면 SC-003(비워짐과 미수집 구분) 위반.
+    const html = renderToStaticMarkup(
+      <TaskList
+        data={{
+          collection_state: "collected",
+          phases: [{ name: "Tasks", tasks: [] }],
+          progress: { done: 0, total: 0 },
+        }}
+      />,
+    );
+    expect(html).toContain("목록이 비워졌습니다.");
+    expect(html).not.toContain("task-phase");
+  });
+
+  it("renders mixed empty and non-empty phases normally, not as cleared", () => {
+    // every() 오탐 방지 — 한 phase라도 task가 있으면 체크리스트 렌더.
+    const html = renderToStaticMarkup(
+      <TaskList
+        data={{
+          collection_state: "collected",
+          phases: [
+            { name: "Empty", tasks: [] },
+            { name: "Active", tasks: [{ content: "real-work", status: "pending" }] },
+          ],
+          progress: { done: 0, total: 1 },
+        }}
+      />,
+    );
+    expect(html).not.toContain("목록이 비워졌습니다.");
+    expect(html).toContain("real-work");
+  });
+
   it("renders not_available without asserting a cause", () => {
     const html = renderToStaticMarkup(
       <TaskList data={{ collection_state: "not_available", phases: null, progress: null }} />,
