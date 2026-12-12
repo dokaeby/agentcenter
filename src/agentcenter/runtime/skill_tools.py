@@ -35,6 +35,7 @@ from ..services import (
 )
 from ..services.operations.scan_policy import _capability_verified
 from ..services.tenancy import role_allows
+from . import radar_routing
 from .conversation.queries import authorize_user
 from .skill_cards import INSTALL_STATE_TEXT, install_display
 
@@ -261,6 +262,9 @@ def radar_search(store: Any, org: str, actor: str, args: dict[str, Any]) -> dict
     user_id = _user_id(store, org, actor)
     query = _text(args, "query", required=True, limit=MAX_QUERY)
     limit = _limit(args, default=5)
+    if not radar_routing.topic_words(query):
+        # "스킬"·"*" 같은 말로 전체 목록을 흉내 내지 않는다.
+        return {"status": "topic_required", "note": "검색 주제나 용도를 사용자에게 되물으세요."}
     settings = get_settings()
     access = radar_access.safe_evaluate(store, settings, _scope(org, user_id))
     if not access.get("allowed"):

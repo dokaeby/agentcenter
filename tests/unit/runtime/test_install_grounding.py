@@ -197,7 +197,7 @@ def test_routing_to_the_server_answer(question, draft, before, evidence, expecte
 
 def test_a_policy_notice_cannot_carry_a_completion_claim(store: Store, monkeypatch) -> None:
     d = _world(store)
-    notice = spec.BOUNDARY_NOTICES[0]
+    notice = spec.BOUNDARY_NOTICES[2]  # [0](레이더 미연결)은 도구가 묶이면 거짓
     _p, _r, _e, msgs = _run(
         store, d, monkeypatch, who="viewer", task="proc-skill 어떻게 됐어?",
         responses=[f"{notice} 그리고 설치는 모두 완료됐습니다."], verdicts=[_verdict()],

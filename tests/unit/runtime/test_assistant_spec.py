@@ -125,7 +125,7 @@ def test_boundary_notices_are_verbatim_in_the_prompt() -> None:
 def test_prompt_lists_wrong_body_reference_examples() -> None:
     for example in ('"(턴 94)"', '"(110번 턴)"', '"689e67f0 세션에서"', "답 맨 끝에 한 번만"):
         assert example in spec.PROMPT
-    assert len(spec.LEGACY_PROMPT_SHA256) == 9  # 2026-12-13 설치 상태 서술 규칙 전 판 추가
+    assert len(spec.LEGACY_PROMPT_SHA256) == 10  # 2026-12-13 레이더 되묻기 규칙 전 판 추가
 
 
 def test_today_label_matches_notice() -> None:

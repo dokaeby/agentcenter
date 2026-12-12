@@ -30,7 +30,8 @@ _COMPLETION = re.compile(
     r"|(완료|성공)[^\n.!?]{0,12}설치",
     re.IGNORECASE,
 )
-_FOLLOW_UP = re.compile(r"설치|완료|성공|대기|install", re.IGNORECASE)
+# "설치할 수 있는 …" 같은 탐색 질문은 설치 상태의 후속 질문이 아니다.
+_FOLLOW_UP = re.compile(r"설치(?!할|\s*가능)|완료|성공|대기|install", re.IGNORECASE)
 _UNSAFE = re.compile(r"[\x00-\x1f\x7f`*_<>\[\]()|#]")
 
 
