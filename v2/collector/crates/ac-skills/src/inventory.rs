@@ -1,11 +1,15 @@
 //! Skill directory inventory — mirrors the Python collector's sync payload.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use ac_core::{sha256_bytes, sha256_hex};
+use caseless::default_case_fold_str;
 use chrono::{TimeZone, Utc};
 use serde::{Deserialize, Serialize};
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SkillItem {
@@ -25,6 +29,9 @@ pub struct SkillItem {
     pub has_skill_md: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parse_error: Option<String>,
+    /// skill-package-content-v1 exact identity. None = 계산 불가(서버는 매칭하지 않음).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -106,6 +113,230 @@ fn dir_stats(root: &Path) -> (u64, u64) {
     (count, size)
 }
 
+// connector/skill_inventory.py package_digest와 byte-compatible해야 한다.
+const PACKAGE_POLICY: &str = "skill-package-content-v1";
+const PACKAGE_MAX_FILES: usize = 2000;
+const PACKAGE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+const PACKAGE_MAX_FILE_BYTES: u64 = 200 * 1024 * 1024;
+
+struct PackageFile {
+    path: String,
+    size: u64,
+    sha256: [u8; 32],
+}
+
+#[cfg(unix)]
+fn number_of_links(_path: &Path, meta: &fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.nlink()
+}
+
+#[cfg(windows)]
+fn number_of_links(path: &Path, _meta: &fs::Metadata) -> u64 {
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING,
+    };
+
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide.push(0);
+    // SAFETY: wide is NUL-terminated and outlives the call. A zero-access handle is
+    // sufficient for metadata queries; OPEN_REPARSE_POINT keeps the lookup on the
+    // same entry already inspected with symlink_metadata. The handle is always closed.
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return u64::MAX;
+    }
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: handle is valid here and info is a writable BY_HANDLE_FILE_INFORMATION.
+    let ok = unsafe { GetFileInformationByHandle(handle, &mut info) };
+    // SAFETY: handle is valid and is closed exactly once.
+    unsafe {
+        CloseHandle(handle);
+    }
+    if ok == 0 {
+        u64::MAX
+    } else {
+        u64::from(info.nNumberOfLinks)
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn number_of_links(_path: &Path, _meta: &fs::Metadata) -> u64 {
+    // 링크 수를 알 수 없는 플랫폼에서는 fail-closed.
+    u64::MAX
+}
+
+#[cfg(unix)]
+fn mtime_ns(meta: &fs::Metadata) -> i128 {
+    use std::os::unix::fs::MetadataExt;
+    i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec())
+}
+
+#[cfg(not(unix))]
+fn mtime_ns(meta: &fs::Metadata) -> i128 {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos() as i128)
+        .unwrap_or(0)
+}
+
+fn file_sha256(path: &Path, before: &fs::Metadata) -> Option<[u8; 32]> {
+    // Python 구현처럼 읽는 도중 size/mtime이 바뀌면 identity를 신뢰하지 않는다.
+    // 캐시는 출력에 영향이 없는 성능 최적화라서 여기서는 생략한다.
+    let bytes = fs::read(path).ok()?;
+    let after = fs::metadata(path).ok()?;
+    if after.len() != before.len() || mtime_ns(&after) != mtime_ns(before) {
+        return None;
+    }
+    Some(sha256_bytes(&bytes))
+}
+
+fn safe_package_path(rel: &str) -> bool {
+    if !rel.nfc().eq(rel.chars()) {
+        return false;
+    }
+    let parts: Vec<&str> = rel.split('/').collect();
+    if parts.len() > 32 {
+        return false;
+    }
+    parts.iter().all(|part| {
+        !part.is_empty()
+            && *part != "."
+            && *part != ".."
+            && !part.contains(':')
+            && !part.ends_with('.')
+            && !part.ends_with(' ')
+            && !part.chars().any(|c| (c as u32) < 32)
+    })
+}
+
+fn has_file_directory_collision(seen: &HashSet<String>) -> bool {
+    seen.iter().any(|key| {
+        let parts: Vec<&str> = key.split('/').collect();
+        let slash_count = key.bytes().filter(|b| *b == b'/').count();
+        (1..slash_count + 1).any(|i| seen.contains(&parts[..i].join("/")))
+    })
+}
+
+fn python_casefold(text: &str) -> String {
+    // caseless 0.2.2의 folding table은 Unicode 16이다. Python 3.15의 Unicode 17
+    // casefold와 전체 scalar range를 비교하면 아래 28개만 다르므로 그 delta를 보정한다.
+    let unicode17_delta: String = text
+        .chars()
+        .map(|c| match c {
+            '\u{a7ce}' => '\u{a7cf}',
+            '\u{a7d2}' => '\u{a7d3}',
+            '\u{a7d4}' => '\u{a7d5}',
+            '\u{16ea0}'..='\u{16eb8}' => char::from_u32(c as u32 + 0x1b).unwrap_or(c),
+            _ => c,
+        })
+        .collect();
+    default_case_fold_str(&unicode17_delta)
+}
+
+/// Python connector의 `package_digest()`와 같은 skill-package-content-v1 identity.
+///
+/// 파일 바이트만 해시하고 실행/파싱하지 않는다. 링크, 특수 파일, 불안전하거나
+/// 모호한 경로, 루트 SKILL.md 부재, 크기/개수 상한 초과면 None이다.
+pub fn package_digest(skill_dir: &Path) -> Option<String> {
+    let mut inventory: Vec<PackageFile> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut total = 0u64;
+    // os.walk(followlinks=False)처럼 symlink directory를 따라가지 않는다.
+    // 순서는 최종 정렬에서 제거되므로 명시 스택 순서는 digest에 영향이 없다.
+    let mut stack = vec![(skill_dir.to_path_buf(), String::new())];
+    while let Some((dir, prefix)) = stack.pop() {
+        // os.walk는 onerror 미지정 시 디렉터리 읽기 오류를 무시한다.
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        // os.walk는 scandir iteration 도중 오류가 나면 그 디렉터리 yield를 통째로 건너뛴다.
+        let Ok(entries) = entries.collect::<Result<Vec<_>, _>>() else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.path();
+            // Python lstat과 같은 non-following metadata.
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                return None;
+            };
+            if meta.file_type().is_symlink() {
+                return None;
+            }
+            let file_name = entry.file_name();
+            let name = file_name.to_str()?;
+            let rel = if prefix.is_empty() {
+                name.to_string()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if meta.is_dir() {
+                stack.push((path, rel));
+                continue;
+            }
+            if !meta.is_file() || number_of_links(&path, &meta) > 1 {
+                return None;
+            }
+            if !safe_package_path(&rel) {
+                return None;
+            }
+            // Python str.casefold()에 대응하는 full Unicode case folding.
+            if !seen.insert(python_casefold(&rel)) {
+                return None;
+            }
+            total = total.checked_add(meta.len())?;
+            if inventory.len() >= PACKAGE_MAX_FILES
+                || meta.len() > PACKAGE_MAX_FILE_BYTES
+                || total > PACKAGE_MAX_BYTES
+            {
+                return None;
+            }
+            let sha256 = file_sha256(&path, &meta)?;
+            inventory.push(PackageFile {
+                path: rel,
+                size: meta.len(),
+                sha256,
+            });
+        }
+    }
+
+    if !inventory.iter().any(|item| item.path == "SKILL.md") || has_file_directory_collision(&seen)
+    {
+        return None;
+    }
+    inventory.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
+
+    // 정규 직렬화: policy + NUL 후 각 파일마다
+    // len(path_utf8) u64be | path_utf8 | size u64be | file sha256 raw bytes.
+    let mut canonical = Vec::new();
+    canonical.extend_from_slice(PACKAGE_POLICY.as_bytes());
+    canonical.push(0);
+    for item in &inventory {
+        let name = item.path.as_bytes();
+        canonical.extend_from_slice(&(name.len() as u64).to_be_bytes());
+        canonical.extend_from_slice(name);
+        canonical.extend_from_slice(&item.size.to_be_bytes());
+        canonical.extend_from_slice(&item.sha256);
+    }
+    Some(sha256_hex(&canonical))
+}
+
 pub fn scan_skill_dir(dir: &Path, enabled: bool, relpath: &str) -> SkillItem {
     let name = dir
         .file_name()
@@ -141,6 +372,7 @@ pub fn scan_skill_dir(dir: &Path, enabled: bool, relpath: &str) -> SkillItem {
         mtime,
         has_skill_md,
         parse_error,
+        package_sha256: package_digest(dir),
     }
 }
 
@@ -228,11 +460,18 @@ mod tests {
         assert!(ok.enabled && ok.has_skill_md);
         assert_eq!(ok.description.as_deref(), Some("does things"));
         assert_eq!(ok.allowed_tools, vec!["Read", "Bash"]);
+        assert_eq!(ok.package_sha256.as_deref().map(str::len), Some(64));
+        assert!(serde_json::to_value(ok).unwrap()["package_sha256"].is_string());
+        assert_eq!(
+            package_digest(&root.join("ok")).as_deref(),
+            ok.package_sha256.as_deref()
+        );
         let off = source.skills.iter().find(|s| s.name == "off").unwrap();
         assert!(!off.enabled);
         assert_eq!(off.relpath, ".disabled/off");
         let empty = source.skills.iter().find(|s| s.name == "empty").unwrap();
         assert!(!empty.has_skill_md);
+        assert!(empty.package_sha256.is_none());
     }
 
     #[test]
@@ -254,5 +493,159 @@ mod tests {
         fs::write(dir.path().join("top.txt"), "x").unwrap();
         // hidden.txt는 깊이 상한 밖 — top.txt 1개만 집계된다.
         assert_eq!(dir_stats(dir.path()), (1, 1));
+    }
+
+    fn hex_bytes(hex: &str) -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn write_fixture_file(root: &Path, rel: &str, data: &[u8]) -> std::io::Result<()> {
+        let path = root.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, data)
+    }
+
+    fn materialize_golden(root: &Path, ops: &[serde_json::Value]) -> Result<(), String> {
+        for op in ops {
+            let kind = op["op"].as_str().ok_or("missing op")?;
+            let rel = op["path"]
+                .as_str()
+                .or_else(|| op["pattern"].as_str())
+                .ok_or("missing path")?;
+            let path = root.join(rel);
+            let result = match kind {
+                "file" => {
+                    write_fixture_file(root, rel, &hex_bytes(op["hex"].as_str().unwrap_or("")))
+                        .map_err(|e| e.to_string())
+                }
+                "sparse_file" => {
+                    if let Some(parent) = path.parent() {
+                        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                    }
+                    fs::File::create(&path)
+                        .and_then(|f| f.set_len(op["size"].as_u64().unwrap_or(0)))
+                        .map_err(|e| e.to_string())
+                }
+                "repeat_file" => {
+                    let data = hex_bytes(op["hex"].as_str().unwrap_or(""));
+                    let count = op["count"].as_u64().unwrap_or(0);
+                    let pattern = op["pattern"].as_str().unwrap_or("");
+                    (0..count).try_for_each(|i| {
+                        write_fixture_file(root, &pattern.replace("{i}", &i.to_string()), &data)
+                            .map_err(|e| e.to_string())
+                    })
+                }
+                "symlink" => {
+                    if let Some(parent) = path.parent() {
+                        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                    }
+                    let target = op["target"].as_str().unwrap_or("");
+                    #[cfg(unix)]
+                    {
+                        std::os::unix::fs::symlink(target, &path).map_err(|e| e.to_string())
+                    }
+                    #[cfg(windows)]
+                    {
+                        let target_path = root.join(target);
+                        if target_path.is_dir() {
+                            std::os::windows::fs::symlink_dir(target, &path)
+                        } else {
+                            std::os::windows::fs::symlink_file(target, &path)
+                        }
+                        .map_err(|e| e.to_string())
+                    }
+                    #[cfg(not(any(unix, windows)))]
+                    {
+                        Err("symlink unsupported on this platform".to_string())
+                    }
+                }
+                "hardlink" => {
+                    if let Some(parent) = path.parent() {
+                        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                    }
+                    fs::hard_link(root.join(op["target"].as_str().unwrap_or("")), &path)
+                        .map_err(|e| e.to_string())
+                }
+                _ => Err(format!("unknown op: {kind}")),
+            };
+            result?;
+        }
+        Ok(())
+    }
+
+    fn filesystem_is_case_sensitive(root: &Path) -> bool {
+        let probe = root.join("case-probe");
+        if fs::create_dir(&probe).is_err() {
+            return true;
+        }
+        let lower = probe.join("a");
+        let upper = probe.join("A");
+        if fs::write(&lower, b"one").is_err() || fs::write(&upper, b"two").is_err() {
+            return true;
+        }
+        fs::read_dir(&probe)
+            .map(|entries| entries.count() == 2)
+            .unwrap_or(true)
+    }
+
+    #[test]
+    fn file_directory_collision_matches_python_prefix_rule() {
+        let collision: HashSet<String> = ["a".to_string(), "a/b".to_string()].into_iter().collect();
+        assert!(has_file_directory_collision(&collision));
+        let no_collision: HashSet<String> =
+            ["a/b".to_string(), "a/c".to_string()].into_iter().collect();
+        assert!(!has_file_directory_collision(&no_collision));
+    }
+
+    #[test]
+    fn casefold_matches_python_full_folding_examples() {
+        assert_eq!(python_casefold("straße.txt"), "strasse.txt");
+        assert_eq!(python_casefold("ſ.txt"), "s.txt");
+        assert_eq!(python_casefold("ﬃ.txt"), "ffi.txt");
+        // Unicode 17 additions absent from caseless 0.2.2's Unicode 16 table.
+        assert_eq!(python_casefold("\u{a7ce}\u{16ea0}"), "\u{a7cf}\u{16ebb}");
+    }
+
+    #[test]
+    fn package_digest_matches_python_golden_vectors() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/package_digest_golden.json")).unwrap();
+        let cases = fixture["cases"].as_array().unwrap();
+        let case_sensitive_root = tempfile::tempdir().unwrap();
+        let case_sensitive = filesystem_is_case_sensitive(case_sensitive_root.path());
+        let mut ran = 0usize;
+        let mut skipped = Vec::new();
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            if (case["requires_case_sensitive"].as_bool().unwrap_or(false) && !case_sensitive)
+                || (case["requires_unix_nlink"].as_bool().unwrap_or(false) && !cfg!(unix))
+            {
+                skipped.push(name.to_string());
+                continue;
+            }
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().join("case");
+            fs::create_dir(&root).unwrap();
+            if let Err(err) = materialize_golden(&root, case["ops"].as_array().unwrap()) {
+                skipped.push(format!("{name}: {err}"));
+                continue;
+            }
+            let expected = case["expected"].as_str().map(str::to_string);
+            assert_eq!(package_digest(&root), expected, "golden case {name}");
+            ran += 1;
+        }
+        eprintln!(
+            "package digest golden cases: {ran}/{} ran, skipped: {skipped:?}",
+            cases.len()
+        );
+        assert!(
+            ran >= 3,
+            "no digest-positive golden cases ran; skipped: {skipped:?}"
+        );
     }
 }
